@@ -1,0 +1,22 @@
+# decode_cer - trust-store download schedule (systemd timer)
+#
+# Drives decode_cer-prime.service (generated from decode_cer-prime.container).
+# THIS is the configurable execution time for the host-scheduled download.
+# Place in the systemd unit dir (e.g. ~/.config/systemd/user/ for rootless, or
+# /etc/systemd/system/ system-wide), then:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now decode_cer-prime.timer
+
+[Unit]
+Description=decode_cer nightly trust-store download
+
+[Timer]
+# OnCalendar uses systemd calendar syntax. Examples:
+#   *-*-* 03:30:00      daily at 03:30   (default below)
+#   Mon *-*-* 03:30:00  Mondays at 03:30
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+Unit=decode_cer-prime.service
+
+[Install]
+WantedBy=timers.target

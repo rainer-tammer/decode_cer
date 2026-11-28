@@ -1,0 +1,8 @@
+# decode_cer - persistent CA/CRL cache volume (Podman Quadlet)
+# Holds the chain-completion cache, the downloaded public trust bundles
+# (mozilla/chrome/microsoft/apple_trust.pem) and the CRL cache. Survives
+# container recreation. The internal-CA trust anchors are NOT here - they are a
+# separate read-only host mount (see decode_cer.container).
+
+[Volume]
+VolumeName=decode_cer-cache

@@ -1,0 +1,134 @@
+#------------------------------------------------------------------------------#
+# decode_cer - OCI container image (Podman)                                    #
+#                                                                              #
+# Single-stage UBI9 image. Runs on RHEL and SLES hosts alike - the host distro #
+# only decides which Podman runs it, not the image base. No subscription needed#
+# (UBI repos are public).                                                      #
+#                                                                              #
+# Two OpenSSL installations on purpose, mirroring the AIX layout:              #
+#   - system libssl        -> httpd TLS termination + Perl XS modules          #
+#   - /usr/local/openssl    -> OpenSSL 3.5.9 CLI, the app's OPENSSL_BIN, with  #
+#                             the legacy provider available for old PFX/PKCS12 #
+# The 3.5.9 binary is rpath-linked to its own libs, so it is self-contained and#
+# never collides with the system OpenSSL the web server uses.                  #
+#                                                                              #
+# Web server: httpd + mod_ssl + mod_cgid. NO mod_perl (plain CGI).             #
+#------------------------------------------------------------------------------#
+
+ARG BASE_IMAGE=registry.access.redhat.com/ubi9/ubi:latest
+FROM ${BASE_IMAGE}
+
+ARG OPENSSL_VERSION=3.5.9
+# Install a JRE so JKS keystores can be read via keytool. Off by default to keep
+# the image small; JKS is the only feature that needs it.
+ARG WITH_JAVA=0
+
+LABEL org.opencontainers.image.title="decode_cer" \
+      org.opencontainers.image.description="X.509 Certificate Toolbox (Perl CGI)" \
+      org.opencontainers.image.source="https://github.com/rainer-tammer/decode_cer"
+
+#--- packages -----------------------------------------------------------------#
+# Build toolchain kept in the image (single stage); see CONTAINER.install.md.  #
+# for the multi-stage slimming option if image size matters to you.            #
+RUN dnf -y --setopt=install_weak_deps=0 install \
+        gcc make tar gzip findutils procps-ng shadow-utils \
+        perl perl-devel perl-core \
+        openssl openssl-devel openssl-libs zlib-devel ca-certificates \
+        httpd mod_ssl \
+ && if [ "${WITH_JAVA}" = "1" ]; then dnf -y install java-17-openjdk-headless; fi \
+ && dnf clean all
+
+#--- OpenSSL 3.5.9 (CLI + legacy provider) ------------------------------------#
+# The source tarball is provided by the build context (build.sh stages it).    #
+COPY openssl-${OPENSSL_VERSION}.tar.gz /tmp/openssl.tar.gz
+RUN cd /tmp \
+ && tar xzf openssl.tar.gz \
+ && cd openssl-${OPENSSL_VERSION} \
+ && ./Configure \
+        --prefix=/usr/local/openssl \
+        --openssldir=/usr/local/openssl/ssl \
+        --libdir=lib \
+        shared zlib \
+        '-Wl,-rpath,/usr/local/openssl/lib' \
+ && make -j"$(nproc)" \
+ && make install_sw install_ssldirs \
+ && cd / && rm -rf /tmp/openssl* \
+ && /usr/local/openssl/bin/openssl version \
+ && test -f /usr/local/openssl/lib/ossl-modules/legacy.so
+
+# openssl.cnf activates default + legacy providers for the 3.5.9 CLI.          #
+COPY openssl.cnf /usr/local/openssl/ssl/openssl.cnf
+
+#--- Perl dependencies (from CPAN) --------------------------------------------#
+# cpanm is staged by build.sh (bootstrapped from https://cpanmin.us).          #
+COPY cpanm /usr/local/bin/cpanm
+RUN chmod 0755 /usr/local/bin/cpanm \
+ && cpanm -n --no-man-pages \
+        CGI \
+        Convert::ASN1 \
+        Crypt::X509 \
+        Crypt::X509::CRL \
+        Crypt::OpenSSL::X509 \
+        Crypt::OpenSSL::PKCS12 \
+        Crypt::PKCS10 \
+        CryptX \
+        URI \
+        IO::Socket::SSL \
+        LWP::UserAgent \
+        LWP::Protocol::https \
+ && rm -rf /root/.cpanm
+
+#--- application --------------------------------------------------------------#
+# Layout inside the image:                                                     #
+#   /opt/decode_cer/cgi-bin/decode_cer.mpl   the CGI                           #
+#   /opt/decode_cer/htdocs/{css,js,help}     static assets served by httpd     #
+#   /opt/decode_cer/bin/*.pl                 admin helpers (podman exec)       #
+RUN install -d -m 0755 \
+        /opt/decode_cer/cgi-bin \
+        /opt/decode_cer/htdocs/css \
+        /opt/decode_cer/htdocs/js \
+        /opt/decode_cer/htdocs/help \
+        /opt/decode_cer/bin \
+        /etc/decode_cer/tls
+
+COPY app/decode_cer.mpl        /opt/decode_cer/cgi-bin/decode_cer.mpl
+COPY app/decode_cer.css        /opt/decode_cer/htdocs/css/decode_cer.css
+COPY app/decode_cer.svg        /opt/decode_cer/htdocs/css/decode_cer.svg
+COPY app/decode_cer-50.png     /opt/decode_cer/htdocs/css/decode_cer-50.png
+COPY app/decode_cer-100.png    /opt/decode_cer/htdocs/css/decode_cer-100.png
+COPY app/mermaid.min.js        /opt/decode_cer/htdocs/js/mermaid.min.js
+COPY app/README.html           /opt/decode_cer/htdocs/help/README.html
+COPY app/CHANGELOG.html        /opt/decode_cer/htdocs/help/CHANGELOG.html
+COPY app/CONTAINER.install.html        /opt/decode_cer/htdocs/help/CONTAINER.install.html
+COPY app/prime_trust.pl        /opt/decode_cer/bin/prime_trust.pl
+COPY app/diag_cache.pl         /opt/decode_cer/bin/diag_cache.pl
+COPY app/jks_probe.pl          /opt/decode_cer/bin/jks_probe.pl
+
+RUN chmod 0755 /opt/decode_cer/cgi-bin/decode_cer.mpl /opt/decode_cer/bin/*.pl
+
+#--- web server config --------------------------------------------------------#
+# Drop the stock TLS vhost and welcome page (we ship our own vhost), and close #
+# the default plaintext port 80 - this tool is TLS-only. The LoadModule lines  #
+# in conf.modules.d (ssl, cgid, alias, dir, mime, headers) are kept as-is.     #
+RUN rm -f /etc/httpd/conf.d/ssl.conf /etc/httpd/conf.d/welcome.conf \
+ && sed -ri 's/^\s*Listen\s+80\s*$/#&/' /etc/httpd/conf/httpd.conf
+COPY httpd-decode_cer.conf /etc/httpd/conf.d/decode_cer.conf
+
+#--- runtime ------------------------------------------------------------------#
+# Persistent cache dir (its own volume at run time); writable by the web user. #
+RUN install -d -m 0700 -o apache -g apache /www/certcache /www/certcache/crl \
+ && install -d -m 0710 -o apache -g root /run/httpd
+
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 0755 /usr/local/bin/entrypoint.sh
+
+# httpd listens on 8443 (>1024). The container runs as its (rootless-mapped)   #
+# root so the entrypoint can chown the mounted cache volume to the web user;   #
+# httpd itself drops its workers to 'apache' via the User/Group directives.    #
+EXPOSE 8443
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD /usr/local/openssl/bin/openssl s_client -connect 127.0.0.1:8443 \
+        -servername localhost </dev/null 2>/dev/null | grep -q "BEGIN CERTIFICATE" || exit 1
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

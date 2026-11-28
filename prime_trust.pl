@@ -1,0 +1,641 @@
+#!/usr/bin/perl
+#
+# prime_trust.pl - one script to prime every decode_cer.mpl trust store and the
+# chain-completion CA cache. Merges the former prime_cacache.pl (Mozilla roots +
+# CA cache), prime_chrome.pl (Chrome Root Store + SCTNotAfter table) and
+# prime_store.pl (Microsoft / Apple) into a single nightly job, with a shared
+# proxy fetch (retry/backoff on transient 429/5xx) and an optional e-mail
+# summary (fetchconfig-style).
+#
+# For each selected store it fetches the source, extracts every PEM certificate
+# (so a CCADB CSV that carries PEM in a quoted column works as well as a plain
+# PEM bundle), de-duplicates by SHA-256 and writes <dir>/<name>_trust.pem (0644):
+#   mozilla    -> mozilla_trust.pem
+#   chrome     -> chrome_trust.pem   (+ chrome_distrust.tsv: fp<TAB>epoch<TAB>minver)
+#   microsoft  -> microsoft_trust.pem
+#   apple      -> apple_trust.pem
+#
+# Every store's roots ALSO feed the per-cert <sha256>.pem CA cache (unless
+# --no-cache), de-duplicated by fingerprint, so chain auto-completion covers a
+# root that only one program ships. The cache is completion-only - trust is
+# checked separately against the <name>_trust.pem bundles.
+#
+# The target host usually has no direct Internet route, so the download goes
+# through the forward proxy. Pass --proxy or set http_proxy / https_proxy; or
+# prime from local copies with  --file name=PATH.
+#
+# Run it AS THE WEB USER so the files are owned by the serving process, e.g.
+# nightly from cron:
+#
+#   37 2 * * *  su -s /bin/sh nobody -c '/usr/bin/perl /path/prime_trust.pl \
+#       --dir=/www/certcache --proxy=http://proxy.acme.com:3128 \
+#       --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com"'
+#
+# Copyright (C) 2026  Rainer Tammer.  GPL v3; no warranty.
+
+use strict;
+use warnings;
+use Getopt::Long;
+use MIME::Base64 ();
+use MIME::QuotedPrint qw(encode_qp);
+use Digest::SHA ();
+use File::Path ();
+use POSIX ();
+
+our $VERSION = '1.1';   # 1.1: --config shares CA_CACHE + proxy with decode_cer.cfg
+
+# ---- embedded logo (100x100 PNG of decode_cer.svg) -------------------------
+# Referenced as cid:ctblogo in the e-mail summary (multipart/related), so the
+# primer needs no external image asset. To regenerate after changing the icon:
+#   rsvg-convert -w 100 -h 100 decode_cer.svg -o decode_cer-100.png
+#   imageconvert.pl decode_cer-100.png - LOGO_PNG_BASE64   # paste the block below
+my $LOGO_PNG_BASE64 = do {
+    local $/;
+    my $raw = <<'B64';
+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
+KVOmfKH/A54jQpbS7Kf3AAAAAElFTkSuQmCC
+B64
+    $raw =~ s/\s+//g;
+    $raw;
+};
+
+# ---- store catalogue -------------------------------------------------------
+my %STORE = (
+  mozilla => {
+    label => 'Mozilla (CCADB)', out => 'mozilla_trust.pem', cache => 1,
+    url => 'https://ccadb.my.salesforce-sites.com/mozilla/IncludedRootsPEMTxt?TrustBitsInclude=Websites',
+  },
+  chrome => {
+    label => 'Chrome Root Store', out => 'chrome_trust.pem',
+    url => 'https://chromium.googlesource.com/chromium/src/+/main/net/data/ssl/chrome_root_store/root_store.certs?format=TEXT',
+    distrust_url => 'https://chromium.googlesource.com/chromium/src/+/main/net/data/ssl/chrome_root_store/root_store.textproto?format=TEXT',
+  },
+  microsoft => {
+    label => 'Microsoft (CCADB)', out => 'microsoft_trust.pem',
+    url => 'https://ccadb.my.salesforce-sites.com/ccadb/Report?Name=MicrosoftTLSServerAuthenticationCSV',
+  },
+  apple => {
+    label => 'Apple (CCADB)', out => 'apple_trust.pem',
+    url => 'https://ccadb.my.salesforce-sites.com/ccadb/Report?Name=AppleTLSServerAuthenticationCSV',
+  },
+);
+my @ORDER = qw(mozilla chrome microsoft apple);
+
+# ---- options ---------------------------------------------------------------
+my $dir      = '/www/certcache';
+my $proxy    = $ENV{https_proxy} || $ENV{HTTPS_PROXY}
+             || $ENV{http_proxy}  || $ENV{HTTP_PROXY} || '';
+my $only     = '';
+my $do_cache = 1;
+my $do_dist  = 1;
+my $email    = '';
+my $timeout  = 60;
+my $dry      = 0;
+my $help     = 0;
+my $show_ver = 0;
+my ( %url_override, %file_override );
+my $config   = '';
+
+# --config=FILE pre-pass: share the keys prime_trust has in common with the web
+# app (CA_CACHE -> --dir, and the forward proxy) by reading them from
+# decode_cer.cfg, so the nightly downloader and decode_cer.mpl can never drift
+# onto a different cache dir or proxy. Explicit flags below still override. Only
+# these shared keys are read; the rest of decode_cer.cfg is web config of no use
+# to the downloader, so it is deliberately ignored (no coupling to CSP, CSR
+# defaults, menus, ...).
+for ( my $i = 0 ; $i < @ARGV ; $i++ )
+{
+    if    ( $ARGV[$i] =~ /^--config=(.*)/s ) { $config = $1; }
+    elsif ( $ARGV[$i] eq '--config' && $i + 1 < @ARGV ) { $config = $ARGV[ $i + 1 ]; }
+}
+if ( length $config )
+{
+    my %c = _read_cfg($config);
+    $dir = $c{CA_CACHE} if defined $c{CA_CACHE} && length $c{CA_CACHE};
+    if ( defined $c{ENABLE_PROXY} && $c{ENABLE_PROXY} =~ /^(?:0|off|false|no)$/i )
+    {
+        $proxy = '';                                   # proxy disabled in cfg
+    }
+    elsif ( defined $c{PROXY} && length $c{PROXY} )
+    {
+        my $p = $c{PROXY};
+        if ( length( $c{PROXY_USER} // '' ) )          # fold proxy auth into URL
+        {
+            my ( $u, $pw ) = ( $c{PROXY_USER}, $c{PROXY_PASSWD} // '' );
+            $p =~ s{^(\w+://)}{$1$u:$pw\@};
+        }
+        $proxy = $p;
+    }
+}
+
+my $argc = scalar @ARGV;               # remember if we were started bare
+
+GetOptions(
+    'dir=s'      => \$dir,
+    'proxy=s'    => \$proxy,
+    'config=s'   => \$config,
+    'only=s'     => \$only,
+    'url=s%'     => \%url_override,     # --url chrome=URL      (per store)
+    'file=s%'    => \%file_override,    # --file mozilla=PATH   (per store; offline)
+    'cache!'     => \$do_cache,
+    'distrust!'  => \$do_dist,
+    'email=s'    => \$email,
+    'timeout=i'  => \$timeout,
+    'dry-run'    => \$dry,
+    'version|V'  => \$show_ver,
+    'help|h'     => \$help,
+) or die "Try --help\n";
+
+if ($show_ver)
+{
+    print "prime_trust.pl $VERSION\n";
+    exit 0;
+}
+
+# No arguments at all, or --help: show the version banner and the help screen.
+if ( $help || $argc == 0 )
+{
+    print <<"USAGE";
+prime_trust.pl $VERSION - prime decode_cer.mpl trust stores + CA cache
+
+Usage: perl $0 [options]
+  --dir=PATH        cache directory (default: $dir)
+  --proxy=URL       forward proxy, e.g. http://proxy.acme.com:3128
+  --config=FILE     read CA_CACHE (-> --dir) and the proxy from decode_cer.cfg
+                    so the downloader shares them with the web app; explicit
+                    --dir / --proxy still override
+  --only=LIST       comma-separated subset of: @ORDER (default: all)
+  --url name=URL    override a store's source URL (repeatable)
+  --file name=PATH  prime a store from a local file instead of fetching
+                    (name 'chrome-distrust' feeds the Chrome textproto)
+  --no-cache        skip the per-cert CA-cache entries (all stores)
+  --no-distrust     skip chrome_distrust.tsv
+  --email "from=..,to=..,smtp=..[,user=..,password=..]"
+                    e-mail a summary table (fetchconfig style); omit to print only
+  --timeout=SEC     HTTP timeout (default: $timeout)
+  --dry-run         report only, write nothing (with --email, print the HTML)
+  --version, -V     print the version and exit
+  --help, -h        this text
+USAGE
+    exit 0;
+}
+
+# Minimal reader for the handful of decode_cer.cfg keys the downloader shares
+# with the web app. Not the app's full loader on purpose: self-contained so
+# prime_trust stays runnable on its own (e.g. from host cron on AIX).
+sub _read_cfg
+{
+    my ($path) = @_;
+    my %c;
+    open my $fh, '<', $path or do { warn "config $path: $!\n"; return (); };
+    while ( my $line = <$fh> )
+    {
+        next if $line =~ /^\s*#/;
+        next unless $line =~ /^\s*([A-Za-z_]\w*)\s*=\s*(.*?)\s*$/;
+        my ( $k, $v ) = ( $1, $2 );
+        $v =~ s/\s+#.*$//    unless $v =~ /^['"]/;     # strip trailing comment
+        $v =~ s/^(['"])(.*)\1$/$2/;                    # strip surrounding quotes
+        $c{$k} = $v;
+    }
+    close $fh;
+    return %c;
+}
+
+my @sel = $only ? ( grep { $STORE{$_} } split /\s*,\s*/, lc $only ) : @ORDER;
+die "no valid store selected (want: @ORDER)\n" unless @sel;
+unless ( -d $dir ) { File::Path::make_path( $dir, { mode => 0700 } ) unless $dry; }
+
+# ---- shared helpers --------------------------------------------------------
+sub fetch
+{
+    my ( $url, $file ) = @_;
+    my $body;
+    if ( defined $file && length $file )
+    {
+        open my $fh, '<', $file or die "cannot read $file: $!\n";
+        local $/; $body = <$fh>; close $fh;
+    }
+    else
+    {
+        require LWP::UserAgent;
+        my $ua = LWP::UserAgent->new( timeout => $timeout, agent => "prime_trust/$VERSION" );
+        if   ( length $proxy ) { $ua->proxy( [ 'http', 'https' ], $proxy ); }
+        else                   { $ua->env_proxy; }
+        my $resp;
+        for my $try ( 1 .. 4 )                        # retry transient 429/5xx
+        {
+            $resp = $ua->get($url);
+            last if $resp->is_success;
+            my $code = $resp->code // 0;
+            last unless $code == 429 || $code == 500 || $code == 502
+                     || $code == 503 || $code == 504;
+            last if $try == 4;
+            sleep 2 ** $try;
+        }
+        die 'HTTP ' . $resp->status_line . "\n" unless $resp->is_success;
+        $body = $resp->decoded_content;
+    }
+    # googlesource ?format=TEXT returns the whole file base64-encoded
+    if ( $body !~ /-----BEGIN CERTIFICATE-----/ && $body !~ /trust_anchors/
+         && $body =~ m{\A[A-Za-z0-9+/=\s]+\z} )
+    {
+        my $d = MIME::Base64::decode_base64($body);
+        $body = $d if defined $d && length $d;
+    }
+    return $body;
+}
+
+# body -> ( \@der, bad_count ), de-duplicated by SHA-256
+sub extract_ders
+{
+    my $body = shift;
+    my @blk = $body =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/gs;
+    my ( @der, %seen, $bad );
+    for my $pem (@blk)
+    {
+        my ($b64) = $pem =~ /-----BEGIN CERTIFICATE-----(.*?)-----END/s;
+        ( my $c = $b64 ) =~ s/\s+//g;
+        my $der = MIME::Base64::decode_base64($c);
+        unless ( defined $der && length $der && substr( $der, 0, 1 ) eq "\x30" )
+        { $bad++; next; }
+        my $fp = Digest::SHA::sha256_hex($der);
+        next if $seen{$fp}++;
+        push @der, $der;
+    }
+    return ( \@der, $bad || 0 );
+}
+
+sub norm_pem
+{
+    "-----BEGIN CERTIFICATE-----\n"
+  . MIME::Base64::encode_base64( $_[0] )
+  . "-----END CERTIFICATE-----\n";
+}
+
+# atomic write; returns 1 if the new content differs from what's on disk
+sub write_file
+{
+    my ( $path, $content, $mode ) = @_;
+    my $old = '';
+    if ( open my $f, '<', $path ) { local $/; $old = <$f>; close $f; }
+    my $changed = ( $old ne $content ) ? 1 : 0;
+    if ( !$dry )
+    {
+        my $tmp = "$path.$$.tmp";
+        open my $fh, '>', $tmp or die "cannot write $tmp: $!\n";
+        print {$fh} $content; close $fh;
+        chmod $mode, $tmp;
+        rename $tmp, $path or unlink $tmp;
+    }
+    return $changed;
+}
+
+# Chrome textproto -> rows "fp<TAB>epoch<TAB>min_version"; takes the active
+# (min_version-gated) sct_not_after_sec, latest if several.
+sub chrome_distrust_rows
+{
+    my $proto = shift;
+    my @rows;
+    for my $blk ( split /trust_anchors\s*\{/, $proto )
+    {
+        my ($fp) = $blk =~ /sha256_hex:\s*"([0-9a-fA-F]+)"/;
+        next unless $fp;
+        my ( $best, $bestver );
+        while ( $blk =~ /constraints:\s*\{(.*?)\}/gs )
+        {
+            my $c = $1;
+            next unless $c =~ /min_version:\s*"([^"]+)"/;
+            my $ver = $1;
+            if ( $c =~ /sct_not_after_sec:\s*(\d+)/ )
+            {
+                my $e = $1 + 0;
+                if ( !defined $best || $e > $best ) { $best = $e; $bestver = $ver; }
+            }
+        }
+        push @rows, lc($fp) . "\t" . $best . "\t" . ( $bestver // '' ) if defined $best;
+    }
+    return @rows;
+}
+
+# ---- per-store run ---------------------------------------------------------
+my @report;   # { name, label, status, roots, changed, extra, error }
+my %cache_seen;   # fingerprints already placed in the completion cache this run
+
+for my $name (@sel)
+{
+    my $s = $STORE{$name};
+    my $url  = $url_override{$name}  || $s->{url};
+    my $file = $file_override{$name};
+    my $rec  = { name => $name, label => $s->{label}, status => 'ok',
+                 roots => 0, changed => 0, extra => '', error => '' };
+    eval {
+        my ( $ders, $bad ) = extract_ders( fetch( $url, $file ) );
+        die "no PEM certificates in the source (fingerprint-only report?)\n" unless @$ders;
+        $rec->{roots} = scalar @$ders;
+        my @extra;
+
+        # combined trust bundle (this is what Trust verification checks against)
+        my $bundle = join '', map { norm_pem($_) } @$ders;
+        $rec->{changed} = write_file( "$dir/$s->{out}", $bundle, 0644 );
+
+        # Completion cache: EVERY store's roots feed the <sha256>.pem cache, so
+        # chain auto-completion can reach a root that only one program ships.
+        # De-duplicated by fingerprint across stores (and against existing
+        # files). This is completion-only - never a trust anchor; trust is
+        # checked separately against the bundles above.
+        if ($do_cache)
+        {
+            my ( $new, $skip ) = ( 0, 0 );
+            for my $der (@$ders)
+            {
+                my $fp = Digest::SHA::sha256_hex($der);
+                my $f  = "$dir/$fp.pem";
+                if ( $cache_seen{$fp}++ || -e $f ) { $skip++; next; }
+                write_file( $f, norm_pem($der), 0600 ) unless $dry;
+                $new++;
+            }
+            push @extra, "cache +$new/$skip";
+        }
+
+        # Chrome: authoritative SCTNotAfter table (with min_version)
+        if ( $name eq 'chrome' && $do_dist )
+        {
+            my $pu = $url_override{'chrome-distrust'} || $s->{distrust_url};
+            my $pf = $file_override{'chrome-distrust'};
+            sleep 2 unless defined $pf;                # space the 2nd googlesource fetch
+            my @rows = chrome_distrust_rows( fetch( $pu, $pf ) );
+            if (@rows)
+            {
+                my $tsv = "# sha256_hex\\tsct_not_after_epoch\\tmin_version  (Chrome Root Store)\n"
+                        . join( '', map { "$_\n" } sort @rows );
+                write_file( "$dir/chrome_distrust.tsv", $tsv, 0644 );
+            }
+            push @extra, scalar(@rows) . ' distrust';
+        }
+
+        push @extra, "$bad unparseable" if $bad;
+        $rec->{extra} = join ', ', @extra;
+    };
+    if ($@) { chomp( my $e = $@ ); $rec->{status} = 'failed'; $rec->{error} = $e; }
+    push @report, $rec;
+}
+
+# ---- console summary -------------------------------------------------------
+for my $r (@report)
+{
+    printf "%s%-10s %-20s %s\n", ( $dry ? '[dry-run] ' : '' ), $r->{name},
+        ( $r->{status} eq 'ok'
+            ? "$r->{roots} roots" . ( $r->{changed} ? ' (changed)' : ' (unchanged)' )
+            : 'FAILED' ),
+        ( $r->{status} eq 'ok' ? $r->{extra} : $r->{error} );
+}
+my $n_fail = grep { $_->{status} ne 'ok' } @report;
+
+# ---- optional e-mail summary ----------------------------------------------
+if ( length $email )
+{
+    my %cfg;
+    for ( split /\s*,\s*/, $email )
+    {
+        $cfg{$1} = $2 if /^([^=]+)=(.*)$/;
+    }
+    my $html = email_html( \@report );
+    my $subj = sprintf( 'decode_cer trust stores: %s (%d store%s%s)',
+        ( $n_fail ? "$n_fail FAILED" : 'OK' ),
+        scalar @report, ( @report == 1 ? '' : 's' ),
+        ( $dry ? ', dry-run' : '' ) );
+    if ($dry)
+    {
+        print "\n----- e-mail ($subj) -----\n$html\n";
+    }
+    elsif ( $cfg{to} && $cfg{from} && $cfg{smtp} )
+    {
+        eval { send_mail( \%cfg, $subj, $html ); 1 }
+            or warn "e-mail summary failed: $@";
+    }
+    else { warn "e-mail not sent: need from=, to= and smtp=\n"; }
+}
+
+exit( $n_fail ? 1 : 0 );
+
+# ---- e-mail rendering (fetchconfig-style inline-styled HTML) ---------------
+sub esc_html
+{
+    my $s = shift; $s = '' unless defined $s;
+    $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s;
+}
+
+sub email_html
+{
+    my $rows = shift;
+    my $HEAD = '#1f4e79'; my @ZEBRA = ( '#e9ebee', '#d8dce1' );
+    my $RED = '#c0272d'; my $BLUE = '#2451c4'; my $GREEN = '#2e7d32';
+    my $font = 'font-family: sans-serif; line-height: 100%;';
+    my $th = sub {
+        join '', map { qq{<th bgcolor="$HEAD" style="background-color:$HEAD;color:#fff;}
+          . qq{padding:5px 10px;text-align:left;$font">} . esc_html($_) . '</th>' } @_;
+    };
+    my $i = 0;
+    my $body = '';
+    for my $r (@$rows)
+    {
+        my $bg = $ZEBRA[ $i++ % 2 ];
+        my ( $state, $col ) =
+            $r->{status} eq 'ok'
+            ? ( ( $r->{changed} ? 'changed' : 'unchanged' ),
+                ( $r->{changed} ? $BLUE : '' ) )
+            : ( 'FAILED', $RED );
+        my $statecell = $col ? qq{<span style="color:$col;">} . esc_html($state) . '</span>'
+                             : esc_html($state);
+        my $detail = $r->{status} eq 'ok' ? $r->{extra} : $r->{error};
+        my @cells = ( esc_html( $r->{label} ),
+                      ( $r->{status} eq 'ok' ? $r->{roots} : '-' ),
+                      $statecell, esc_html($detail) );
+        $body .= qq{<tr bgcolor="$bg" style="background-color:$bg;">}
+               . join( '', map { qq{<td bgcolor="$bg" style="background-color:$bg;padding:5px 10px;$font">$_</td>} } @cells )
+               . "</tr>\n";
+    }
+    my $when = POSIX::strftime( '%Y-%m-%d %H:%M:%S %Z', localtime );
+    # Table-based card with a FIXED pixel width centred by the outer table.
+    # Outlook (Word engine) ignores max-width / border-radius and mishandles a
+    # <div> background - it respects table width= and bgcolor= attributes, so a
+    # fixed-width table renders the same contained card Thunderbird shows,
+    # instead of a full-width white box. Keep bgcolor= alongside the styles and
+    # avoid bare <p> blocks inside the card (put text in <td>s).
+    return qq{<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">}
+         . qq{<!--[if mso]><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch>}
+         . qq{</o:OfficeDocumentSettings></xml><![endif]--></head>}
+         . qq{<body style="margin:0;padding:0;background-color:#f4f5f7;">}
+         . qq{<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" }
+         . qq{bgcolor="#f4f5f7" style="background-color:#f4f5f7;"><tr>}
+         . qq{<td align="center" style="padding:20px 12px;">}
+         . qq{<table role="presentation" width="760" cellpadding="0" cellspacing="0" border="0" }
+         . qq{bgcolor="#ffffff" style="width:760px;max-width:760px;background-color:#ffffff;}
+         . qq{border:1px solid #e1e4e8;border-radius:8px;">}
+         # --- header (logo + title) ---
+         . qq{<tr><td style="padding:16px 20px 6px;">}
+         . qq{<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>}
+         . qq{<td style="vertical-align:middle;"><img src="cid:ctblogo" alt="" width="40" height="40" style="display:block;border-radius:8px;"></td>}
+         . qq{<td style="vertical-align:middle;padding-left:12px;">}
+         . qq{<span style="$font font-size:18px;font-weight:600;color:#1f4e79;">Certificate Toolbox</span><br>}
+         . qq{<span style="$font color:#555;font-size:13px;">trust-store priming</span></td>}
+         . qq{</tr></table></td></tr>}
+         # --- timestamp ---
+         . qq{<tr><td style="padding:0 20px 12px;color:#555;font-size:13px;$font">$when</td></tr>}
+         # --- results table ---
+         . qq{<tr><td style="padding:0 20px 4px;">}
+         . qq{<table width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;$font">}
+         . '<tr>' . $th->( 'Trust store', 'Roots', 'State', 'Detail' ) . "</tr>\n"
+         . $body
+         . qq{</table></td></tr>}
+         # --- footer ---
+         . qq{<tr><td style="padding:10px 20px 16px;color:#8a929b;font-size:12px;$font">}
+         . qq{prime_trust.pl $VERSION &middot; decode_cer</td></tr>}
+         . qq{</table></td></tr></table></body></html>};
+}
+
+sub send_mail
+{
+    my ( $cfg, $subject, $html ) = @_;
+    require Net::SMTP;
+    my $smtp = Net::SMTP->new( $cfg->{smtp}, Timeout => 30 )
+        or die "SMTP connect to $cfg->{smtp} failed\n";
+    if ( defined $cfg->{user} && length $cfg->{user} )
+    {
+        $smtp->auth( $cfg->{user}, $cfg->{password} )
+            or die "SMTP auth failed\n";
+    }
+    $smtp->mail( $cfg->{from} ) or die "MAIL FROM rejected\n";
+    my @to = split /\s*[;, ]\s*/, $cfg->{to};
+    $smtp->to(@to) or die "RCPT TO rejected\n";
+    $smtp->data;
+    # MIME requires CRLF in headers and at boundaries; bare "\n" breaks
+    # multipart parsing in many clients, which then fail to show the inline
+    # cid: image. Use "\r\n" throughout. This structure (multipart/related
+    # wrapping multipart/alternative + a Content-ID logo, boundary folded onto
+    # a continuation line, HTML as quoted-printable) is the one proven to
+    # render the inline logo in fetchconfig / fetchconfig-web - do not retidy.
+    $smtp->datasend("From: $cfg->{from}\r\n");
+    $smtp->datasend( "To: " . join( ', ', @to ) . "\r\n" );
+    $smtp->datasend("Subject: $subject\r\n");
+    $smtp->datasend("MIME-Version: 1.0\r\n");
+
+    ( my $logo = defined $LOGO_PNG_BASE64 ? $LOGO_PNG_BASE64 : '' ) =~ s/\s+//g;
+    if ( length $logo )
+    {
+        my $rand12 = sub {
+            my $b = '';
+            if ( open my $rf, '<:raw', '/dev/urandom' )
+            {
+                while ( length($b) < 12 ) { my $g = read( $rf, my $c, 12 - length $b ); last if !$g; $b .= $c; }
+                close $rf;
+            }
+            $b .= pack( 'N', int( rand(0xffffffff) ) ) while length($b) < 12;
+            return unpack( 'H*', substr( $b, 0, 12 ) );
+        };
+        my $rb = 'ctbR-' . $rand12->();
+        my $ab = 'ctbA-' . $rand12->();
+
+        ( my $text = email_text($subject) ) =~ s/\r?\n/\r\n/g;
+
+        $smtp->datasend(qq{Content-Type: multipart/related;\r\n\tboundary="$rb"\r\n});
+        $smtp->datasend("\r\n");
+        # 1) multipart/alternative (text + HTML)
+        $smtp->datasend("--$rb\r\n");
+        $smtp->datasend(qq{Content-Type: multipart/alternative;\r\n\tboundary="$ab"\r\n\r\n});
+        $smtp->datasend("--$ab\r\n");
+        $smtp->datasend("Content-Type: text/plain; charset=UTF-8\r\n");
+        $smtp->datasend("Content-Transfer-Encoding: 8bit\r\n\r\n");
+        $smtp->datasend( $text . "\r\n" );
+        $smtp->datasend("--$ab\r\n");
+        # HTML as quoted-printable: long table rows past the 998-octet SMTP
+        # limit would otherwise be folded mid-tag by an MTA and corrupt the HTML.
+        $smtp->datasend("Content-Type: text/html; charset=UTF-8\r\n");
+        $smtp->datasend("Content-Transfer-Encoding: quoted-printable\r\n\r\n");
+        $smtp->datasend( encode_qp( $html, "\r\n" ) . "\r\n" );
+        $smtp->datasend("--$ab--\r\n");
+        # 2) the inline logo (base64 PNG, Content-ID matches cid:ctblogo)
+        $smtp->datasend("--$rb\r\n");
+        $smtp->datasend("Content-Type: image/png\r\n");
+        $smtp->datasend("Content-Transfer-Encoding: base64\r\n");
+        $smtp->datasend("Content-ID: <ctblogo>\r\n");
+        $smtp->datasend("Content-Disposition: inline; filename=\"logo.png\"\r\n\r\n");
+        ( my $b64 = $logo ) =~ s/(.{1,76})/$1\r\n/g;
+        $smtp->datasend($b64);
+        $smtp->datasend("--$rb--\r\n");
+    }
+    else
+    {
+        $smtp->datasend("Content-Type: text/html; charset=UTF-8\r\n");
+        $smtp->datasend("Content-Transfer-Encoding: quoted-printable\r\n\r\n");
+        $smtp->datasend( encode_qp( $html, "\r\n" ) );
+    }
+
+    $smtp->dataend;
+    $smtp->quit;
+}
+
+# Short plain-text fallback for the multipart/alternative part.
+sub email_text
+{
+    my $subject = shift;
+    my $when = POSIX::strftime( '%Y-%m-%d %H:%M:%S %Z', localtime );
+    return "Certificate Toolbox - trust-store priming\r\n"
+         . "$when\r\n\r\n"
+         . "$subject\r\n\r\n"
+         . "This is an HTML message; please view it in an HTML-capable mail client.\r\n";
+}

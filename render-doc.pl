@@ -1,0 +1,1348 @@
+#!/usr/bin/perl
+# render-doc.pl -- render a Markdown document to HTML and plain text (ASCII).
+#
+# Perl port of render-doc.py. Core modules only (Text::Wrap); runs on modern
+# and old Perl. From an <input>.md it writes a self-contained HTML page
+# (embedded CSS, only Google Fonts external) and an ASCII plain-text rendering
+# (named after the input with the .md suffix stripped). A LICENSE-style input
+# is rendered verbatim inside a <pre>.
+#
+#   Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [input.md] [output.html]
+#     e.g.  perl render-doc.pl --version=1.0.0 README.md
+#
+# --version sets the sidebar/hero version (otherwise read from $VERSION in a
+# sibling decode_cer.mpl). --brand sets the name shown
+# in the sidebar, mobile bar and footer (default 'perlmods').
+#
+# Copyright (C) 2026  Rainer Tammer
+# Licensed under the GNU GPL v3 or later (see the LICENSE file).
+
+use strict;
+use warnings;
+use Text::Wrap ();
+
+# ---- HTML escaping (matches Python html.escape(quote=True)) ---------------
+sub esc {
+    my $s = shift;
+    $s = '' unless defined $s;
+    $s =~ s/&/&amp;/g;
+    $s =~ s/</&lt;/g;
+    $s =~ s/>/&gt;/g;
+    $s =~ s/"/&quot;/g;
+    $s =~ s/'/&#x27;/g;
+    return $s;
+}
+
+# ---- CLI: --version / --brand may appear anywhere; strip them, leaving
+#      positional [input.md] [output.html] -------------------------------
+my ($CLI_VERSION, $CLI_BRAND);
+my (@rest, @av);
+@av = @ARGV;
+while (@av) {
+    my $a = shift @av;
+    if    ($a =~ /^--version=(.*)$/s) { $CLI_VERSION = $1; }
+    elsif ($a eq '--version')         { $CLI_VERSION = @av ? shift @av : ''; }
+    elsif ($a =~ /^--brand=(.*)$/s)   { $CLI_BRAND   = $1; }
+    elsif ($a eq '--brand')           { $CLI_BRAND   = @av ? shift @av : ''; }
+    elsif ($a eq '-h' || $a eq '--help' || $a eq '-?') { help(); }
+    else                              { push @rest, $a; }
+}
+@ARGV = @rest;
+
+sub usage {
+    my $msg = shift;
+    print STDERR
+      "render-doc.pl: $msg\n",
+      "Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [input.md] [output.html]\n",
+      "  e.g.  perl render-doc.pl README.md   README.html\n";
+    exit 2;
+}
+
+sub help {
+    print
+      "render-doc.pl -- render a Markdown document to HTML and plain text (ASCII).\n\n",
+      "Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [input.md] [output.html]\n\n",
+      "  --version=V.R.M  version shown in the sidebar pill / hero\n",
+      "  --brand=NAME     brand in the sidebar, mobile bar and footer (default perlmods)\n",
+      "  input.md         Markdown input (default README.md)\n",
+      "  output.html      HTML output (default: input with .md -> .html)\n\n",
+      "Writes <output>.html plus an ASCII rendering named after the input with the\n",
+      ".md suffix stripped. A LICENSE-style input is rendered verbatim.\n",
+      "Core Perl only (Text::Wrap); runs on Perl 5.10+.\n";
+    exit 0;
+}
+
+my $README_IN = @ARGV ? $ARGV[0] : 'README.md';
+my $HTML_OUT;
+if (@ARGV > 1) {
+    $HTML_OUT = $ARGV[1];
+} else {
+    ($HTML_OUT = $README_IN) =~ s/\.(md|markdown)$//i;
+    $HTML_OUT .= '.html';
+}
+my $TXT_OUT = $README_IN;
+$TXT_OUT =~ s/\.(md|markdown)$//i;
+$TXT_OUT = $README_IN . '.txt' if $TXT_OUT eq $README_IN;
+
+usage("input file not found: $README_IN") unless -e $README_IN;
+
+# Brand shown in sidebar / mobile bar / footer (and the license page).
+my $BRAND = (defined $CLI_BRAND && $CLI_BRAND ne '') ? $CLI_BRAND : 'perlmods';
+
+# ---- UTF-8 file I/O -------------------------------------------------------
+sub slurp {
+    my $p = shift;
+    open my $fh, '<:encoding(UTF-8)', $p or die "render-doc.pl: cannot open $p: $!\n";
+    local $/;
+    my $d = <$fh>;
+    close $fh;
+    return defined $d ? $d : '';
+}
+sub spew {
+    my ($p, $data) = @_;
+    open my $fh, '>:encoding(UTF-8)', $p or die "render-doc.pl: cannot write $p: $!\n";
+    print $fh $data;
+    close $fh;
+}
+
+my $readme = slurp($README_IN);
+
+my $STYLE = <<'CSS';
+<style>
+  :root{
+    --bg:#fbfbf9;
+    --surface:#f1f4f4;
+    --surface-2:#e9edee;
+    --border:#dde3e3;
+    --text:#141a1f;
+    --text-muted:#5b6770;
+    --text-faint:#8a949b;
+    --accent:#0e7c8c;
+    --accent-bright:#22aabb;
+    --accent-soft:#e3f3f5;
+    --danger:#c4432b;
+    --danger-soft:#fbeae6;
+    --success:#1c8a5b;
+    --success-soft:#e8f5ee;
+    --changed:#2451c4;
+    --changed-soft:#e8edfb;
+    --code-bg:#10171c;
+    --code-text:#dce8ec;
+    --code-accent:#7fe0cc;
+    --code-muted:#7f929b;
+    --radius:6px;
+    --font-sans:'IBM Plex Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+    --font-mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Consolas,monospace;
+    --sidebar-w:280px;
+  }
+
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0;
+    font-family:var(--font-sans);
+    color:var(--text);
+    background:var(--bg);
+    font-size:16px;
+    line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+  }
+
+  a{color:var(--accent);text-decoration:none;}
+  a:hover{text-decoration:underline;}
+  a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{
+    outline:2px solid var(--accent-bright);
+    outline-offset:2px;
+  }
+
+  code, kbd{
+    font-family:var(--font-mono);
+    font-size:0.88em;
+    background:var(--surface-2);
+    border:1px solid var(--border);
+    border-radius:4px;
+    padding:0.1em 0.4em;
+    color:var(--text);
+    white-space:nowrap;
+  }
+
+  pre{
+    font-family:var(--font-mono);
+    background:var(--code-bg);
+    color:var(--code-text);
+    border-radius:var(--radius);
+    padding:16px 18px;
+    overflow-x:auto;
+    font-size:0.86rem;
+    line-height:1.65;
+    margin:16px 0;
+    border:1px solid #05090c;
+  }
+  pre code{
+    background:none;
+    border:none;
+    padding:0;
+    white-space:pre;
+    color:inherit;
+    font-size:1em;
+  }
+  pre .c{color:var(--code-muted);} /* comment */
+  pre .s{color:var(--code-accent);} /* string / value */
+  pre .k{color:#e8b95f;} /* keyword / flag */
+
+  h1,h2,h3,h4{
+    font-family:var(--font-sans);
+    font-weight:600;
+    line-height:1.25;
+    color:var(--text);
+    letter-spacing:-0.01em;
+  }
+
+  /* ---------- Layout ---------- */
+  .layout{
+    display:flex;
+    align-items:flex-start;
+    max-width:1600px;
+    margin:0 auto;
+  }
+
+  .sidebar{
+    position:sticky;
+    top:0;
+    height:100vh;
+    width:var(--sidebar-w);
+    flex:0 0 var(--sidebar-w);
+    overflow-y:auto;
+    padding:28px 22px 40px;
+    border-right:1px solid var(--border);
+    background:var(--surface);
+  }
+
+  .brand{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    margin-bottom:4px;
+  }
+  .brand-mark{
+    width:30px;height:30px;border-radius:7px;
+    background:linear-gradient(155deg,var(--accent-bright),var(--accent));
+    display:flex;align-items:center;justify-content:center;
+    flex:0 0 auto;
+  }
+  .brand-mark svg{width:17px;height:17px;}
+  .brand-name{font-weight:700;font-size:1.05rem;letter-spacing:-0.01em;}
+
+  .brand-meta{
+    font-family:var(--font-mono);
+    font-size:0.72rem;
+    color:var(--text-muted);
+    margin:6px 0 22px;
+    display:flex;
+    gap:8px;
+    flex-wrap:wrap;
+  }
+  .pill{
+    display:inline-block;
+    padding:2px 8px;
+    border-radius:99px;
+    background:var(--surface-2);
+    border:1px solid var(--border);
+    color:var(--text-muted);
+  }
+
+  .nav-group{margin-bottom:4px;}
+  .nav-group-label{
+    font-size:0.68rem;
+    text-transform:uppercase;
+    letter-spacing:0.08em;
+    color:var(--text-faint);
+    margin:20px 0 6px;
+    font-weight:600;
+  }
+  .nav-group:first-of-type .nav-group-label{margin-top:0;}
+
+  .sidebar nav a{
+    display:block;
+    color:var(--text-muted);
+    font-size:0.885rem;
+    padding:6px 10px;
+    border-radius:5px;
+    text-decoration:none;
+    border-left:2px solid transparent;
+    transition:background 0.12s ease, color 0.12s ease;
+  }
+  .sidebar nav a:hover{background:var(--surface-2);color:var(--text);}
+  .sidebar nav a.active{
+    color:var(--accent);
+    background:var(--accent-soft);
+    border-left-color:var(--accent-bright);
+    font-weight:500;
+  }
+
+  .main-col{
+    flex:1 1 auto;
+    min-width:0;
+    padding:0 0 120px;
+  }
+
+  .content{
+    max-width:1200px;
+    margin:0 auto;
+    padding:0 48px;
+  }
+  /* Keep flowing prose at a comfortable reading measure, but let wide
+     elements (tables, code blocks, diagrams) use the full content width so
+     they don't need a horizontal scrollbar on a wide screen. */
+  .content > p,
+  .content > ul,
+  .content > ol,
+  .content > h2,
+  .content > h3,
+  .content > h4,
+  .content > blockquote{
+    max-width:820px;
+  }
+  .content > .table-wrap,
+  .content > pre,
+  .content > .callout{
+    max-width:100%;
+  }
+
+  /* ---------- Hero ---------- */
+  .hero{
+    padding:64px 48px 48px;
+    max-width:1200px;
+    margin:0 auto;
+    border-bottom:1px solid var(--border);
+  }
+  .hero-eyebrow{
+    font-family:var(--font-mono);
+    font-size:0.78rem;
+    color:var(--accent);
+    margin-bottom:14px;
+  }
+  .hero h1{
+    font-size:2.6rem;
+    margin:0 0 14px;
+    letter-spacing:-0.02em;
+    color:var(--accent);
+  }
+  .mermaid{
+    /* A mermaid block is a <pre>, so it would otherwise inherit the dark code
+       background/border/padding. Render the diagram on the page background. */
+    margin:1.5rem 0;
+    text-align:center;
+    background:transparent;
+    color:inherit;
+    border:0;
+    padding:0;
+    overflow-x:auto;
+  }
+  /* Until mermaid.js has rendered a block (it stamps data-processed on success),
+     keep the raw diagram source hidden so it is never shown as a wall of text --
+     during the CDN load, or if the runtime is blocked/unavailable. mermaid still
+     measures and renders normally while it is hidden; the element reveals itself
+     the moment it is processed. */
+  .mermaid:not([data-processed]){
+    visibility:hidden;
+    height:0;
+    overflow:hidden;
+  }
+  .hero p.lede{
+    font-size:1.13rem;
+    color:var(--text-muted);
+    max-width:640px;
+    margin:0 0 28px;
+    line-height:1.6;
+  }
+  .hero-stats{
+    display:flex;
+    gap:36px;
+    flex-wrap:wrap;
+    margin-top:8px;
+  }
+  .hero-stat .num{
+    font-family:var(--font-mono);
+    font-size:1.6rem;
+    font-weight:600;
+    color:var(--text);
+    display:block;
+  }
+  .hero-stat .label{
+    font-size:0.8rem;
+    color:var(--text-muted);
+  }
+
+  /* ---------- Sections ---------- */
+  section{
+    padding:56px 0 8px;
+    border-bottom:1px solid var(--border);
+  }
+  section:last-of-type{border-bottom:none;}
+
+  .section-kicker{
+    font-family:var(--font-mono);
+    font-size:0.75rem;
+    color:var(--text-faint);
+    margin-bottom:8px;
+  }
+  h2{
+    font-size:1.65rem;
+    margin:0 0 18px;
+    scroll-margin-top:24px;
+  }
+  h3{
+    font-size:1.18rem;
+    margin:34px 0 12px;
+    scroll-margin-top:24px;
+  }
+  h4{
+    font-size:0.98rem;
+    margin:22px 0 8px;
+    color:var(--text);
+    scroll-margin-top:24px;
+  }
+  p{margin:0 0 14px;color:var(--text);}
+  section p, section li{color:var(--text);}
+  ul,ol{padding-left:1.3em;margin:0 0 16px;}
+  li{margin-bottom:6px;}
+  .prose-muted{color:var(--text-muted);}
+
+  .file-label{
+    font-family:var(--font-mono);
+    font-size:0.72rem;
+    color:var(--text-faint);
+    margin:18px 0 -8px;
+    display:block;
+  }
+
+  /* ---------- Callouts ---------- */
+  .callout{
+    border-radius:var(--radius);
+    padding:16px 18px;
+    margin:18px 0;
+    border:1px solid var(--border);
+    background:var(--surface);
+    font-size:0.93rem;
+  }
+  .callout-title{
+    font-weight:600;
+    font-size:0.82rem;
+    text-transform:uppercase;
+    letter-spacing:0.05em;
+    margin-bottom:6px;
+    display:flex;
+    align-items:center;
+    gap:7px;
+  }
+  .callout.warn{background:var(--danger-soft);border-color:#f0c9bd;}
+  .callout.warn .callout-title{color:var(--danger);}
+  .callout.note{background:var(--accent-soft);border-color:#bfe4e9;}
+  .callout.note .callout-title{color:var(--accent);}
+  .callout p:last-child{margin-bottom:0;}
+
+  /* ---------- Tables ---------- */
+  .table-wrap{overflow-x:auto;margin:18px 0 26px;border:1px solid var(--border);border-radius:var(--radius);}
+  hr{border:0;border-top:1px solid var(--border);margin:34px 0 30px;}
+  table{
+    border-collapse:collapse;
+    width:100%;
+    font-size:0.87rem;
+  }
+  caption{
+    text-align:left;
+    font-size:0.78rem;
+    color:var(--text-muted);
+    padding:8px 14px;
+    background:var(--surface);
+    border-bottom:1px solid var(--border);
+    caption-side:top;
+  }
+  th,td{
+    text-align:left;
+    padding:9px 14px;
+    border-bottom:1px solid var(--border);
+    vertical-align:top;
+  }
+  thead th{
+    background:var(--surface);
+    font-weight:600;
+    font-size:0.76rem;
+    text-transform:uppercase;
+    letter-spacing:0.04em;
+    color:var(--text-muted);
+    white-space:nowrap;
+  }
+  tbody tr:last-child td{border-bottom:none;}
+  tbody tr:hover{background:var(--surface);}
+  td code, th code{white-space:nowrap;}
+  .req-yes{color:var(--danger);font-weight:600;font-size:0.82rem;}
+  .req-opt{color:var(--text-faint);font-size:0.82rem;}
+  .req-dash{color:var(--border);}
+  .matrix th, .matrix td{text-align:center;}
+  .matrix td:first-child, .matrix th:first-child{text-align:left;}
+  .matrix{font-size:0.8rem;}
+  .matrix code{white-space:nowrap;}
+
+  /* ---------- Flag reference ---------- */
+  .flag-card{
+    border:1px solid var(--border);
+    border-radius:var(--radius);
+    padding:16px 18px;
+    margin:14px 0;
+    background:var(--bg);
+  }
+  .flag-card + .flag-card{margin-top:10px;}
+  .flag-head{
+    display:flex;
+    align-items:baseline;
+    gap:10px;
+    flex-wrap:wrap;
+    margin-bottom:8px;
+  }
+  .flag-tag{
+    font-family:var(--font-mono);
+    font-weight:600;
+    background:var(--code-bg);
+    color:var(--code-accent);
+    border-radius:4px;
+    padding:3px 9px;
+    font-size:0.86rem;
+  }
+  .flag-req{
+    font-size:0.72rem;
+    font-family:var(--font-mono);
+    color:var(--text-faint);
+  }
+  .flag-card p{margin-bottom:8px;font-size:0.92rem;color:var(--text-muted);}
+  .flag-card p:last-child{margin-bottom:0;}
+  .exit-list{list-style:none;padding:0;margin:8px 0 0;font-family:var(--font-mono);font-size:0.82rem;}
+  .exit-list li{display:flex;gap:10px;margin-bottom:3px;}
+  .exit-list .code{color:var(--text);font-weight:600;min-width:1.6em;}
+
+  /* ---------- Color swatches (email notif) ---------- */
+  .swatches{display:flex;gap:14px;flex-wrap:wrap;margin:18px 0 22px;}
+  .swatch{
+    display:flex;align-items:center;gap:9px;
+    border:1px solid var(--border);border-radius:99px;
+    padding:5px 12px 5px 6px;font-size:0.82rem;background:var(--surface);
+  }
+  .swatch .dot{width:16px;height:16px;border-radius:50%;flex:0 0 auto;border:1px solid rgba(0,0,0,0.12);}
+
+  /* ---------- Toggle tabs (Installation) ---------- */
+  .tabs{margin:18px 0;}
+  input.tab-input{position:absolute;opacity:0;pointer-events:none;}
+  .tab-labels{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:20px;}
+  .tab-labels label{
+    font-size:0.88rem;font-weight:500;color:var(--text-muted);
+    padding:9px 16px;cursor:pointer;border-bottom:2px solid transparent;
+    margin-bottom:-1px;
+  }
+  .tab-panel{display:none;}
+  #tab-unix:checked ~ .tab-labels label[for="tab-unix"],
+  #tab-win:checked ~ .tab-labels label[for="tab-win"]{
+    color:var(--accent);border-bottom-color:var(--accent-bright);
+  }
+  #tab-unix:checked ~ .tab-panels #panel-unix,
+  #tab-win:checked ~ .tab-panels #panel-win{display:block;}
+
+  /* ---------- Device support grid ---------- */
+  .device-grid td:first-child code{font-weight:600;}
+
+  /* ---------- Footer ---------- */
+  .page-footer{
+    max-width:1200px;margin:0 auto;padding:40px 48px 60px;
+    color:var(--text-faint);font-size:0.82rem;
+  }
+  .page-footer a{color:var(--text-muted);}
+
+  /* ---------- Mobile nav ---------- */
+  .nav-toggle{display:none;}
+  .mobile-bar{display:none;}
+
+  @media (max-width: 900px){
+    .sidebar{
+      position:fixed;
+      inset:0 auto 0 0;
+      z-index:40;
+      transform:translateX(-100%);
+      transition:transform 0.2s ease;
+      box-shadow:2px 0 24px rgba(0,0,0,0.15);
+    }
+    .nav-toggle:checked ~ .layout .sidebar{transform:translateX(0);}
+    .mobile-bar{
+      display:flex;align-items:center;justify-content:space-between;
+      position:sticky;top:0;z-index:30;
+      background:var(--bg);border-bottom:1px solid var(--border);
+      padding:14px 20px;
+    }
+    .mobile-bar .brand{margin:0;}
+    .mobile-bar label{
+      font-family:var(--font-mono);font-size:0.8rem;
+      border:1px solid var(--border);border-radius:6px;padding:6px 10px;cursor:pointer;
+    }
+    .content{padding:0 22px;}
+    .hero{padding:36px 22px 32px;}
+    .hero h1{font-size:2rem;}
+    .page-footer{padding:32px 22px 48px;}
+  }
+  @media (min-width:901px){
+    .mobile-bar{display:none !important;}
+  }
+
+  @media print{
+    /* Smaller, print-native type: scale the root (all rem-based headings and
+       spacing) and the body (prose + em-based inline code) down from the 16px
+       screen size; code blocks a touch smaller again since config/diff output
+       is dense. */
+    html{font-size:10pt;}
+    body{font-size:10pt;}
+    pre{font-size:8.5pt;}
+    .sidebar,.mobile-bar{display:none !important;}
+    .layout{display:block;}
+    a{color:inherit;text-decoration:none;}
+    pre{white-space:pre-wrap;}
+    /* Print each Mermaid diagram on its own page.
+       - a section that contains diagrams starts on a new page (its heading and
+         the FIRST diagram share that page);
+       - the section right after it starts fresh too;
+       - every later diagram in the section starts a new page with its intro
+         paragraph (a <p> that has a diagram before it and one right after it);
+       - a diagram never splits across pages. */
+    section:has(pre.mermaid){break-before:page;page-break-before:always;}
+    section:has(pre.mermaid) + section{break-before:page;page-break-before:always;}
+    pre.mermaid ~ p:has(+ pre.mermaid){break-before:page;page-break-before:always;}
+    pre.mermaid{break-inside:avoid;page-break-inside:avoid;background:transparent;}
+    /* Cap the rendered diagram height so a tall diagram (e.g. the CRL flow)
+       scales down to fit on one printed page together with its intro, instead
+       of overflowing and splitting across pages. Shorter diagrams are
+       unaffected. The SVG keeps its aspect ratio (width follows height). */
+    pre.mermaid svg{max-height:200mm !important;height:auto !important;
+                    width:auto !important;max-width:100% !important;}
+  }
+</style>
+CSS
+
+my $style = $STYLE;
+
+# ---- basename + license detection ----------------------------------------
+sub bname { my $p = shift; $p =~ s{.*/}{}; return $p; }
+sub looks_like_license {
+    my $path = shift;
+    my $base = bname($path);
+    return 1 if uc($base) =~ /^LICENSE/ && $base !~ /\./;
+    return $path !~ /\.(md|markdown|html|htm)$/i ? 1 : 0;
+}
+
+# ---- verbatim license mode -----------------------------------------------
+if (looks_like_license($README_IN)) {
+    my $title = 'GNU General Public License, Version 3';
+    (my $md_out = $HTML_OUT) =~ s/\.html?$//i;
+    $md_out .= '.md';
+    $md_out = $HTML_OUT . '.md' if $md_out eq $HTML_OUT;
+    (my $raw = $readme) =~ s/\n+$//;
+    spew($md_out, "# $title\n\n```\n" . $raw . "\n```\n");
+    my $pre     = esc($raw);
+    my $brand_e = esc($BRAND);
+    my $title_e = esc($title);
+    my $lic = <<"LIC";
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>$brand_e &mdash; $title_e</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght\@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght\@400;500;600&display=swap" rel="stylesheet">
+$style
+<style>
+  .license-wrap{max-width:900px;margin:0 auto;padding:40px 22px 64px;}
+  .license-wrap .hero-eyebrow{text-transform:uppercase;letter-spacing:.08em;font-size:.8rem;color:var(--accent);font-weight:600;}
+  .license-wrap h1{font-size:2rem;margin:.2em 0 1rem;color:var(--accent);}
+  pre.license-text{white-space:pre-wrap;word-wrap:break-word;overflow-wrap:anywhere;
+    font-family:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;font-size:.82rem;
+    line-height:1.5;background:var(--card,#fff);border:1px solid var(--border,#e2e5ea);
+    border-radius:8px;padding:1.2em 1.4em;color:var(--ink,#1a2129);}
+</style>
+</head>
+<body>
+<div class="license-wrap">
+  <h1 class="hero-title">$brand_e &mdash; $title_e</h1>
+  <pre class="license-text">$pre</pre>
+</div>
+</body>
+</html>
+LIC
+    spew($HTML_OUT, $lic);
+    print STDERR "wrote $HTML_OUT and $md_out (verbatim GPLv3)\n";
+    exit 0;
+}
+
+# ---- ASCII inline markup stripping ---------------------------------------
+my @ASCII_ENT = (
+  ['&mdash;','--'], ['&ndash;','-'], ['&hellip;','...'],
+  ['&rarr;','->'], ['&larr;','<-'], ['&harr;','<->'],
+  ['&times;','x'], ['&nbsp;',' '], ['&copy;','(c)'], ['&reg;','(R)'],
+  ['&lt;','<'], ['&gt;','>'], ['&quot;','"'],
+  ['&#39;',"'"], ['&apos;',"'"], ['&amp;','&'],
+);
+sub ascii_inline {
+    my $s = shift;
+    $s = '' unless defined $s;
+    $s =~ s/`([^`]*)`/$1/g;
+    $s =~ s/!\[([^\]]*)\]\([^)]*\)/$1/g;
+    $s =~ s/\[([^\]]+)\]\(([^)]+)\)/ my($t,$u)=($1,$2); $u=~m{^\#} ? $t : "$t ($u)" /ge;
+    $s =~ s/\*\*\*//g;
+    $s =~ s/\*\*([^*]+)\*\*/$1/g;
+    $s =~ s/(?<!\*)\*(?!\*)([^*]+)\*(?!\*)/$1/g;
+    for my $e (@ASCII_ENT) { my ($a,$b) = @$e; $s =~ s/\Q$a\E/$b/g; }
+    return $s;
+}
+
+sub _is_block_start {
+    my $s = shift;
+    return 1 if $s =~ /^(```|\#{1,6}\s|\s*[-*]\s|\s*\d+\.\s|>\s)/;
+    return 1 if $s =~ /^\s*([-*_])(\s*\1){2,}\s*$/;
+    return 0;
+}
+
+# ---- Markdown -> plain text (ASCII), used for every document --------------
+sub md_to_text {
+    my ($md, $width) = @_;
+    $width = 80 unless defined $width;
+    my @src = split /\n/, $md, -1;
+    my @out;
+    my $n = scalar @src;
+    my $i = 0;
+
+    my $wrap = sub {
+        my ($text, $first, $rest) = @_;
+        $first = '' unless defined $first;
+        $rest  = $first unless defined $rest;
+        $text = ascii_inline($text);
+        $text =~ s/^\s+//; $text =~ s/\s+$//;
+        return ('') if $text eq '';
+        $text =~ s/\s+/ /g;
+        local $Text::Wrap::columns = $width + 1;
+        local $Text::Wrap::huge    = 'overflow';
+        my $w = Text::Wrap::wrap($first, $rest, $text);
+        my @l = split /\n/, $w, -1;
+        if (!@l) { (my $f = $first) =~ s/\s+$//; @l = ($f); }
+        s/\s+$// for @l;
+        return @l;
+    };
+
+    while ($i < $n) {
+        my $ln = $src[$i];
+
+        # fenced code -> indented verbatim
+        if ($ln =~ /^(\s*)```(.*)$/) {
+            my $indent = $1;
+            my $lang = lc($2); $lang =~ s/^\s+//; $lang =~ s/\s+$//;
+            $i++;
+            if ($lang eq 'mermaid') {
+                $i++ while $i < $n && $src[$i] !~ /^\s*```/;
+                $i++;
+                next;
+            }
+            push @out, '';
+            while ($i < $n && $src[$i] !~ /^\s*```/) {
+                my $cl = $src[$i];
+                if (index($cl, $indent) == 0) { $cl = substr($cl, length($indent)); }
+                else { $cl =~ s/^\s+//; }
+                my $o = '    ' . $cl; $o =~ s/\s+$//;
+                push @out, $o; $i++;
+            }
+            $i++;
+            push @out, '';
+            next;
+        }
+
+        # pipe table -> aligned columns / record form
+        if (index($ln,'|') >= 0 && $i+1 < $n
+            && $src[$i+1] =~ /^\s*\|?[\s:|-]+\|[\s:|-]+/
+            && index($src[$i+1],'-') >= 0) {
+            my @header = map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; ascii_inline($c) }
+                         split /\|/, _strip_pipes($ln), -1;
+            $i += 2;
+            my @rows;
+            while ($i < $n && index($src[$i],'|') >= 0 && $src[$i] =~ /\S/) {
+                push @rows, [ map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; ascii_inline($c) }
+                              split /\|/, _strip_pipes($src[$i]), -1 ];
+                $i++;
+            }
+            my $ncol = scalar @header;
+            for my $r (@rows) {
+                push @$r, '' while @$r < $ncol;
+                @$r = @{$r}[0 .. $ncol-1];
+            }
+            my @w = map { length $_ } @header;
+            for my $r (@rows) {
+                for my $c (0 .. $ncol-1) {
+                    $w[$c] = length($r->[$c]) if length($r->[$c]) > $w[$c];
+                }
+            }
+            push @out, '';
+            my $tot = 0; $tot += $_ for @w; $tot += 2 * ($ncol - 1);
+            if ($tot <= $width) {
+                my $row = sub {
+                    my $cells = shift;
+                    my $line = join('  ', map { _ljust($cells->[$_], $w[$_]) } 0 .. $ncol-1);
+                    $line =~ s/\s+$//;
+                    return $line;
+                };
+                push @out, $row->(\@header);
+                push @out, join('  ', map { '-' x $w[$_] } 0 .. $ncol-1);
+                push @out, $row->($_) for @rows;
+            } else {
+                for my $r (@rows) {
+                    for my $c (0 .. $ncol-1) {
+                        next if $r->[$c] eq '';
+                        my $lab = $header[$c] ne '' ? $header[$c].': ' : '';
+                        local $Text::Wrap::columns = $width + 1;
+                        local $Text::Wrap::huge    = 'overflow';
+                        my $t = Text::Wrap::wrap('  '.$lab, '  '.(' ' x length($lab)), $r->[$c]);
+                        push @out, split(/\n/, $t, -1);
+                    }
+                    push @out, '';
+                }
+            }
+            push @out, '';
+            next;
+        }
+
+        # heading
+        if ($ln =~ /^(\#{1,6})\s+(.*)$/) {
+            my $lvl = length $1;
+            my $t = ascii_inline($2); $t =~ s/^\s+//; $t =~ s/\s+$//;
+            my $rule = $lvl == 1 ? '=' : $lvl == 2 ? '=' : $lvl == 3 ? '-' : '.';
+            my $len = length($t); $len = 1 if $len < 1;
+            push @out, '', $t, ($rule x $len), '';
+            $i++;
+            next;
+        }
+
+        # horizontal rule
+        if ($ln =~ /^\s*([-*_])(\s*\1){2,}\s*$/) {
+            push @out, '', ('-' x $width), '';
+            $i++;
+            next;
+        }
+
+        # blockquote / callout -> indented block
+        if ($ln =~ /^>\s?/) {
+            my @inner;
+            while ($i < $n && $src[$i] =~ /^>\s?/) {
+                (my $x = $src[$i]) =~ s/^>\s?//;
+                push @inner, $x; $i++;
+            }
+            my $label;
+            if (@inner && $inner[0] =~ /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/) {
+                $label = $1; shift @inner;
+            }
+            push @out, '';
+            push @out, '    [' . $label . ']' if defined $label;
+            my $sub_w = $width - 4; $sub_w = 20 if $sub_w < 20;
+            my $inner_txt = md_to_text(join("\n", @inner), $sub_w);
+            $inner_txt =~ s/\n+$//;
+            for my $sl (split /\n/, $inner_txt, -1) {
+                my $o = '    ' . $sl; $o =~ s/\s+$//;
+                push @out, $o;
+            }
+            push @out, '';
+            next;
+        }
+
+        # unordered list
+        if ($ln =~ /^(\s*)[-*]\s+/) {
+            while ($i < $n) {
+                last unless $src[$i] =~ /^(\s*)[-*]\s+(.*)$/;
+                my $depth = int(length($1) / 2);
+                my $cur = $2; $i++;
+                while ($i < $n && $src[$i] =~ /^\s+\S/
+                       && $src[$i] !~ /^\s*[-*]\s/ && $src[$i] !~ /^\s*\d+\.\s/) {
+                    (my $t = $src[$i]) =~ s/^\s+//; $t =~ s/\s+$//;
+                    $cur .= ' ' . $t; $i++;
+                }
+                my $pad = '  ' x $depth;
+                push @out, $wrap->($cur, $pad.'- ', $pad.'  ');
+            }
+            next;
+        }
+
+        # ordered list
+        if ($ln =~ /^\s*\d+\.\s+/) {
+            my $num = 1;
+            while ($i < $n) {
+                last unless $src[$i] =~ /^\s*\d+\.\s+(.*)$/;
+                my $cur = $1; $i++;
+                while ($i < $n && $src[$i] =~ /^\s+\S/
+                       && $src[$i] !~ /^\s*[-*]\s/ && $src[$i] !~ /^\s*\d+\.\s/) {
+                    (my $t = $src[$i]) =~ s/^\s+//; $t =~ s/\s+$//;
+                    $cur .= ' ' . $t; $i++;
+                }
+                my $prefix = $num . '. '; $num++;
+                push @out, $wrap->($cur, $prefix, ' ' x length($prefix));
+            }
+            next;
+        }
+
+        # blank
+        if ($ln =~ /^\s*$/) { push @out, ''; $i++; next; }
+
+        # paragraph
+        my @para = ($ln); $i++;
+        while ($i < $n && $src[$i] =~ /\S/ && !_is_block_start($src[$i])
+               && !(index($src[$i],'|') >= 0 && $i+1 < $n && index($src[$i+1],'-') >= 0)) {
+            push @para, $src[$i]; $i++;
+        }
+        push @out, $wrap->(join(' ', @para));
+    }
+
+    my $text = join("\n", @out);
+    $text =~ s/\n{3,}/\n\n/g;
+    $text =~ s/^\n+//; $text =~ s/\n+$//;
+    return $text . "\n";
+}
+
+sub _strip_pipes { my $s = shift; $s =~ s/^\s+//; $s =~ s/\s+$//; $s =~ s/^\|//; $s =~ s/\|$//; return $s; }
+sub _ljust { my ($s,$w) = @_; $s = '' unless defined $s; return $s . (' ' x ($w - length($s) > 0 ? $w - length($s) : 0)); }
+
+# ---- split README into top-level (##) sections ---------------------------
+my @lines = split /\n/, $readme, -1;
+my @sections;      # [title, \@body]
+my @intro;
+my $cur_title;
+my @cur_body;
+for my $ln (@lines) {
+    if ($ln =~ /^## (.+)$/) {
+        if (!defined $cur_title) { @intro = @cur_body; }
+        else { push @sections, [ $cur_title, [@cur_body] ]; }
+        $cur_title = $1; $cur_title =~ s/\s+$//;
+        @cur_body = ();
+    } else {
+        push @cur_body, $ln;
+    }
+}
+if (defined $cur_title) { push @sections, [ $cur_title, [@cur_body] ]; }
+else { @intro = @cur_body; }
+
+# ---- GitHub-compatible heading slug --------------------------------------
+sub slug {
+    my $t = shift;
+    $t = lc $t;
+    $t =~ s/[^\w\- ]+//g;
+    $t =~ s/ /-/g;
+    return $t;
+}
+
+# ---- inline markdown -> HTML ---------------------------------------------
+sub inline {
+    my $text = shift;
+    $text = '' unless defined $text;
+    my @parts;
+    my $idx = 0;
+    while ($text =~ /`([^`]+)`/g) {
+        push @parts, ['t', substr($text, $idx, $-[0] - $idx)];
+        push @parts, ['c', $1];
+        $idx = $+[0];
+    }
+    push @parts, ['t', substr($text, $idx)];
+    my $out = '';
+    for my $p (@parts) {
+        my ($kind, $seg) = @$p;
+        if ($kind eq 'c') {
+            $out .= '<code>' . esc($seg) . '</code>';
+        } else {
+            $seg = esc($seg);
+            $seg =~ s{\[([^\]]+)\]\(([^)]+)\)}{
+                my ($t,$u) = ($1,$2);
+                if ($u =~ /^\#/) { $u = '#' . slug(substr($u,1)); }
+                '<a href="' . esc($u) . '">' . $t . '</a>';
+            }ge;
+            $out .= $seg;
+        }
+    }
+    $out =~ s/\*\*\*/\x00AST3\x00/g;
+    $out =~ s/\*\*([^*]+(?:\*(?!\*)[^*]+)*)\*\*/<strong>$1<\/strong>/g;
+    $out =~ s/(?<!\*)\*(?!\*)([^*]+)\*(?!\*)/<em>$1<\/em>/g;
+    $out =~ s/\x00AST3\x00/***/g;
+    return $out;
+}
+
+# ---- block renderer: body lines -> HTML ----------------------------------
+my $uses_mermaid = 0;
+sub render_body {
+    my $body = shift;
+    my @out;
+    my $i = 0;
+    my $n = scalar @$body;
+    while ($i < $n) {
+        my $ln = $body->[$i];
+
+        # fenced code
+        if ($ln =~ /^(\s*)```(.*)$/) {
+            my $indent = $1;
+            my $lang = $2; $lang =~ s/^\s+//; $lang =~ s/\s+$//;
+            my @code;
+            $i++;
+            while ($i < $n && $body->[$i] !~ /^\s*```/) {
+                my $cl = $body->[$i];
+                if (index($cl,$indent) == 0) { $cl = substr($cl, length($indent)); }
+                else { $cl =~ s/^\s+//; }
+                push @code, $cl; $i++;
+            }
+            $i++;
+            if ($lang eq 'mermaid') {
+                $uses_mermaid = 1;
+                push @out, '<pre class="mermaid">' . esc(join("\n", @code)) . '</pre>';
+                my $j = $i;
+                $j++ while $j < $n && $body->[$j] =~ /^\s*$/;
+                if ($j < $n && $body->[$j] =~ /^\s*```(.*)$/) {
+                    my $tl = $1; $tl =~ s/^\s+//; $tl =~ s/\s+$//;
+                    if (lc($tl) eq 'text') {
+                        $j++;
+                        $j++ while $j < $n && $body->[$j] !~ /^\s*```/;
+                        $i = $j + 1;
+                    }
+                }
+                next;
+            }
+            my %lab = ('' => 'code', 'sql'=>'sql', 'sh'=>'shell', 'bash'=>'shell',
+                       'perl'=>'perl', 'text'=>'text', 'apache'=>'Apache config', 'conf'=>'Apache config');
+            my $label = exists $lab{$lang} ? $lab{$lang} : ($lang ne '' ? $lang : 'code');
+            push @out, '<span class="file-label">' . esc($label) . '</span>';
+            my $esc = esc(join("\n", @code));
+            my @hl;
+            for my $cl (split /\n/, $esc, -1) {
+                if ($cl =~ /^\s*(#|--|::)/) { push @hl, '<span class="c">' . $cl . '</span>'; }
+                else { push @hl, $cl; }
+            }
+            push @out, '<pre><code>' . join("\n", @hl) . '</code></pre>';
+            next;
+        }
+
+        # pipe table
+        if (index($ln,'|') >= 0 && $i+1 < $n
+            && $body->[$i+1] =~ /^\s*\|?[\s:|-]+\|[\s:|-]+/
+            && index($body->[$i+1],'-') >= 0) {
+            my @header = map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; $c } split /\|/, _strip_pipes($ln), -1;
+            $i += 2;
+            my @rows;
+            while ($i < $n && index($body->[$i],'|') >= 0 && $body->[$i] =~ /\S/) {
+                push @rows, [ map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; $c } split /\|/, _strip_pipes($body->[$i]), -1 ];
+                $i++;
+            }
+            my $th = join('', map { '<th>' . inline($_) . '</th>' } @header);
+            my $trs = '';
+            for my $r (@rows) {
+                my $tds = join('', map { '<td>' . inline($_) . '</td>' } @$r);
+                $trs .= '<tr>' . $tds . '</tr>';
+            }
+            push @out, '<div class="table-wrap"><table><thead><tr>' . $th
+                     . '</tr></thead><tbody>' . $trs . '</tbody></table></div>';
+            next;
+        }
+
+        # thematic break
+        if ($ln =~ /^\s*(-{3,}|\*{3,}|_{3,})\s*$/) { push @out, '<hr>'; $i++; next; }
+
+        # ### / #### heading
+        if ($ln =~ /^(\#{3,4}) (.+)$/) {
+            my $lvl = length $1;
+            my $ht = $2; $ht =~ s/\s+$//;
+            push @out, sprintf('<h%d id="%s">%s</h%d>', $lvl, slug($ht), inline($ht), $lvl);
+            $i++; next;
+        }
+
+        # blockquote -> callout
+        if ($ln =~ /^> ?/) {
+            my @inner;
+            while ($i < $n && $body->[$i] =~ /^> ?/) {
+                (my $x = $body->[$i]) =~ s/^> ?//;
+                push @inner, $x; $i++;
+            }
+            my $cls = 'note';
+            if (@inner && $inner[0] =~ /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/) {
+                my $m = $1;
+                $cls = ($m eq 'WARNING' || $m eq 'CAUTION') ? 'warn' : 'note';
+                shift @inner;
+            }
+            push @out, '<div class="callout ' . $cls . '">' . render_body(\@inner) . '</div>';
+            next;
+        }
+
+        # unordered list
+        if ($ln =~ /^\s*[-*] /) {
+            my @items;
+            while ($i < $n && $body->[$i] =~ /^\s*[-*] /) {
+                (my $cur = $body->[$i]) =~ s/^\s*[-*] //; $i++;
+                while ($i < $n && $body->[$i] =~ /^\s+\S/
+                       && $body->[$i] !~ /^\s*[-*] / && $body->[$i] !~ /^\s*\d+\. /) {
+                    (my $t = $body->[$i]) =~ s/^\s+//; $t =~ s/\s+$//;
+                    $cur .= ' ' . $t; $i++;
+                }
+                push @items, $cur;
+            }
+            push @out, '<ul>' . join('', map { '<li>' . inline($_) . '</li>' } @items) . '</ul>';
+            next;
+        }
+
+        # ordered list
+        if ($ln =~ /^\s*\d+\. /) {
+            my @items;
+            while ($i < $n && $body->[$i] =~ /^\s*\d+\. /) {
+                (my $cur = $body->[$i]) =~ s/^\s*\d+\. //; $i++;
+                while ($i < $n && $body->[$i] =~ /^\s+\S/
+                       && $body->[$i] !~ /^\s*[-*] / && $body->[$i] !~ /^\s*\d+\. /) {
+                    (my $t = $body->[$i]) =~ s/^\s+//; $t =~ s/\s+$//;
+                    $cur .= ' ' . $t; $i++;
+                }
+                push @items, $cur;
+            }
+            push @out, '<ol>' . join('', map { '<li>' . inline($_) . '</li>' } @items) . '</ol>';
+            next;
+        }
+
+        # blank
+        if ($ln =~ /^\s*$/) { $i++; next; }
+
+        # paragraph
+        my @para = ($ln); $i++;
+        while ($i < $n && $body->[$i] =~ /\S/
+               && $body->[$i] !~ /^(```|\#{2,4} |\s*[-*] |\s*\d+\. |> )/
+               && !(index($body->[$i],'|') >= 0 && $i+1 < $n && index($body->[$i+1],'-') >= 0)) {
+            push @para, $body->[$i]; $i++;
+        }
+        push @out, '<p>' . inline(join(' ', @para)) . '</p>';
+    }
+    return join("\n", @out);
+}
+
+# ---- sidebar nav from document structure ---------------------------------
+sub nav_html {
+    my @parts;
+    for my $s (@sections) {
+        my ($title, $body) = @$s;
+        next if $title eq 'Contents';
+        (my $group = $title) =~ s/^Part\s+\d+\s*--\s*//; $group =~ s/^\s+//; $group =~ s/\s+$//;
+        my @subs;
+        for my $ln (@$body) {
+            if ($ln =~ /^### (.+)$/) { my $st = $1; $st =~ s/\s+$//; push @subs, $st; }
+        }
+        if (@subs) {
+            my $links = join('', map { '<a href="#' . slug($_) . '">' . inline($_) . '</a>' } @subs);
+            push @parts, '<div class="nav-group"><div class="nav-group-label">'
+                       . esc($group) . '</div>' . $links . '</div>';
+        } else {
+            push @parts, '<div class="nav-group"><a href="#' . slug($title) . '">'
+                       . inline($title) . '</a></div>';
+        }
+    }
+    return join("\n", @parts);
+}
+
+# ---- section HTML with numbered kickers -----------------------------------
+my @sec_html;
+{
+    my $idx = 0;
+    for my $s (@sections) {
+        $idx++;
+        my ($title, $body) = @$s;
+        push @sec_html, sprintf(
+            "<section id=\"%s\">\n<div class=\"section-kicker\">%02d</div>\n<h2>%s</h2>\n%s\n</section>",
+            slug($title), $idx, inline($title), render_body($body));
+    }
+}
+
+# ---- hero: title / eyebrow / lede from the intro --------------------------
+my $h1 = '';
+my @lede_lines;
+for my $ln (@intro) {
+    if ($h1 eq '' && $ln =~ /^# (.*)$/) { $h1 = $1; $h1 =~ s/^\s+//; $h1 =~ s/\s+$//; next; }
+    if ($h1 ne '') {
+        if ($ln =~ /^\s*$/) { last if @lede_lines; next; }
+        last if $ln =~ /^#/;
+        (my $t = $ln) =~ s/^\s+//; $t =~ s/\s+$//;
+        push @lede_lines, $t;
+    }
+}
+my $is_app_doc = ($h1 =~ /^fetchconfig-web/i) ? 1 : 0;
+my ($hero_title_plain, $eyebrow);
+if ($is_app_doc) {
+    $hero_title_plain = 'fetchconfig-web';
+    if ($h1 =~ /^fetchconfig-web\s*(?:--|-|\x{2014})\s*(.+)$/) { $eyebrow = $1; }
+    else { $eyebrow = 'Documentation'; }
+} else {
+    if ($h1 =~ /^(.*?)\s*(?:--|\x{2014})\s*(.+)$/) { $hero_title_plain = $1; $eyebrow = $2; }
+    else { $hero_title_plain = ($h1 ne '' ? $h1 : 'Documentation'); $eyebrow = 'Documentation'; }
+    $hero_title_plain =~ s/^\s+//; $hero_title_plain =~ s/\s+$//;
+    $eyebrow =~ s/^\s+//; $eyebrow =~ s/\s+$//;
+}
+my $page_title = esc($hero_title_plain) . ' &mdash; ' . esc($eyebrow);
+my $lede = @lede_lines ? inline(join(' ', @lede_lines))
+         : "A Perl tool.";
+
+# ---- version string (CLI --version, or $VERSION from sibling decode_cer.mpl) --
+sub script_version {
+    require File::Basename; require File::Spec;
+    my $dir = File::Basename::dirname(File::Spec->rel2abs(__FILE__));
+    my $path = File::Spec->catfile($dir, 'decode_cer.mpl');
+    my $txt = eval { slurp($path) };
+    if (!defined $txt) {
+        print STDERR "render-doc.pl: cannot read $path\n"; return '?';
+    }
+    if ($txt =~ /^\s*(?:our|my)?\s*\$VERSION\s*=\s*['"]([^'"]+)['"]/m) { return $1; }
+    print STDERR "render-doc.pl: \$VERSION not found in $path\n";
+    return '?';
+}
+my ($app_version, $min_fc_version);
+if (defined $CLI_VERSION) {
+    $app_version = esc($CLI_VERSION);
+} else {
+    $app_version = esc(script_version());
+}
+$min_fc_version = '?';
+
+# ---- app-doc hero extras (only for fetchconfig-web README/INSTALL) --------
+my ($hero_warnings, $hero_stats) = ('', '');
+if ($is_app_doc) {
+    $hero_stats =
+        '<div class="hero-stats">' . "\n"
+      . '        <div class="hero-stat"><span class="num">' . $app_version . '</span><span class="label">version</span></div>' . "\n"
+      . '        <div class="hero-stat"><span class="num">Perl FCGI/CGI</span><span class="label">language</span></div>' . "\n"
+      . '        <div class="hero-stat"><span class="num">PostgreSQL</span><span class="label">user database</span></div>' . "\n"
+      . '        <div class="hero-stat"><span class="num">Devices / Status / Tools</span><span class="label">web pages</span></div>' . "\n"
+      . '      </div>';
+    my $base = lc bname($README_IN);
+    if ($base eq 'readme.md' || $base eq 'install.md') {
+        $hero_warnings =
+            '<div class="callout warn" style="margin-top:1rem">' . "\n"
+          . '        <p><strong>Requires fetchconfig ' . $min_fc_version . ' or newer.</strong> The installed'
+          . ' version is read from <code>&lt;FETCHCONFIG_PATH&gt;/fetchconfig/Constants.pm</code>;'
+          . ' a warning banner is shown on every page (after login) if it is older'
+          . ' than ' . $min_fc_version . ' or cannot be determined.</p>' . "\n"
+          . '      </div>';
+    }
+}
+
+my $nav = nav_html();
+my $sections_html = join("\n", @sec_html);
+
+my $mermaid_script = '';
+if ($uses_mermaid) {
+    $mermaid_script =
+        '<script type="module">' . "\n"
+      . '  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs";' . "\n"
+      . '  mermaid.initialize({ startOnLoad: true, theme: "neutral" });' . "\n"
+      . '</script>';
+}
+
+my $brand_e = esc($BRAND);
+
+my $page = <<"PAGE";
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>$page_title</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght\@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght\@400;500;600&display=swap" rel="stylesheet">
+$style
+</head>
+<body>
+
+<input type="checkbox" id="nav-toggle" class="nav-toggle">
+
+<div class="mobile-bar">
+  <div class="brand">
+    <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M4 12h16M4 6h10M4 18h7" stroke="white" stroke-width="2" stroke-linecap="round"/></svg></span>
+    <span class="brand-name">$brand_e</span>
+  </div>
+  <label for="nav-toggle">Menu</label>
+</div>
+
+<div class="layout">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M4 12h16M4 6h10M4 18h7" stroke="white" stroke-width="2" stroke-linecap="round"/></svg></span>
+      <span class="brand-name">$brand_e</span>
+    </div>
+    <div class="brand-meta">
+      <span class="pill">v$app_version</span>
+      <span class="pill">GPL&#8209;3.0+</span>
+    </div>
+
+    <nav>
+$nav
+    </nav>
+  </aside>
+
+  <div class="main-col">
+
+    <div class="hero">
+      <h1 class="hero-title">$page_title</h1>
+      <p class="lede">$lede</p>
+      $hero_warnings
+      $hero_stats
+    </div>
+
+    <div class="content">
+
+$sections_html
+
+    </div>
+
+    <div class="page-footer">
+      Generated from the $brand_e README &middot; Rainer Tammer &middot; GPL&#8209;3.0-or-later
+    </div>
+
+  </div>
+</div>
+
+<script>
+  // Scroll-spy: highlight the sidebar link matching the section in view.
+  (function(){
+    var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
+    // Resolve by id, not by CSS selector: section ids can start with a digit
+    // (version numbers in CHANGES, numbered sections in DEVELOPER), which is a
+    // valid HTML id but an invalid CSS id selector, so passing the href to
+    // querySelector would throw. getElementById has no such restriction.
+    var sections = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+    if (!('IntersectionObserver' in window) || !sections.length) return;
+    var current = null;
+    function setActive(id){
+      if (id === current) return;
+      current = id;
+      links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+    }
+    var observer = new IntersectionObserver(function(entries){
+      var visible = entries.filter(function(e){ return e.isIntersecting; });
+      if (visible.length){
+        visible.sort(function(a,b){ return a.boundingClientRect.top - b.boundingClientRect.top; });
+        setActive(visible[0].target.id);
+      }
+    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
+    sections.forEach(function(s){ observer.observe(s); });
+    setActive(sections[0].id);
+    var toggle = document.getElementById('nav-toggle');
+    links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
+  })();
+</script>
+$mermaid_script
+</body>
+</html>
+PAGE
+
+spew($HTML_OUT, $page);
+# Stamp the version at the top of the plain-text rendering too (the HTML carries
+# it in the hero/sidebar); keeps README / CHANGELOG self-identifying.
+my $txt_stamp = "$BRAND version $app_version\n\n";
+spew($TXT_OUT, $txt_stamp . md_to_text($readme));
+printf("wrote %s (%d bytes, %d sections) and %s\n",
+       $HTML_OUT, length($page), scalar(@sec_html), $TXT_OUT);

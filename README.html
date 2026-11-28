@@ -1,0 +1,1049 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>decode_cer &mdash; Documentation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#fbfbf9;
+    --surface:#f1f4f4;
+    --surface-2:#e9edee;
+    --border:#dde3e3;
+    --text:#141a1f;
+    --text-muted:#5b6770;
+    --text-faint:#8a949b;
+    --accent:#0e7c8c;
+    --accent-bright:#22aabb;
+    --accent-soft:#e3f3f5;
+    --danger:#c4432b;
+    --danger-soft:#fbeae6;
+    --success:#1c8a5b;
+    --success-soft:#e8f5ee;
+    --changed:#2451c4;
+    --changed-soft:#e8edfb;
+    --code-bg:#10171c;
+    --code-text:#dce8ec;
+    --code-accent:#7fe0cc;
+    --code-muted:#7f929b;
+    --radius:6px;
+    --font-sans:'IBM Plex Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+    --font-mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Consolas,monospace;
+    --sidebar-w:280px;
+  }
+
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0;
+    font-family:var(--font-sans);
+    color:var(--text);
+    background:var(--bg);
+    font-size:16px;
+    line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+  }
+
+  a{color:var(--accent);text-decoration:none;}
+  a:hover{text-decoration:underline;}
+  a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{
+    outline:2px solid var(--accent-bright);
+    outline-offset:2px;
+  }
+
+  code, kbd{
+    font-family:var(--font-mono);
+    font-size:0.88em;
+    background:var(--surface-2);
+    border:1px solid var(--border);
+    border-radius:4px;
+    padding:0.1em 0.4em;
+    color:var(--text);
+    white-space:nowrap;
+  }
+
+  pre{
+    font-family:var(--font-mono);
+    background:var(--code-bg);
+    color:var(--code-text);
+    border-radius:var(--radius);
+    padding:16px 18px;
+    overflow-x:auto;
+    font-size:0.86rem;
+    line-height:1.65;
+    margin:16px 0;
+    border:1px solid #05090c;
+  }
+  pre code{
+    background:none;
+    border:none;
+    padding:0;
+    white-space:pre;
+    color:inherit;
+    font-size:1em;
+  }
+  pre .c{color:var(--code-muted);} /* comment */
+  pre .s{color:var(--code-accent);} /* string / value */
+  pre .k{color:#e8b95f;} /* keyword / flag */
+
+  h1,h2,h3,h4{
+    font-family:var(--font-sans);
+    font-weight:600;
+    line-height:1.25;
+    color:var(--text);
+    letter-spacing:-0.01em;
+  }
+
+  /* ---------- Layout ---------- */
+  .layout{
+    display:flex;
+    align-items:flex-start;
+    max-width:1600px;
+    margin:0 auto;
+  }
+
+  .sidebar{
+    position:sticky;
+    top:0;
+    height:100vh;
+    width:var(--sidebar-w);
+    flex:0 0 var(--sidebar-w);
+    overflow-y:auto;
+    padding:28px 22px 40px;
+    border-right:1px solid var(--border);
+    background:var(--surface);
+  }
+
+  .brand{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    margin-bottom:4px;
+  }
+  .brand-mark{
+    width:30px;height:30px;border-radius:7px;
+    background:linear-gradient(155deg,var(--accent-bright),var(--accent));
+    display:flex;align-items:center;justify-content:center;
+    flex:0 0 auto;
+  }
+  .brand-mark svg{width:17px;height:17px;}
+  .brand-name{font-weight:700;font-size:1.05rem;letter-spacing:-0.01em;}
+
+  .brand-meta{
+    font-family:var(--font-mono);
+    font-size:0.72rem;
+    color:var(--text-muted);
+    margin:6px 0 22px;
+    display:flex;
+    gap:8px;
+    flex-wrap:wrap;
+  }
+  .pill{
+    display:inline-block;
+    padding:2px 8px;
+    border-radius:99px;
+    background:var(--surface-2);
+    border:1px solid var(--border);
+    color:var(--text-muted);
+  }
+
+  .nav-group{margin-bottom:4px;}
+  .nav-group-label{
+    font-size:0.68rem;
+    text-transform:uppercase;
+    letter-spacing:0.08em;
+    color:var(--text-faint);
+    margin:20px 0 6px;
+    font-weight:600;
+  }
+  .nav-group:first-of-type .nav-group-label{margin-top:0;}
+
+  .sidebar nav a{
+    display:block;
+    color:var(--text-muted);
+    font-size:0.885rem;
+    padding:6px 10px;
+    border-radius:5px;
+    text-decoration:none;
+    border-left:2px solid transparent;
+    transition:background 0.12s ease, color 0.12s ease;
+  }
+  .sidebar nav a:hover{background:var(--surface-2);color:var(--text);}
+  .sidebar nav a.active{
+    color:var(--accent);
+    background:var(--accent-soft);
+    border-left-color:var(--accent-bright);
+    font-weight:500;
+  }
+
+  .main-col{
+    flex:1 1 auto;
+    min-width:0;
+    padding:0 0 120px;
+  }
+
+  .content{
+    max-width:1200px;
+    margin:0 auto;
+    padding:0 48px;
+  }
+  /* Keep flowing prose at a comfortable reading measure, but let wide
+     elements (tables, code blocks, diagrams) use the full content width so
+     they don't need a horizontal scrollbar on a wide screen. */
+  .content > p,
+  .content > ul,
+  .content > ol,
+  .content > h2,
+  .content > h3,
+  .content > h4,
+  .content > blockquote{
+    max-width:820px;
+  }
+  .content > .table-wrap,
+  .content > pre,
+  .content > .callout{
+    max-width:100%;
+  }
+
+  /* ---------- Hero ---------- */
+  .hero{
+    padding:64px 48px 48px;
+    max-width:1200px;
+    margin:0 auto;
+    border-bottom:1px solid var(--border);
+  }
+  .hero-eyebrow{
+    font-family:var(--font-mono);
+    font-size:0.78rem;
+    color:var(--accent);
+    margin-bottom:14px;
+  }
+  .hero h1{
+    font-size:2.6rem;
+    margin:0 0 14px;
+    letter-spacing:-0.02em;
+    color:var(--accent);
+  }
+  .mermaid{
+    /* A mermaid block is a <pre>, so it would otherwise inherit the dark code
+       background/border/padding. Render the diagram on the page background. */
+    margin:1.5rem 0;
+    text-align:center;
+    background:transparent;
+    color:inherit;
+    border:0;
+    padding:0;
+    overflow-x:auto;
+  }
+  /* Until mermaid.js has rendered a block (it stamps data-processed on success),
+     keep the raw diagram source hidden so it is never shown as a wall of text --
+     during the CDN load, or if the runtime is blocked/unavailable. mermaid still
+     measures and renders normally while it is hidden; the element reveals itself
+     the moment it is processed. */
+  .mermaid:not([data-processed]){
+    visibility:hidden;
+    height:0;
+    overflow:hidden;
+  }
+  .hero p.lede{
+    font-size:1.13rem;
+    color:var(--text-muted);
+    max-width:640px;
+    margin:0 0 28px;
+    line-height:1.6;
+  }
+  .hero-stats{
+    display:flex;
+    gap:36px;
+    flex-wrap:wrap;
+    margin-top:8px;
+  }
+  .hero-stat .num{
+    font-family:var(--font-mono);
+    font-size:1.6rem;
+    font-weight:600;
+    color:var(--text);
+    display:block;
+  }
+  .hero-stat .label{
+    font-size:0.8rem;
+    color:var(--text-muted);
+  }
+
+  /* ---------- Sections ---------- */
+  section{
+    padding:56px 0 8px;
+    border-bottom:1px solid var(--border);
+  }
+  section:last-of-type{border-bottom:none;}
+
+  .section-kicker{
+    font-family:var(--font-mono);
+    font-size:0.75rem;
+    color:var(--text-faint);
+    margin-bottom:8px;
+  }
+  h2{
+    font-size:1.65rem;
+    margin:0 0 18px;
+    scroll-margin-top:24px;
+  }
+  h3{
+    font-size:1.18rem;
+    margin:34px 0 12px;
+    scroll-margin-top:24px;
+  }
+  h4{
+    font-size:0.98rem;
+    margin:22px 0 8px;
+    color:var(--text);
+    scroll-margin-top:24px;
+  }
+  p{margin:0 0 14px;color:var(--text);}
+  section p, section li{color:var(--text);}
+  ul,ol{padding-left:1.3em;margin:0 0 16px;}
+  li{margin-bottom:6px;}
+  .prose-muted{color:var(--text-muted);}
+
+  .file-label{
+    font-family:var(--font-mono);
+    font-size:0.72rem;
+    color:var(--text-faint);
+    margin:18px 0 -8px;
+    display:block;
+  }
+
+  /* ---------- Callouts ---------- */
+  .callout{
+    border-radius:var(--radius);
+    padding:16px 18px;
+    margin:18px 0;
+    border:1px solid var(--border);
+    background:var(--surface);
+    font-size:0.93rem;
+  }
+  .callout-title{
+    font-weight:600;
+    font-size:0.82rem;
+    text-transform:uppercase;
+    letter-spacing:0.05em;
+    margin-bottom:6px;
+    display:flex;
+    align-items:center;
+    gap:7px;
+  }
+  .callout.warn{background:var(--danger-soft);border-color:#f0c9bd;}
+  .callout.warn .callout-title{color:var(--danger);}
+  .callout.note{background:var(--accent-soft);border-color:#bfe4e9;}
+  .callout.note .callout-title{color:var(--accent);}
+  .callout p:last-child{margin-bottom:0;}
+
+  /* ---------- Tables ---------- */
+  .table-wrap{overflow-x:auto;margin:18px 0 26px;border:1px solid var(--border);border-radius:var(--radius);}
+  hr{border:0;border-top:1px solid var(--border);margin:34px 0 30px;}
+  table{
+    border-collapse:collapse;
+    width:100%;
+    font-size:0.87rem;
+  }
+  caption{
+    text-align:left;
+    font-size:0.78rem;
+    color:var(--text-muted);
+    padding:8px 14px;
+    background:var(--surface);
+    border-bottom:1px solid var(--border);
+    caption-side:top;
+  }
+  th,td{
+    text-align:left;
+    padding:9px 14px;
+    border-bottom:1px solid var(--border);
+    vertical-align:top;
+  }
+  thead th{
+    background:var(--surface);
+    font-weight:600;
+    font-size:0.76rem;
+    text-transform:uppercase;
+    letter-spacing:0.04em;
+    color:var(--text-muted);
+    white-space:nowrap;
+  }
+  tbody tr:last-child td{border-bottom:none;}
+  tbody tr:hover{background:var(--surface);}
+  td code, th code{white-space:nowrap;}
+  .req-yes{color:var(--danger);font-weight:600;font-size:0.82rem;}
+  .req-opt{color:var(--text-faint);font-size:0.82rem;}
+  .req-dash{color:var(--border);}
+  .matrix th, .matrix td{text-align:center;}
+  .matrix td:first-child, .matrix th:first-child{text-align:left;}
+  .matrix{font-size:0.8rem;}
+  .matrix code{white-space:nowrap;}
+
+  /* ---------- Flag reference ---------- */
+  .flag-card{
+    border:1px solid var(--border);
+    border-radius:var(--radius);
+    padding:16px 18px;
+    margin:14px 0;
+    background:var(--bg);
+  }
+  .flag-card + .flag-card{margin-top:10px;}
+  .flag-head{
+    display:flex;
+    align-items:baseline;
+    gap:10px;
+    flex-wrap:wrap;
+    margin-bottom:8px;
+  }
+  .flag-tag{
+    font-family:var(--font-mono);
+    font-weight:600;
+    background:var(--code-bg);
+    color:var(--code-accent);
+    border-radius:4px;
+    padding:3px 9px;
+    font-size:0.86rem;
+  }
+  .flag-req{
+    font-size:0.72rem;
+    font-family:var(--font-mono);
+    color:var(--text-faint);
+  }
+  .flag-card p{margin-bottom:8px;font-size:0.92rem;color:var(--text-muted);}
+  .flag-card p:last-child{margin-bottom:0;}
+  .exit-list{list-style:none;padding:0;margin:8px 0 0;font-family:var(--font-mono);font-size:0.82rem;}
+  .exit-list li{display:flex;gap:10px;margin-bottom:3px;}
+  .exit-list .code{color:var(--text);font-weight:600;min-width:1.6em;}
+
+  /* ---------- Color swatches (email notif) ---------- */
+  .swatches{display:flex;gap:14px;flex-wrap:wrap;margin:18px 0 22px;}
+  .swatch{
+    display:flex;align-items:center;gap:9px;
+    border:1px solid var(--border);border-radius:99px;
+    padding:5px 12px 5px 6px;font-size:0.82rem;background:var(--surface);
+  }
+  .swatch .dot{width:16px;height:16px;border-radius:50%;flex:0 0 auto;border:1px solid rgba(0,0,0,0.12);}
+
+  /* ---------- Toggle tabs (Installation) ---------- */
+  .tabs{margin:18px 0;}
+  input.tab-input{position:absolute;opacity:0;pointer-events:none;}
+  .tab-labels{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:20px;}
+  .tab-labels label{
+    font-size:0.88rem;font-weight:500;color:var(--text-muted);
+    padding:9px 16px;cursor:pointer;border-bottom:2px solid transparent;
+    margin-bottom:-1px;
+  }
+  .tab-panel{display:none;}
+  #tab-unix:checked ~ .tab-labels label[for="tab-unix"],
+  #tab-win:checked ~ .tab-labels label[for="tab-win"]{
+    color:var(--accent);border-bottom-color:var(--accent-bright);
+  }
+  #tab-unix:checked ~ .tab-panels #panel-unix,
+  #tab-win:checked ~ .tab-panels #panel-win{display:block;}
+
+  /* ---------- Device support grid ---------- */
+  .device-grid td:first-child code{font-weight:600;}
+
+  /* ---------- Footer ---------- */
+  .page-footer{
+    max-width:1200px;margin:0 auto;padding:40px 48px 60px;
+    color:var(--text-faint);font-size:0.82rem;
+  }
+  .page-footer a{color:var(--text-muted);}
+
+  /* ---------- Mobile nav ---------- */
+  .nav-toggle{display:none;}
+  .mobile-bar{display:none;}
+
+  @media (max-width: 900px){
+    .sidebar{
+      position:fixed;
+      inset:0 auto 0 0;
+      z-index:40;
+      transform:translateX(-100%);
+      transition:transform 0.2s ease;
+      box-shadow:2px 0 24px rgba(0,0,0,0.15);
+    }
+    .nav-toggle:checked ~ .layout .sidebar{transform:translateX(0);}
+    .mobile-bar{
+      display:flex;align-items:center;justify-content:space-between;
+      position:sticky;top:0;z-index:30;
+      background:var(--bg);border-bottom:1px solid var(--border);
+      padding:14px 20px;
+    }
+    .mobile-bar .brand{margin:0;}
+    .mobile-bar label{
+      font-family:var(--font-mono);font-size:0.8rem;
+      border:1px solid var(--border);border-radius:6px;padding:6px 10px;cursor:pointer;
+    }
+    .content{padding:0 22px;}
+    .hero{padding:36px 22px 32px;}
+    .hero h1{font-size:2rem;}
+    .page-footer{padding:32px 22px 48px;}
+  }
+  @media (min-width:901px){
+    .mobile-bar{display:none !important;}
+  }
+
+  @media print{
+    /* Smaller, print-native type: scale the root (all rem-based headings and
+       spacing) and the body (prose + em-based inline code) down from the 16px
+       screen size; code blocks a touch smaller again since config/diff output
+       is dense. */
+    html{font-size:10pt;}
+    body{font-size:10pt;}
+    pre{font-size:8.5pt;}
+    .sidebar,.mobile-bar{display:none !important;}
+    .layout{display:block;}
+    a{color:inherit;text-decoration:none;}
+    pre{white-space:pre-wrap;}
+    /* Print each Mermaid diagram on its own page.
+       - a section that contains diagrams starts on a new page (its heading and
+         the FIRST diagram share that page);
+       - the section right after it starts fresh too;
+       - every later diagram in the section starts a new page with its intro
+         paragraph (a <p> that has a diagram before it and one right after it);
+       - a diagram never splits across pages. */
+    section:has(pre.mermaid){break-before:page;page-break-before:always;}
+    section:has(pre.mermaid) + section{break-before:page;page-break-before:always;}
+    pre.mermaid ~ p:has(+ pre.mermaid){break-before:page;page-break-before:always;}
+    pre.mermaid{break-inside:avoid;page-break-inside:avoid;background:transparent;}
+    /* Cap the rendered diagram height so a tall diagram (e.g. the CRL flow)
+       scales down to fit on one printed page together with its intro, instead
+       of overflowing and splitting across pages. Shorter diagrams are
+       unaffected. The SVG keeps its aspect ratio (width follows height). */
+    pre.mermaid svg{max-height:200mm !important;height:auto !important;
+                    width:auto !important;max-width:100% !important;}
+  }
+</style>
+
+</head>
+<body>
+
+<input type="checkbox" id="nav-toggle" class="nav-toggle">
+
+<div class="mobile-bar">
+  <div class="brand">
+    <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M4 12h16M4 6h10M4 18h7" stroke="white" stroke-width="2" stroke-linecap="round"/></svg></span>
+    <span class="brand-name">decode_cer</span>
+  </div>
+  <label for="nav-toggle">Menu</label>
+</div>
+
+<div class="layout">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M4 12h16M4 6h10M4 18h7" stroke="white" stroke-width="2" stroke-linecap="round"/></svg></span>
+      <span class="brand-name">decode_cer</span>
+    </div>
+    <div class="brand-meta">
+      <span class="pill">v1.0.0</span>
+      <span class="pill">GPL&#8209;3.0+</span>
+    </div>
+
+    <nav>
+<div class="nav-group"><a href="#features">Features</a></div>
+<div class="nav-group"><a href="#validation--check-flows">Validation &amp; check flows</a></div>
+<div class="nav-group"><div class="nav-group-label">Requirements</div><a href="#cpan-distributions">CPAN distributions</a><a href="#full-loaded-module-list-perl-528">Full loaded-module list (Perl 5.28)</a></div>
+<div class="nav-group"><a href="#installation">Installation</a></div>
+<div class="nav-group"><a href="#configuration">Configuration</a></div>
+<div class="nav-group"><a href="#openssl-10x-and-3x-providers-legacy-pkcs12">OpenSSL 1.0.x and 3.x (providers, legacy PKCS#12)</a></div>
+<div class="nav-group"><a href="#generating-a-csr">Generating a CSR</a></div>
+<div class="nav-group"><div class="nav-group-label">Forward proxy and the local network</div><a href="#internal-certificates-validity-period-warning">Internal certificates (validity-period warning)</a></div>
+<div class="nav-group"><a href="#running-under-mod_perl">Running under mod_perl</a></div>
+<div class="nav-group"><a href="#testing-the-proxy--crl-path">Testing the proxy / CRL path</a></div>
+<div class="nav-group"><a href="#priming-the-trust-stores-and-ca-cache-prime_trustpl">Priming the trust stores and CA cache (<code>prime_trust.pl</code>)</a></div>
+<div class="nav-group"><a href="#embedding-an-image-imageconvertpl">Embedding an image (<code>imageconvert.pl</code>)</a></div>
+<div class="nav-group"><a href="#usage">Usage</a></div>
+<div class="nav-group"><a href="#security-notes">Security notes</a></div>
+<div class="nav-group"><a href="#helper-scripts">Helper scripts</a></div>
+<div class="nav-group"><a href="#documentation">Documentation</a></div>
+<div class="nav-group"><a href="#licensing">Licensing</a></div>
+    </nav>
+  </aside>
+
+  <div class="main-col">
+
+    <div class="hero">
+      <h1 class="hero-title">decode_cer &mdash; Documentation</h1>
+      <p class="lede">A self-contained Apache/Perl <strong>certificate toolbox</strong>: decode, inspect, match, convert and validate X.509 certificates, PKCS#10 CSRs, CRLs and RSA/EC/DSA keys — open PKCS#12 and Java keystores, verify a chain&#x27;s trust across every root store, look up revocation via CRL and OCSP, and fetch a live server&#x27;s chain — all on one page.</p>
+      
+      
+    </div>
+
+    <div class="content">
+
+<section id="features">
+<div class="section-kicker">01</div>
+<h2>Features</h2>
+<ul><li>Decodes <strong>one or many</strong> PEM blocks pasted together; text outside the <code>-----BEGIN/END-----</code> markers is ignored.</li><li>Input by <strong>paste and/or file</strong>, in <strong>PEM, binary DER, or PKCS#7</strong>: paste PEM text, and/or select one or more files (<code>.pem</code>, <code>.crt</code>, <code>.cer</code>, <code>.der</code>, <code>.key</code>, <code>.p7b</code>, <code>.p7c</code>, <code>.crl</code>, …). Binary DER certs / keys / CRLs and <code>.p7b</code>/<code>.p7c</code> bundles are converted to PEM (via <code>openssl</code>) and combined with any pasted text before decoding. Binary DER must be <strong>uploaded as a file</strong> (it cannot be pasted into the text box). A passphrase-encrypted PKCS#8 DER private key is accepted too — it is wrapped as an <code>ENCRYPTED PRIVATE KEY</code> block and decoded with the passphrase field, over HTTPS.</li><li>The whole request (pasted text + uploaded files) is posted in one body, capped by <code>$MAX_POST</code> (default <strong>4 MiB</strong>) and decoded server-side in a single response — there is no client-side batching, so a very large certificate list is simply one large upload; raise <code>$MAX_POST</code> if you need more.</li><li><strong>CSR generator</strong> (<code>New CSR</code> button on each end-entity certificate): opens a separate screen primed with the certificate&#x27;s Subject and SAN, editable, with select boxes for a new key (RSA 2048/3072/4096 or EC P-256/384/521) and the signature digest, or paste an existing private key for a same-key renewal. The CSR is public (shown and downloadable); a newly generated private key is HTTPS + &quot;Allow conversion&quot; gated and never shown on the page. See <em>Generating a CSR</em>.</li><li><strong>Security warnings</strong> per certificate: weak RSA key (&lt; 2048), SHA-1 / MD5 signature, over-long validity (configurable schedule, see below), self-signed end-entity, expired / not-yet-valid.</li><li><strong>Validity-period warning by issue date</strong> (<code>VALIDITY_PERIODE</code>): the maximum allowed leaf lifetime has changed over time (825 → 398 → 200 → 100 → 47 days), so the cap is a schedule keyed on the certificate&#x27;s <code>notBefore</code> rather than a fixed 398. A longer-than-allowed leaf is flagged with the applicable cap and the window it falls in. The check applies only to <strong>publicly-anchored</strong> leaves; an <strong>internal</strong> certificate (one that does not chain to a public root) has no fixed maximum and is exempted with a note saying so (see <em>Internal certificates</em> below).</li><li><strong>CRL decoder</strong>: paste or upload an X.509 CRL (<code>-----BEGIN X509 CRL-----</code> or DER) to see its issuer, this/next-update, current-or-superseded status, the revoked count and a sample of revoked serials.</li><li><strong>Expiry countdown</strong> (&quot;valid (expires in N days)&quot;, amber within 30 days, red with &quot;N days ago&quot; once expired) and an optional <strong>hostname ↔ SAN/CN match</strong> (RFC 6125 single-label wildcards). The hostname field accepts several comma-separated names, each checked and reported on its own line, and the match is shown only for end-entity (leaf) certificates.</li><li><strong>SPKI pin</strong> (<code>pin-sha256</code>, base64) shown per certificate, alongside the MD5/SHA-1/SHA-256 fingerprints.</li><li><strong>Trust verification</strong> (pure Perl — <strong>no</strong> <code>openssl verify</code>): when the <strong>&quot;Validate trust&quot;</strong> box is ticked, each end-entity leaf — and a self-signed root uploaded on its own — is checked for <em>membership</em> against <strong>every</strong> available trust store (full detail under <strong>Multi-store trust verification</strong> below), reporting <em>trusted / untrusted / distrusted / expired</em>. It validates the chain and validity dates, not names or policies, and is deliberately <strong>distinct from cache completion</strong>: the individual <code>$CA_CACHE</code> entries are a completion aid and are <strong>never</strong> used as trust anchors — only the trust stores and <code>$CUSTOMER_TRUSTED_CA_DIR</code> decide trust. The section is shown only when at least one store exists.</li><li><strong>Cross-signing aware trust.</strong> Trust anchors are matched by <strong>public key (SPKI)</strong>, not only by fingerprint, so a cross-signed CA that shares a trusted root&#x27;s key (e.g. <em>USERTrust RSA</em>, cross-signed by <em>AAA Certificate Services</em>) is itself recognised as trusted and the chain stops there, instead of following a legacy cross-sign to an anchor that is not in the store. When several certificates sign a child, the trust walk picks the issuer that best reaches an anchor: a <strong>trusted</strong> candidate first (stop there), otherwise a <strong>cross-signed</strong> (non-self-signed) candidate that keeps climbing toward a trusted root in preference to a self-signed dead-end. This is what makes a <strong>brand-new cross-signed root</strong> validate before it lands in the trust stores — e.g. Let&#x27;s Encrypt&#x27;s <em>Generation Y</em> <strong>ISRG Root YR</strong> (RSA) / <strong>Root YE</strong> (ECDSA), cross-signed by the already-trusted ISRG Root X1 / X2: the chain must include the <strong>cross-signed</strong> Root YR (issuer <em>ISRG Root X1</em>), not the self-signed one, and X1 must be in the selected store.</li><li><strong>Browser-distrust warning.</strong> The trust section flags when a chain anchor is under a browser distrust constraint — Chrome&#x27;s <code>SCTNotAfter</code> or a full TLS distrust — from a curated list of affected Sectigo legacy roots (USERTrust / COMODO / AAA). This is browser metadata, <strong>not</strong> part of the certificate; the verdict against the configured trust store is unchanged. When the leaf carries embedded SCTs, the <strong>earliest SCT</strong> is compared against the <code>SCTNotAfter</code> cutoff for a precise <em>before/after</em> verdict.</li><li><strong>Embedded SCT timestamps</strong> (RFC 6962 Certificate Transparency): leaf certificates show each embedded Signed Certificate Timestamp with <strong>millisecond precision</strong> (<code>YYYY-MM-DD HH:MM:SS.mmm UTC</code>), so several SCTs logged within the same second are distinguishable. SCTs are embedded in leaf certificates only, so roots and intermediates show none.</li><li><strong>Multi-store trust verification.</strong> Alongside the configured store (<code>$TRUST_CA</code> / Mozilla), the <strong>Chrome</strong>, <strong>Microsoft</strong> and <strong>Apple</strong> root stores can be primed (<code>prime_trust.pl</code>), and your own <strong>Customer / Enterprise</strong> roots can be trusted via a drop-in directory (<code>$CUSTOMER_TRUSTED_CA_DIR</code>, see below). A <strong>&quot;Validate trust&quot;</strong> checkbox (default on) controls the trust section; when ticked, each leaf — or, if only self-signed certificates were uploaded, each root on its own — is validated against <strong>every</strong> available store and the result is a per-store table: <strong>TRUSTED</strong> (the chain reaches an anchor in that store), <strong>UNTRUSTED</strong> (it does not), or <strong>DISTRUSTED</strong> (the anchor <em>is</em> in the store but that browser rejects this certificate via distrust metadata — e.g. Chrome&#x27;s SCTNotAfter, labelled &quot;Chrome 153+&quot;). So a Sectigo chain can read TRUSTED under Mozilla/Microsoft/ Apple yet DISTRUSTED under Chrome for a post-cutoff SCT, all in one view. Validation is a chain-and-dates <em>membership</em> check plus the curated distrust metadata; it does <strong>not</strong> enforce CT logging, so a membership pass is not by itself a browser&#x27;s verdict. One validity note and one distrust note are shown under the table.</li><li><strong>Customer / enterprise trust anchors (<code>$CUSTOMER_TRUSTED_CA_DIR</code>).</strong> A drop-in <strong>directory</strong> of <code><em>.pem</code> files, each a root your organisation trusts but that no public program ships (e.g. an internal <code>ACME Group Root CA 1</code>). Every <code></em>.pem</code> in the directory is read (sorted, one or more PEM blocks per file) and used as a trust store: it appears as its own <strong>Customer / Enterprise</strong> column in the per-leaf trust table, and a chain that reaches one of these roots validates <strong>TRUSTED</strong>. The same roots are also offered to chain auto-completion, so uploading just a leaf + its intermediate (signed by one of these roots) completes to the root in the diagram. This is deliberately separate from the <code>$CA_CACHE</code> completion cache:</li></ul>
+<div class="table-wrap"><table><thead><tr><th></th><th><code>$CA_CACHE</code> (completion cache)</th><th><code>$CUSTOMER_TRUSTED_CA_DIR</code> (trust anchors)</th></tr></thead><tbody><tr><td>role</td><td>fill chain gaps only</td><td><strong>decide trust</strong> (validate against)</td></tr><tr><td>contents</td><td>every CA harvested from uploads + primed roots</td><td>only roots <strong>you</strong> place there</td></tr><tr><td>populated by</td><td>the web app (auto-harvest) + <code>prime_trust.pl</code></td><td>an <strong>admin</strong>, by hand</td></tr><tr><td>ownership</td><td>web-user owned, <strong>web-writable</strong></td><td><strong>admin-owned, read-only to the web user</strong></td></tr></tbody></table></div>
+<p>  Because entries here are <strong>trust anchors</strong>, the directory must <em>not</em> be   web-writable — otherwise anyone who could drop a file in it could have their   own root trusted (a MITM foothold). Recommended permissions:</p>
+<span class="file-label">code</span>
+<pre><code>install -d -m 0755 -o root -g root /etc/decode_cer/customer-trusted-ca.d
+install -m 0644 -o root -g root  ACME_Group_Root_CA_1.pem \
+                                 /etc/decode_cer/customer-trusted-ca.d/</code></pre>
+<p>  The web user needs <strong>read</strong> on the directory and files, never <strong>write</strong>. To   trust a root, copy its PEM in; to untrust it, remove the file. The directory is   ignored when empty or unset (<code>&#x27;&#x27;</code>).</p>
+<ul><li>Certificates: full subject/issuer DN and components, version, serial (hex + decimal), validity window and status, public-key algorithm and size, signature algorithm, SAN, key usage / extended key usage, basic constraints, CRL distribution points, certificate policies, subject/ authority key identifiers (hex), fingerprints (MD5/SHA1/SHA256), and more. DN fields containing non-ASCII characters (UTF8String, e.g. umlauts) are rendered correctly as UTF-8.</li><li><strong>Role markers</strong>: a cert is tagged with a <em>Root-CA</em> pill (CA and self-signed) or an <em>Intermediate-CA</em> pill (CA but not self-signed) next to its title; end-entity (leaf) certificates carry no pill. The CA property is read from the <code>basicConstraints</code> <strong>cA</strong> BOOLEAN in the DER (authoritative per RFC 5280, and present even on roots that carry no KeyUsage extension), falling back to KeyUsage <code>keyCertSign</code>. A certificate pulled from the CA cache to complete a chain additionally carries a grey <em>Cached</em> pill.</li><li><strong>Extended key usage</strong> OIDs are shown by their readable name and purpose (e.g. <code>serverAuth</code> — TLS Web Server Authentication), with the raw OID in a hover tooltip. Known standard and vendor OIDs (incl. Intel AMT) are mapped in <code>%EKU_NAME</code>; unknown OIDs fall back to the dotted OID.</li><li><strong>PKCS#10 CSRs</strong> (<code>-----BEGIN CERTIFICATE REQUEST-----</code>): subject, key algorithm/size, signature algorithm, requested extensions (SAN, key usage, …) and a self-signature check.</li><li><strong>Private keys</strong> (<code>PRIVATE KEY</code>, <code>RSA/EC/DSA PRIVATE KEY</code>, <code>ENCRYPTED PRIVATE KEY</code>): type, key size / curve, and <strong>public parameters only</strong> (RSA modulus + exponent, EC public point, DSA p/q/g/y) plus a public-key SHA-256. Encrypted keys are decoded with the passphrase field. <strong>Private keys are processed over HTTPS only</strong>, and the private scalar is never displayed. PEM and PFX inputs are never mixed. The passphrase fields are native masked <code>type=password</code> inputs; to stop the browser from offering to save them, a small script moves each value into a hidden field on submit and neutralises the password input. With JavaScript disabled the field still submits and masks - only the browser&#x27;s save prompt reappears.</li><li><strong>Key / request matcher.</strong> When a certificate, a private key and/or a PKCS#10 CSR are pasted together, a <strong>Key / request match</strong> section reports whether they share a public key (comparing the SubjectPublicKeyInfo SHA-256) — answering &quot;is this the right key/CSR for this certificate?&quot;. It covers cert↔key, cert↔CSR and key↔CSR; key rows appear over HTTPS only.</li><li><strong>Copy-to-clipboard buttons</strong> on the fingerprints (MD5/SHA-1/SHA-256) and the SPKI pin, with a plain-<code>execCommand</code> fallback and a brief &quot;copied&quot; flash; hidden when printing.</li><li><strong>PKCS#12 / PFX upload</strong> (HTTPS only): verifies the MAC/password, decodes the bundled certificate(s) (reusing the certificate view and chain analysis) and the private key&#x27;s public parameters, and checks that the key matches the leaf certificate (standard SPKI SHA-256). The private key itself is never shown. The file is read with the <strong>openssl binary</strong> when available (a 3.x build reads both modern AES-256/PBKDF2 and legacy RC2-40/3DES containers), falling back to the in-process <code>Crypt::OpenSSL::PKCS12</code>. If only a 1.0.2 reader is present and the container is modern, a note points the admin at a 3.x <code>OPENSSL_BIN</code>.</li><li><strong>Java KeyStore import</strong> (<code>.jks</code> / <code>.jceks</code>): there is no OpenSSL/pure-Perl reader for these proprietary Java formats, so import is a <code>keytool</code> bridge in two tiers. <strong>Tier A</strong> lists <strong>every certificate</strong> in the keystore with the <strong>store password alone</strong> (<code>keytool -list -rfc</code>) — in JKS a certificate carries no password of its own (only private keys do), so one password reads a whole truststore — and each cert flows into the normal certificate view, chain analysis and trust table. The certificates are <strong>grouped by alias/slot</strong>, each slot labelled with its alias and whether it is a private-key entry, so in a multi-key store you can see which alias (and key password) holds which certificate. <strong>Tier B</strong> extracts <strong>one private key, by alias</strong> (<code>keytool -importkeystore</code> → PKCS#12). The key is read back with the <strong>openssl binary</strong> (not <code>Crypt::OpenSSL::PKCS12</code>, which rejects keytool&#x27;s IBM <code>1.3.18.0.2.28.24</code> bag attribute); its <strong>public parameters are shown over HTTPS just like a PFX decode</strong>, and the <strong>&quot;Allow conversion&quot;</strong> checkbox gates only the download buttons. Fields: <em>store password</em> (required), <em>key password</em> (optional; blank ⇒ store password), <em>key alias</em> (optional). <code>keytool</code> applies one key password per run, so a keystore holding several keys under <strong>different</strong> key passwords is handled one alias at a time — submit with no alias and the result lists the private-key aliases to choose from. Needs <code>keytool</code> at run time; the upload block is hidden when it is absent. Magic-sniffed (JKS <code>0xFEEDFEED</code>, JCEKS <code>0xCECECECE</code>); a PKCS#12 is redirected to the PFX upload, and BKS/UBER are not supported.</li><li><strong>Chain analysis</strong>: links are matched by <em>Issuer DN = Subject DN</em> and drawn as a Mermaid diagram (leaf → … → root), with a plain-text fallback. The &quot;Analyze chain&quot; button is active only when more than one certificate is decoded.</li><li><strong>Optional CRL revocation check</strong> (opt-in checkbox, offered on both the PEM and the PFX form): a CRL is fetched server-side, parsed once, and a compact <strong>serial index</strong> is cached on disk (<code>$CRL_CACHE</code>); subsequent checks reload the index (fast) until the CRL&#x27;s <code>nextUpdate</code>, with no re-parse. Fetches follow the proxy configuration automatically (<code>PROXY</code> + <code>LOCAL_NETWORK</code>): local distribution points go direct, everything else via the proxy. Result per certificate: <em>good / REVOKED / unknown</em>; revoked certificates are highlighted red in the chain. No revocation of CSRs. A full-page spinner is shown while the form is processed. A CRL larger than <code>$CRL_MAX</code> (6 MB) is reported &quot;not checked&quot; and that decision is remembered for <code>$CRL_TOOBIG_TTL</code> so it is not re-downloaded every request; the first fetch of a large (but under-cap) CRL is slow in pure Perl, after which the cached index is fast — OCSP remains the quickest option for big-CRL CAs such as Sectigo.</li><li><strong>Optional OCSP revocation check</strong> (opt-in checkbox): each non-root certificate is queried live from its OCSP responder (routed per <code>PROXY</code> + <code>LOCAL_NETWORK</code>) — the request is built and the signed response verified with <code>openssl</code>, the HTTP POST goes via <code>LWP</code>. Result per certificate: <em>good / revoked / unknown</em>.</li><li><strong>Online certificate check</strong> (opt-in, <strong>off by default</strong> — set <code>$ENABLE_ONLINE_CHECK = 1</code>). A <strong>Check a live server</strong> form opens a TLS connection to a <code>host:port</code> and decodes the certificate <strong>chain the server actually serves</strong>, running it through the same chain analysis, trust table and optional CRL/OCSP checks as pasted input. <strong>StartTLS</strong> is supported for <code>smtp</code> / <code>imap</code> / <code>pop3</code> / <code>ftp</code> (implicit TLS otherwise, e.g. 443/465/636/993). The fetch uses the system <code>openssl s_client</code>; when <code>PROXY</code> is set, non-local targets are tunnelled through it by a <strong>built-in Perl <code>CONNECT</code> forwarder</strong> (<code>_connect_tunnel_fork</code>, core modules only), so it works even on <strong>OpenSSL 1.0.2u</strong>, which has no <code>s_client -proxy</code>. <strong>Routing follows <code>PROXY</code> + <code>LOCAL_NETWORK</code></strong> (see <em>Forward proxy and the local network</em> below): targets in the local network are reached directly, everything else via the proxy. The only form toggle, <strong>&quot;Ignore local network (fetch via proxy)&quot;</strong>, forces an otherwise-local target through the proxy (for a domain that exists both internally and externally); it is shown only when a proxy is active <em>and</em> <code>LOCAL_NETWORK</code> is set. <strong>SSRF-guarded:</strong> on the direct path, loopback, link-local and multicast are <strong>always</strong> refused, and a private (RFC1918/CGNAT/ULA) target is refused unless <code>LOCAL_NETWORK</code> covers it. The direct path also <strong>pins the vetted IP</strong> — the connection is made to the address that passed the guard, not by re-resolving the name, so DNS rebinding between the check and the connection cannot redirect it (the CRL/OCSP <code>http</code> fetches pin the same way, carrying the original name in <code>Host:</code>). This flow is <strong>read-only</strong>: it only inspects what a server presents, so <strong>no private keys are involved</strong> and the conversion/download panel does not apply. <code>$ONLINE_TIMEOUT</code> (default 15 s) bounds the whole fetch. The <em>Server</em> panel also reports the <strong>negotiated TLS version and cipher</strong> and the <strong>OCSP-stapling status</strong> (<code>s_client -status</code>: <em>not stapled</em> / <em>stapled (status: good/REVOKED)</em>), parsed from the same handshake output. <strong>Incomplete-chain detection.</strong> Sending the full chain (leaf + every intermediate) is the server&#x27;s job; only the root may be omitted. If an <strong>intermediate</strong> had to be backfilled from the local CA cache, the result shows a prominent <strong>&quot;the server is misconfigured&quot;</strong> warning that <strong>names the missing intermediate(s)</strong> and the served certificate each one is the issuer of — rather than silently presenting a chain the server never sent. The backfilled certificates are still shown (marked <em>Cached</em>) so the full picture is visible, but clearly flagged as <strong>not</strong> served by the server. A missing <strong>root</strong> is not flagged (clients ship roots).</li><li><strong>Intercepting-proxy detection</strong> (<code>INTERCEPT_CA</code>). On a network with a TLS-inspecting (&quot;SSL inspection&quot;) proxy, an HTTPS fetch through the proxy returns a certificate the <strong>proxy minted</strong>, not the origin server&#x27;s — easy to mistake for the real thing. List the inspecting proxy&#x27;s CA name(s) in <code>INTERCEPT_CA</code> and any decoded certificate <strong>issued by</strong> (or that <strong>is</strong>) one of them raises a prominent red banner — <em>&quot;⚠ WARNING: Certificate generated by intercepting proxy.&quot;</em> — plus a per-certificate warning. Matched case-insensitively against the Issuer CN (the intercepted leaf) or Subject CN (the proxy CA itself); it fires in every flow (online check, paste, PFX, JKS).</li><li><strong>Revocation timing.</strong> When a CRL or OCSP check runs, a one-line summary at the end of the page reports how long the CRL and OCSP lookups took and how many certificates were checked (wall-clock, via <code>Time::HiRes</code>), so a slow distribution point or responder is easy to spot.</li><li><strong>CA-certificate cache / chain auto-completion.</strong> Every decoded CA (intermediate or root) certificate is stored in a web-writable cache dir (<code>$CA_CACHE</code>, deduplicated by SHA-256). When a decoded chain is missing an issuer, it is filled from the cache — but a cached CA is only ever added when it is <strong>cryptographically verified to have signed</strong> the child (RSA/ECDSA via CryptX), matched by Authority/Subject Key Identifier or issuer/subject DN. Auto-completed certificates are drawn as dashed nodes in the chain diagram, shown as full decoded boxes marked with a grey <em>Cached</em> pill, and included in full-chain / PFX downloads. Signature-verified completion only fills gaps — it is <strong>not</strong> a trust validation. Cached certificates are kept <strong>until they expire</strong>: an entry past its <code>notAfter</code> is dropped from the cache the next time the cache is read. Because intermediates are cached too, a later upload of just a leaf + its private key can often be completed to a full chain (and so converted to PFX / full-chain formats) from the cache alone. Set <code>$CA_CACHE=&#x27;&#x27;</code> to disable. The <code>$CA_CACHE_MAX</code> flood-cap counts only genuinely <strong>harvested</strong> entries: the trust-store roots that <code>prime_trust.pl --cache</code> seeds into the cache, and the <code>*_trust.pem</code> bundles, are exempt — so seeding all four stores (~200+ roots) never consumes the cap or starves the harvest of a real upload.</li><li><strong>Conversion / download</strong> (opt-in checkbox &quot;Allow conversion&quot;, default off, HTTPS only). On the decoded page: The download buttons are grouped into <strong>PEM</strong>, <strong>DER</strong>, <strong>PKCS#12 / PFX</strong> and <strong>Java KeyStore</strong> blocks. The DER block offers the certificate, the private key as traditional or PKCS#8 DER, a passphrase-<strong>encrypted</strong> PKCS#8 DER key, and the full chain as a PKCS#7 <code>.p7b</code>.</li><li><em>From a PFX:</em> download the leaf certificate; the private key as traditional (<code>RSA/EC/DSA PRIVATE KEY</code>), PKCS#8 (<code>PRIVATE KEY</code>) or passphrase-encrypted (<code>ENCRYPTED PRIVATE KEY</code>, AES-256); the intermediates with or without the root; the full chain (leaf + CA); or an everything bundle (key + chain).</li><li><em>From pasted PEM</em> (private key + its matching certificate + optional chain): build a PKCS#12 with or without the root, prompting for the PFX password and naming the entry after the certificate CN.</li><li><em>Java KeyStore:</em> build a legacy <code>.jks</code> (with or without the root), prompting for a keystore password (6-char minimum, as keytool requires) and an entry alias (pre-filled with the CN). The keystore is produced by building a PKCS#12 and converting it with <code>keytool -importkeystore</code>; every password is handed to openssl and keytool only through <code>0600</code> files (<code>-pass file:</code>, <code>-*pass:file</code>), never on the command line or the environment. Shown only when both <code>openssl</code> and <code>keytool</code> (<code>$KEYTOOL</code>) are available. <code>.jks</code> is the legacy format; on Java 8+ the <code>.p12</code> above also loads directly as a keystore of type <code>PKCS12</code>.</li><li>A <strong>red warning</strong> is shown whenever no root certificate is present (the chain cannot be verified, so a missing intermediate cannot be detected). Key material is produced on the server and streamed only to the requester with <code>Cache-Control: no-store</code>; <code>openssl</code> (and, for JKS, <code>keytool</code>) are driven via an argument list with pass phrases passed through <code>0600</code> files, never the environment or <code>argv</code>. The disk touches are short-lived <code>0600</code> temp files during PKCS#12 / keystore generation (the tools need seekable inputs), unlinked immediately and reaped on a TTL if a crash strands one. Generated PKCS#12 files use the host OpenSSL&#x27;s default algorithms: OpenSSL 1.0.2 emits RC2/3DES + SHA-1 MAC (legacy but maximally compatible), while OpenSSL 3.x emits AES-256/PBKDF2 + SHA-256 MAC. Set <code>PFX_EXPORT_LEGACY = 1</code> to force the old scheme on a 3.x build for ancient consumers. The transient PKCS#12 that the JKS build feeds to <code>keytool</code> is always written with the legacy scheme on 3.x, so IBM SDK Java 8 <code>keytool</code> can read it.</li></ul>
+<hr>
+</section>
+<section id="validation--check-flows">
+<div class="section-kicker">02</div>
+<h2>Validation &amp; check flows</h2>
+<p>The diagrams below summarise how input is processed and how the chain, revocation and trust checks work. (They render in <code>README.html</code>; the plain-text <code>README</code> keeps the surrounding prose.)</p>
+<p><strong>Input pipeline.</strong> Pasted text and uploaded files are normalised to PEM, split into blocks, and each block is dispatched by type.</p>
+<pre class="mermaid">flowchart TD
+  IN[&quot;Paste text and/or upload files&quot;] --&gt; NB[&quot;normalize_blob()&quot;]
+  NB --&gt;|&quot;PEM text&quot;| SP[&quot;split into PEM blocks&quot;]
+  NB --&gt;|&quot;binary DER / PKCS#7&quot;| OS[&quot;openssl -&gt; PEM&quot;]
+  NB --&gt;|&quot;encrypted PKCS#8 DER&quot;| EK[&quot;wrap as ENCRYPTED PRIVATE KEY&quot;]
+  OS --&gt; SP
+  EK --&gt; SP
+  SP --&gt; TY{&quot;block type?&quot;}
+  TY --&gt;|&quot;CERTIFICATE&quot;| DC[&quot;decode_one()&quot;]
+  TY --&gt;|&quot;CERTIFICATE REQUEST&quot;| CSR[&quot;decode_csr()&quot;]
+  TY --&gt;|&quot;PRIVATE KEY&quot;| PK[&quot;decode_key() - HTTPS only&quot;]
+  TY --&gt;|&quot;X509 CRL&quot;| CRLB[&quot;decode_crl()&quot;]</pre>
+<p><strong>Chain building &amp; cache completion.</strong> Every decoded CA is harvested into the cache; missing issuers are filled from the input and the cache, but only after the signature is cryptographically verified.</p>
+<pre class="mermaid">flowchart TD
+  S[&quot;decoded certificates&quot;] --&gt; H[&quot;harvest CA certs into the cache&quot;]
+  S --&gt; R[&quot;for each cert: find its issuer&lt;br/&gt;(input + CA cache + trust-store &amp;&lt;br/&gt;customer roots)&quot;]
+  R --&gt; M{&quot;candidate matches by&lt;br/&gt;AKI=SKI or issuer DN = subject DN?&quot;}
+  M --&gt;|&quot;no&quot;| STOP[&quot;chain ends here&quot;]
+  M --&gt;|&quot;yes&quot;| V[&quot;cert_signed_by():&lt;br/&gt;verify signature (CryptX, openssl fallback)&quot;]
+  V --&gt;|&quot;not verified&quot;| STOP
+  V --&gt;|&quot;verified&quot;| ADD[&quot;add issuer&lt;br/&gt;(mark Cached if from the CA cache)&quot;]
+  ADD --&gt; R
+  R --&gt; O[&quot;order leaf -&gt; intermediate -&gt; root,&lt;br/&gt;draw the chain diagram&quot;]</pre>
+<p><strong>Revocation (CRL).</strong> A CRL is parsed once into a cached serial index; later checks reload the index. OCSP is the fast alternative for big-CRL CAs.</p>
+<pre class="mermaid">flowchart TD
+  C[&quot;CRL check (opt-in)&quot;] --&gt; TB{&quot;&#x27;too big&#x27; marker still fresh?&quot;}
+  TB --&gt;|&quot;yes&quot;| NC[&quot;not checked&quot;]
+  TB --&gt;|&quot;no&quot;| IX{&quot;fresh serial index cached?&quot;}
+  IX --&gt;|&quot;yes&quot;| LK[&quot;look up serial (fast)&quot;]
+  IX --&gt;|&quot;no&quot;| FE[&quot;fetch via proxy (max_size = CRL_MAX)&quot;]
+  FE --&gt;|&quot;over CRL_MAX&quot;| WM[&quot;write &#x27;too big&#x27; marker -&gt; not checked&quot;]
+  FE --&gt;|&quot;ok&quot;| PA[&quot;parse once, cache serial index&quot;]
+  PA --&gt; LK
+  LK --&gt; Q{&quot;serial listed?&quot;}
+  Q --&gt;|&quot;yes&quot;| REV[&quot;REVOKED&quot;]
+  Q --&gt;|&quot;no&quot;| GD[&quot;good (not revoked)&quot;]</pre>
+<p><strong>Trust verification (pure Perl).</strong> When the <strong>&quot;Validate trust&quot;</strong> checkbox is ticked (default), each end-entity leaf — or, when only self-signed certificates were uploaded, each root on its own — is validated against <strong>every</strong> available trust store (Mozilla, Chrome, Microsoft, Apple, a configured <code>$TRUST_CA</code> bundle, and/or your <code>$CUSTOMER_TRUSTED_CA_DIR</code> enterprise roots). The chain is walked upward with signature-verified issuer resolution — preferring a trusted anchor, then a cross-sign that keeps climbing, over a self-signed dead-end — and the result is a per-store table.</p>
+<p>Each cell is one of three verdicts:</p>
+<div class="table-wrap"><table><thead><tr><th>Verdict</th><th>Meaning</th></tr></thead><tbody><tr><td><strong>TRUSTED</strong></td><td>The built chain reaches a certificate that is <strong>in that store</strong> (matched by fingerprint <em>or</em> public key, so a cross-signed root counts), and every certificate in the chain is within its validity dates.</td></tr><tr><td><strong>UNTRUSTED</strong></td><td>The chain <strong>does not reach any anchor in that store</strong> — the root it ends at is not present (e.g. a brand-new root not yet shipped, or the wrong hierarchy). This is about <em>store membership</em>, nothing else.</td></tr><tr><td><strong>DISTRUSTED</strong></td><td>The anchor <strong>is</strong> in the store, so membership passes, <strong>but that browser rejects this specific certificate via distrust metadata</strong> that is not part of the certificate. Today that means Chrome&#x27;s <strong>SCTNotAfter</strong>: a Sectigo legacy root (USERTrust/COMODO) whose SCTNotAfter date has passed for this leaf&#x27;s earliest SCT. Labelled <strong>&quot;(Chrome 153+)&quot;</strong> because the constraint is version-gated — older Chrome still trusts it. It is applied <strong>only to the affected store(s)</strong> (SCTNotAfter → Chrome only; a reached full-distrust date → Chrome + Mozilla).</td></tr></tbody></table></div>
+<p>A chain that is <strong>expired</strong> or <strong>not yet valid</strong> shows <strong>EXPIRED</strong> / <strong>NOT YET VALID</strong> in every cell instead (validity is a property of the certificates, not the anchors). One validity note and one browser-distrust note are shown once under each leaf&#x27;s table.</p>
+<div class="callout note"><p><strong>Membership is not a browser verdict.</strong> TRUSTED here means &quot;an anchor for this chain is in that store&quot; — it does <strong>not</strong> perform hostname/policy validation or CT-log enforcement. DISTRUSTED is the one case where the tool <em>does</em> fold in a known browser rejection, from its curated/primed distrust data. Treat the table as a strong indicator, and the DISTRUSTED note as the actionable one.</p></div>
+<pre class="mermaid">flowchart TD
+  L[&quot;leaf certificate&lt;br/&gt;(or a self-signed root on its own)&quot;] --&gt; ST[&quot;for each available trust store:&lt;br/&gt;Mozilla / Chrome / Microsoft / Apple /&lt;br/&gt;configured / Customer-Enterprise&quot;]
+  ST --&gt; FP{&quot;chain reaches an anchor&lt;br/&gt;in THIS store?&lt;br/&gt;(fingerprint or SPKI)&quot;}
+  FP --&gt;|&quot;no issuer / self-signed&lt;br/&gt;root not in store&quot;| UT[&quot;UNTRUSTED&quot;]
+  FP --&gt;|&quot;yes&quot;| DV{&quot;browser distrusts this&lt;br/&gt;cert in this store?&lt;br/&gt;(e.g. Chrome SCTNotAfter)&quot;}
+  DV --&gt;|&quot;yes&quot;| DS[&quot;DISTRUSTED&lt;br/&gt;(Chrome 153+)&quot;]
+  DV --&gt;|&quot;no&quot;| TR[&quot;TRUSTED&quot;]
+  L --&gt; VD{&quot;chain validity dates ok?&quot;}
+  VD --&gt;|&quot;expired / not yet valid&quot;| EX[&quot;EXPIRED / NOT YET VALID&lt;br/&gt;(all cells)&quot;]</pre>
+<hr>
+</section>
+<section id="requirements">
+<div class="section-kicker">03</div>
+<h2>Requirements</h2>
+<p>Perl 5 with the following modules.</p>
+<p><strong>Required (certificate decoding):</strong></p>
+<ul><li><code>CGI</code></li><li><code>Crypt::X509</code></li><li><code>Crypt::OpenSSL::X509</code></li><li><code>MIME::Base64</code> (core)</li></ul>
+<p><strong>Optional – CSR decoding:</strong></p>
+<ul><li><code>Crypt::PKCS10</code></li></ul>
+<p><strong>Optional – private-key decoding:</strong></p>
+<ul><li><code>CryptX</code> (<code>Crypt::PK::RSA</code>, <code>Crypt::PK::ECC</code>, <code>Crypt::PK::DSA</code>); <code>Digest::SHA</code> (core). Only used over HTTPS.</li></ul>
+<p><strong>Optional – PKCS#12 / PFX upload:</strong></p>
+<ul><li><code>Crypt::OpenSSL::PKCS12</code> (plus <code>CryptX</code>, as above, for the key). Only used over HTTPS.</li></ul>
+<p><strong>Optional – conversion / download:</strong></p>
+<ul><li>the <code>openssl</code> command-line binary (for PKCS#8, encrypted-key and PKCS#12 output); <code>CryptX</code> and <code>Crypt::OpenSSL::PKCS12</code> as above; <code>IPC::Open3</code>, <code>File::Temp</code>, <code>File::Spec</code> (all core). Traditional-PEM and plain certificate downloads work without <code>openssl</code>; the PKCS#8/encrypted/PFX buttons are hidden when it is not found.</li><li>for the <strong>Java KeyStore</strong> features — both the <code>.jks</code> download <em>buttons</em> and the JKS/JCEKS <strong>import</strong> upload — additionally the <code>keytool</code> binary from a JDK/JRE. <code>$KEYTOOL</code> defaults to <code>&#x27;&#x27;</code> = <strong>auto-discover</strong> (<code>$PATH</code>, then the usual JDK layouts: Linux <code>/usr/lib/jvm/<em></code>, Oracle <code>/usr/java/</em></code>, AIX <code>/usr/java<em></code>); set an absolute path to pin one — an explicit config value always wins. Both are hidden when <code>keytool</code> is not found. Verified with IBM SDK Java 8 (AIX) and OpenJDK 17–21 (Linux). JKS </em>import* reads the extracted key with the <code>openssl</code> binary, not <code>Crypt::OpenSSL::PKCS12</code>.</li></ul>
+<p><strong>Optional – CRL revocation check:</strong></p>
+<ul><li><code>LWP::UserAgent</code></li><li><code>Crypt::X509::CRL</code> (pulls in <code>Convert::ASN1</code>, already required by <code>Crypt::X509</code>)</li><li><code>Digest::MD5</code>, <code>File::Path</code> (both core)</li></ul>
+<p>If an optional module is missing, the corresponding feature is disabled gracefully and the rest of the tool keeps working.</p>
+<h3 id="cpan-distributions">CPAN distributions</h3>
+<p>For provisioning, the complete set of CPAN distributions (the directly used modules plus their dependency closure), as resolved on <strong>Perl 5.28</strong>, is:</p>
+<span class="file-label">code</span>
+<pre><code>CGI
+Convert-ASN1
+Crypt-OpenSSL-PKCS12
+Crypt-OpenSSL-X509
+Crypt-PKCS10
+Crypt-X509
+Crypt-X509-CRL
+CryptX
+HTML-Parser
+HTTP-Date
+HTTP-Message
+JSON
+libwww-perl
+Try-Tiny
+URI</code></pre>
+<p>Notes:</p>
+<ul><li><code>CGI</code> was removed from the Perl core in 5.22, so on 5.28 it must be installed from CPAN.</li><li><code>Convert-ASN1</code> is pulled in by <code>Crypt-X509</code> and <code>Crypt-PKCS10</code>.</li><li><code>HTML-Parser</code>, <code>HTTP-Date</code>, <code>HTTP-Message</code>, <code>JSON</code>, <code>libwww-perl</code>, <code>Try-Tiny</code> and <code>URI</code> make up the <code>LWP::UserAgent</code> stack used by the optional CRL revocation check; omit them if the CRL feature is not used.</li><li>Core modules used but not listed above (on 5.28): <code>MIME::Base64</code>, <code>Digest::SHA</code>, <code>Digest::MD5</code>, <code>File::Path</code>, <code>Encode</code>, <code>JSON::PP</code>.</li></ul>
+<p>Install the optional modules, e.g.:</p>
+<span class="file-label">shell</span>
+<pre><code><span class="c"># server without a direct Internet route -&gt; use the proxy for CPAN too</span>
+export http_proxy=http://proxy.acme.com:3128
+export https_proxy=http://proxy.acme.com:3128
+export PERL_MM_USE_DEFAULT=1
+cpan Crypt::PKCS10 Crypt::X509::CRL</code></pre>
+<h3 id="full-loaded-module-list-perl-528">Full loaded-module list (Perl 5.28)</h3>
+<p>For reference, every module loaded at runtime, whether it ships with the Perl core or comes from a CPAN distribution (generated with <code>perlmods.pl</code>):</p>
+<span class="file-label">code</span>
+<pre><code>MODULE                  CORE     ADDED    DISTRIBUTION
+<span class="c">----------------------  -------  -------  --------------------</span>
+CGI                     removed  v5.4.0   CGI
+CGI::Util               removed  v5.6.1   CGI
+Carp                    yes      v5.0.0   perl
+Config                  yes      v5.3.70  perl
+Convert::ASN1           no       -        Convert-ASN1
+Convert::ASN1::IO       no       -        Convert-ASN1
+Convert::ASN1::_decode  no       -        Convert-ASN1
+Convert::ASN1::_encode  no       -        Convert-ASN1
+Convert::ASN1::parser   no       -        Convert-ASN1
+Crypt::Cipher           no       -        CryptX
+Crypt::Digest           no       -        CryptX
+Crypt::Misc             no       -        CryptX
+Crypt::Mode::CBC        no       -        CryptX
+Crypt::Mode::CFB        no       -        CryptX
+Crypt::Mode::ECB        no       -        CryptX
+Crypt::Mode::OFB        no       -        CryptX
+Crypt::OpenSSL::PKCS12  no       -        Crypt-OpenSSL-PKCS12
+Crypt::OpenSSL::X509    no       -        Crypt-OpenSSL-X509
+Crypt::PK               no       -        CryptX
+Crypt::PK::DSA          no       -        CryptX
+Crypt::PK::ECC          no       -        CryptX
+Crypt::PK::RSA          no       -        CryptX
+Crypt::PKCS10           no       -        Crypt-PKCS10
+Crypt::PRNG             no       -        CryptX
+Crypt::X509             no       -        Crypt-X509
+Crypt::X509::CRL        no       -        Crypt-X509-CRL
+CryptX                  no       -        CryptX
+Cwd                     yes      v5.0.0   perl
+Data::Dumper            yes      v5.5.0   perl
+Digest::MD5             yes      v5.7.3   perl
+Digest::SHA             yes      v5.9.3   perl
+Digest::base            yes      v5.8.3   perl
+DynaLoader              yes      v5.0.0   perl
+Encode                  yes      v5.7.3   perl
+Encode::Alias           yes      v5.8.0   perl
+Encode::Config          yes      v5.8.0   perl
+Encode::Encoding        yes      v5.7.3   perl
+Encode::MIME::Name      yes      v5.8.9   perl
+Exporter                yes      v5.0.0   perl
+Exporter::Heavy         yes      v5.6.0   perl
+Fcntl                   yes      v5.0.0   perl
+File::Basename          yes      v5.0.0   perl
+File::Path              yes      v5.1.0   perl
+File::Spec              yes      v5.4.50  perl
+File::Spec::Unix        yes      v5.4.50  perl
+HTML::Entities          no       -        HTML-Parser
+HTML::Parser            no       -        HTML-Parser
+HTTP::Date              no       -        HTTP-Date
+HTTP::Headers           no       -        HTTP-Message
+HTTP::Message           no       -        HTTP-Message
+HTTP::Request           no       -        HTTP-Message
+HTTP::Response          no       -        HTTP-Message
+HTTP::Status            no       -        HTTP-Message
+JSON                    no       -        JSON
+JSON::PP                yes      v5.13.9  perl
+JSON::PP::Boolean       yes      v5.13.9  perl
+LWP                     no       -        libwww-perl
+LWP::MemberMixin        no       -        libwww-perl
+LWP::Protocol           no       -        libwww-perl
+LWP::UserAgent          no       -        libwww-perl
+List::Util              yes      v5.7.3   perl
+MIME::Base64            yes      v5.7.3   perl
+Scalar::Util            yes      v5.7.3   perl
+Socket                  yes      v5.0.0   perl
+Storable                yes      v5.7.3   perl
+Storable::Limit         yes      v5.27.9  perl
+Sub::Util               yes      v5.21.4  perl
+Time::HiRes             yes      v5.7.3   perl
+Time::Local             yes      v5.0.0   perl
+URI                     no       -        URI
+URI::Escape             no       -        URI
+XSLoader                yes      v5.6.0   perl
+base                    yes      v5.4.50  perl
+bytes                   yes      v5.6.0   perl
+constant                yes      v5.4.0   perl
+integer                 yes      v5.0.0   perl
+overload                yes      v5.2.0   perl
+overloading             yes      v5.10.1  perl
+parent                  yes      v5.10.1  perl
+strict                  yes      v5.0.0   perl
+utf8                    yes      v5.6.0   perl
+vars                    yes      v5.2.0   perl
+warnings                yes      v5.6.0   perl
+warnings::register      yes      v5.6.0   perl</code></pre>
+<hr>
+</section>
+<section id="installation">
+<div class="section-kicker">04</div>
+<h2>Installation</h2>
+<p>This is a web tool, not a CPAN module, so there is nothing to compile. A <code>Makefile.PL</code> is provided only for convenience:</p>
+<span class="file-label">shell</span>
+<pre><code>perl Makefile.PL     # generate the Makefile
+make                 # no-op build (present so the usual flow works)
+make test            # perl -c on every source file + unit tests (t/*.t)
+make doc             # render README.md -&gt; README.html + README (plain text)
+make install         # PRINT where to copy which files - copies nothing</code></pre>
+<p><code>make test</code> runs <code>perl -c</code> on every source file and a small unit-test suite under <code>t/</code> that exercises the pure helpers directly from <code>decode_cer.mpl</code> (without a web server): DN normalisation for chain linking, hostname/SAN matching with wildcards, the ASN.1 TLV / SPKI / signature-field parsing behind SPKI pinning and signature verification, PEM↔DER round-trips, filename sanitising, the revocation-timing formatter, and the OpenSSL password-argument selector. A source file that fails to compile only because an optional module is missing on the build host is skipped rather than failed.</p>
+<p><code>make install</code> deliberately installs nothing (the destinations depend on your Apache layout); it prints the same file-placement guide shown below, which is also in the <code>INSTALL</code> file. Copy the files by hand:</p>
+<ol><li><strong>CGI script</strong> — copy <code>decode_cer.mpl</code> into your Apache <code>cgi-bin</code> directory and make it executable:</li></ol>
+<span class="file-label">shell</span>
+<pre><code>cp decode_cer.mpl /path/to/cgi-bin/
+chmod 755 /path/to/cgi-bin/decode_cer.mpl</code></pre>
+<p>   Make sure the directory executes CGI, e.g.:</p>
+<span class="file-label">Apache config</span>
+<pre><code>ScriptAlias /cgi-bin/ &quot;/path/to/cgi-bin/&quot;
+&lt;Directory &quot;/path/to/cgi-bin&quot;&gt;
+    Options +ExecCGI
+    Require all granted
+&lt;/Directory&gt;</code></pre>
+<ol><li><strong>Mermaid</strong> — copy <code>js/mermaid.min.js</code> to a location served by your web server, under <code>$URL_BASE/$JS_BASE</code> (default <code>/decode_cer/js/</code>):</li></ol>
+<span class="file-label">shell</span>
+<pre><code>cp js/mermaid.min.js /path/to/docroot/decode_cer/js/</code></pre>
+<p>   Adjust <code>$URL_BASE</code> / <code>$JS_BASE</code> in the script to match your layout.</p>
+<ol><li><strong>Stylesheet + icon</strong> — copy <code>decode_cer.css</code> and the logo <code>decode_cer.svg</code> to a location served by your web server, under <code>$URL_BASE/$CSS_BASE</code> (default <code>/decode_cer/css/</code>). <code>decode_cer.svg</code> is the browser favicon (the title-bar logo is inlined in the page, so it always renders):</li></ol>
+<span class="file-label">shell</span>
+<pre><code>cp decode_cer.css decode_cer.svg /path/to/docroot/decode_cer/css/</code></pre>
+<p>   Adjust <code>$URL_BASE</code> / <code>$CSS_BASE</code> in the script to match your layout. The    package also ships <code>decode_cer-50.png</code> / <code>decode_cer-100.png</code> (the same lock    icon as PNG, 50 px and 100 px) for use in <strong>email notifications</strong>, where    inline SVG is unreliable. <code>prime_trust.pl</code> already carries the 100 px PNG    embedded as base64 for its mail header; <code>imageconvert.pl</code> (included) is the    helper that re-encodes a PNG into that pasteable Perl block if the icon    changes.</p>
+<ol><li><strong>Help page</strong> — copy <code>README.html</code> under <code>$URL_BASE/$HELP_BASE</code> (default <code>/decode_cer/help/</code>) so the <strong>Help</strong> menu link resolves:</li></ol>
+<span class="file-label">shell</span>
+<pre><code>cp README.html /path/to/docroot/decode_cer/help/</code></pre>
+<ol><li>Open <code>http://&lt;host&gt;/cgi-bin/decode_cer.mpl</code> in a browser.</li></ol>
+<hr>
+</section>
+<section id="configuration">
+<div class="section-kicker">05</div>
+<h2>Configuration</h2>
+<p>Every setting has a built-in default at the top of <code>decode_cer.mpl</code> and may be overridden, <strong>without editing the script</strong>, from an external file at <code>/etc/decode_cer.cfg</code> (the path is <code>$CONFIG_FILE</code>). The file is a simple <code>KEY = VALUE</code> list:</p>
+<span class="file-label">code</span>
+<pre><code><span class="c"># /etc/decode_cer.cfg</span>
+OPENSSL_BIN = /opt/freeware/bin/openssl
+KEYTOOL     = /usr/java8_64/jre/bin/keytool   # optional; omit to auto-discover
+PROXY       = http://proxy.acme.com:3128
+CRL_MAX     = 6_000_000</code></pre>
+<p>Rules: blank lines and <code>#</code> comments are ignored; <strong>key names are case-insensitive</strong> (<code>PROXY</code>, <code>proxy</code> and <code>Proxy</code> are the same key — the canonical spelling is UPPERCASE); values may be bare or wrapped in matching quotes; integers may use <code>_</code> separators. The file is parsed as plain <strong>data</strong> — it is never <code>eval</code>&#x27;d or executed — and only the whitelisted keys below are honoured (unknown keys and malformed integers are ignored). Keep it root-owned; if it sets <code>PROXY_PASSWD</code>, restrict it to the web group (<code>chmod 0640 /etc/decode_cer.cfg</code>). A fully commented template ships as <code>decode_cer.cfg.sample</code>. When the file is absent, the built-in defaults apply.</p>
+<div class="callout note"><p><strong>Renamed in this release.</strong> The proxy keys are now <code>PROXY</code>, <code>ENABLE_PROXY</code>, <code>PROXY_USER</code>, <code>PROXY_PASSWD</code> (previously <code>CRL_PROXY</code>, <code>enable_proxy</code>, <code>proxy_user</code>, <code>proxy_pass</code>), and the OpenSSL binary key is now <code>OPENSSL_BIN</code> (previously <code>OPENSSL</code>) — it reads clearly beside the new <code>OPENSSL_CONF</code> / <code>OPENSSL_MODULES</code>. All old names are still accepted as deprecated aliases (a warning is logged); update your config when convenient.</p></div>
+<p>The configurable variables (all settable via the file; <code>$CONFIG_FILE</code> itself is not):</p>
+<div class="table-wrap"><table><thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td><code>$MAX_POST</code></td><td><code>4194304</code> (4 MiB)</td><td>Max request-body size (<code>$CGI::POST_MAX</code>): caps a PFX upload and the total size of a pasted/uploaded certificate list</td></tr><tr><td><code>$MAX_BLOCKS</code></td><td><code>64</code></td><td>Max number of PEM blocks accepted per request (independent of the byte cap); a larger input is refused. <code>0</code> disables</td></tr><tr><td><code>$TRUST_FORWARDED_PROTO</code></td><td><code>0</code></td><td><code>0</code> = detect HTTPS only via <code>$query-&gt;https</code> (this server terminates TLS). <code>1</code> = also trust <code>HTTPS=on</code> / <code>X-Forwarded-Proto: https</code> — <strong>only</strong> behind a trusted TLS-terminating reverse proxy</td></tr><tr><td><code>$HSTS</code></td><td><code>max-age=63072000; includeSubDomains</code></td><td><code>Strict-Transport-Security</code> value, sent <strong>only on HTTPS</strong> responses (plain-HTTP intranet use unaffected). <code>&#x27;&#x27;</code> disables it. Often set at the Apache vhost instead; the app also sends it as defense-in-depth</td></tr><tr><td><code>$ENABLE_PROXY</code></td><td><code>1</code></td><td>Master switch. The proxy is used iff this is true <strong>and</strong> <code>$PROXY</code> is non-empty; set <code>0</code> to disable a configured proxy quickly</td></tr><tr><td><code>$PROXY</code></td><td><code>&#x27;&#x27;</code></td><td>Forward proxy URL (<code>&#x27;&#x27;</code> = direct). Used by CRL, OCSP and the online check</td></tr><tr><td><code>$PROXY_USER</code></td><td><code>&#x27;&#x27;</code></td><td>Proxy username (empty = no authentication)</td></tr><tr><td><code>$PROXY_PASSWD</code></td><td><code>&#x27;&#x27;</code></td><td>Proxy password</td></tr><tr><td><code>$LOCAL_NETWORK</code></td><td><code>&#x27;&#x27;</code></td><td>Internal hosts/subnets reached <strong>directly</strong> (never via the proxy) and the only private addresses reachable directly. Hostname globs (<code><em>.acme.com</code>), single IPs, CIDRs (<code>192.168.0.0/16</code>, <code>fc00::/7</code>). See </em>Forward proxy and the local network*</td></tr><tr><td><code>$VALIDITY_PERIODE</code></td><td><code>2015-04-01/1185;2018-03-01/825;2020-09-01/398;2026-03-15/200;2027-03-15/100;2029-03-15/47</code></td><td>Maximum-leaf-validity warning schedule, <code>YYYY-MM-DD/maxdays</code> breakpoints keyed on <code>notBefore</code>. Empty/unparseable → a single 398-day cap. Applies to publicly-anchored leaves only</td></tr><tr><td><code>$INTERCEPT_CA</code></td><td><code>&#x27;&#x27;</code></td><td>Names of TLS-intercepting proxy CAs (semicolon-separated, quotes optional). A certificate issued by — or that is — one of these raises a red &quot;intercepting proxy&quot; banner. Matched case-insensitively against Issuer/Subject CN. <code>&#x27;&#x27;</code> = off</td></tr><tr><td><code>$CRL_CACHE</code></td><td><code>/www/certcache/crl</code></td><td>CRL cache directory (must be writable by the web user). Holds the parsed <strong>serial index</strong> per CRL (<code>&lt;md5&gt;.idx</code>) and oversized markers (<code>&lt;md5&gt;.toobig</code>)</td></tr><tr><td><code>$CRL_TIMEOUT</code></td><td><code>30</code></td><td>CRL fetch timeout in seconds (download of a large CRL)</td></tr><tr><td><code>$CRL_MAX</code></td><td><code>6000000</code> (6 MB)</td><td>Max CRL size (bytes); a larger CRL is reported &quot;not checked&quot;. The <strong>first</strong> fetch of a big CRL still parses it in pure Perl (slow), but a parsed serial index is cached so later checks are fast — OCSP stays the quickest path</td></tr><tr><td><code>$CRL_TOOBIG_TTL</code></td><td><code>21600</code> (6 h)</td><td>How long to remember that a distribution point is over <code>$CRL_MAX</code>, so an oversized CRL is not re-downloaded every request (a small marker file in <code>$CRL_CACHE</code>). <code>0</code> disables</td></tr><tr><td><code>$ENABLE_ONLINE_CHECK</code></td><td><code>0</code></td><td><code>1</code> shows the <strong>Check a live server</strong> form (online certificate check). <strong>Off by default.</strong> Needs <code>openssl</code>; non-local targets use <code>$PROXY</code> when set (via a built-in Perl <code>CONNECT</code> tunnel, so OpenSSL &lt; 1.1.0 works). Read-only — no private keys</td></tr><tr><td><code>$ONLINE_TIMEOUT</code></td><td><code>15</code></td><td>Seconds bounding the whole online fetch (connect + TLS handshake)</td></tr><tr><td><code>$OPENSSL_BIN</code></td><td><code>/usr/bin/openssl</code></td><td>OpenSSL command-line binary (config key <code>OPENSSL_BIN</code>, alias <code>OPENSSL</code>). Drives PKCS#12/PFX read, key conversion, the online check, OCSP and the PFX/JKS download build. Absolute path preferred; a bare name is resolved on <code>$PATH</code></td></tr><tr><td><code>$OPENSSL_CONF</code></td><td><code>&#x27;&#x27;</code></td><td>Injected as <code>$ENV{OPENSSL_CONF}</code> into the forked openssl <strong>child only</strong>, and <strong>only when <code>$OPENSSL_BIN</code> is 3.x</strong> (so a 1.0.2 CLI is never fed a 3.x <code>openssl.cnf</code>). <code>&#x27;&#x27;</code> = the 3.x binary uses its burned-in <code>OPENSSLDIR</code>. Point it at the <code>openssl.cnf</code> that activates the <code>default</code> + <code>legacy</code> providers</td></tr><tr><td><code>$OPENSSL_MODULES</code></td><td><code>&#x27;&#x27;</code></td><td>Injected as <code>$ENV{OPENSSL_MODULES}</code> into the openssl child (same 3.x-only rule). <code>&#x27;&#x27;</code> = burned-in <code>MODULESDIR</code>. Point it at the <code>ossl-modules</code> directory holding <code>legacy.so</code></td></tr><tr><td><code>$OPENSSL_VER</code></td><td><code>&#x27;&#x27;</code> (auto-detect)</td><td>Normally the version is auto-detected from <code>openssl version</code> and drives the capability model (provider env, <code>-legacy</code>, export encryption). Set this (<code>1</code>, <code>3</code>, <code>3.5.9</code>) <strong>only</strong> to override a misreporting/patched build; a value disagreeing with the detected major version is honoured but logged</td></tr><tr><td><code>$PFX_EXPORT_LEGACY</code></td><td><code>0</code></td><td><code>1</code> builds the <strong>download</strong> PFX with the old RC2-40/3DES + SHA-1-MAC scheme (adds <code>-legacy</code>; 3.x only, ignored on 1.0.2) for ancient consumers (legacy Windows import, old keytool). 3.x otherwise emits AES-256/PBKDF2/SHA-256-MAC. <em>Reading</em> old PFX is unaffected — that is handled by the legacy provider</td></tr><tr><td><code>$CSR_DEFAULT_KEY_ALG</code></td><td><code>rsa</code></td><td>CSR generator: pre-selected key algorithm (<code>rsa</code> or <code>ec</code>). Out-of-range → <code>rsa</code></td></tr><tr><td><code>$CSR_DEFAULT_RSA_BITS</code></td><td><code>2048</code></td><td>CSR generator: pre-selected RSA size (<code>2048</code> / <code>3072</code> / <code>4096</code>). Out-of-range → <code>2048</code></td></tr><tr><td><code>$CSR_DEFAULT_EC_CURVE</code></td><td><code>P-256</code></td><td>CSR generator: pre-selected EC curve (<code>P-256</code> / <code>P-384</code> / <code>P-521</code>). Out-of-range → <code>P-256</code></td></tr><tr><td><code>$CSR_DEFAULT_DIGEST</code></td><td><code>sha256</code></td><td>CSR generator: pre-selected signature digest (<code>sha256</code> / <code>sha384</code> / <code>sha512</code>). Out-of-range → <code>sha256</code>. These are only the form&#x27;s defaults; the user can change them per request</td></tr><tr><td><code>$KEYTOOL</code></td><td><code>&#x27;&#x27;</code> (auto-discover)</td><td><code>keytool</code> binary (JDK/JRE) for Java KeyStore (<code>.jks</code>/<code>.jceks</code>) import and output. <code>&#x27;&#x27;</code> auto-discovers (<code>$PATH</code>, then Linux <code>/usr/lib/jvm/<em></code>, Oracle <code>/usr/java/</em></code>, AIX <code>/usr/java*</code>); an explicit absolute path wins. JKS features are hidden when none is found</td></tr><tr><td><code>$CONV_TMP</code></td><td><code>&#x27;&#x27;</code></td><td>Dir for the brief <code>0600</code> PKCS#12 / keystore / token-bundle temp files (<code>&#x27;&#x27;</code> = system temp). Keep it private (<code>0700</code>, web-user-owned)</td></tr><tr><td><code>$CONV_TMP_TTL</code></td><td><code>300</code> (5 min)</td><td>Seconds after which a crash-stranded conversion temp file (password / p12 / keystore / OCSP) is reaped</td></tr><tr><td><code>$CONV_BUNDLE_TTL</code></td><td><code>600</code> (10 min)</td><td>Seconds a conversion key bundle (<code>cvb_&lt;token&gt;.dat</code>) stays valid, so every download button on the page keeps working until then</td></tr><tr><td><code>$CA_CACHE</code></td><td><code>/www/certcache</code></td><td>CA-cert cache dir for chain auto-completion; create it <code>0700</code> owned by the web user (<code>&#x27;&#x27;</code> = off). Stored files are PEM, named <code>&lt;sha256&gt;.pem</code>, mode <code>0600</code></td></tr><tr><td><code>$CA_CACHE_MAX</code></td><td><code>500</code></td><td>Max number of <strong>harvested</strong> CA <code>.pem</code> files; once reached, new CAs are not persisted (caps disk only — trust stays bounded to <code>$TRUST_CA</code>). Primed trust-store roots and <code>*_trust.pem</code> bundles are exempt. <code>0</code> = no cap</td></tr><tr><td><code>$TRUST_CA</code></td><td><code>&#x27;&#x27;</code></td><td>PEM CA bundle used as the trust anchors for trust verification. When <code>&#x27;&#x27;</code>, it falls back to <code>$CA_CACHE/mozilla_trust.pem</code> if that file is present (written by <code>prime_trust.pl</code>). If neither exists, trust verification is disabled and its section is hidden. The individual cache entries are <strong>not</strong> used as a trust store</td></tr><tr><td><code>$CHROME_CA</code></td><td><code>&#x27;&#x27;</code></td><td>PEM bundle of the <strong>Chrome Root Store</strong> (written by <code>prime_trust.pl</code>). When <code>&#x27;&#x27;</code>, falls back to <code>$CA_CACHE/chrome_trust.pem</code> if present. Every primed store becomes a column in the <strong>&quot;Validate trust&quot;</strong> results table</td></tr><tr><td><code>$MICROSOFT_CA</code></td><td><code>&#x27;&#x27;</code></td><td>PEM bundle of the <strong>Microsoft</strong> root store (<code>prime_trust.pl</code>). When <code>&#x27;&#x27;</code>, falls back to <code>$CA_CACHE/microsoft_trust.pem</code>. Validated as its own row when present</td></tr><tr><td><code>$APPLE_CA</code></td><td><code>&#x27;&#x27;</code></td><td>PEM bundle of the <strong>Apple</strong> root store (<code>prime_trust.pl</code>). When <code>&#x27;&#x27;</code>, falls back to <code>$CA_CACHE/apple_trust.pem</code>. Validated as its own row when present</td></tr><tr><td><code>$CUSTOMER_TRUSTED_CA_DIR</code></td><td><code>&#x27;&#x27;</code></td><td>Drop-in <strong>directory</strong> of <code>*.pem</code> enterprise roots to trust (e.g. <code>/etc/decode_cer/customer-trusted-ca.d</code>). Its own <strong>Customer / Enterprise</strong> column in the trust table, and an extra chain-completion source. A <strong>trust anchor</strong> set, so it must be <strong>admin-owned and read-only to the web user</strong> (dir <code>0755 root:root</code>, files <code>0644 root:root</code>) — never web-writable. <code>&#x27;&#x27;</code> = off</td></tr><tr><td><code>$CHROME_DISTRUST</code></td><td><code>&#x27;&#x27;</code></td><td>Chrome <strong>SCTNotAfter</strong> dates (<code>sha256_hex → epoch</code>) from <code>prime_trust.pl</code>. When present, these override the hard-coded <code>%CT_DISTRUST</code> dates for the flagged roots, so the dates stay current without a code edit. <code>&#x27;&#x27;</code> falls back to <code>$CA_CACHE/chrome_distrust.tsv</code></td></tr><tr><td><code>$URL_BASE</code></td><td><code>/decode_cer</code></td><td>Common base path for this tool&#x27;s assets. The asset URLs are built as <code>$URL_BASE/$CSS_BASE/decode_cer.css</code>, <code>$URL_BASE/$JS_BASE/mermaid.min.js</code> and <code>$URL_BASE/$HELP_BASE/README.html</code> (redundant slashes collapsed). A <strong>Help</strong> menu link is shown when <code>$URL_BASE</code> is non-empty; set <code>$URL_BASE=&#x27;&#x27;</code> to omit Help (assets then resolve under <code>/$CSS_BASE</code> and <code>/$JS_BASE</code>)</td></tr><tr><td><code>$CSS_BASE</code></td><td><code>/css</code></td><td>Stylesheet sub-path, under <code>$URL_BASE</code> (<code>decode_cer.css</code>)</td></tr><tr><td><code>$JS_BASE</code></td><td><code>/js</code></td><td>Mermaid sub-path, under <code>$URL_BASE</code> (<code>mermaid.min.js</code>)</td></tr><tr><td><code>$HELP_BASE</code></td><td><code>/help</code></td><td><code>README.html</code> sub-path, under <code>$URL_BASE</code> → <code>/decode_cer/help/README.html</code> (<code>&#x27;&#x27;</code> = directly under <code>$URL_BASE</code>)</td></tr><tr><td><code>$CONTACT_EMAIL</code></td><td><code>change.me@acme.com</code></td><td>Contact address in the page footer (<em>&quot;Questions? Contact …&quot;</em>). The footer also prepends <strong><code>openssl vX.Y.Z</code></strong> when the <code>$OPENSSL_BIN</code> binary is available and its version detected. Key name is <code>CONTACT_EMAIL</code> (underscore — the parser accepts only <code>\w+</code> key names)</td></tr><tr><td><code>@menu</code> (<code>MENU</code>)</td><td>New query</td><td>Top-right menu; up to 5 entries. Default is just the <strong>New query</strong> self-link. Config key <strong><code>MENU</code></strong> is one line of <code>label =&gt; url</code> (or <code>-&gt;</code>) entries separated by <code>;</code> (quotes optional); <code>@self</code> expands to this script&#x27;s own URL. Omit <code>MENU</code> to keep the default; <code>MENU =</code> (empty) removes the menu. e.g. <code>MENU = Home =&gt; https://www.acme.com ; RZ-Tools =&gt; /rz.html ; New query =&gt; @self</code></td></tr></tbody></table></div>
+<p>Notes:</p>
+<ul><li>Proxy credentials are URL-encoded and embedded in the proxy URL, so they work for both <code>http</code> CRLs (GET) and <code>https</code> CRLs (CONNECT).</li><li>The CRL cache directory is created automatically; it must be writable by the user Apache runs as. Each CRL is refreshed when its <code>nextUpdate</code> has passed; a failed refresh falls back to the cached copy (reported as <em>unknown</em> if expired).</li><li><code>http</code> CRL distribution points work directly. <code>https</code> ones require the proxy to allow the <code>CONNECT</code> method; otherwise the status degrades to <em>unknown</em>.</li></ul>
+<hr>
+</section>
+<section id="openssl-10x-and-3x-providers-legacy-pkcs12">
+<div class="section-kicker">06</div>
+<h2>OpenSSL 1.0.x and 3.x (providers, legacy PKCS#12)</h2>
+<p>The tool shells out to one openssl binary (<code>OPENSSL_BIN</code>) for PKCS#12/PFX reads, key conversion, the online check, OCSP and the PFX/JKS download build. All the <em>parsing</em> of certificates is pure Perl or the XS modules, which link the <strong>system</strong> libcrypto; <strong>only</strong> the command-line binary is swapped by this setting. That separation matters on a host like AIX where Apache and the Perl XS modules are built against the system OpenSSL 1.0.2 — do <strong>not</strong> rebuild those against a newer library. Instead install a private OpenSSL 3.x build apart from the system one (e.g. under <code>/usr/local/openssl</code>) and point <code>OPENSSL_BIN</code> at it.</p>
+<p>Why 3.x: reading <strong>modern</strong> PKCS#12 (AES-256-CBC / PBKDF2 / SHA-256 MAC) needs 3.x, and reading <strong>old</strong> PKCS#12 (RC2-40 / single-DES — IBM keytool, legacy Windows) on 3.x needs its <strong>legacy provider</strong>. In OpenSSL 3.x the <code>default</code> and <code>base</code> providers are compiled into <code>libcrypto</code>, but <code>legacy</code> is a separate loadable module (<code>ossl-modules/legacy.so</code>) that must be activated.</p>
+<p>Activation is via the binary&#x27;s <code>openssl.cnf</code>. The minimal provider block:</p>
+<span class="file-label">code</span>
+<pre><code>openssl_conf = openssl_init          # in the global (first) section
+
+[openssl_init]
+providers = provider_sect
+
+[provider_sect]
+default = default_sect
+legacy  = legacy_sect
+
+[default_sect]
+activate = 1                         # REQUIRED once legacy is activated,
+[legacy_sect]                        # otherwise default stops loading
+activate = 1</code></pre>
+<p>Confirm with <code>openssl list -providers</code> (both <code>default</code> and <code>legacy</code>, <code>status: active</code>). Two traps: <code>legacy.so</code> must live in the binary&#x27;s <strong><code>MODULESDIR</code></strong> (check <code>openssl version -m</code>; usually <code>&lt;prefix&gt;/lib/ossl-modules</code>, <strong>not</strong> plain <code>&lt;prefix&gt;/lib</code>), and once <code>[legacy_sect]</code> is activated the <code>default</code> provider no longer loads implicitly — <code>[default_sect] activate = 1</code> must be present too.</p>
+<p>How the tool uses the version:</p>
+<ul><li>The version is <strong>auto-detected</strong> from <code>openssl version</code> (override only via <code>OPENSSL_VER</code>, which is logged if it disagrees). A capability model derived from it drives every version-sensitive branch, so the code never hard-codes a release.</li><li><code>OPENSSL_CONF</code> / <code>OPENSSL_MODULES</code>, when set, are injected into the forked openssl <strong>child only</strong> and <strong>only when the binary is 3.x</strong> — a 1.0.2 CLI is never handed a 3.x <code>openssl.cnf</code>. Leave them empty to use the 3.x binary&#x27;s burned-in <code>OPENSSLDIR</code> / <code>MODULESDIR</code>. Pair them with a 3.x <code>OPENSSL_BIN</code>.</li><li>Reading a PFX tries the binary first with the configured providers, then retries once with <code>-legacy</code> (force-loads the legacy provider even if the cnf did not), then falls back to the in-process XS module.</li><li>On a 1.0.2-only host nothing changes: it reads legacy containers natively and builds maximally-compatible RC2/3DES PFX. A modern container it cannot read produces a note pointing at a 3.x <code>OPENSSL_BIN</code>.</li></ul>
+<hr>
+</section>
+<section id="generating-a-csr">
+<div class="section-kicker">07</div>
+<h2>Generating a CSR</h2>
+<p>Every end-entity certificate&#x27;s box carries a <strong><code>New CSR</code></strong> button (top-right of the header). It opens a separate screen primed from that certificate, so a renewal starts from the values already in use:</p>
+<ul><li><strong>Subject</strong> — CN, O, OU, C, ST, L and emailAddress are copied from the certificate&#x27;s subject and are all editable (only the CN is required).</li><li><strong>SAN</strong> — the Subject Alternative Names are copied as an editable list (DNS / IP / email / URI), with add and remove controls.</li><li><strong>Key &amp; signature</strong> — either <em>generate a new private key</em> (algorithm RSA or EC, size/curve and signature digest chosen from select boxes whose defaults come from the <code>CSR_DEFAULT_<em></code> config keys), or </em>use an existing private key* by pasting it (with an optional password if it is encrypted) for a same-key renewal.</li></ul>
+<p>Issuer, validity, serial, AKI/SKI, CRL and OCSP are <strong>not</strong> carried over — a CSR only requests a subject, a public key and SANs; the CA sets the rest.</p>
+<p><strong>Security model.</strong> The CSR itself is public: it is shown in a text box and downloaded client-side (no server round-trip). A <strong>newly generated private key</strong> is secret, so it is only produced over <strong>HTTPS</strong> with <strong>&quot;Allow conversion&quot;</strong> ticked, is held server-side and delivered through the same opaque token bundle as the other key downloads (traditional PEM, PKCS#8, or encrypted PKCS#8) — it never appears in the page. A pasted key is handled server-side only, through 0600 temp files, and is never echoed back.</p>
+<p>The request is built with the <code>openssl</code> binary (<code>OPENSSL_BIN</code>): the subject is passed via <code>-subj</code> (slashes and plus signs escaped) and the SANs via a generated <code>openssl.cnf</code> section, so it works on OpenSSL 1.0.2 through 3.x without relying on <code>-addext</code>. Subject values are stripped of control characters and the cnf metacharacters <code>$</code> and <code>\</code>, and each SAN is validated against a per-type whitelist, so no field value can inject an <code>openssl.cnf</code> directive.</p>
+<hr>
+</section>
+<section id="forward-proxy-and-the-local-network">
+<div class="section-kicker">08</div>
+<h2>Forward proxy and the local network</h2>
+<p>The server usually has no direct Internet route, so outbound fetches (CRL, OCSP and the online certificate check) go through a <strong>forward proxy</strong>. Two settings describe the network, and they work together:</p>
+<ul><li><strong><code>PROXY</code></strong> (plus the <strong><code>ENABLE_PROXY</code></strong> master switch) — the proxy URL. The proxy is used <strong>iff</strong> <code>ENABLE_PROXY</code> is true <em>and</em> <code>PROXY</code> is non-empty. Leave <code>PROXY</code> empty for a direct-only deployment; flip <code>ENABLE_PROXY = 0</code> to disable a configured proxy quickly without clearing it. Credentials, if any, go in <code>PROXY_USER</code> / <code>PROXY_PASSWD</code>.</li></ul>
+<ul><li><strong><code>LOCAL_NETWORK</code></strong> — your internal hosts and subnets. This is the key idea: it names what is <em>internal</em>, and both behaviours follow from that, whether or not a proxy is configured:</li></ul>
+<ol><li>a target in <code>LOCAL_NETWORK</code> is reached <strong>directly</strong> — never through the proxy;</li><li>it is also the <strong>only</strong> private (RFC 1918 / CGNAT / ULA) address the tool will connect to directly. Any other private target is refused by the SSRF guard. Loopback, link-local, multicast and reserved addresses are <strong>always</strong> refused, even if you list them.</li></ol>
+<p>  Entries are comma- or semicolon-separated and may be <strong>hostname globs</strong>   (<code>*.acme.com</code>), <strong>single IPs</strong> (<code>10.1.2.3</code>, IPv6), or <strong>CIDR subnets</strong>   (<code>192.168.0.0/16</code>, <code>10.0.0.0/8</code>, <code>fc00::/7</code>). Hostname entries match the target   name (case-insensitive); IP/CIDR entries match the target&#x27;s IP literal or any   resolved address.</p>
+<p><strong>How a target is routed</strong> (CRL, OCSP and the online check all use the same rule):</p>
+<div class="table-wrap"><table><thead><tr><th>Situation</th><th>Result</th></tr></thead><tbody><tr><td>No proxy active (<code>PROXY</code> empty or disabled)</td><td>direct</td></tr><tr><td>Target matches <code>LOCAL_NETWORK</code></td><td>direct</td></tr><tr><td>Otherwise</td><td>proxy</td></tr></tbody></table></div>
+<p>So CRL/OCSP URLs on public distribution points go via the proxy, while an internal CRL mirror listed in <code>LOCAL_NETWORK</code> is fetched directly — automatic, no per-request checkbox.</p>
+<p><strong>The one override</strong>, only on the online-check form, is <strong>&quot;Ignore local network (fetch via proxy)&quot;</strong> (default off, shown only when a proxy is active <em>and</em> <code>LOCAL_NETWORK</code> is set). It forces an otherwise-local target through the proxy — for the case where a domain exists <strong>both internally and externally</strong> (the internal box may even serve a public certificate), and you want to inspect the external instance.</p>
+<div class="callout note"><p><strong>Example.</strong> <code>proxy.acme.com</code> is internal (in <code>LOCAL_NETWORK</code>) but also has a public endpoint. By default the online check reaches the internal box directly. Tick <em>Ignore local network</em> to fetch the external one via the proxy instead. Its public certificate&#x27;s CRL/OCSP hosts are not in <code>LOCAL_NETWORK</code>, so revocation checks still go through the proxy either way.</p></div>
+<span class="file-label">code</span>
+<pre><code><span class="c"># example</span>
+ENABLE_PROXY  = 1
+PROXY         = http://proxy.acme.com:3128
+LOCAL_NETWORK = *.acme.com, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16</code></pre>
+<h3 id="internal-certificates-validity-period-warning">Internal certificates (validity-period warning)</h3>
+<p>The CA/Browser-Forum maximum-lifetime rules (<code>VALIDITY_PERIODE</code>) apply to <strong>publicly-trusted</strong> TLS certificates. An <strong>internal</strong> certificate — one issued by a private CA that does not chain to a public root — has no such fixed limit, so flagging it as &quot;too long&quot; would be noise. When trust validation runs, each leaf is therefore classified:</p>
+<ul><li><strong>publicly anchored</strong> (chains to a root in a public store — Mozilla, Chrome, Microsoft, Apple, or the configured store): the validity cap <strong>applies</strong>;</li><li><strong>anchored only in the customer store</strong> (<code>$CUSTOMER_TRUSTED_CA_DIR</code>): treated as internal, cap <strong>skipped</strong>, with a note;</li><li><strong>not anchored anywhere</strong>: treated as internal, cap <strong>skipped</strong>, with the note <em>&quot;No CA found in the public trust stores — considered internal.&quot;</em></li></ul>
+<p>This is a soft classification (a public certificate pasted without its intermediate, and not completable from the cache, can look internal), so it only ever <strong>suppresses</strong> the length warning — it never makes a hard &quot;this is internal&quot; claim. When no trust stores are primed at all, the cap is shown as a plain per-certificate warning (the classifier has nothing to go on).</p>
+<hr>
+</section>
+<section id="running-under-mod_perl">
+<div class="section-kicker">09</div>
+<h2>Running under mod_perl</h2>
+<p>The script is written to be mod_perl-clean: script-wide values are <code>our</code> (not <code>my</code>), request-scoped values are passed into the subs, and the CRL memo is emptied at the end of every request, so no XS object survives the request. This removes the &quot;variable will not stay shared&quot; warnings.</p>
+<p>However, the OpenSSL-based XS modules (<code>Crypt::OpenSSL::X509</code>, <code>Crypt::X509::CRL</code>) can still segfault an Apache worker when reused inside a long-lived interpreter. If you see <code>exit signal Segmentation fault (11)</code> in the Apache log and intermittent &quot;Secure Connection Failed&quot; in the browser, run <strong>this one file as plain CGI</strong> (mod_perl stays active for everything else):</p>
+<span class="file-label">Apache config</span>
+<pre><code>&lt;Files &quot;decode_cer.mpl&quot;&gt;
+    SetHandler cgi-script
+    Options +ExecCGI
+&lt;/Files&gt;</code></pre>
+<p>A fresh process per request removes the shared-interpreter crash entirely.</p>
+<hr>
+</section>
+<section id="testing-the-proxy--crl-path">
+<div class="section-kicker">10</div>
+<h2>Testing the proxy / CRL path</h2>
+<p><code>crl_proxy_test.pl</code> fetches a CRL through the proxy and (if <code>Crypt::X509::CRL</code> is installed) parses it:</p>
+<span class="file-label">shell</span>
+<pre><code><span class="c"># edit $PROXY at the top, or set http_proxy, then:</span>
+perl crl_proxy_test.pl
+perl crl_proxy_test.pl http://crl.usertrust.com/USERTrustRSACertificationAuthority.crl</code></pre>
+<p>Expected output is the HTTP status, size, issuer, validity window and the number of revoked entries. A <code>407</code>/<code>403</code> means the proxy refused the request (auth / policy); a timeout means the proxy could not reach the CRL host.</p>
+<hr>
+</section>
+<section id="priming-the-trust-stores-and-ca-cache-prime_trustpl">
+<div class="section-kicker">11</div>
+<h2>Priming the trust stores and CA cache (<code>prime_trust.pl</code>)</h2>
+<p><code>prime_trust.pl</code> is the single helper that primes everything the tool&#x27;s trust verification needs. It merges the former <code>prime_cacache.pl</code>, <code>prime_chrome.pl</code> and <code>prime_store.pl</code> into one nightly job, with a shared proxy fetch (retry/backoff on transient 429/5xx) and an optional e-mail summary.</p>
+<p>In one run it writes, under <code>$CA_CACHE</code> (<code>--dir</code>):</p>
+<div class="table-wrap"><table><thead><tr><th>Store</th><th>Output</th><th>Extra</th></tr></thead><tbody><tr><td><strong>Mozilla</strong> (CCADB <em>Websites</em> roots)</td><td><code>mozilla_trust.pem</code></td><td>—</td></tr><tr><td><strong>Chrome</strong> (Chromium root store)</td><td><code>chrome_trust.pem</code></td><td><code>chrome_distrust.tsv</code> — <code>fp</code> ⇥ <code>SCTNotAfter epoch</code> ⇥ <code>min_version</code></td></tr><tr><td><strong>Microsoft</strong> (CCADB TLS report)</td><td><code>microsoft_trust.pem</code></td><td>—</td></tr><tr><td><strong>Apple</strong> (CCADB TLS report)</td><td><code>apple_trust.pem</code></td><td>—</td></tr></tbody></table></div>
+<p>Each bundle has its PEM extracted (so a CCADB CSV with an embedded PEM column works as well as a plain PEM list), de-duplicated by SHA-256, and written atomically at mode <code>0644</code> (cache entries <code>0600</code>, in the <code>0700</code> directory). The <code>$TRUST_CA</code> / <code>$CHROME_CA</code> / <code>$MICROSOFT_CA</code> / <code>$APPLE_CA</code> variables fall back to these paths, and <code>chrome_distrust.tsv</code> feeds the authoritative SCTNotAfter dates <strong>and</strong> the Chrome version shown in the DISTRUSTED label (its <code>min_version</code> column).</p>
+<p><strong>Completion cache.</strong> Unless <code>--no-cache</code>, <strong>every</strong> store&#x27;s roots are also written as per-cert <code>&lt;sha256&gt;.pem</code> entries in <code>$CA_CACHE</code>, de-duplicated by fingerprint across stores, so chain auto-completion can reach a root that only one program ships (e.g. a Microsoft- or Apple-only root). This cache is <strong>completion-only</strong> — it fills chain gaps for the diagram and is never used as a trust anchor; the TRUSTED/UNTRUSTED/DISTRUSTED verdict is decided separately against the <code>&lt;name&gt;_trust.pem</code> bundles.</p>
+<p>Run it <strong>as the web user</strong>, nightly, through the proxy:</p>
+<span class="file-label">shell</span>
+<pre><code>37 2 * * *  su - nobody -c &#x27;/usr/bin/perl /path/prime_trust.pl \
+<span class="c">    --dir=/www/certcache --proxy=http://proxy.acme.com:3128 \</span>
+<span class="c">    --email &quot;from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com&quot;&#x27;</span></code></pre>
+<div class="callout note"><p><strong>AIX note.</strong> AIX <code>su</code> has <strong>no <code>-s</code> flag</strong> — its syntax is <code>su [-] Name [args…]</code>, and the args are passed to the target user&#x27;s <em>login shell</em>. Use <code>su - nobody -c &#x27;…&#x27;</code> (the leading <code>-</code> sets up <code>nobody</code>&#x27;s login environment); do <strong>not</strong> write <code>su -s /bin/sh nobody …</code> as on Linux. If <code>nobody</code> has a nologin shell, put the job in <code>nobody</code>&#x27;s <strong>own crontab</strong> instead (<code>crontab -e nobody</code>, add <code>nobody</code> to <code>/var/adm/cron/cron.allow</code> if needed) — AIX cron runs it as that user via <code>/usr/bin/sh</code> regardless of login shell, so no <code>su</code> is needed. On Linux, either the per-user crontab or <code>su -s /bin/sh nobody -c &#x27;…&#x27;</code> works.</p></div>
+<p><strong>Options:</strong> <code>--dir</code>, <code>--proxy</code>, <code>--only=mozilla,chrome,…</code> (subset), <code>--url name=URL</code> / <code>--file name=PATH</code> (per-store override / offline priming; <code>name=chrome-distrust</code> feeds the Chrome textproto), <code>--no-cache</code> (skip the per-cert CA-cache entries for all stores), <code>--no-distrust</code> (skip <code>chrome_distrust.tsv</code>), <code>--email &quot;from=…,to=…,smtp=…[,user=…,password=…]&quot;</code>, <code>--timeout</code>, <code>--dry-run</code> (reports only; with <code>--email</code> it prints the HTML instead of sending), <code>--help</code>.</p>
+<p><strong>E-mail summary.</strong> When <code>--email</code> is given with at least <code>from=</code>, <code>to=</code> and <code>smtp=</code>, a short HTML table is sent after the run (styled like fetchconfig&#x27;s mail: dark header, zebra rows, blue &quot;changed&quot;, red &quot;FAILED&quot;), one row per store with its root count, whether the bundle <strong>changed</strong> since the last run, and any error. The lock logo is embedded in the script (base64 PNG) and sent inline as a <code>multipart/related</code> Content-ID image (<code>cid:ctblogo</code>) with a plain-text alternative — so it renders in the mail header with no external asset, and the same structure that makes the inline image display reliably in fetchconfig&#x27;s mailer (CRLF throughout, folded boundary, quoted-printable HTML). The script&#x27;s exit status is non-zero if any store failed, so cron can alert on it too. It is entirely opt-in — without <code>--email</code> the script just prints the summary to stdout.</p>
+<p><strong>Which stores do you need?</strong> Mozilla + Chrome cover the two public programs that carry the distrust / SCTNotAfter rules the tool highlights. <strong>Microsoft</strong> is worth adding if you serve Windows / schannel (IIS) clients — their trust store lags, which is how a brand-new cross-signed root (Let&#x27;s Encrypt Root YR) can be trusted by Firefox/Chrome yet not by Windows. <strong>Apple</strong> is optional. Select a subset with <code>--only</code>.</p>
+<div class="callout note"><p><strong>Air-gapped hosts.</strong> Download the sources elsewhere and prime from copies with <code>--file mozilla=…</code>, <code>--file chrome=…</code>, <code>--file chrome-distrust=…</code>, <code>--file microsoft=…</code>, <code>--file apple=…</code>. The default sources are the CCADB report engine (<code>…/ccadb/Report?Name=…TLSServerAuthenticationCSV</code>) and the Chromium root store on googlesource; override with <code>--url name=URL</code> as needed.</p></div>
+<div class="callout note"><p><strong>Membership is not a browser verdict.</strong> A store-membership pass is a chain-and-dates check, not full browser behaviour (no CT-log enforcement); the DISTRUSTED column and the SCTNotAfter note cover the one browser rejection the tool actually models.</p></div>
+<hr>
+</section>
+<section id="embedding-an-image-imageconvertpl">
+<div class="section-kicker">12</div>
+<h2>Embedding an image (<code>imageconvert.pl</code>)</h2>
+<p><code>imageconvert.pl</code> encodes any image (or binary file) as a Base64 blob wrapped in a ready-to-paste Perl snippet, so it can be embedded directly in a script with no external asset. It is how the lock logo is baked into <code>prime_trust.pl</code> for the e-mail header (<code>cid:ctblogo</code>), where a separate image file would be awkward to ship with a cron job.</p>
+<span class="file-label">code</span>
+<pre><code>imageconvert.pl &lt;input-image&gt; &lt;output-file&gt; &lt;var-name&gt;</code></pre>
+<ul><li><strong>input-image</strong> — the file to encode (e.g. <code>decode_cer-100.png</code>).</li><li><strong>output-file</strong> — where to write the snippet; <code>-</code> writes to stdout.</li><li><strong>var-name</strong> — the Perl scalar for the blob (a leading <code>$</code> is accepted), e.g. <code>LOGO_PNG_BASE64</code>. Must be a valid Perl identifier.</li></ul>
+<p>It emits:</p>
+<span class="file-label">perl</span>
+<pre><code>my $LOGO_PNG_BASE64 = do {
+    local $/;
+    my $raw = &lt;&lt;&#x27;B64&#x27;;
+    …base64, wrapped at 80 columns…
+B64
+    $raw =~ s/\s+//g;
+    $raw;
+};</code></pre>
+<p><code>$LOGO_PNG_BASE64</code> then holds the image as a single Base64 <strong>string</strong> (whitespace stripped) — ready to feed to a MIME <code>Content-Transfer-Encoding: base64</code> part or a <code>data:</code> URI. To refresh the mail logo after changing the icon:</p>
+<span class="file-label">shell</span>
+<pre><code>rsvg-convert -w 100 -h 100 decode_cer.svg -o decode_cer-100.png
+imageconvert.pl decode_cer-100.png - LOGO_PNG_BASE64   # paste the block into prime_trust.pl</code></pre>
+<p><code>-h</code> / <code>--help</code> prints usage; <code>-V</code> / <code>--version</code> prints the version.</p>
+<hr>
+</section>
+<section id="usage">
+<div class="section-kicker">13</div>
+<h2>Usage</h2>
+<p>Paste one or more PEM certificates and/or CSRs into the text box and press <strong>Decode</strong>. To include revocation status, tick <strong>Check revocation via CRL</strong> before decoding (requires the optional CRL modules and network/proxy access). With more than one certificate decoded, press <strong>Analyze chain</strong> to render the chain diagram.</p>
+<hr>
+</section>
+<section id="security-notes">
+<div class="section-kicker">14</div>
+<h2>Security notes</h2>
+<ul><li><strong>Output escaping.</strong> Every value taken from a certificate (DN, SAN, CN, extension URLs/OIDs, CRL serials, error text, …) is HTML-escaped before it is written to the page, and Mermaid node labels are additionally stripped to a safe character set — so a hostile certificate cannot inject script into the decoded output.</li><li><strong>Response headers.</strong> HTML pages are served with a <code>Content-Security-Policy</code> (<code>default-src &#x27;self&#x27;</code>; scripts only from <code>&#x27;self&#x27;</code> or a fresh per-request nonce; <code>object-src &#x27;none&#x27;</code>; <code>frame-ancestors &#x27;self&#x27;</code>), plus <code>X-Content-Type-Options: nosniff</code>, <code>X-Frame-Options: SAMEORIGIN</code> and <code>Referrer-Policy: no-referrer</code>; downloads and error pages are served <code>nosniff</code> with <code>Content-Disposition: attachment</code> and a non-HTML content type, so uploaded bytes are never rendered inline. Mermaid runs with <code>securityLevel: &#x27;strict&#x27;</code> and <code>htmlLabels: false</code>.</li><li><strong>No shell / no secrets on the command line.</strong> <code>openssl</code> is always run via <code>IPC::Open3</code> with an argument list (never a shell), and passphrases are passed through short-lived <code>0600</code> files (<code>-pass* file:…</code>), never via the environment or <code>argv</code>. Private keys are processed only over HTTPS and only their public parameters are shown. Conversion key material is never placed in the page: when &quot;Allow conversion&quot; is on, the key/cert/chain are stored in a <code>0600</code> server-side bundle under <code>$CONV_TMP</code>, keyed by an unguessable token, and the download form carries only that token (the bundle expires after <code>$CONV_BUNDLE_TTL</code>).</li><li><strong>Revocation fetches (SSRF).</strong> When CRL or OCSP checking is enabled, the CRL/OCSP URLs come from the submitted certificate and are fetched server-side. Each URL is validated before use: <code>http</code>/<code>https</code> only, no embedded credentials, and the target is rejected when it is — or resolves to — a loopback, private (RFC 1918), link-local, unique-local, CGNAT, multicast or reserved address. Redirects are not auto-followed; each hop is re-validated. Fetches are size-capped (<code>$CRL_MAX</code>), time-limited (<code>$CRL_TIMEOUT</code>) and routed per <code>PROXY</code> + <code>LOCAL_NETWORK</code> — a private distribution point is reached directly only when <code>LOCAL_NETWORK</code> covers it. Keep CRL/OCSP opt-in and the proxy restrictive on an untrusted network.</li><li><strong>Online check target (SSRF).</strong> The opt-in online certificate check (<code>$ENABLE_ONLINE_CHECK</code>) connects to a user-supplied <code>host:port</code>, so the same address guard applies: loopback, link-local, multicast and reserved targets are <strong>always</strong> refused. A private (RFC 1918 / CGNAT / ULA) target is reached directly only if <code>LOCAL_NETWORK</code> covers it — the admin&#x27;s list is the single gate for internal access, so there is no per-request &quot;allow internal&quot; checkbox. For a direct connection the host name is resolved and <strong>every</strong> returned address is range-checked before connecting (a mixed result with any blocked address refuses the whole fetch); through the proxy the proxy enforces egress (the forwarder only issues <code>CONNECT host:port</code>). The check is read-only — it never sends a private key and performs no conversion. Leave it <strong>off</strong> on an internet-facing or multi-tenant deployment.</li><li><strong>File handling.</strong> No user-supplied string is ever used as a filesystem path: cache files are content-addressed (<code>&lt;sha256&gt;.pem</code>, <code>&lt;md5-of-URL&gt;.idx</code>) and download names are sanitised (<code>safe_name</code>) and used only in the <code>Content-Disposition</code> header. Cache and temp files are created with <code>O_EXCL</code>/<code>File::Temp</code> (fresh file, no symlink following) at mode <code>0600</code> and renamed into place; stray conversion temp files are reaped on a TTL. Input size is bounded by <code>$MAX_POST</code>, the number of PEM blocks per request by <code>$MAX_BLOCKS</code>, CRLs by <code>$CRL_MAX</code>, and the CA cache by <code>$CA_CACHE_MAX</code>. Keep <code>$CA_CACHE</code>, <code>$CRL_CACHE</code> and <code>$CONV_TMP</code> on private, web-user-owned directories (<code>0700</code>) and run the CGI with least filesystem privilege.</li><li><strong>Trust anchors vs. the completion cache.</strong> <code>$CA_CACHE</code> is web-writable by design (the app auto-harvests every uploaded CA into it) and is <strong>completion only</strong> — its entries never decide trust. <code>$CUSTOMER_TRUSTED_CA_DIR</code> is the opposite: its roots <strong>are</strong> trust anchors, so it must be <strong>admin-owned and read-only to the web user</strong> — directory <code>0755 root</code>, files <code>0644 root</code>, and placed <strong>outside</strong> <code>$CA_CACHE</code>. If it were web-writable, the web process (or anything running as the web user) could drop in a root and have it trusted — a MITM foothold. The tool only needs <strong>read</strong> access to it; it never writes there. Populate it by hand — <code>cp</code> the root&#x27;s PEM in to trust it, remove the file to untrust it.</li></ul>
+<hr>
+</section>
+<section id="helper-scripts">
+<div class="section-kicker">15</div>
+<h2>Helper scripts</h2>
+<p>The package ships a few standalone Perl scripts alongside <code>decode_cer.mpl</code>. None is required at request time; they are for setup, diagnostics and documentation.</p>
+<div class="table-wrap"><table><thead><tr><th>Script</th><th>Purpose</th></tr></thead><tbody><tr><td><code>prime_trust.pl</code></td><td>Prime every trust store and the chain-completion CA cache (Mozilla, Chrome + <code>SCTNotAfter</code>, Microsoft, Apple). Run from cron. See <em>Priming the trust stores and CA cache</em>.</td></tr><tr><td><code>render-doc.pl</code></td><td>Render a Markdown file (<code>README.md</code>, <code>CHANGELOG.md</code>) to a self-contained HTML page <strong>and</strong> a plain-text version. Core modules only. See <em>Documentation</em>.</td></tr><tr><td><code>imageconvert.pl</code></td><td>Encode an image as a base64 blob for embedding in Perl source (used to inline the mail logo in <code>prime_trust.pl</code>). See <em>Embedding an image</em>.</td></tr><tr><td><code>diag_cache.pl</code></td><td>Diagnose why a cached issuer is <strong>not</strong> completing a chain: runs the same lookup/verify logic as <code>decode_cer.mpl</code> against the CA cache and a child certificate, and prints each step. Run on the server as the web user.</td></tr><tr><td><code>jks_probe.pl</code></td><td>Diagnose Java KeyStore listing on the host, using the exact <code>keytool</code> capture <code>decode_cer.mpl</code> uses. Shows, per stream, how many certificates <code>keytool</code> emits and dumps the raw output — for when a <code>.jks</code> imports oddly.</td></tr><tr><td><code>crl_proxy_test.pl</code></td><td>Fetch a CRL through the forward proxy and optionally parse it / check one serial, independently of the web app. See <em>Testing the proxy / CRL path</em>.</td></tr></tbody></table></div>
+<p>Each script prints usage with <code>--help</code> (or run it with no required arguments).</p>
+<hr>
+</section>
+<section id="documentation">
+<div class="section-kicker">16</div>
+<h2>Documentation</h2>
+<p><code>render-doc.pl</code> renders this <code>README.md</code> into a styled, self-contained HTML page plus a plain-text version. It is written in Perl and uses only core modules (<code>Text::Wrap</code>), so it runs anywhere the tool itself does — no Python required.</p>
+<span class="file-label">shell</span>
+<pre><code>perl render-doc.pl --brand=decode_cer README.md     # also: CHANGELOG.md</code></pre>
+<p>or simply <code>make doc</code>. The <code>README.html</code> and the plain-text <code>README</code> shipped in this package were both generated that way (the renderer always writes an ASCII text version alongside the HTML, named after the input with the <code>.md</code> suffix stripped). <code>--version</code> sets the version shown in the page and <code>--brand</code> the name shown in the sidebar and footer; both keep the renderer standalone (it does not look for any other project file).</p>
+<hr>
+</section>
+<section id="licensing">
+<div class="section-kicker">17</div>
+<h2>Licensing</h2>
+<ul><li><code>decode_cer.mpl</code>, <code>prime_trust.pl</code>, <code>crl_proxy_test.pl</code>, <code>imageconvert.pl</code> and <code>render-doc.pl</code>: GNU General Public License v3 (<code>LICENSE</code>).</li><li><code>js/mermaid.min.js</code>: Mermaid, MIT license, and its bundled dependencies under their own permissive licenses (<code>COPYING</code>).</li></ul>
+</section>
+
+    </div>
+
+    <div class="page-footer">
+      Generated from the decode_cer README &middot; Rainer Tammer &middot; GPL&#8209;3.0-or-later
+    </div>
+
+  </div>
+</div>
+
+<script>
+  // Scroll-spy: highlight the sidebar link matching the section in view.
+  (function(){
+    var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
+    // Resolve by id, not by CSS selector: section ids can start with a digit
+    // (version numbers in CHANGES, numbered sections in DEVELOPER), which is a
+    // valid HTML id but an invalid CSS id selector, so passing the href to
+    // querySelector would throw. getElementById has no such restriction.
+    var sections = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+    if (!('IntersectionObserver' in window) || !sections.length) return;
+    var current = null;
+    function setActive(id){
+      if (id === current) return;
+      current = id;
+      links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+    }
+    var observer = new IntersectionObserver(function(entries){
+      var visible = entries.filter(function(e){ return e.isIntersecting; });
+      if (visible.length){
+        visible.sort(function(a,b){ return a.boundingClientRect.top - b.boundingClientRect.top; });
+        setActive(visible[0].target.id);
+      }
+    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
+    sections.forEach(function(s){ observer.observe(s); });
+    setActive(sections[0].id);
+    var toggle = document.getElementById('nav-toggle');
+    links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
+  })();
+</script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "neutral" });
+</script>
+</body>
+</html>

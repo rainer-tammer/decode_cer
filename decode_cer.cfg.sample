@@ -1,0 +1,188 @@
+# decode_cer.cfg - external configuration for decode_cer.mpl
+#
+# Install as /etc/decode_cer.cfg (the path is $CONFIG_FILE in the script).
+# Format : KEY = VALUE, one per line. Blank lines and lines starting with
+#          '#' are ignored. Values may be bare or wrapped in matching single
+#          or double quotes; integers may use '_' as a thousands separator.
+# Parsing: the file is read as plain DATA - it is never eval'd or executed -
+#          and only the keys listed below are honoured. Key names are
+#          case-insensitive; unknown keys and malformed integers are ignored.
+# Perms  : keep it root-owned. If you set PROXY_PASSWD, restrict it to root and
+#          the web-server group, e.g.  chown root:nobody /etc/decode_cer.cfg
+#                                      chmod 0640        /etc/decode_cer.cfg
+#
+# Reload : under mod_perl the config is read once per worker process and then
+#          cached (like the script itself). Changes here do NOT take effect
+#          until Apache is reloaded - run  'apachectl graceful'  (or restart
+#          httpd) after editing this file. Under plain CGI each request re-reads
+#          it, so no reload is needed there.
+#
+# Every key is shown with its built-in default; uncomment to override.
+
+# --- external tools -------------------------------------------------------
+#OPENSSL_BIN  = /usr/bin/openssl   # the openssl command (alias: OPENSSL). Used for
+                               #   PKCS#12/PFX read, key conversion, the online
+                               #   check, OCSP and the PFX/JKS download build.
+#KEYTOOL      =                 # '' (default) = auto-discover: $PATH, then the
+                               #   usual JDK layouts (Linux /usr/lib/jvm/*, Oracle
+                               #   /usr/java/*, AIX /usr/java*). Set an absolute
+                               #   path to pin a specific JDK - an explicit value
+                               #   always wins over auto-discovery.
+                               #   e.g. AIX: /usr/java8_64/jre/bin/keytool
+                               #        Linux: /usr/lib/jvm/java-17-openjdk/bin/keytool
+#
+# OpenSSL 3.x providers. Point OPENSSL_BIN at a private 3.x build (kept apart
+# from the system libcrypto that Apache and the Perl XS modules link - do NOT
+# rebuild those against it) to read modern AES-256/PBKDF2 PKCS#12 and, with the
+# legacy provider, old RC2-40/3DES containers (IBM keytool, legacy Windows).
+# The version is auto-detected from `openssl version`; behaviour that differs
+# between 1.0.x and 3.x (provider env, -legacy, export encryption) follows it.
+# These two are injected ONLY into the forked openssl child and ONLY when the
+# binary is 3.x, so a 1.0.2 CLI is never handed a 3.x openssl.cnf. Leave them
+# empty to let a 3.x binary use its burned-in OPENSSLDIR/MODULESDIR.
+# IMPORTANT: pair them with a 3.x OPENSSL_BIN; do not set them for a 1.0.2 one.
+#OPENSSL_CONF    = /usr/local/openssl/ssl/openssl.cnf
+#OPENSSL_MODULES = /usr/local/openssl/lib/ossl-modules
+#OPENSSL_VER     =              # '' (default) = auto-detect; set ('1'/'3'/'3.5.9')
+                               #   only to override a misreporting build (logged).
+#PFX_EXPORT_LEGACY = 0         # 1 = build the DOWNLOAD PFX with the old RC2-40/
+                               #   3DES/SHA1 scheme for ancient consumers (adds
+                               #   -legacy; 3.x only, ignored on 1.0.2). Reading
+                               #   old PFX is unaffected (legacy provider).
+
+# --- limits / input -------------------------------------------------------
+#MAX_POST     = 4194304        # max request body in bytes (4 MiB)
+#MAX_BLOCKS   = 64             # max PEM blocks per request (0 = unlimited)
+
+# --- HTTPS detection ------------------------------------------------------
+# 0 = trust only $query->https (this server terminates TLS).
+# 1 = also trust HTTPS=on / X-Forwarded-Proto: https - ONLY behind a trusted
+#     TLS-terminating reverse proxy.
+#TRUST_FORWARDED_PROTO = 0
+
+# --- HSTS -----------------------------------------------------------------
+# Strict-Transport-Security value, sent ONLY on HTTPS responses (plain-HTTP
+# intranet use is unaffected). '' disables it. Often set at the Apache vhost
+# instead; the app sends it as defense-in-depth (it handles private keys).
+#HSTS = max-age=63072000; includeSubDomains
+
+# --- forward proxy + local network ----------------------------------------
+# Option NAMES are case-insensitive (proxy, PROXY and Proxy are the same key);
+# the canonical spelling is UPPERCASE as shown. Used by CRL, OCSP and the
+# online certificate check. The proxy is applied iff ENABLE_PROXY is true AND
+# PROXY is a non-empty URL, so leaving PROXY empty means "direct".
+#ENABLE_PROXY  = 1             # master switch; 0 disables a configured proxy
+#PROXY         = http://proxy.acme.com:3128     # '' (default) = no proxy
+#PROXY_USER    =               # set only if the proxy needs authentication
+#PROXY_PASSWD  =               # keep this file 0640 root:<web-group> if set
+#
+# LOCAL_NETWORK: the internal hosts/subnets. Two effects, and it reads the same
+# whether or not a proxy is configured:
+#   1. targets listed here are reached DIRECTLY, never via the proxy;
+#   2. they are the ONLY private (RFC1918/CGNAT/ULA) addresses the tool will
+#      connect to directly - any other private target is refused (SSRF guard).
+# Entries: hostname globs (*.acme.com), single IPs, CIDR subnets. Loopback /
+# link-local / multicast are ALWAYS refused, even if listed.
+#LOCAL_NETWORK = *.acme.com, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+
+# --- revocation: CRL/OCSP fetching ----------------------------------------
+# CRL/OCSP lookups follow the proxy settings above automatically (local
+# distribution points direct, everything else via the proxy).
+#CRL_CACHE      = /www/certcache/crl
+#CRL_TIMEOUT    = 30           # seconds
+#CRL_MAX        = 6_000_000    # bytes; larger CRLs are not fetched/parsed
+#CRL_TOOBIG_TTL = 21600        # seconds a "too big" marker is cached (6h)
+
+# --- maximum leaf validity warning (by issue date) ------------------------
+# Warn when a leaf's validity exceeds the CA/Browser-Forum maximum for its
+# notBefore date. Semicolon-separated "YYYY-MM-DD/maxdays" breakpoints: the
+# entry with the greatest date <= notBefore gives the cap. A notBefore before
+# the first entry is not flagged. Unset/unparseable -> a single 398-day cap.
+# The warning applies only to publicly-anchored leaves; internal certificates
+# (not chaining to a public root) are exempt and labelled as such.
+#VALIDITY_PERIODE = 2015-04-01/1185;2018-03-01/825;2020-09-01/398;2026-03-15/200;2027-03-15/100;2029-03-15/47
+
+# --- online certificate check (fetch a live server's chain) ---------------
+# Off by default. When on, the start page offers a "Check a live server" form
+# that opens a TLS connection to host:port and decodes the certificate chain
+# the server presents. Uses the system `openssl s_client`. If PROXY is set,
+# non-local targets are tunnelled through it with a built-in Perl CONNECT
+# forwarder, so it works even with OpenSSL < 1.1.0 (no `s_client -proxy`).
+# Routing follows PROXY + LOCAL_NETWORK; loopback/link-local/multicast are
+# always refused. No private-key paths are involved - it only reads what a
+# server serves.
+#ENABLE_ONLINE_CHECK = 0       # 1 = show the "Check a live server" form
+#ONLINE_TIMEOUT      = 15      # seconds for the whole fetch (connect + TLS)
+
+# --- intercepting-proxy (SSL inspection) CAs ------------------------------
+# Names of known TLS-intercepting proxy CAs. When a decoded certificate is
+# issued by (or is) one of these CAs, the result page shows a red banner -
+# the certificate was minted by the inspecting proxy, not the origin server.
+# Matched case-insensitively against the Issuer CN or Subject CN. Semicolon-
+# separated; quotes optional.
+#INTERCEPT_CA = "ACME Proxy CA"; "ACME SSL Inspection CA"
+
+# --- CA cache (chain auto-completion) + trust store -----------------------
+#CA_CACHE     = /www/certcache # dir (0700, web-user owned); '' = off
+#CA_CACHE_MAX = 500            # cap on cached CA .pem files (0 = no cap)
+#TRUST_CA     =                # trust bundle; '' uses $CA_CACHE/mozilla_trust.pem if present
+#CHROME_CA    =                # Chrome Root Store bundle; '' uses $CA_CACHE/chrome_trust.pem
+                               #   (prime_trust.pl). Each primed store = a row in the
+                               #   "Validate trust" results table.
+#MICROSOFT_CA =                # Microsoft root store; '' uses $CA_CACHE/microsoft_trust.pem
+                               #   (prime_trust.pl)
+#APPLE_CA     =                # Apple root store; '' uses $CA_CACHE/apple_trust.pem
+                               #   (prime_trust.pl)
+#CHROME_DISTRUST =             # Chrome SCTNotAfter dates (fp->epoch); '' uses
+                               #   $CA_CACHE/chrome_distrust.tsv (prime_trust.pl).
+                               #   Overrides the hard-coded %CT_DISTRUST dates when present.
+#CUSTOMER_TRUSTED_CA_DIR =     # drop-in DIR of *.pem enterprise roots to trust
+                               #   (e.g. /etc/decode_cer/customer-trusted-ca.d). Its own
+                               #   column in the "Validate trust" table; a chain reaching
+                               #   one of these roots is TRUSTED. This is a TRUST ANCHOR set,
+                               #   NOT the completion cache: it MUST be admin-owned and
+                               #   read-only to the web user (dir 0755 root:root, *.pem
+                               #   0644 root:root). Never make it web-writable. '' = off.
+                               #   Trust a root: copy its PEM in. Untrust: remove it.
+
+# --- conversion / download temp files -------------------------------------
+#CONV_TMP        =             # dir for the brief 0600 temp files (key/PFX/pw and
+                               #   the encrypted key-download bundle). '' = system
+                               #   temp (/tmp). PREFER a dedicated 0700 dir owned
+                               #   by the web user, so these never sit in a
+                               #   world-listable /tmp - a good choice is a subdir
+                               #   of the cache dir, e.g. /www/certcache/spool (NOT
+                               #   the cache root). Created automatically (0700).
+#CONV_TMP_TTL    = 300         # seconds before a stranded temp file is reaped
+#CONV_BUNDLE_TTL = 600         # seconds a conversion token bundle stays valid
+
+# --- static asset base URLs -----------------------------------------------
+#URL_BASE  = /decode_cer       # '' omits the Help link; assets then under /CSS_BASE etc.
+#CSS_BASE  = /css              # -> $URL_BASE/$CSS_BASE/decode_cer.css
+#JS_BASE   = /js               # -> $URL_BASE/$JS_BASE/mermaid.min.js
+#HELP_BASE = /help             # -> $URL_BASE/$HELP_BASE/README.html
+# ASSET_DIR: filesystem dir holding the served assets (counterpart of URL_BASE).
+# When set, each asset's cache-busting ?v= token is that file's own mtime, so a
+# CSS-only edit busts its cache even if the script is unchanged; unset = script mtime.
+#ASSET_DIR = /var/www/html/decode_cer   # e.g. /opt/decode_cer/htdocs in the container
+
+# --- footer ---------------------------------------------------------------
+# Contact address in the page footer ("Questions? Contact ..."). The footer
+# also shows "openssl vX.Y.Z" when the openssl binary is available.
+#CONTACT_EMAIL = change.me@acme.com
+
+# --- CSR generator defaults ----------------------------------------------
+# Pre-selected values in the "New CSR" screen's key/signature select boxes.
+# The user can change them per request; an out-of-range value here falls back
+# to the built-in default shown.
+#CSR_DEFAULT_KEY_ALG  = rsa     # rsa | ec
+#CSR_DEFAULT_RSA_BITS = 2048    # 2048 | 3072 | 4096
+#CSR_DEFAULT_EC_CURVE = P-256   # P-256 | P-384 | P-521
+#CSR_DEFAULT_DIGEST   = sha256  # sha256 | sha384 | sha512
+
+# --- top-right menu -------------------------------------------------------
+# Up to 5 entries on ONE line, separated by ';'. Each entry is  label => url
+# (or label -> url); surrounding quotes are optional. The token @self expands
+# to this script's own "New query" URL. Omit MENU to keep the built-in default;
+# set it empty (MENU =) for no menu at all.
+#MENU = Home => https://www.acme.com ; RZ-Tools => /rz.html ; New query => @self

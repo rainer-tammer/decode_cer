@@ -1,0 +1,87 @@
+decode_cer 1.0 - installation
+=============================
+
+This package is a Perl CGI / mod_perl web tool, not a CPAN module, so
+"make install" does NOT copy anything into the Perl library tree.  It
+only prints this text.  Copy the files to your web server by hand.
+
+Web-served files
+----------------
+  decode_cer.mpl      ->  <cgi-bin>/decode_cer.mpl          mode 0755
+                          (ModPerl::Registry handler; reached as
+                           /cgi-bin/decode_cer.mpl)
+  decode_cer.css      ->  <docroot>/decode_cer/css/decode_cer.css   mode 0644
+                          (matches  $URL_BASE/$CSS_BASE = /decode_cer/css)
+  js/mermaid.min.js   ->  <docroot>/decode_cer/js/mermaid.min.js    mode 0644
+                          (matches  $URL_BASE/$JS_BASE  = /decode_cer/js)
+  README.html         ->  <docroot>/decode_cer/help/README.html    mode 0644
+                          (matches  $URL_BASE/$HELP_BASE = /decode_cer/help)
+
+Configuration file (optional, not web-served)
+----------------------------------------------
+  decode_cer.cfg.sample  ->  /etc/decode_cer.cfg              mode 0644
+                             (0640 root:nobody if it sets proxy_pass)
+  Overrides any default without editing the script. KEY = VALUE, parsed as
+  data (never eval'd); only whitelisted keys are honoured. Absent => defaults.
+
+Admin / CLI helpers (run from a shell; not web-served)
+------------------------------------------------------
+  prime_trust.pl      prime ALL trust stores + the CA cache in one run:
+                      Mozilla (mozilla_trust.pem), Chrome (chrome_trust.pem +
+                      chrome_distrust.tsv), Microsoft and Apple
+                      (<name>_trust.pem). Every store's roots also feed the
+                      per-cert <sha256>.pem completion cache (deduped). Shared
+                      retry/backoff, optional e-mail summary. Replaces
+                      prime_cacache/prime_chrome/prime_store.
+  diag_cache.pl       chain / CA-cache signature-verification diagnostic
+  crl_proxy_test.pl   test CRL fetch through the forward proxy
+
+Documentation
+-------------
+  README.html         rendered reference (open in a browser)
+  README / README.md  plain-text / Markdown source
+  Regenerate with:    make doc
+
+Trust stores + CA cache (one script: prime_trust.pl)
+----------------------------------------------------
+  mkdir -p /www/certcache
+  chmod 0700 /www/certcache
+  chown nobody /www/certcache          # the web server runs as 'nobody'
+  # Prime every store at once (Mozilla + CA cache, Chrome + distrust table,
+  # Microsoft, Apple). Writes <name>_trust.pem bundles, the <sha256>.pem
+  # chain-completion cache, and chrome_distrust.tsv (SCTNotAfter dates + the
+  # Chrome min_version shown in the DISTRUSTED label). Run as the web user.
+  perl prime_trust.pl --dir=/www/certcache \
+       --proxy=http://proxy.acme.com:3128
+  # Subset with --only=mozilla,chrome ; skip pieces with --no-cache / --no-distrust.
+  # $TRUST_CA / $CHROME_CA / $MICROSOFT_CA / $APPLE_CA fall back to these paths,
+  # so priming turns on the per-store "Validate trust" table automatically.
+
+  # Nightly cron, with an e-mail summary (fetchconfig-style HTML table):
+  37 2 * * *  su -s /bin/sh nobody -c '/usr/bin/perl /path/prime_trust.pl \
+      --dir=/www/certcache --proxy=http://proxy.acme.com:3128 \
+      --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com"'
+  # Exit status is non-zero if any store failed, so cron can alert on it too.
+
+Configuration
+-------------
+Preferred: copy decode_cer.cfg.sample to /etc/decode_cer.cfg and uncomment the
+keys you need - this overrides the defaults without editing the script. The
+keys match the variables below. Alternatively, edit the config block at the top
+of decode_cer.mpl directly:
+  $URL_BASE                   common base path for the CSS / JS / help assets
+  $CSS_BASE, $JS_BASE, $HELP_BASE  sub-paths under $URL_BASE
+  $CA_CACHE                   CA-cert cache directory (0700, web-user owned)
+  $TRUST_CA                   trust store for Trust verification; when '' it
+                              falls back to $CA_CACHE/mozilla_trust.pem
+  $CHROME_CA                  Chrome Root Store bundle (prime_trust.pl); ''
+                              falls back to $CA_CACHE/chrome_trust.pem
+  $MICROSOFT_CA, $APPLE_CA    Microsoft / Apple stores (prime_trust.pl); ''
+                              fall back to $CA_CACHE/<name>_trust.pem
+  $CHROME_DISTRUST            Chrome SCTNotAfter dates + min_version
+                              (prime_trust.pl); '' -> $CA_CACHE/chrome_distrust.tsv
+  $CRL_CACHE                  CRL serial-index cache (default /www/certcache/crl)
+  $CRL_PROXY, $enable_proxy   forward proxy for CRL / OCSP fetches
+  $OPENSSL                    openssl binary (conversions, OCSP, trust)
+
+See README.html for the full configuration table and feature notes.

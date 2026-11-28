@@ -1,0 +1,70 @@
+#
+# t/testlib.pl - shared helper for the unit tests.
+#
+# decode_cer.mpl is a CGI / mod_perl script: it runs its request dispatch at
+# the top level and cannot simply be require()d without a CGI environment, and
+# its main block must NOT be wrapped in a named sub (that would reintroduce the
+# "variable will not stay shared" closures mod_perl forbids).  So, to unit-test
+# individual helper functions, we read the source and eval the specific pure
+# declarations we need into a private package.  This keeps the tests honest
+# (they run the real code from decode_cer.mpl, not a copy) without executing
+# the request dispatch.
+
+use strict;
+use warnings;
+use FindBin ();
+
+our $TOOL_SRC;
+
+sub tool_src
+{
+    return $TOOL_SRC if defined $TOOL_SRC;
+    my $path = "$FindBin::Bin/../decode_cer.mpl";
+    open my $fh, '<', $path or die "testlib: cannot open $path: $!";
+    local $/;
+    $TOOL_SRC = <$fh>;
+    close $fh;
+    return $TOOL_SRC;
+}
+
+# Return the source text of one top-level declaration from decode_cer.mpl.
+#   grab('sub foo')   -> the whole "sub foo { ... }" (closing brace in col 1)
+#   grab('%BAR')      -> "our %BAR = ( ... );" or a one-line "our %BAR = ...;"
+sub grab
+{
+    my $name = shift;
+    my $src  = tool_src();
+    if ( $name =~ /^sub\s+(\S+)$/ )
+    {
+        my $s = $1;
+        $src =~ /^sub \Q$s\E\b.*?^\}/sm
+            or die "testlib: sub $s not found in decode_cer.mpl";
+        return "$&\n";
+    }
+    if ( $name =~ /^%(\S+)$/ )
+    {
+        my $h = $1;
+        return "$&\n" if $src =~ /^our %\Q$h\E\s*=\s*\(.*?^\);/sm;   # multi-line
+        return "$&\n" if $src =~ /^our %\Q$h\E\s*=.*?;$/m;           # one-liner
+        die "testlib: hash %$h not found in decode_cer.mpl";
+    }
+    die "testlib: don't know how to grab '$name'";
+}
+
+# Eval a list of declarations (by name) into the caller's package.
+sub load_decls
+{
+    my @names = @_;
+    my $pkg   = caller;
+    # Extracted subs reference the tool's package globals ($CONV_TMP, %SIGALG,
+    # ...) without their original 'our' declarations, so relax strict 'vars'
+    # for the eval'd code; the globals resolve against $pkg.
+    my $code  = "package $pkg;\nno strict 'vars';\n"
+              . join( '', map { grab($_) } @names );
+    local $@;
+    eval $code;                      ## no critic
+    die "testlib: failed to load [@names]: $@" if $@;
+    return 1;
+}
+
+1;

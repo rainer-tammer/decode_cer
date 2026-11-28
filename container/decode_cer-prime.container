@@ -1,0 +1,28 @@
+# decode_cer - trust-store downloader, oneshot (Podman Quadlet)
+#
+# Host-scheduled alternative to the in-container PRIME_SCHEDULE. Runs the image
+# in "prime" mode: it downloads the public trust stores into the shared cache
+# volume and exits. Triggered by decode_cer-prime.timer (which holds the
+# configurable execution time). Use EITHER this + the timer, OR PRIME_SCHEDULE
+# in decode_cer.container - not both.
+#
+# Install: copy this and decode_cer-prime.timer next to decode_cer.container in
+# the systemd unit dir, `systemctl --user daemon-reload`, then
+# `systemctl --user enable --now decode_cer-prime.timer`.
+
+[Unit]
+Description=decode_cer trust-store download (oneshot)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/decode_cer:1.0.0
+Exec=prime
+Environment=TZ=Europe/Berlin
+# Extra prime_trust.pl flags (keep them space-free):
+#Environment=PRIME_ARGS=--email from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com
+Volume=decode_cer-cache.volume:/www/certcache:Z
+Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,Z
+
+[Service]
+Type=oneshot

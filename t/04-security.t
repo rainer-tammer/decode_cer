@@ -1,0 +1,134 @@
+#
+# t/04-security.t - unit tests for the hardening added for the security audit:
+#   F-02  SSRF guard  (_ip_is_blocked / _looks_like_ip / url_is_safe)
+#   F-01  server-side conversion bundle (conv_rand_token / store / load)
+#
+use strict;
+use warnings;
+use Test::More;
+use FindBin ();
+require "$FindBin::Bin/testlib.pl";
+
+# Globals the extracted subs reference.
+our $CONV_TMP        = '';
+our $CONV_TMP_TTL    = 300;
+our $CONV_BUNDLE_TTL = 600;
+# LOCAL_NETWORK state consulted by url_is_safe (empty here: no local network
+# configured, so url_is_safe treats every host purely by its resolved IPs).
+# _ln_parse() reads $LOCAL_NETWORK; "\0unparsed" forces it to (re)parse to empty.
+our ( $LOCAL_NETWORK, @LN_GLOBS, @LN_NETS, $LN_SRC );
+$LOCAL_NETWORK = ''; $LN_SRC = "\0unparsed";
+
+main::load_decls(
+    'sub _ip_is_blocked',
+    'sub _looks_like_ip',
+    'sub _resolve_ips',
+    'sub _ln_pack', 'sub _ln_parse', 'sub _net_match',
+    'sub _ip_in_local',
+    'sub _host_glob_match',
+    'sub host_is_local',
+    'sub url_is_safe',
+    'sub conv_tmp_dir',
+    'sub conv_rand_token',
+    'sub _bundle_crypt',
+    'sub conv_bundle_store',
+    'sub conv_bundle_load',
+);
+
+#--- F-02: url_is_safe's LOCAL_NETWORK chain must be fully loaded ----------
+# url_is_safe -> _host_glob_match / _ip_in_local -> _ln_parse / _ln_pack /
+# _net_match. These run even when URI is absent (so the SKIP block below does
+# not), catching a missing helper here instead of only on hosts that have URI.
+is( _host_glob_match('example.com'), 0, '_host_glob_match reachable (empty LOCAL_NETWORK)' );
+is( _ip_in_local('10.0.0.1'),        0, '_ip_in_local reachable (empty LOCAL_NETWORK)' );
+
+#--- F-02: _ip_is_blocked -------------------------------------------------
+# Addresses that MUST be refused (loopback / private / link-local / ULA /
+# CGNAT / multicast / reserved / v4-mapped loopback).
+for my $ip (
+    '127.0.0.1', '10.1.2.3', '172.16.5.5', '172.31.255.255',
+    '192.168.0.1', '169.254.169.254', '100.64.0.1', '224.0.0.1',
+    '0.0.0.0', '::1', 'fe80::1', 'fc00::1', '::ffff:127.0.0.1',
+  )
+{
+    ok( _ip_is_blocked($ip), "_ip_is_blocked blocks $ip" );
+}
+
+# Public addresses that MUST be allowed (just outside the blocked ranges, or
+# genuinely global).
+for my $ip (
+    '8.8.8.8', '1.1.1.1', '172.32.0.1', '192.169.0.1',
+    '2606:4700:4700::1111', '::ffff:8.8.8.8',
+  )
+{
+    ok( !_ip_is_blocked($ip), "_ip_is_blocked allows $ip" );
+}
+
+#--- F-02: _looks_like_ip -------------------------------------------------
+ok( _looks_like_ip('127.0.0.1'),  '_looks_like_ip: IPv4 literal' );
+ok( _looks_like_ip('::1'),        '_looks_like_ip: IPv6 literal' );
+ok( !_looks_like_ip('example.com'), '_looks_like_ip: host name is not an IP' );
+
+#--- F-02: url_is_safe (needs URI) ----------------------------------------
+SKIP: {
+    skip 'URI not installed', 7 unless eval { require URI; 1 };
+
+    my @blocked = (
+        [ 'http://127.0.0.1/a.crl',      'loopback literal' ],
+        [ 'https://10.0.0.5/x',          'private literal' ],
+        [ 'ftp://example.com/a',         'disallowed scheme' ],
+        [ 'http://user:pass@8.8.8.8/a',  'embedded credentials' ],
+        [ 'http://localhost/a',          'localhost name' ],
+        [ 'http://host.internal/a',      '.internal name' ],
+    );
+    for my $t (@blocked)
+    {
+        my ($ok) = url_is_safe( $t->[0] );
+        ok( !$ok, "url_is_safe refuses $t->[1]" );
+    }
+    my ($ok) = url_is_safe('http://8.8.8.8/crl.crl');
+    ok( $ok, 'url_is_safe allows a public IP literal' );
+}
+
+#--- F-01: conv_rand_token ------------------------------------------------
+my $t1 = conv_rand_token(16);
+like( $t1, qr/\A[a-f0-9]{32}\z/, 'conv_rand_token: 16 bytes -> 32 hex chars' );
+isnt( conv_rand_token(16), $t1, 'conv_rand_token: successive tokens differ' );
+
+#--- F-01: conv_bundle_store / load round-trip ----------------------------
+SKIP: {
+    skip 'Storable not installed', 8 unless eval { require Storable; 1 };
+    require File::Temp;
+    local $CONV_TMP = File::Temp::tempdir( CLEANUP => 1 );
+
+    my %bundle = (
+        key   => "-----BEGIN PRIVATE KEY-----\nAAA\n-----END PRIVATE KEY-----\n",
+        cert  => "-----BEGIN CERTIFICATE-----\nBBB\n-----END CERTIFICATE-----\n",
+        inter => "inter-pem",
+        root  => "root-pem",
+        cn    => "host.acme.com",
+    );
+    my $tok = conv_bundle_store( \%bundle );
+    like( $tok, qr/\A[a-f0-9]{32}\z/, 'conv_bundle_store: returns a 32-hex token' );
+
+    require Digest::SHA;
+    my $f = "$CONV_TMP/cvb_" . Digest::SHA::sha256_hex($tok) . ".dat";
+    ok( -f $f, 'conv_bundle_store: bundle file created (named by the token hash)' );
+    my $mode = ( stat $f )[2] & 0777;
+    is( $mode & 077, 0, 'conv_bundle_store: no group/other permissions (0600)' );
+
+    # a stranded file must leak neither the key (encrypted) nor the token (hashed)
+    my $raw = do { open my $r, '<:raw', $f or die $!; local $/; <$r> };
+    unlike( $raw, qr/PRIVATE KEY/, 'bundle on disk is encrypted (no plaintext key)' );
+    unlike( $raw, qr/\Q$tok\E/,    'the token itself is not written into the file' );
+
+    my $got = conv_bundle_load($tok);
+    is_deeply( $got, \%bundle, 'conv_bundle_load: round-trips the bundle' );
+
+    is( conv_bundle_load('nope'), undef,
+        'conv_bundle_load: malformed token -> undef' );
+    is( conv_bundle_load( 'f' x 32 ), undef,
+        'conv_bundle_load: unknown token -> undef' );
+}
+
+done_testing();

@@ -1,0 +1,42 @@
+# decode_cer - Podman Quadlet unit (systemd-managed service)
+#
+# Install (rootless, per-user):
+#   cp decode_cer.container decode_cer-cache.volume ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user start decode_cer
+#
+# Or system-wide: /etc/containers/systemd/ and `systemctl` (no --user).
+#
+# Provision on the host first (read-only to the container):
+#   /etc/decode_cer/decode_cer.cfg                      (from decode_cer.cfg.container)
+#   /etc/decode_cer/tls/server.crt, server.key          (from your internal CA)
+#   /etc/decode_cer/customer-trusted-ca.d/*.pem         (internal CA roots)
+#
+# This unit runs the web service. For the periodic trust-store download either
+# set PRIME_SCHEDULE below (in-container scheduler), OR leave it unset and use
+# the decode_cer-prime.timer unit instead (host-scheduled oneshot).
+
+[Unit]
+Description=decode_cer X.509 Certificate Toolbox
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/decode_cer:1.0.0
+PublishPort=8443:8443
+Environment=SERVER_NAME=cert.acme.com
+Environment=TZ=Europe/Berlin
+# In-container downloader: daily HH:MM in TZ above. Comment out to disable here
+# and use decode_cer-prime.timer instead.
+Environment=PRIME_SCHEDULE=03:30
+Volume=decode_cer-cache.volume:/www/certcache:Z
+Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,Z
+Volume=/etc/decode_cer/tls:/etc/decode_cer/tls:ro,Z
+Volume=/etc/decode_cer/customer-trusted-ca.d:/etc/decode_cer/customer-trusted-ca.d:ro,Z
+
+[Service]
+Restart=always
+TimeoutStartSec=90
+
+[Install]
+WantedBy=default.target

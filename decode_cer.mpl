@@ -1,0 +1,7885 @@
+#!/usr/bin/perl
+#------------------------------------------------------------------------------#
+# Author : Rainer Tammer                                                       #
+# e-mail : tammer@tammer.net                                                   #
+# File   : decode_cer.mpl                                                      #
+# Purpose: - display content of one or more PEM public key certificates        #
+#          - decode a certificate request                                      #
+# See CHANGELOG.md for the release history.                                    #
+#                                                                              #
+# Copyright (C) 2021-2026 by Rainer Tammer.                                    #
+#                                                                              #
+# This program is free software: you can redistribute it and/or modify it under#
+# the terms of the GNU General Public License as published by the Free Software#
+# Foundation, either version 3 of the License, or (at your option) any later   #
+# version.                                                                     #
+#                                                                              #
+# This program is distributed in the hope that it will be useful,              #
+# but WITHOUT ANY WARRANTY; without even the implied warranty of               #
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the                #
+# GNU General Public License for more details.                                 #
+#                                                                              #
+# You should have received a copy of the GNU General Public License            #
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.       #
+#------------------------------------------------------------------------------#
+
+#------------------------------------------------------------------------------#
+# load perl modules                                                            #
+#------------------------------------------------------------------------------#
+use strict;
+use warnings;
+use CGI ();
+use Crypt::X509;
+use Crypt::OpenSSL::X509;
+use MIME::Base64 ();
+
+# Release version. Single source of truth: the documentation generator
+# (render-doc.pl) reads this to label README.html.
+our $VERSION = '1.0.0';
+
+# Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
+# or uploaded certificate list may be (every certificate in the list is posted
+# in a single request and decoded server-side in one response - there is no
+# client-side batching).  Raise it for very large chains / bundles; lower it to
+# tighten the DoS surface.  Must be set before CGI parses the body.
+our $MAX_POST = 4 * 1024 * 1024;                       # 4 MiB
+{ no warnings 'once'; $CGI::POST_MAX = $MAX_POST; }
+
+# Independent of the byte cap: a bound on how many PEM blocks one request may
+# contain. $MAX_POST alone still allows thousands of tiny blocks, each costing
+# a Base64 decode, an ASN.1 parse, a fingerprint and O(N^2) chain sorting. A
+# real chain/bundle is a handful of blocks, so this never impedes legitimate
+# use. Set to 0 to disable the check.
+our $MAX_BLOCKS = 64;
+
+# HTTPS detection. By default only $query->https (this server terminates TLS).
+# Set to 1 ONLY when behind a trusted TLS-terminating reverse proxy, to also
+# honour HTTPS=on / X-Forwarded-Proto: https. Never enable with an untrusted
+# front end - a client could then forge the header and unlock key handling.
+our $TRUST_FORWARDED_PROTO = 0;
+
+# HTTP Strict-Transport-Security header value, sent ONLY on HTTPS responses (so a
+# plain-HTTP intranet deployment is unaffected). '' disables it. Set via config
+# to tune the max-age or add 'preload'. Often better set at the Apache vhost; the
+# app sends it too as defense-in-depth for a tool that handles private keys.
+our $HSTS = 'max-age=63072000; includeSubDomains';
+
+# Per-request Content-Security-Policy nonce (set in page_head, used by the
+# inline mermaid bootstrap in render_chain). Empty until page_head runs.
+our $CSP_NONCE = '';
+
+# Per-request flags that decide whether the foot "New query" button is a
+# duplicate: $CONTROLS_SHOWN is set once chain_controls prints its own "New
+# query" row; $POST_CONTROLS_CONTENT is set if anything substantial is rendered
+# after it (a chain diagram, trust table, OCSP/revocation section or conversion
+# panel). page_foot suppresses its "New query" when controls were shown and
+# nothing followed. Reset each request in page_head.
+our $CONTROLS_SHOWN        = 0;
+our $POST_CONTROLS_CONTENT = 0;
+
+# Crypt::PKCS10 (optional) decodes CERTIFICATE REQUEST / PKCS#10 blocks.
+# Loaded softly so the certificate path still works if it is not installed.
+our $HAVE_PKCS10 = eval {
+    require Crypt::PKCS10;
+    Crypt::PKCS10->setAPIversion(1);
+    1;
+} ? 1 : 0;
+
+# CryptX (optional) decodes PEM private keys - RSA / EC / DSA, including
+# encrypted keys given a passphrase. Loaded softly like the others.
+# (Digest::SHA is core and used for the SPKI fingerprint.)
+our $HAVE_PK = eval {
+    require Crypt::PK::RSA;
+    require Crypt::PK::ECC;
+    require Crypt::PK::DSA;
+    require Digest::SHA;
+    1;
+} ? 1 : 0;
+
+# curve_name -> [ named-curve OID DER (hex), coordinate size in bytes ].
+# Used to build a STANDARD SubjectPublicKeyInfo for the EC fingerprint,
+# because CryptX's own export_key_der('public') is not the named-curve form.
+our %EC_CURVE = (
+    secp256r1  => [ '06082A8648CE3D030107', 32 ],
+    prime256v1 => [ '06082A8648CE3D030107', 32 ],
+    secp384r1  => [ '06052B81040022',       48 ],
+    secp521r1  => [ '06052B81040023',       66 ],
+    secp256k1  => [ '06052B8104000A',       32 ],
+    secp224r1  => [ '06052B81040021',       28 ],
+    secp192r1  => [ '06082A8648CE3D030101', 24 ],
+    prime192v1 => [ '06082A8648CE3D030101', 24 ],
+);
+
+# ExtKeyUsage OID -> [ standard name, common purpose ]. Convert::ASN1 decodes
+# EKUs to dotted-decimal OIDs (standard and vendor alike), so this map is
+# keyed by OID. The decoded cert shows the readable text with the OID in a
+# tooltip. Extend by adding lines.
+our %EKU_NAME = (
+    '2.5.29.37.0'              => [ 'anyExtendedKeyUsage',   'Any Extended Key Usage' ],
+    '1.3.6.1.5.5.7.3.1'        => [ 'serverAuth',            'TLS Web Server Authentication' ],
+    '1.3.6.1.5.5.7.3.2'        => [ 'clientAuth',            'TLS Web Client Authentication' ],
+    '1.3.6.1.5.5.7.3.3'        => [ 'codeSigning',           'Code Signing' ],
+    '1.3.6.1.5.5.7.3.4'        => [ 'emailProtection',       'S/MIME Email Protection' ],
+    '1.3.6.1.5.5.7.3.8'        => [ 'timeStamping',          'Trusted Timestamping' ],
+    '1.3.6.1.5.5.7.3.9'        => [ 'OCSPSigning',           'OCSP Signing' ],
+    '1.3.6.1.4.1.311.20.2.2'   => [ 'msSmartcardLogin',      'Microsoft Smart Card Logon' ],
+    '1.3.6.1.4.1.311.10.3.4'   => [ 'msEFS',                 'Microsoft Encrypting File System' ],
+    '2.16.840.1.113741.1.2.1'  => [ 'intelAmtRemoteConsole', 'Intel AMT Remote Console' ],
+    '2.16.840.1.113741.1.2.2'  => [ 'intelAmtLocalConsole',  'Intel AMT Local Console' ],
+    '2.16.840.1.113741.1.2.3'  => [ 'intelAmtProvisioning',  'Intel AMT Remote Configuration (ACM)' ],
+);
+
+# Crypt::X509 returns the well-known EKUs by name (serverAuth, clientAuth, ...)
+# and only unknown/vendor ones as dotted OIDs. Index the map by standard name
+# too, so a lookup succeeds either way and the OID tooltip is always present.
+our %EKU_BY_NAME = map { lc( $EKU_NAME{$_}[0] ) => $_ } keys %EKU_NAME;
+
+# KeyUsage bits (extension OID 2.5.29.15). Each bit has no OID of its own,
+# only a position in the BIT STRING. Keyed by the normalised bit name
+# Crypt::X509 returns -> [ display name, purpose, bit number ]. nonRepudiation
+# and contentCommitment are the two names for the same bit.
+our %KU_BIT = (
+    digitalsignature  => [ 'digitalSignature',  'Digital Signature',                     0 ],
+    nonrepudiation    => [ 'nonRepudiation',    'Non-Repudiation (Content Commitment)',  1 ],
+    contentcommitment => [ 'contentCommitment', 'Content Commitment (Non-Repudiation)',  1 ],
+    keyencipherment   => [ 'keyEncipherment',   'Key Encipherment',                      2 ],
+    dataencipherment  => [ 'dataEncipherment',  'Data Encipherment',                     3 ],
+    keyagreement      => [ 'keyAgreement',      'Key Agreement',                         4 ],
+    keycertsign       => [ 'keyCertSign',       'Certificate Signing',                   5 ],
+    crlsign           => [ 'cRLSign',           'CRL Signing',                           6 ],
+    encipheronly      => [ 'encipherOnly',      'Encipher Only',                         7 ],
+    decipheronly      => [ 'decipherOnly',      'Decipher Only',                         8 ],
+);
+
+# =========================================================================    #
+# CONFIGURATION  (edit these - a config file would be overkill)                #
+# =========================================================================    #
+
+# NOTE: configuration and other script-wide values are declared with 'our'
+# (package globals), not 'my'. Under mod_perl the named subs below would
+# otherwise close over a stale copy of a file-scoped 'my' ("variable will
+# not stay shared"); 'our' avoids that. Only request-scoped values (e.g.
+# $query) are passed into the subs as parameters.
+
+# program name (strip the path) - used by the default menu self-link
+our $ProgName;
+( $ProgName = $0 ) =~ s{^.*/}{};
+
+# --- top-right menu (up to 5 entries; empty list = no menu) ---------------   #
+# Each entry is [ 'label', 'url' ]. Override from decode_cer.cfg with the MENU
+# key (see the sample); leave @menu empty to omit the menu entirely. The default
+# is just the "New query" self-link; add site links (Home, RZ-Tools, ...) there.
+our @menu = (
+    [ 'New query',    "/cgi-bin/$ProgName"    ],
+);
+
+# --- proxy (for the optional CRL check) ----------------------------------    #
+# The server usually has no direct Internet route, so outbound fetches (CRL,   #
+# OCSP, the online certificate check) go through a forward proxy. The proxy is #
+# USED iff $ENABLE_PROXY is true AND $PROXY is a non-empty URL - so leaving    #
+# $PROXY empty means "direct", and $ENABLE_PROXY is a master switch to disable #
+# a configured proxy quickly without clearing it.                              #
+#                                                                              #
+# $LOCAL_NETWORK lists the hosts and subnets that are INTERNAL. It does two    #
+# things, and reads sensibly whether or not a proxy is configured:             #
+#   1. targets in $LOCAL_NETWORK are reached DIRECTLY, never via the proxy;    #
+#   2. they are the ONLY private (RFC1918 / CGNAT / ULA) addresses the tool    #
+#      will connect to directly - any other private target is refused (SSRF).  #
+# Entries are comma/semicolon separated and may be hostname globs              #
+# (*.acme.com), single IPs, or CIDR subnets (192.168.0.0/16, 10.0.0.0/8,       #
+# fc00::/7). Loopback / link-local / multicast / reserved are ALWAYS refused,  #
+# even if listed here.                                                         #
+
+our $ENABLE_PROXY = 1;                          # master switch; 0 disables the proxy
+our $PROXY        = '';                         # forward proxy URL ('' = direct)
+our $PROXY_USER   = '';                         # optional proxy auth ('' = none)
+our $PROXY_PASSWD = '';
+our $LOCAL_NETWORK = '';                        # internal hosts/subnets (see above)
+
+# Known TLS-intercepting proxy / "SSL inspection" CAs. When a decoded certificate
+# is issued by (or IS) one of these CAs, the result page shows a red banner: the
+# certificate was minted by the inspecting proxy, not the origin server. Names
+# are matched case-insensitively against the Issuer CN (the intercepted leaf) or
+# the Subject CN (the proxy CA itself). Semicolon-separated; quotes optional:
+#   INTERCEPT_CA = "ACME Proxy CA"; "ACME SSL Inspection CA"
+our $INTERCEPT_CA = '';
+
+# Maximum TLS leaf validity by issue date (certificate notBefore), as a warning
+# threshold. Semicolon-separated "YYYY-MM-DD/maxdays" breakpoints: for a cert,
+# the entry with the greatest date <= notBefore gives the allowed maximum, and
+# a longer validity is flagged. A notBefore before the earliest entry raises no
+# warning (such a leaf is long expired). If unset or unparseable, a single 398
+# is used. The defaults track the CA/Browser-Forum caps:
+#   2015-04-01/1185 (39 mo) ; 2018-03-01/825 ; 2020-09-01/398 ;
+#   2026-03-15/200 ; 2027-03-15/100 ; 2029-03-15/47
+our $VALIDITY_PERIODE =
+  '2015-04-01/1185;2018-03-01/825;2020-09-01/398;2026-03-15/200;2027-03-15/100;2029-03-15/47';
+
+# Online certificate check: connect to a live host:port and decode the served
+# chain (openssl s_client). OFF by default - enable deliberately per deployment.
+# Internal (RFC1918) targets are allowed by a checkbox that defaults ON; loopback,
+# link-local and multicast stay blocked. External targets go through the proxy
+# (a pure-Perl CONNECT tunnel, so OpenSSL < 1.1.0 works too).
+our $ENABLE_ONLINE_CHECK = 0;                  # 0 = feature off (no UI, handler refuses)
+our $ONLINE_TIMEOUT      = 15;                 # seconds for the handshake/fetch
+
+# --- CRL cache -----------------------------------------------------------    #
+our $CRL_CACHE    = '/www/certcache/crl';      # must be writable by web user
+our $CRL_TIMEOUT  = 30;                        # seconds (download of a large CRL)
+# CRLs larger than this (bytes) are not downloaded/parsed - Crypt::X509::CRL is
+# pure Perl and the FIRST parse of a big revocation list (e.g. Sectigo) can take
+# a while (a parsed serial index is then cached, so later checks are fast). A
+# CRL over this size is reported as "not checked"; OCSP stays the quickest path.
+our $CRL_MAX      = 6_000_000;                 # 6 MB
+# How long (seconds) to remember that a distribution point is oversized, so an
+# over-$CRL_MAX CRL is not re-downloaded on every request. A small marker file
+# is written in $CRL_CACHE; 0 disables the negative cache.
+our $CRL_TOOBIG_TTL = 6 * 3600;                # 6 hours
+
+# --- CA-certificate cache (auto-complete missing chain links) ------------    #
+# Every decoded CA (intermediate/root) certificate is stored here; when a      #
+# chain is missing an issuer it is filled from this cache, but only when       #
+# the cached CA cryptographically signed the child. Set '' to disable.         #
+our $CA_CACHE = '/www/certcache';              # dir (0700, owned by the web user); '' = off
+our $CA_CACHE_MAX = 500;                       # cap on cached CA .pem files (0 = no cap); caps disk
+                                               # growth only - trust is always bounded to $TRUST_CA
+
+# --- trust verification --------------------------------------------------    #
+# CA bundle (PEM) used as the trust anchors for "Trust verification" (openssl  #
+# verify). When left '', it falls back to $CA_CACHE/mozilla_trust.pem if that  #
+# file is present (the Mozilla bundle written by prime_trust.pl) - so          #
+# priming the cache also enables trust verification. If neither is available,  #
+# trust verification is skipped and its section is hidden.                     #
+our $TRUST_CA = '';                            # e.g. '/var/ssl/ca-bundle.crt'
+
+# Optional second trust store: the Chrome Root Store. When left '', it falls   #
+# back to $CA_CACHE/chrome_trust.pem if that file is present (the Chrome bundle#
+# written by prime_trust.pl). When a Chrome store AND at least one other store #
+# (configured/Mozilla) are available, the input form shows a "Validate trust   #
+# against" selector; otherwise the single available store is used silently.    #
+# Note: an openssl/membership check against the Chrome anchors is NOT full     #
+# Chrome behaviour (no CT-log enforcement); the SCTNotAfter distrust note below#
+# complements it.                                                              #
+our $CHROME_CA = '';                            # e.g. '/www/certcache/chrome_trust.pem'
+
+# Further optional trust stores, same pattern as $CHROME_CA: '' falls back to  #
+# $CA_CACHE/<name>_trust.pem when present (written by prime_trust.pl). Each    #
+# available store becomes an option in the "Validate trust against" selector.  #
+our $MICROSOFT_CA = '';                         # Microsoft root store (prime_trust.pl)
+our $APPLE_CA     = '';                         # Apple root store     (prime_trust.pl)
+
+# Customer / enterprise trust anchors: a drop-in DIRECTORY of *.pem files, each#
+# a root the organisation trusts but that no public program carries (e.g. "ACME#
+# Group Root CA 1"). Every *.pem in the dir is concatenated and used as a trust#
+# store - it appears as its own column in the per-leaf trust table, and a chain#
+# reaching one of these roots validates as TRUSTED. Unlike the CA completion   #
+# cache ($CA_CACHE), this is a TRUST ANCHOR set: it must be owned by an admin  #
+# and *read-only* to the web user (never web-writable), or anyone who could    #
+# drop a file here could have their own root trusted. Leave '' to disable.     #
+# Perms: dir 0755 root:root, each *.pem 0644 root:root (web user: read, not    #
+# write). To trust a root: copy its PEM into the dir; to untrust: remove it.   #
+our $CUSTOMER_TRUSTED_CA_DIR = '';              # e.g. '/etc/decode_cer/customer-trusted-ca.d'
+
+# Authoritative Chrome SCTNotAfter dates (sha256_hex -> epoch), written by     #
+# prime_trust.pl. When present, these override the hard-coded dates in         #
+# %CT_DISTRUST for the roots we flag, so the SCTNotAfter dates stay current    #
+# without editing the script. '' falls back to $CA_CACHE/chrome_distrust.tsv.  #
+our $CHROME_DISTRUST = '';                       # e.g. '/www/certcache/chrome_distrust.tsv'
+
+our $CHECK_HOST     = '';                       # request-scoped: hostname to match vs SAN/CN
+our $VALIDATE_TRUST = 1;                         # request-scoped: "Validate trust" checkbox (default on)
+
+# --- asset base URLs -----------------------------------------------------    #
+# $URL_BASE is the common base path under which this tool's static assets are
+# served. The individual asset URLs are built from it:
+#     stylesheet  ->  $URL_BASE/$CSS_BASE/decode_cer.css
+#     mermaid JS  ->  $URL_BASE/$JS_BASE/mermaid.min.js
+#     help page   ->  $URL_BASE/$HELP_BASE/README.html
+# Redundant slashes between the parts are collapsed, so any part may be left
+# '' (e.g. $HELP_BASE='' serves README.html directly under $URL_BASE).
+# A "Help" menu link is shown when $URL_BASE is non-empty; set $URL_BASE=''
+# to omit the Help link (assets then resolve under /$CSS_BASE, /$JS_BASE).
+our $URL_BASE  = '/decode_cer';                # common base path for assets
+our $CSS_BASE  = '/css';                       # stylesheet sub-path  (decode_cer.css)
+our $JS_BASE   = '/js';                         # mermaid sub-path      (mermaid.min.js)
+our $HELP_BASE = '/help';                       # README.html sub-path  -> $URL_BASE/help
+
+# Contact address shown in the page footer ("Questions? Contact ..."). Change it
+# per deployment. Config key: CONTACT_EMAIL (underscore - the config parser only
+# accepts \w+ key names, so a hyphen would be ignored).
+our $CONTACT_EMAIL = 'change.me@acme.com';
+
+# Cache-busting token appended to the CSS / JS URLs (?v=...), so a redeployed
+# stylesheet or script is re-fetched instead of served from the browser cache.
+# Derived from this script's mtime, which changes on every redeploy; falls back
+# to the interpreter start time if the stat is unavailable. Used as the global
+# fallback when a specific asset file cannot be stat'd (see $ASSET_DIR below).
+our $ASSET_VER = do { my $m = eval { ( stat(__FILE__) )[9] }; $m ? $m : time };
+
+# Filesystem directory that holds the served static assets - the counterpart of
+# $URL_BASE: the dir under which $CSS_BASE/decode_cer.css, $JS_BASE/mermaid.min.js
+# etc. physically live (e.g. '/opt/decode_cer/htdocs' in the container, or your
+# docroot's asset folder). When set, each asset's ?v= token is taken from THAT
+# FILE's mtime, so editing only the stylesheet busts its cache even when the
+# script itself is unchanged. Leave '' to use the script mtime for every asset.
+our $ASSET_DIR = '';
+
+# Per-asset cache-busting token: the asset file's own mtime when $ASSET_DIR is
+# set and the file is statable, otherwise the script-wide $ASSET_VER. $sub is the
+# URL sub-path ($CSS_BASE / $JS_BASE), $file the bare filename.
+sub asset_ver
+{
+  my ( $sub, $file ) = @_;
+  if ( length $ASSET_DIR )
+  {
+    my $m = eval { ( stat( $ASSET_DIR . $sub . '/' . $file ) )[9] };
+    return $m if $m;
+  }
+  return $ASSET_VER;
+}
+
+# Join URL path segments with single slashes (empty segments dropped, leading
+# slash guaranteed): url_join('/decode_cer','/css','decode_cer.css')
+#   -> '/decode_cer/css/decode_cer.css'
+sub url_join
+{
+  my @p;
+  for my $s (@_)
+  {
+    next unless defined $s && length $s;
+    ( my $t = $s ) =~ s{^/+}{};
+    $t =~ s{/+$}{};
+    push @p, $t if length $t;
+  }
+  return '/' . join( '/', @p );
+}
+
+# ========================================================================= end#
+# of configuration                                                             #
+# =========================================================================    #
+
+# per-REQUEST memo: url -> parsed Crypt::X509::CRL. 'our' so the named subs
+# share it; emptied at the end of every request (see "exit") so no XS CRL
+# object survives the request under a persistent mod_perl interpreter.
+our %CRL_MEM;
+
+# per-REQUEST revocation timing (seconds / count). Re-zeroed on every request
+# because this top-level code re-runs under ModPerl::Registry.
+our ( $CRL_TIME, $CRL_COUNT, $OCSP_TIME, $OCSP_COUNT ) = ( 0, 0, 0, 0 );
+our $HAVE_HIRES = eval { require Time::HiRes; 1 } ? 1 : 0;
+sub _now { return $HAVE_HIRES ? Time::HiRes::time() : time(); }
+our $HAVE_CRL = eval {
+    require LWP::UserAgent;
+    require Crypt::X509::CRL;
+    require Digest::MD5;
+    require File::Path;
+    1;
+} ? 1 : 0;
+
+# Crypt::OpenSSL::PKCS12 (optional) decodes PKCS#12 / PFX uploads.
+our $HAVE_PKCS12 = eval { require Crypt::OpenSSL::PKCS12; 1 } ? 1 : 0;
+
+# --- OpenSSL CLI (for PKCS#8/encrypted key output and PFX generation) -----   #
+# Only the container/encryption steps shell out; everything else is pure       #
+# Perl. Point $OPENSSL at the binary; conversion features that need it are     #
+# hidden when it is not executable.                                            #
+our $OPENSSL = '/usr/bin/openssl';              # config key: OPENSSL_BIN (alias OPENSSL).
+                                                # Absolute path preferred (a bare name is
+                                                # still resolved on $PATH, but an explicit
+                                                # path avoids any dependence on the CGI PATH)
+# When OPENSSL_BIN points at a private OpenSSL 3.x build (e.g. /usr/local/openssl,
+# kept apart from the system libcrypto that Apache/XS link), these let the forked
+# openssl child find its providers. Both optional; empty = the binary uses its
+# burned-in OPENSSLDIR/MODULESDIR. They are injected ONLY into the openssl child
+# (never the parent) and ONLY when the binary is 3.x, so a 1.0.2 CLI is never fed
+# a 3.x openssl.cnf. Pair them with a 3.x OPENSSL_BIN; do not set them for 1.0.2.
+our $OPENSSL_CONF    = '';                      # -> child $ENV{OPENSSL_CONF}    (3.x only)
+our $OPENSSL_MODULES = '';                      # -> child $ENV{OPENSSL_MODULES} (3.x only)
+# Normally the version is auto-detected from `openssl version`; set this only to
+# override a misreported/patched build ('1', '1.0.2', '3', '3.5.9'). A value that
+# disagrees with the detected major version is honoured but logged.
+our $OPENSSL_VER = '';                          # '' = auto-detect
+# The PFX we BUILD for download: 3.x defaults to AES-256-CBC/PBKDF2/SHA256-MAC,
+# which some old consumers (legacy Windows import, ancient keytool) reject. Set
+# this to emit the old RC2-40/3DES/SHA1 scheme instead (adds -legacy; 3.x only,
+# ignored on 1.0.2 which already uses the legacy scheme). Reading old PFX is
+# unaffected - that is handled by the legacy provider.
+our $PFX_EXPORT_LEGACY = 0;                     # 1 = build download PFX with legacy encryption
+our $CONV_TMP = '';                             # dir for the brief PFX temp file ('' = system temp)
+our $CONV_TMP_TTL = 300;                        # seconds: stale conv temp files are reaped after this
+our $CONV_BUNDLE_TTL = 600;                     # seconds: a conversion token bundle stays valid this long
+
+# --- CSR generator defaults (the "New CSR" screen) ------------------------   #
+# Pre-selected values in the key/signature select boxes; the user can change   #
+# them per request. Out-of-range values fall back to the built-in default.     #
+our $CSR_DEFAULT_KEY_ALG = 'rsa';               # rsa | ec
+our $CSR_DEFAULT_RSA_BITS = 2048;               # 2048 | 3072 | 4096
+our $CSR_DEFAULT_EC_CURVE = 'P-256';            # P-256 | P-384 | P-521
+our $CSR_DEFAULT_DIGEST   = 'sha256';           # sha256 | sha384 | sha512
+
+# keytool - produces/reads Java KeyStores (.jks/.jceks). Leave '' to auto-discover
+# the binary ($PATH, then the usual JDK layouts on Linux and AIX); set an absolute
+# path (the JDK/JRE bin) to pin a specific one - an explicit value always wins.
+# Passwords are passed to keytool via :file (0600 temp), the same channel as
+# openssl -pass file:, so they never appear on the process list.
+our $KEYTOOL = '';                              # '' = auto-discover (see _find_keytool)
+
+#------------------------------------------------------------------------------#
+# External configuration file: /etc/decode_cer.cfg                             #
+#                                                                              #
+# Any tuneable above may be overridden from a simple KEY = VALUE file, so the  #
+# script itself need not be edited per host. Only the whitelisted keys below   #
+# are honoured. The file is parsed as plain DATA - it is never eval'd or       #
+# executed - so it cannot inject code. Unknown keys and malformed integers are #
+# ignored. Keep the file root-owned; if it carries proxy_pass, make it readable#
+# only by root and the web group (e.g. 0640 root:nobody).                      #
+#------------------------------------------------------------------------------#
+our $CONFIG_FILE = '/etc/decode_cer.cfg';
+
+# deprecated config keys -> current name (proxy rename, 1.0.x; OPENSSL->OPENSSL_BIN)
+our %CFG_ALIAS = (
+  enable_proxy => 'ENABLE_PROXY',
+  CRL_PROXY    => 'PROXY',
+  proxy_user   => 'PROXY_USER',
+  proxy_pass   => 'PROXY_PASSWD',
+  OPENSSL      => 'OPENSSL_BIN',
+);
+
+# canonical config key -> script variable, where the two differ. The loader
+# assigns to ${pkg}::<var>; everything the code already references by $OPENSSL
+# keeps that name while the config key is the clearer OPENSSL_BIN.
+our %CFG_VARMAP = (
+  OPENSSL_BIN => 'OPENSSL',
+  MENU        => 'menu',       # list value -> @menu
+);
+
+# whitelist of settable keys -> type: s = string, i = integer, b = boolean
+our %CFG_TYPE = (
+  OPENSSL_BIN  => 's', KEYTOOL         => 's',
+  OPENSSL_CONF => 's', OPENSSL_MODULES => 's', OPENSSL_VER => 's',
+  PFX_EXPORT_LEGACY => 'b',
+  CONV_TMP     => 's', CONV_TMP_TTL    => 'i', CONV_BUNDLE_TTL => 'i',
+  MAX_POST     => 'i', MAX_BLOCKS      => 'i', TRUST_FORWARDED_PROTO => 'b', HSTS => 's',
+  ENABLE_PROXY => 'b', PROXY           => 's', PROXY_USER => 's', PROXY_PASSWD => 's',
+  LOCAL_NETWORK => 's', VALIDITY_PERIODE => 's', INTERCEPT_CA => 's',
+  ENABLE_ONLINE_CHECK => 'b', ONLINE_TIMEOUT => 'i',
+  CRL_CACHE    => 's', CRL_TIMEOUT     => 'i', CRL_MAX    => 'i', CRL_TOOBIG_TTL => 'i',
+  CA_CACHE     => 's', CA_CACHE_MAX    => 'i', TRUST_CA   => 's', CHROME_CA => 's',
+  MICROSOFT_CA => 's', APPLE_CA        => 's', CHROME_DISTRUST => 's',
+  CUSTOMER_TRUSTED_CA_DIR => 's',
+  URL_BASE     => 's', CSS_BASE        => 's', JS_BASE    => 's', HELP_BASE => 's',
+  ASSET_DIR    => 's',
+  CONTACT_EMAIL => 's', MENU => 'm',
+  CSR_DEFAULT_KEY_ALG => 's', CSR_DEFAULT_RSA_BITS => 'i',
+  CSR_DEFAULT_EC_CURVE => 's', CSR_DEFAULT_DIGEST => 's',
+);
+
+# Config keys are matched case-insensitively: UPPERCASE(typed key) -> canonical
+# whitelist spelling (and deprecated aliases likewise). Built once from the two
+# hashes above.
+our %CFG_CANON    = map { uc($_) => $_             } keys %CFG_TYPE;
+our %CFG_ALIAS_UC = map { uc($_) => $CFG_ALIAS{$_} } keys %CFG_ALIAS;
+
+# Is $p an executable - an absolute/relative path, or a bare name on $PATH?
+sub _have_exe
+{
+  my $p = shift;
+  return 0 unless defined $p && length $p;
+  if ( $p !~ m{/} )
+  {
+    my ($f) = grep { -x "$_/$p" } split /:/, ( $ENV{PATH} || '' );
+    return 0 unless $f;
+    $p = "$f/$p";
+  }
+  return ( -x $p ) ? 1 : 0;
+}
+
+# Locate a keytool binary when $KEYTOOL is not set in the config. Returns an
+# absolute path, or '' if none is found. An explicit config value always wins
+# (this is only consulted when $KEYTOOL is empty). Order: $PATH first (respects
+# the admin's chosen JDK / alternatives), then the usual JDK layouts on Linux
+# (OpenJDK, Oracle) and AIX (IBM SDK). Paths are returned absolute so exec() does
+# not re-resolve a bare name against a possibly narrower mod_perl $PATH.
+sub _find_keytool
+{
+  # 1. $PATH, resolved to an absolute path
+  for my $d ( split /:/, ( $ENV{PATH} || '' ) )
+  {
+    next unless length $d;
+    return "$d/keytool" if -x "$d/keytool";
+  }
+  # 2. common fixed locations and JDK layouts (globs expand to absolute paths)
+  my @cand = (
+    '/usr/bin/keytool',                      # alternatives symlink (RHEL/SLES/Debian)
+    ( sort glob '/usr/lib/jvm/*/bin/keytool' ),   # OpenJDK (SLES15, RHEL, Debian)
+    ( sort glob '/usr/java/*/bin/keytool' ),      # Oracle JDK rpm
+    ( sort glob '/usr/java*/jre/bin/keytool' ),   # AIX IBM SDK (jre)
+    ( sort glob '/usr/java*/bin/keytool' ),       # AIX IBM SDK
+    '/opt/java/bin/keytool',
+  );
+  for my $c (@cand)
+  {
+    return $c if defined $c && length $c && -x $c;
+  }
+  return '';
+}
+
+# Load KEY = VALUE overrides from $file into the whitelisted package vars.
+# Values may be bare or wrapped in matching single/double quotes. Lines that
+# are blank or start with '#' are ignored, as are keys not in %CFG_TYPE.
+# Parse the one-line MENU value into a list of [ label, url ] (max 5), the same
+# shape as the hard-coded @menu default. Entries are separated by ';'; within an
+# entry the label and url are separated by '=>' or '->'. Surrounding quotes on
+# either field are optional. The token '@self' (or '{self}') expands to this
+# script's own "New query" URL. An empty value yields an empty list (no menu).
+sub _parse_menu
+{
+  my $raw = shift;
+  return () unless defined $raw;
+  $raw =~ s/^\s+|\s+$//g;
+  return () unless length $raw;
+  my @out;
+  for my $ent ( split /;/, $raw )
+  {
+    $ent =~ s/^\s+|\s+$//g;
+    next unless length $ent;
+    my ( $label, $url ) = $ent =~ /^(.*?)\s*(?:=>|->)\s*(.*)$/;
+    next unless defined $label && length $label && defined $url && length $url;
+    $label =~ s/^(["'])(.*)\1$/$2/;                # optional surrounding quotes
+    $url   =~ s/^(["'])(.*)\1$/$2/;
+    $url   = "/cgi-bin/$ProgName" if $url =~ /^(?:\@self|\{self\})$/i;
+    push @out, [ $label, $url ];
+    last if @out >= 5;                             # same cap as the renderer
+  }
+  return @out;
+}
+
+sub load_config
+{
+  my $file = shift;
+  return unless defined $file && length $file && -f $file && -r _;
+  open my $fh, '<', $file or return;
+  my $pkg = __PACKAGE__;
+  while ( my $line = <$fh> )
+  {
+    $line =~ s/\r?\n\z//;
+    $line =~ s/^\s+//;
+    next if $line eq '' || $line =~ /^#/;
+    my ( $k, $v ) = $line =~ /^(\w+)\s*=\s*(.*)$/ or next;
+    $v =~ s/\s+\z//;
+    $v =~ s/^(["'])(.*)\1\z/$2/;                  # strip matching surrounding quotes
+    # keys are case-insensitive; resolve to the canonical whitelist spelling,
+    # and accept the pre-rename proxy keys as deprecated aliases
+    my $uk = uc $k;
+    if ( my $new = $CFG_ALIAS_UC{$uk} )
+    {
+      warn "decode_cer: config key '$k' is deprecated; use '$new'\n";
+      $k = $new;
+    }
+    elsif ( defined $CFG_CANON{$uk} )
+    {
+      $k = $CFG_CANON{$uk};
+    }
+    my $t = $CFG_TYPE{$k};
+    next unless defined $t;                        # ignore keys not in the whitelist
+    if ( $t eq 'i' )
+    {
+      ( my $n = $v ) =~ s/_//g;                    # allow 6_000_000
+      next unless $n =~ /^-?\d+$/;
+      $v = $n + 0;
+    }
+    elsif ( $t eq 'b' )
+    {
+      $v = ( $v =~ /^\s*(?:1|y|yes|true|on)\s*$/i ) ? 1 : 0;
+    }
+    my $var = $CFG_VARMAP{$k} || $k;               # canonical key -> script variable
+    if ( $t eq 'm' )                               # list value -> @var
+    {
+      no strict 'refs';
+      @{"${pkg}::$var"} = _parse_menu($v);
+      next;
+    }
+    no strict 'refs';
+    ${"${pkg}::$var"} = $v;
+  }
+  close $fh;
+  return 1;
+}
+
+load_config($CONFIG_FILE);                         # override any default above
+
+# Reap stranded conversion temps (incl. expired key bundles) on EVERY request,
+# not just conversion ones - so a bundle left after a CSR-with-key-download is
+# cleaned up by the next hit of any kind once it is past its TTL, instead of
+# lingering until the next conversion request happens to come along.
+conv_tmp_reap();
+
+# $CGI::POST_MAX was set from the default $MAX_POST; re-apply in case the
+# config changed it (CGI reads it when the request body is parsed, below).
+{ no warnings 'once'; $CGI::POST_MAX = $MAX_POST; }
+
+# capability probes must use the (possibly overridden) binary paths.
+# $KEYTOOL: an explicit config value wins; otherwise auto-discover a binary.
+$KEYTOOL = _find_keytool() unless defined $KEYTOOL && length $KEYTOOL;
+our $HAVE_OPENSSL = _have_exe($OPENSSL);
+our $HAVE_KEYTOOL = _have_exe($KEYTOOL);
+
+#------------------------------------------------------------------------------#
+# OpenSSL version / capability model                                           #
+#                                                                              #
+# Behaviour that differs between OpenSSL 1.0.x and 3.x (provider loading, the  #
+# -legacy flag, the default PKCS#12 export encryption) is driven off a         #
+# capability table derived from the binary's OWN reported version - never off a#
+# hand-set number that could drift from the actual $OPENSSL_BIN. The optional  #
+# OPENSSL_VER config key overrides detection only for odd/patched builds, and a#
+# disagreement is logged. Detection runs once per worker and is cached per     #
+# binary path (so a config-changed binary re-detects). All consumers branch on #
+# a named capability, so a new release is a one-line table edit.               #
+#------------------------------------------------------------------------------#
+our %OPENSSL_CAP;                                  # capability flags (lazy)
+our $OPENSSL_VER_DETECTED = '';                    # "3.5.9" etc, or '' if unknown
+our $_OPENSSL_CAP_FOR;                             # binary path the cache was built for
+
+# Parse `openssl version` -> "MAJOR.MINOR.PATCH" (or '' when unavailable). Uses
+# raw_env so it never depends on the capability table (avoids a detect cycle).
+sub openssl_version_string
+{
+  return '' unless $HAVE_OPENSSL;
+  my ( $out, $err ) = openssl_exec( [ 'version' ], undef, { raw_env => 1 } );
+  my $t = ( defined $out ? $out : '' ) . ' ' . ( defined $err ? $err : '' );
+  return $t =~ /OpenSSL\s+(\d+\.\d+\.\d+)/ ? $1 : '';
+}
+
+# Build (once, cached) and return the capability hashref for the current binary.
+sub openssl_capabilities
+{
+  return \%OPENSSL_CAP
+      if %OPENSSL_CAP && defined $_OPENSSL_CAP_FOR && $_OPENSSL_CAP_FOR eq ( $OPENSSL // '' );
+
+  %OPENSSL_CAP      = ();
+  $_OPENSSL_CAP_FOR = $OPENSSL // '';
+  $OPENSSL_VER_DETECTED = openssl_version_string();
+
+  my ( $maj, $ver );
+  if ( length $OPENSSL_VER && $OPENSSL_VER =~ /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/ )
+  {
+    $maj = $1 + 0;
+    $ver = join( '.', $1, defined $2 ? $2 : 0, defined $3 ? $3 : 0 );
+    if ( length $OPENSSL_VER_DETECTED
+         && $OPENSSL_VER_DETECTED =~ /^(\d+)/ && $1 + 0 != $maj )
+    {
+      warn "decode_cer: OPENSSL_VER=$OPENSSL_VER overrides detected OpenSSL "
+         . "$OPENSSL_VER_DETECTED\n";
+    }
+  }
+  elsif ( length $OPENSSL_VER_DETECTED )
+  {
+    ( $maj ) = $OPENSSL_VER_DETECTED =~ /^(\d+)/;
+    $maj += 0;
+    $ver  = $OPENSSL_VER_DETECTED;
+  }
+  else { $maj = 0; $ver = ''; }
+
+  my $is3 = ( $maj >= 3 ) ? 1 : 0;
+  %OPENSSL_CAP = (
+    version     => $ver,                           # display string
+    major       => $maj,
+    providers   => $is3,                           # provider config mechanism
+    legacy_flag => $is3,                           # pkcs12 -legacy exists
+    noenc       => $is3,                           # -noenc (vs deprecated -nodes)
+    modern_p12  => $is3,                           # read AES-256/PBKDF2/SHA256-MAC p12
+  );
+  return \%OPENSSL_CAP;
+}
+
+sub openssl_cap
+{
+  return openssl_capabilities()->{ $_[0] };
+}
+
+# Environment to add to the forked openssl CHILD (computed in the parent). Only
+# a 3.x binary understands provider config, so a 1.0.2 CLI is never handed a 3.x
+# openssl.cnf. Empty values are left unset (binary uses its burned-in dirs).
+sub _openssl_child_env
+{
+  my %e;
+  return \%e unless openssl_cap('providers');
+  $e{OPENSSL_CONF}    = $OPENSSL_CONF    if length $OPENSSL_CONF;
+  $e{OPENSSL_MODULES} = $OPENSSL_MODULES if length $OPENSSL_MODULES;
+  return \%e;
+}
+
+#------------------------------------------------------------------------------#
+# global vars                                                                  #
+#------------------------------------------------------------------------------#
+my $query = CGI->new;
+
+
+#------------------------------------------------------------------------------#
+# helper: HTML escape (never emit raw certificate-derived text)                #
+#------------------------------------------------------------------------------#
+sub esc
+{
+  my $s = shift;
+  return '' unless defined $s;
+  my $e = CGI::escapeHTML($s);
+  # Crypt::X509 returns UTF8String DN fields (e.g. "Baden-Wurttemberg")
+  # as decoded character strings with the UTF-8 flag on. Printed raw they
+  # downgrade to single Latin-1 bytes (U+00FC -> 0xFC), which is invalid on
+  # the charset=UTF-8 page and renders as the replacement glyph. Encode such
+  # strings to proper UTF-8 bytes. Plain byte strings (flag off) are left
+  # untouched, so already-UTF-8 bytes are never double-encoded. This avoids
+  # any dependency on a STDOUT PerlIO layer, which is fragile under mod_perl.
+  utf8::encode($e) if utf8::is_utf8($e);
+  return $e;
+}
+
+# Render one ExtKeyUsage entry. Known OIDs show the readable text (standard
+# name + purpose) with the raw OID in a hover tooltip; unknown OIDs show the
+# raw OID itself.
+sub eku_label
+{
+  my $v = shift;
+  return '' unless defined $v;
+  my $oid;
+  if    ( exists $EKU_NAME{$v} )         { $oid = $v; }
+  elsif ( exists $EKU_BY_NAME{ lc $v } ) { $oid = $EKU_BY_NAME{ lc $v }; }
+  if ( defined $oid )
+  {
+    my ( $name, $purpose ) = @{ $EKU_NAME{$oid} };
+    return qq{<span class="eku-name" title="OID } . esc($oid) . qq{">}
+         . esc($name) . qq{</span> }
+         . qq{<span class="rev-detail">} . esc($purpose) . qq{</span>};
+  }
+  return esc($v);
+}
+
+# Render one KeyUsage bit: readable name + purpose, with the bit position and
+# the KeyUsage extension OID in a hover tooltip. Unknown values pass through.
+sub ku_label
+{
+  my $v = shift;
+  return '' unless defined $v;
+  ( my $key = lc $v ) =~ s/\s+//g;
+  if ( exists $KU_BIT{$key} )
+  {
+    my ( $name, $purpose, $bit ) = @{ $KU_BIT{$key} };
+    return qq{<span class="eku-name" title="KeyUsage bit $bit (OID 2.5.29.15)">}
+         . esc($name) . qq{</span> }
+         . qq{<span class="rev-detail">} . esc($purpose) . qq{</span>};
+  }
+  return esc($v);
+}
+
+#------------------------------------------------------------------------------#
+# helper: format a binary key identifier as colon separated upper hex          #
+#------------------------------------------------------------------------------#
+sub hex_id
+{
+  my $b = shift;
+  return '' unless defined $b;
+  return join( ':', map { sprintf( '%02X', $_ ) } unpack( 'C*', $b ) );
+}
+
+#------------------------------------------------------------------------------#
+# helper: stringify a value that may be a scalar or an array reference         #
+#------------------------------------------------------------------------------#
+sub flat
+{
+  my $v = shift;
+  return undef unless defined $v;
+  return join( ', ', @{$v} ) if ref $v eq 'ARRAY';
+  return "$v";
+}
+
+#------------------------------------------------------------------------------#
+# helper: is this request served over HTTPS? (private keys require it)         #
+#------------------------------------------------------------------------------#
+sub is_https
+{
+  my $query = shift;
+  my $h = eval { $query->https };
+  return 1 if defined $h && $h =~ /^on$/i;
+  # Opt-in only: behind a TLS-terminating reverse proxy the request reaches
+  # this server as plain HTTP, so $query->https is empty. When the admin sets
+  # $TRUST_FORWARDED_PROTO (and the proxy is trusted to set these), also honour
+  # HTTPS=on or X-Forwarded-Proto: https. Default off -> no change for a server
+  # that terminates TLS itself, and no trust of client-supplied headers.
+  if ($TRUST_FORWARDED_PROTO)
+  {
+    return 1 if defined $ENV{HTTPS} && $ENV{HTTPS} =~ /^on$/i;
+    my $xfp = eval { $query->http('X-Forwarded-Proto') };
+    return 1 if defined $xfp && $xfp =~ /^https$/i;
+  }
+  return 0;
+}
+
+#------------------------------------------------------------------------------#
+# helper: DER length octets (hex) - short form < 128, else long form           #
+#------------------------------------------------------------------------------#
+sub _der_len
+{
+  my $n = shift;                       # number of content bytes
+  return sprintf( '%02X', $n ) if $n < 128;
+  my $h = sprintf( '%X', $n );
+  $h = '0' . $h if length($h) % 2;
+  return sprintf( '%02X', 0x80 | ( length($h) / 2 ) ) . $h;
+}
+
+#------------------------------------------------------------------------------#
+# helper: standard SubjectPublicKeyInfo SHA-256 for an EC named-curve key      #
+#         (matches `openssl pkey -pubout -outform DER | sha256`)               #
+#------------------------------------------------------------------------------#
+sub ec_spki_sha256
+{
+  my ( $curve, $x, $y ) = @_;
+  return undef unless defined $curve && defined $x && defined $y;
+  my $e = $EC_CURVE{$curve} or return undef;    # unknown curve -> no fingerprint
+  my ( $coid, $clen ) = @{$e};
+
+  $x = lc $x;
+  $y = lc $y;
+  return undef if $x =~ /[^0-9a-f]/ || $y =~ /[^0-9a-f]/;
+  # left-pad coordinates to the field width (handles leading-zero coords)
+  $x = ( '0' x ( $clen * 2 - length $x ) ) . $x if length $x < $clen * 2;
+  $y = ( '0' x ( $clen * 2 - length $y ) ) . $y if length $y < $clen * 2;
+  return undef if length $x != $clen * 2 || length $y != $clen * 2;
+
+  my $algid_body = '06072A8648CE3D0201' . $coid;             # ecPublicKey + curve
+  my $algid  = '30' . _der_len( length($algid_body) / 2 ) . $algid_body;
+  my $point  = '0004' . $x . $y;                             # 00 unused | 04 | X | Y
+  my $bitstr = '03' . _der_len( length($point) / 2 ) . $point;
+  my $body   = $algid . $bitstr;
+  my $spki   = '30' . _der_len( length($body) / 2 ) . $body;
+  return uc Digest::SHA::sha256_hex( pack( 'H*', $spki ) );
+}
+
+#------------------------------------------------------------------------------#
+# helper: standard SPKI SHA-256 of a CryptX key object (public part)           #
+#------------------------------------------------------------------------------#
+sub pk_spki_sha256
+{
+  my $pk = shift or return undef;
+  my $h  = eval { $pk->key2hash } || {};
+  return ec_spki_sha256( $h->{curve_name}, $h->{pub_x}, $h->{pub_y} )
+      if ref($pk) eq 'Crypt::PK::ECC';
+  return eval {
+      my $der = $pk->export_key_der('public');
+      $der ? uc Digest::SHA::sha256_hex($der) : undef;
+  };
+}
+
+#------------------------------------------------------------------------------#
+# helper: SPKI SHA-256 of a private key PEM, via CryptX                        #
+#------------------------------------------------------------------------------#
+sub key_pem_spki_sha256
+{
+  my $key_pem = shift;
+  return undef unless $HAVE_PK;
+  for my $c ( 'Crypt::PK::RSA', 'Crypt::PK::ECC', 'Crypt::PK::DSA' )
+  {
+    my $pk = eval { $c->new( \$key_pem ) };
+    return pk_spki_sha256($pk) if $pk;
+  }
+  return undef;
+}
+
+#------------------------------------------------------------------------------#
+# helpers: standard SPKI SHA-256 taken straight from a certificate DER         #
+#          (no CryptX cert-import, no X509->pubkey which gives PKCS#1)         #
+#------------------------------------------------------------------------------#
+sub _tlv       # ( tag, header_len, content_len, total_len ) at offset $o
+{
+  my ( $d, $o ) = @_;
+  my $tag = ord( substr( $d, $o, 1 ) );
+  my $l   = ord( substr( $d, $o + 1, 1 ) );
+  my ( $hl, $len );
+  if ( $l < 0x80 ) { $hl = 2; $len = $l; }
+  else
+  {
+    my $n = $l & 0x7f;
+    $len = 0;
+    $len = ( $len << 8 ) | ord( substr( $d, $o + 2 + $_, 1 ) ) for 0 .. $n - 1;
+    $hl = 2 + $n;
+  }
+  return ( $tag, $hl, $len, $hl + $len );
+}
+sub _spki_from_cert_der
+{
+  my $d = shift;
+  my ( $t, $hl, $len, $tot ) = _tlv( $d, 0 );  return undef unless $t == 0x30;  # Certificate
+  my $o = $hl;
+  ( $t, $hl, $len, $tot ) = _tlv( $d, $o );     return undef unless $t == 0x30;  # tbsCertificate
+  my $p = $o + $hl;
+  my ( $tt, $th, $tl, $tv ) = _tlv( $d, $p );   $p += $tv if $tt == 0xA0;         # [0] version (opt)
+  ( $tt, $th, $tl, $tv ) = _tlv( $d, $p );      $p += $tv;                        # serialNumber
+  for ( 1 .. 4 ) { ( $tt, $th, $tl, $tv ) = _tlv( $d, $p ); $p += $tv; }          # sig,issuer,validity,subject
+  ( $tt, $th, $tl, $tv ) = _tlv( $d, $p );      return undef unless $tt == 0x30;  # SPKI
+  return substr( $d, $p, $tv );
+}
+
+# SHA-256 over a cert's SubjectPublicKeyInfo (DER). Two certificates that share
+# the same key - e.g. a self-signed root and its cross-signed intermediate
+# variant - have the same value, which lets us treat them as one trust anchor.
+sub _spki_fp
+{
+  my $der  = shift;
+  my $spki = eval { _spki_from_cert_der($der) };
+  return '' unless defined $spki && length $spki;
+  require Digest::SHA;
+  return Digest::SHA::sha256_hex($spki);
+}
+
+#------------------------------------------------------------------------------#
+# Certificate Transparency: embedded SCT timestamps (RFC 6962).                #
+#                                                                              #
+# A leaf certificate may carry a SignedCertificateTimestampList in the         #
+# extension OID 1.3.6.1.4.1.11129.2.4.2. Each SCT records the time the cert    #
+# (precert) was logged to a CT log. The earliest SCT is what Chrome's          #
+# SCTNotAfter distrust compares against. These helpers parse it in pure Perl.  #
+#------------------------------------------------------------------------------#
+
+# ( raw SignedCertificateTimestampList bytes ) -> list of epoch-seconds.
+# Wire format: uint16 total-length, then repeated { uint16 len, SCT } where each
+# SCT is version(1) logID(32) timestamp(8, ms since epoch) extensions signature.
+sub _parse_sct_list
+{
+  my $s = shift;
+  return () unless defined $s && length $s >= 2;
+  my $total = unpack( 'n', substr( $s, 0, 2 ) );
+  my $pos   = 2;
+  my $limit = 2 + $total;
+  $limit = length $s if $limit > length $s;
+  my @ts;
+  while ( $pos + 2 <= $limit )
+  {
+    my $slen = unpack( 'n', substr( $s, $pos, 2 ) ); $pos += 2;
+    last if $pos + $slen > $limit;
+    my $sct = substr( $s, $pos, $slen ); $pos += $slen;
+    next if length $sct < 41;                        # v(1)+logid(32)+ts(8)
+    my $hi = unpack( 'N', substr( $sct, 33, 4 ) );
+    my $lo = unpack( 'N', substr( $sct, 37, 4 ) );
+    push @ts, $hi * 4294967296 + $lo;                # epoch MILLISECONDS
+  }
+  return @ts;
+}
+
+# Raw bytes of the extensions SEQUENCE content ([3] ... SEQUENCE OF Extension).
+sub _extensions_der
+{
+  my $d = shift;
+  my ( $t, $hl, $len ) = _tlv( $d, 0 );  return undef unless $t == 0x30;   # Certificate
+  my $o = $hl;
+  ( $t, $hl, $len ) = _tlv( $d, $o );    return undef unless $t == 0x30;   # tbsCertificate
+  my $p   = $o + $hl;
+  my $end = $o + $hl + $len;
+  my ( $tt, $th, $tl, $tv ) = _tlv( $d, $p );  $p += $tv if $tt == 0xA0;   # [0] version (opt)
+  ( $tt, $th, $tl, $tv ) = _tlv( $d, $p );     $p += $tv;                  # serialNumber
+  for ( 1 .. 4 ) { ( $tt, $th, $tl, $tv ) = _tlv( $d, $p ); $p += $tv; }   # sig,issuer,validity,subject
+  ( $tt, $th, $tl, $tv ) = _tlv( $d, $p );     $p += $tv;                  # SPKI
+  while ( $p < $end )                                                      # [1],[2] opt, then [3]
+  {
+    ( $tt, $th, $tl, $tv ) = _tlv( $d, $p );
+    if ( $tt == 0xA3 )
+    {
+      my $inner = $p + $th;
+      my ( $st, $sh, $sl ) = _tlv( $d, $inner );
+      return undef unless $st == 0x30;
+      return substr( $d, $inner + $sh, $sl );
+    }
+    $p += $tv;
+  }
+  return undef;
+}
+
+# Epoch-seconds of every embedded SCT in a certificate DER (empty if none).
+sub _sct_timestamps
+{
+  my $der  = shift;
+  my $exts = _extensions_der($der);
+  return () unless defined $exts;
+  my $oid = pack( 'H*', '060A2B06010401D679020402' );   # OID 1.3.6.1.4.1.11129.2.4.2
+  my ( $p, $elen, $extn ) = ( 0, length $exts, undef );
+  while ( $p < $elen )
+  {
+    my ( $t, $hl, $len, $tot ) = _tlv( $exts, $p );
+    last unless $t == 0x30;
+    my $ec = $p + $hl;
+    my ( $ot, $oh, $ol, $otot ) = _tlv( $exts, $ec );
+    if ( $ot == 0x06 && substr( $exts, $ec, $otot ) eq $oid )
+    {
+      my $q = $ec + $otot;
+      my ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q );
+      if ( $ct == 0x01 ) { $q += $ctot; ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q ); }  # skip critical
+      if ( $ct == 0x04 ) { $extn = substr( $exts, $q + $ch, $cl ); last; }
+    }
+    $p += $tot;
+  }
+  return () unless defined $extn;
+  my ( $it, $ih, $il ) = _tlv( $extn, 0 );              # extnValue wraps an OCTET STRING
+  return () unless $it == 0x04;
+  return _parse_sct_list( substr( $extn, $ih, $il ) );
+}
+
+# format epoch MILLISECONDS as 'YYYY-MM-DD HH:MM:SS.mmm UTC'
+sub _fmt_utc_ms
+{
+  my $ms  = $_[0];
+  my $sec = int( $ms / 1000 );
+  my $rem = $ms - $sec * 1000;
+  my @t   = gmtime($sec);
+  sprintf( '%04d-%02d-%02d %02d:%02d:%02d.%03d UTC',
+      $t[5] + 1900, $t[4] + 1, $t[3], $t[2], $t[1], $t[0], $rem );
+}
+
+sub cert_spki_sha256
+{
+  my $cert_pem = shift;
+  my ($b64) = $cert_pem =~ /-----BEGIN [^-]+-----(.*?)-----END/s;
+  return undef unless defined $b64;
+  $b64 =~ s/\s+//g;
+  my $der  = MIME::Base64::decode($b64);
+  my $spki = _spki_from_cert_der($der);
+  return undef unless defined $spki;
+  return uc Digest::SHA::sha256_hex($spki);
+}
+
+# SubjectPublicKeyInfo bytes out of a PKCS#10 CertificationRequest DER:
+#   CertificationRequest SEQ { certificationRequestInfo SEQ { version INTEGER,
+#     subject Name SEQ, subjectPKInfo SPKI SEQ, [0] attributes }, sigAlg, sig }
+# The SPKI is byte-identical to the one in a certificate for the same key, so its
+# SHA-256 can be compared directly against cert_spki_sha256().
+sub _spki_from_csr_der
+{
+  my $d = shift;
+  my ( $t, $hl ) = _tlv( $d, 0 );               return undef unless defined $t && $t == 0x30;  # CertificationRequest
+  my $o = $hl;
+  ( $t, $hl ) = _tlv( $d, $o );                 return undef unless defined $t && $t == 0x30;  # CertificationRequestInfo
+  my $p = $o + $hl;
+  my ( $tt, $th, $tl, $tv );
+  ( $tt, $th, $tl, $tv ) = _tlv( $d, $p );      return undef unless defined $tt; $p += $tv;    # version INTEGER
+  ( $tt, $th, $tl, $tv ) = _tlv( $d, $p );      return undef unless defined $tt; $p += $tv;    # subject Name SEQUENCE
+  ( $tt, $th, $tl, $tv ) = _tlv( $d, $p );      return undef unless defined $tt && $tt == 0x30;# subjectPKInfo SPKI
+  return substr( $d, $p, $tv );
+}
+
+# "Key / request match" section for the paste path: given the certificate, CSR
+# and private-key blocks found in one submission, report whether they share a
+# public key (SPKI). This answers "is this the right key/CSR for this cert?".
+# Keys are only read over HTTPS (their SPKI is public, but the key material is
+# processed), so key rows are shown only on a secure connection.
+sub match_check_section
+{
+  my ( $blocks, $key_blocks, $https ) = @_;
+  require Digest::SHA;
+  my ( @certs, @csrs, @keys );
+  for my $b ( @$blocks )
+  {
+    my ( $label, $body ) = @$b;
+    next unless defined $body && length $body;
+    my $der = eval { MIME::Base64::decode_base64($body) };
+    next unless defined $der && length $der;
+    if ( $label =~ /REQUEST/ )
+    {
+      my $s = _spki_from_csr_der($der);
+      push @csrs, { spki => ( defined $s ? uc Digest::SHA::sha256_hex($s) : undef ) };
+    }
+    else
+    {
+      my $pem = "-----BEGIN CERTIFICATE-----\n$body\n-----END CERTIFICATE-----\n";
+      my ($cn) = cert_cn_selfsigned($pem);
+      push @certs, { spki => cert_spki_sha256($pem), cn => $cn };
+    }
+  }
+  if ($https)
+  {
+    push @keys, { spki => key_pem_spki_sha256( $_->[1] ) } for @$key_blocks;
+  }
+
+  # need at least two different kinds present to have something to compare
+  return '' unless ( @certs && @keys ) || ( @certs && @csrs ) || ( @keys && @csrs );
+
+  my $cert_cn = sub {                            # matched cert CN, or undef
+    my $spki = shift;
+    return undef unless defined $spki;
+    for my $c (@certs)
+    { return ( defined $c->{cn} && length $c->{cn} ? $c->{cn} : '(certificate)' )
+        if defined $c->{spki} && $c->{spki} eq $spki; }
+    return undef;
+  };
+  my $in = sub {
+    my ( $spki, $list ) = @_;
+    return 0 unless defined $spki;
+    defined $_->{spki} && $_->{spki} eq $spki and return 1 for @$list;
+    return 0;
+  };
+
+  my @rows;
+  if ( @keys && @certs )
+  {
+    my $i = 0;
+    for my $k (@keys)
+    {
+      $i++;
+      my $lbl = ( @keys > 1 ) ? "Private key #$i matches certificate" : 'Private key matches certificate';
+      if ( !defined $k->{spki} ) { push @rows, [ $lbl, 'unknown', "could not read the key's public parameters" ]; next; }
+      my $cn = $cert_cn->( $k->{spki} );
+      push @rows, defined $cn
+        ? [ $lbl, 'yes', $cn ]
+        : [ $lbl, 'no', ( @certs > 1 ? 'no certificate in the input matches this key' : 'the certificate does not match this key' ) ];
+    }
+  }
+  if ( @csrs && @certs )
+  {
+    my $i = 0;
+    for my $r (@csrs)
+    {
+      $i++;
+      my $lbl = ( @csrs > 1 ) ? "Request #$i matches certificate" : 'Signing request matches certificate';
+      my $cn = $cert_cn->( $r->{spki} );
+      push @rows, defined $cn ? [ $lbl, 'yes', $cn ] : [ $lbl, 'no', '' ];
+    }
+  }
+  if ( @keys && @csrs )
+  {
+    my $m = 0;
+    for my $k (@keys) { $m = 1 if $in->( $k->{spki}, \@csrs ); }
+    push @rows, [ 'Private key matches signing request', ( $m ? 'yes' : 'no' ), '' ];
+  }
+  return '' unless @rows;
+
+  my $html = qq{<div class="tool-section">\n}
+           . qq{<h2 class="tool-section-title">Key / request match</h2>\n}
+           . qq{<table class="kv">\n};
+  for my $r (@rows)
+  {
+    my ( $lbl, $verdict, $note ) = @$r;
+    my $v = $verdict eq 'yes' ? qq{<span class="st-success">yes</span>}
+          : $verdict eq 'no'  ? qq{<span class="st-failed">no</span>}
+          :                     qq{<span class="rev-unknown">unknown</span>};
+    $v .= ' &ndash; ' . esc($note) if defined $note && length $note;
+    $html .= row( $lbl, $v );
+  }
+  $html .= "</table>\n</div>\n";
+  return $html;
+}
+
+# HPKP pin value: base64( SHA-256( SubjectPublicKeyInfo ) ), from a cert DER
+sub cert_spki_pin
+{
+  my $der = shift;
+  my $spki = _spki_from_cert_der($der);
+  return undef unless defined $spki;
+  require Digest::SHA;
+  return MIME::Base64::encode_base64( Digest::SHA::sha256($spki), '' );
+}
+
+# hostname match against a list of DNS names (RFC 6125 single-label wildcard)
+sub host_matches
+{
+  my ( $host, $names ) = @_;
+  return 0 unless defined $host && length $host;
+  $host = lc $host;
+  for my $n (@$names)
+  {
+    next unless defined $n && length $n;
+    my $p = lc $n;
+    $p =~ s/\.$//;
+    if ( $p =~ /^\*\./ )
+    {
+      my $suf = substr( $p, 1 );               # ".example.com"
+      ( my $hs = $host ) =~ s/^[^.]+//;        # strip the leftmost label
+      return 1 if index( $host, '.' ) > 0 && $hs eq $suf;
+    }
+    else { return 1 if $host eq $p; }
+  }
+  return 0;
+}
+
+# pull out PEM X.509 CRL blocks from a text blob
+sub extract_crl_blocks
+{
+  my $text = shift;
+  return () unless defined $text;
+  my @b;
+  while ( $text =~ /(-----BEGIN X509 CRL-----.*?-----END X509 CRL-----)/gs ) { push @b, $1; }
+  return @b;
+}
+
+# decode and display a CRL (issuer, update times, revoked count + a sample)
+# Strip the Perl "die" location (" at FILE line N.") that Convert::ASN1 / the
+# Crypt::X509* modules append to their error strings, so a parse failure reads
+# as a message, not a stack trace leaking an internal module path.
+sub _clean_err
+{
+  my $m = shift;
+  $m = '' unless defined $m;
+  $m =~ s/ at \S+ line \d+(?:, <\S+> line \d+)?\.?//g;
+  $m =~ s/[\s.]+\z//;
+  return $m;
+}
+
+sub decode_crl
+{
+  my ( $pem, $n ) = @_;
+  return qq{<div class="cert-error">CRL #$n: <code>Crypt::X509::CRL</code> is not installed.</div>\n}
+      unless eval { require Crypt::X509::CRL; 1 };
+  my $der = pem_body_der($pem);
+  return qq{<div class="cert-error">CRL #$n: could not base64-decode the block.</div>\n}
+      unless defined $der && length $der;
+  my $crl = eval { Crypt::X509::CRL->new( crl => $der ) };
+  if ( !$crl || $crl->error )
+  {
+    my $e = _clean_err( $crl ? $crl->error : ( $@ || 'parse error' ) );
+    $e = 'ASN.1 decode failed' if $e eq '' || $e =~ /^decode error$/i;
+    return qq{<div class="cert-error">CRL #$n: not a valid CRL &ndash; }
+         . esc($e)
+         . qq{. The block may be truncated or is not a DER-encoded X.509 CRL.</div>\n};
+  }
+  # Crypt::X509::CRL accessors: Issuer (arrayref of "type=value"), this/next
+  # update (epoch), crl_number, and revocation_list (hashref keyed by the
+  # serial number -> { revocationDate (epoch), crlReason, invalidityDate, ... }).
+  my $iss = eval { $crl->Issuer };
+  my $idn = ( ref $iss eq 'ARRAY' && @$iss ) ? join( ', ', @$iss ) : '';
+  my $tu  = eval { $crl->this_update };
+  my $nu  = eval { $crl->next_update };
+  my $cnum = eval { $crl->crl_number };
+  my $rl   = eval { $crl->revocation_list };
+  my @serials = ( ref $rl eq 'HASH' ) ? ( sort { $a <=> $b } keys %$rl ) : ();
+  my $rn = scalar @serials;
+
+  my $out = qq{<div class="tool-section">\n}
+          . qq{<h2 class="tool-section-title"><span class="cert-index">CRL #$n</span>}
+          . qq{<span class="cn">} . esc($idn) . qq{</span></h2>\n<table class="kv">\n};
+  $out .= row_text( 'Issuer', $idn ) if length $idn;
+  $out .= row_text( 'CRL number', "$cnum" ) if defined $cnum && length "$cnum";
+  $out .= row_text( 'This update', defined $tu ? gmtime($tu) . ' GMT' : 'n/a' );
+  $out .= row_text( 'Next update', defined $nu ? gmtime($nu) . ' GMT' : 'n/a' );
+  if ( defined $nu )
+  {
+    my $exp = ( $nu < time ) ? 1 : 0;
+    $out .= row( 'CRL status', $exp
+        ? qq{<span class="st-failed">EXPIRED / superseded</span>}
+        : qq{<span class="st-success">current</span>} );
+  }
+  $out .= row_text( 'Revoked certificates', $rn );
+  if ($rn)
+  {
+    require Math::BigInt;
+    my $lim = $rn > 50 ? 50 : $rn;
+    my @disp;
+    for my $i ( 0 .. $lim - 1 )
+    {
+      my $ser  = $serials[$i];
+      my $hx   = eval { uc( Math::BigInt->new("$ser")->as_hex =~ s/^0x//r ) };
+      $hx = "$ser" unless defined $hx && length $hx;
+      my $info = $rl->{$ser};
+      my @extra;
+      if ( ref $info eq 'HASH' )
+      {
+        push @extra, gmtime( $info->{revocationDate} ) . ' GMT'
+            if defined $info->{revocationDate};
+        push @extra, $info->{crlReason}
+            if defined $info->{crlReason} && length $info->{crlReason};
+      }
+      my $line = esc("$hx ($ser)");
+      $line .= ' &mdash; ' . join( ', ', map { esc($_) } @extra ) if @extra;
+      push @disp, $line;
+    }
+    my $more = $rn > 50 ? " &hellip; (+" . ( $rn - 50 ) . " more)" : '';
+    $out .= row( 'Revoked serials' . ( $rn > 50 ? ' (first 50)' : '' ),
+        '<span class="v-mono">' . join( '<br>', @disp ) . $more . '</span>' );
+  }
+  $out .= "</table>\n</div>\n";
+  return $out;
+}
+
+#------------------------------------------------------------------------------#
+# page chrome                                                                  #
+#------------------------------------------------------------------------------#
+sub page_head
+{
+  my ( $query, %opt ) = @_;
+  # Fresh per-request CSP nonce. The only inline <script> blocks are mermaid's
+  # bootstrap (emitted by render_chain), which carry this nonce; everything else
+  # is served from $URL_BASE. Reset each request so it is never reused.
+  $CSP_NONCE = conv_rand_token(16);
+  # Fail closed: without a CSPRNG the nonce (and every download token) would be
+  # guessable, so refuse the request rather than serve a weakened page.
+  die "decode_cer: no secure randomness available (Crypt::PRNG and /dev/urandom "
+    . "both failed); refusing to serve.\n" unless defined $CSP_NONCE;
+  $CONTROLS_SHOWN        = 0;
+  $POST_CONTROLS_CONTENT = 0;
+  # Defense-in-depth response headers (all certificate-derived text is already
+  # HTML-escaped; these harden against sniffing, clickjacking and referrer leak).
+  # The CSP caps the blast radius of any future DOM/template-injection bug:
+  # scripts run only from 'self' or with this request's nonce. 'unsafe-inline'
+  # remains for style only (a couple of inline style="" attributes).
+  my $csp = "default-src 'self'; "
+          . "script-src 'self' 'nonce-$CSP_NONCE'; "
+          . "style-src 'self' 'unsafe-inline'; "
+          . "img-src 'self' data:; "
+          . "connect-src 'self'; "
+          . "object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
+  my @hdr = (
+      -charset                 => 'UTF-8',
+      -X_Content_Type_Options  => 'nosniff',
+      -X_Frame_Options         => 'SAMEORIGIN',
+      -Referrer_Policy         => 'no-referrer',
+      -Content_Security_Policy  => $csp,
+  );
+  push @hdr, ( '-Cache-Control' => 'no-store', -Pragma => 'no-cache' )
+      if $opt{no_store};
+  push @hdr, ( '-Strict_Transport_Security' => $HSTS )
+      if length $HSTS && is_https($query);          # HTTPS-only (F2)
+  print $query->header(@hdr);
+  # Emit plain HTML (not XHTML) and a standards-mode HTML5 doctype. CGI.pm's
+  # start_html always wraps the doctype as PUBLIC "...", so capture its output
+  # and rewrite the DOCTYPE to <!DOCTYPE html>, which puts browsers in full
+  # standards mode (otherwise Firefox reports "Almost Standards Mode").
+  { no warnings 'once'; $CGI::XHTML = 0; }
+  my $top = $query->start_html(
+    -title    => 'Certificate Toolbox',
+    -encoding => 'UTF-8',
+    -meta     => { 'viewport' => 'width=device-width, initial-scale=1' },
+    -style    => { -src => url_join( $URL_BASE, $CSS_BASE, 'decode_cer.css' )
+                          . '?v=' . asset_ver( $CSS_BASE, 'decode_cer.css' ) },
+    -head     => qq{<link rel="icon" type="image/svg+xml" href="}
+               . url_join( $URL_BASE, $CSS_BASE, 'decode_cer.svg' )
+               . '?v=' . asset_ver( $CSS_BASE, 'decode_cer.svg' ) . qq{">},
+  );
+  $top =~ s{<!DOCTYPE[^>]*>}{<!DOCTYPE html>}i;
+  print $top;
+
+  # build the top-right menu: an optional "Help" link (left-most), then the
+  # @menu entries (max 5). A "|" separator sits between Help and the menu,
+  # but only when both are present. The whole nav is omitted if it is empty.
+  my @items = grep { ref $_ eq 'ARRAY' && defined $_->[0] && defined $_->[1] } @menu;
+  @items = @items[ 0 .. 4 ] if @items > 5;
+
+  my @links;
+  push @links, qq{<a href="} . esc( url_join( $URL_BASE, $HELP_BASE, 'README.html' ) )
+      . qq{" target="_blank" rel="noopener">Help</a>}
+      if defined $URL_BASE && length $URL_BASE;
+  my $have_help = @links ? 1 : 0;
+  push @links, qq{<span class="menu-sep">|</span>} if $have_help && @items;
+  push @links, qq{<a href="} . esc( $_->[1] ) . qq{">} . esc( $_->[0] ) . qq{</a>}
+      for @items;
+
+  my $nav = '';
+  if (@links)
+  {
+    $nav = qq{  <nav class="menu">\n}
+         . join( '', map { "    $_\n" } @links )
+         . qq{  </nav>\n};
+  }
+
+  # Spinner overlay, emitted BEFORE <main> so it is already in the DOM while the
+  # slow part of a results page (chain completion + trust / CRL / OCSP) is still
+  # streaming in after the leaf. On a POST (a results page) it is shown from the
+  # first paint and hidden only on DOMContentLoaded - i.e. once the whole
+  # document, including the delayed chain / trust section, has been parsed - so
+  # it stays visible for the full load instead of vanishing when the leaf shows.
+  # On the initial GET form it starts hidden; the submit handler shows it.
+  my $is_post = 0;
+  eval { $is_post = ( uc( $query->request_method || '' ) eq 'POST' ) ? 1 : 0; 1 };
+  my $spin_cls    = $is_post ? 'spinner-overlay on' : 'spinner-overlay';
+  my $spin_hidden = $is_post ? 'false' : 'true';
+  my $spinner =
+      qq{<div class="$spin_cls" id="decode-spinner" role="status" aria-live="polite" aria-hidden="$spin_hidden">\n}
+    . qq{  <div class="spinner-box"><div class="spinner"></div>\n}
+    . qq{    <div class="spinner-text">Decoding&hellip;</div>\n}
+    . qq{    <div class="spinner-sub">Revocation checks (CRL / OCSP) query the network through the proxy and may take a moment.</div>\n}
+    . qq{    <div class="spinner-sub">The first download of a large CRL (e.g. Sectigo) can take several minutes; it is then cached, so later checks are fast.</div>\n}
+    . qq{  </div>\n}
+    . qq{</div>\n};
+  if ($is_post)
+  {
+    $spinner .= <<"SPINJS";
+<script nonce="$CSP_NONCE">
+document.addEventListener('DOMContentLoaded', function () {
+  var o = document.getElementById('decode-spinner');
+  if (o) { o.classList.remove('on'); o.setAttribute('aria-hidden', 'true'); }
+});
+</script>
+SPINJS
+  }
+
+  print <<"HDR";
+<header class="app-titlebar">
+  <div class="app-titlebar-brand">
+    <svg class="app-logo" width="34" height="34" viewBox="0 0 50 50" role="img" aria-label="Certificate Toolbox">
+      <defs><linearGradient id="ctbLogo" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#2a6fc4"/><stop offset="1" stop-color="#164a8f"/>
+      </linearGradient></defs>
+      <rect x="1" y="1" width="48" height="48" rx="11" fill="url(#ctbLogo)"/>
+      <path d="M18.5 24 V19 a6.5 6.5 0 0 1 13 0 V24" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+      <rect x="14" y="23" width="22" height="16" rx="3.5" fill="#fff"/>
+      <path d="M20.3 31.6 l3 3 l6.2 -7" fill="none" stroke="#1a7f37" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span class="app-name">Certificate Toolbox</span>
+  </div>
+$nav</header>
+$spinner<main>
+HDR
+}
+
+# The page footer:
+#   "decode_cer vX.Y.Z | openssl vX.Y.Z | Questions? Contact <email>".
+# The tool version ($VERSION) comes first and is always shown. The openssl
+# segment follows only when the openssl binary is present and its version was
+# detected; otherwise it is omitted. The contact address is configurable
+# ($CONTACT_EMAIL) and HTML-escaped into both the visible text and the mailto.
+sub footer_html
+{
+  my $contact = length $CONTACT_EMAIL ? $CONTACT_EMAIL : 'change.me@acme.com';
+  my $ec      = esc($contact);
+  my $sep     = qq{<span class="foot-sep">&#124;</span>};
+  my $osver   = $HAVE_OPENSSL ? openssl_cap('version') : '';
+
+  my $toolbit = qq{<span class="foot-app">decode_cer v} . esc($VERSION) . qq{</span>};
+  my $osslbit = length $osver
+      ? $sep . qq{<span class="foot-ossl">openssl v} . esc($osver) . qq{</span>}
+      : '';
+  return qq{<footer class="app-footer">\n}
+       . qq{  <div>$toolbit$osslbit$sep Questions? Contact }
+       . qq{<a href="mailto:$ec">$ec</a></div>\n}
+       . qq{</footer>\n};
+}
+
+sub page_foot
+{
+  my ( $query, %opt ) = @_;
+  # A "New query" button at the very bottom of a results/error page, so the user
+  # can start over without scrolling back up (the top menu and chain controls
+  # also offer one). Suppressed on the empty form page, where it would be noise,
+  # and when the chain controls already showed a "New query" with nothing
+  # rendered after it (a lone CRL / CSR / key) - there it would be a redundant
+  # neighbour.
+  my $foot_newquery = $opt{new_query}
+      && !( $CONTROLS_SHOWN && !$POST_CONTROLS_CONTENT );
+  if ($foot_newquery)
+  {
+    print qq{<div class="action-row action-row-foot">}
+        . qq{<a class="btn" href="/cgi-bin/} . esc($ProgName) . qq{">New query</a>}
+        . qq{</div>\n};
+  }
+  # The spinner overlay is emitted early (in page_head), so it is already present
+  # while a results page streams; nothing to emit here but the closing </main>.
+  print "</main>\n";
+  print footer_html();
+  # Floating Top / Bottom jump buttons, shown on every page (the initial form as
+  # well as results/error pages). Pinned bottom-right; smooth-scroll via a
+  # nonce'd script so it passes the page's strict CSP. No URL hash change, and it
+  # degrades to nothing if JS is off. On a page too short to scroll the buttons
+  # are harmless (clicking does nothing).
+  print <<"NAV";
+<div class="page-nav">
+  <button type="button" class="btn btn-small" id="page-nav-top" title="Jump to top">&#9650; Top</button>
+  <button type="button" class="btn btn-small" id="page-nav-bottom" title="Jump to bottom">&#9660; Bottom</button>
+</div>
+<script nonce="$CSP_NONCE">
+NAV
+  print <<'NAVJS';
+(function () {
+  var t = document.getElementById('page-nav-top');
+  var b = document.getElementById('page-nav-bottom');
+  function to(y) {
+    try { window.scrollTo({ top: y, behavior: 'smooth' }); }
+    catch (e) { window.scrollTo(0, y); }   /* older browsers: no smooth option */
+  }
+  if (t) t.addEventListener('click', function () { to(0); });
+  if (b) b.addEventListener('click', function () {
+    var h = document.documentElement.scrollHeight || document.body.scrollHeight;
+    to(h);
+  });
+})();
+</script>
+NAVJS
+  # Submit handling, by form type:
+  #  * Conversion / download form (has cv_token, stays on the page and streams a
+  #    file): validate the password for the clicked action inline so a bad value
+  #    no longer replaces the whole results page with a plain-text error. Its
+  #    password fields are NOT neutralised, so repeated downloads keep working.
+  #  * Decode / PFX forms (navigate to a new page): move password values into
+  #    hidden fields so the browser does not offer to save them, remember the
+  #    original field name, and show the spinner. The pageshow handler restores
+  #    the fields and hides the spinner on a bfcache (back-button) restore.
+  print qq{<script nonce="$CSP_NONCE">\n};
+  print <<'PWJS';
+(function(){
+  document.addEventListener('submit', function(ev){
+    var form = ev.target;
+    if (!form || !form.querySelectorAll) return;
+
+    /* conversion / download form: validate inline, keep fields usable */
+    if (form.querySelector('[name="cv_token"]')){
+      var btn = ev.submitter || document.activeElement;
+      var act = (btn && btn.name === 'dl') ? btn.value : '';
+      var errEl = form.querySelector('.conv-invalid');
+      var fail = function(msg){
+        if (errEl){ errEl.textContent = msg; errEl.classList.add('on'); }
+        if (btn && btn.focus) btn.focus();
+        ev.preventDefault();
+      };
+      if (errEl) errEl.classList.remove('on');
+      if (act === 'jks' || act === 'jks_root'){
+        var jp = form.querySelector('[name="out_jkspass"]');
+        if (!jp || jp.value.length < 6){
+          fail('The Java KeyStore password must be at least 6 characters.');
+          return;
+        }
+      }
+      return;
+    }
+
+    /* decode / PFX / JKS forms navigate away: suppress the save prompt + spinner */
+    if (form.querySelector('[name="p_cert"], [name="p_pfx"], [name="p_jks"]')){
+      var pw = form.querySelectorAll('input.pw-input');
+      for (var i = 0; i < pw.length; i++){
+        var p = pw[i];
+        if (p.disabled || !p.name) continue;
+        var h = document.createElement('input');
+        h.type = 'hidden'; h.name = p.name; h.value = p.value; h.className = 'pw-mirror';
+        form.appendChild(h);
+        p.setAttribute('data-pwname', p.name);
+        p.removeAttribute('name'); p.value = ''; p.disabled = true;
+      }
+      var ov = document.getElementById('decode-spinner');
+      if (ov){ ov.classList.add('on'); ov.setAttribute('aria-hidden', 'false'); }
+    }
+  }, true);
+
+  /* restore the form + hide the spinner on a bfcache (back-button) restore */
+  window.addEventListener('pageshow', function(){
+    var ov = document.getElementById('decode-spinner');
+    if (ov){ ov.classList.remove('on'); ov.setAttribute('aria-hidden', 'true'); }
+    var mirrors = document.querySelectorAll('input.pw-mirror');
+    for (var i = 0; i < mirrors.length; i++){
+      if (mirrors[i].parentNode) mirrors[i].parentNode.removeChild(mirrors[i]);
+    }
+    var stale = document.querySelectorAll('input[data-pwname]');
+    for (var j = 0; j < stale.length; j++){
+      var s = stale[j];
+      s.disabled = false;
+      s.setAttribute('name', s.getAttribute('data-pwname'));
+      s.removeAttribute('data-pwname');
+    }
+  });
+
+  /* copy-to-clipboard: delegated handler for any .copy-btn. Copies the literal
+     data-copy value, or the innerText of data-copy-target's element. */
+  document.addEventListener('click', function(ev){
+    var b = ev.target.closest ? ev.target.closest('.copy-btn') : null;
+    if (!b) return;
+    var text = b.getAttribute('data-copy');
+    if (text === null){
+      var id = b.getAttribute('data-copy-target');
+      var el = id ? document.getElementById(id) : null;
+      text = el ? (el.innerText || el.textContent || '') : '';
+    }
+    var flash = function(){
+      if (b.classList.contains('copied')) return;
+      b.classList.add('copied');
+      setTimeout(function(){ b.classList.remove('copied'); }, 1000);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(flash, function(){});
+    } else {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text; ta.setAttribute('readonly','');
+        ta.style.position = 'absolute'; ta.style.left = '-9999px';
+        document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); document.body.removeChild(ta); flash();
+      } catch(e){}
+    }
+  }, false);
+})();
+</script>
+PWJS
+  print $query->end_html;
+}
+
+#------------------------------------------------------------------------------#
+# helper: the CRL + proxy option checkboxes shared by the PEM and PFX          #
+#         forms. The proxy checkbox defaults to the configured                 #
+#         $enable_proxy (checked when the proxy is the configured              #
+#         default); the proxy is only ever used to fetch CRLs.                 #
+#------------------------------------------------------------------------------#
+#------------------------------------------------------------------------------#
+# helper: the "Validate trust" checkbox (default on). When ticked, the results #
+# page validates each leaf against EVERY available trust store and shows a     #
+# table of verdicts (see trust_section). Rendered only when trust verification #
+# is possible (CryptX present AND at least one store primed). The hidden       #
+# p_trustseen field lets an un-ticked box read as "off" on submit.             #
+#------------------------------------------------------------------------------#
+sub validate_trust_checkbox
+{
+  return '' unless $HAVE_PK;                     # no trust verification without CryptX
+  return '' unless trust_stores();               # nothing to validate against
+  my $ck = $VALIDATE_TRUST ? ' checked' : '';
+  # Render as a bare .checkbox-label (like the CRL/OCSP/conversion checkboxes)
+  # so every checkbox in a form shares the same spacing; a .file-row flex
+  # wrapper here would space this one differently.
+  return qq{<input type="hidden" name="p_trustseen" value="1">}
+       . qq{<label class="checkbox-label">}
+       . qq{<input type="checkbox" name="p_validatetrust" value="1"$ck> }
+       . qq{Validate trust (against all available root stores)</label>\n};
+}
+
+sub crl_options_html
+{
+  my $have_ocsp = ( $HAVE_OPENSSL && eval { require LWP::UserAgent; 1 } ) ? 1 : 0;
+  unless ( $HAVE_CRL || $have_ocsp )
+  {
+    return qq{<p class="rev-detail">Revocation checks unavailable &ndash; install }
+         . qq{<code>Crypt::X509::CRL</code> / <code>LWP::UserAgent</code> }
+         . qq{(and OpenSSL for OCSP).</p>\n};
+  }
+  my $out = '';
+  $out .= qq{<label class="checkbox-label"><input type="checkbox" name="p_crl" value="1"> }
+        . qq{Check revocation via CRL (fetched server-side)</label>\n}
+      if $HAVE_CRL;
+  $out .= qq{<label class="checkbox-label"><input type="checkbox" name="p_ocsp" value="1"> }
+        . qq{Check revocation via OCSP (queried live from the responder)</label>\n}
+      if $have_ocsp;
+  # Revocation fetches follow the proxy configuration automatically (PROXY +
+  # LOCAL_NETWORK); there is no per-request proxy checkbox.
+  if ( proxy_active() )
+  {
+    $out .= qq{<p class="rev-detail">Revocation lookups use the proxy }
+          . qq{(} . esc($PROXY) . qq{) for non-local distribution points.</p>\n};
+  }
+  return $out;
+}
+
+#------------------------------------------------------------------------------#
+# helper: the "Allow conversion" checkbox (default OFF, HTTPS only).           #
+#         When set, the decoded page offers key/cert/PFX conversions.          #
+#------------------------------------------------------------------------------#
+sub allowconv_checkbox
+{
+  my $query = shift;
+  return '' unless is_https($query);
+  return qq{<label class="checkbox-label"><input type="checkbox" name="p_allowconv" value="1"> }
+       . qq{Allow conversion (download certificate / private key, build PFX)</label>\n};
+}
+
+#------------------------------------------------------------------------------#
+# helper: build one key/value row (label is static, value may be HTML)         #
+#------------------------------------------------------------------------------#
+sub row       # row($label, $escaped_or_html_value)  -> <tr>...</tr>
+{
+  my ( $label, $value ) = @_;
+  return "<tr><th>" . esc($label) . "</th><td>$value</td></tr>\n";
+}
+sub row_text  # row_text($label, $plain_text) - escapes the value
+{
+  my ( $label, $text ) = @_;
+  return row( $label, '<span class="v-mono">' . esc($text) . '</span>' );
+}
+sub row_copy  # like row_text, plus a copy-to-clipboard button for the value
+{
+  my ( $label, $text ) = @_;
+  return row_text( $label, $text ) unless defined $text && length $text;
+  my $e = esc($text);                            # escapeHTML covers & < > " '
+  return row( $label,
+      qq{<span class="v-mono">$e</span>}
+    . qq{<button type="button" class="copy-btn" data-copy="$e" }
+    . qq{title="Copy to clipboard" aria-label="Copy">&#x2398;</button>} );
+}
+
+#------------------------------------------------------------------------------#
+# helper: split the posted text into every PEM CERTIFICATE or                  #
+#         CERTIFICATE REQUEST block, ignoring anything outside the             #
+#         markers. Returns a list of [ $label, $base64body ] pairs.            #
+#         (non-greedy + /g = one capture per block; /s so the body may         #
+#          span newlines; the END label must match the BEGIN label)            #
+#------------------------------------------------------------------------------#
+sub extract_blocks
+{
+  my $text = shift;
+  return () unless defined $text;
+  my @blocks;
+  while ( $text =~
+      /-----BEGIN ((?:NEW )?CERTIFICATE(?: REQUEST)?)-----(.*?)-----END \1-----/gs )
+  {
+    push @blocks, [ $1, $2 ];
+  }
+  return @blocks;
+}
+
+#------------------------------------------------------------------------------#
+# helper: extract every PEM PRIVATE KEY block, VERBATIM (headers kept, so      #
+#         legacy Proc-Type/DEK-Info encrypted keys still parse).               #
+#         Returns a list of [ $label, $full_pem_block ] pairs.                 #
+#------------------------------------------------------------------------------#
+sub extract_key_blocks
+{
+  my $text = shift;
+  return () unless defined $text;
+  my @blocks;
+  while ( $text =~
+      /(-----BEGIN ((?:RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY)-----.*?-----END \2-----)/gs )
+  {
+    push @blocks, [ $2, $1 ];    # [ label, full verbatim PEM ]
+  }
+  return @blocks;
+}
+
+#------------------------------------------------------------------------------#
+# decode and render a single certificate -> returns an HTML fragment           #
+#------------------------------------------------------------------------------#
+sub decode_one
+{
+  my ( $b64raw, $n, $do_crl, $cached ) = @_;
+  my $rev_state;    # revocation status for chain colouring
+
+  # keep only the base64 payload
+  ( my $b64 = $b64raw ) =~ s/\s+//g;
+
+  if ( $b64 eq '' )
+  {
+    return qq{<div class="cert-error">Certificate #$n: empty PEM block.</div>\n};
+  }
+
+  my $der = MIME::Base64::decode($b64);
+  if ( !defined $der || length($der) == 0 )
+  {
+    return qq{<div class="cert-error">Certificate #$n: could not base64-decode the PEM block.</div>\n};
+  }
+
+  my $decoded = Crypt::X509->new( cert => $der );
+  if ( $decoded->error )
+  {
+    return qq{<div class="cert-error">Certificate #$n: error parsing certificate: }
+         . esc( _clean_err( $decoded->error ) ) . qq{</div>\n};
+  }
+
+  # rebuild a clean PEM (64-column body) for Crypt::OpenSSL::X509
+  my $pem = "-----BEGIN CERTIFICATE-----\n"
+          . join( "\n", unpack( '(A64)*', $b64 ) )
+          . "\n-----END CERTIFICATE-----\n";
+  my $x509 = eval {
+      Crypt::OpenSSL::X509->new_from_string( $pem, Crypt::OpenSSL::X509::FORMAT_PEM() );
+  };
+
+  my $cn = $decoded->subject_cn;
+  $cn = '(no common name)' unless defined $cn && length $cn;
+
+  #--- CA / role detection --------------------------------------------------
+  # cert_is_ca() reads the authoritative basicConstraints cA BOOLEAN from the
+  # DER, falling back to keyCertSign in KeyUsage. basicConstraints is required
+  # for a v3 CA (RFC 5280) and is present even when KeyUsage is absent, so a
+  # root that carries CA:TRUE but no KeyUsage is still detected (and harvested).
+  # A root CA is additionally self-signed (Subject == Issuer); a CA that is not
+  # self-signed is an intermediate.
+  my $subj_dn = eval { my $r = $decoded->Subject; ( $r && @$r ) ? join( ', ', @$r ) : '' } // '';
+  my $iss_dn  = eval { my $r = $decoded->Issuer;  ( $r && @$r ) ? join( ', ', @$r ) : '' } // '';
+  my $selfsigned = ( length $subj_dn && $subj_dn eq $iss_dn ) ? 1 : 0;
+  my $is_ca = cert_is_ca($der);
+  my $is_root = ( $selfsigned && $is_ca ) ? 1 : 0;
+  my $is_intermediate = ( $is_ca && !$selfsigned ) ? 1 : 0;
+  ca_cache_harvest($der) if $is_ca;                # store CA certs for chain completion
+
+  # "New CSR" button (right-aligned in the header) for end-entity certificates:
+  # it posts this certificate's PEM to the CSR form, primed from its Subject/SAN.
+  # Shown only when the openssl binary can actually build a request.
+  my $csr_btn = ( !$is_ca && $HAVE_OPENSSL )
+      ? qq{<form class="csr-new-form" method="POST" action="/cgi-bin/} . esc($ProgName) . qq{">}
+        . qq{<input type="hidden" name="p_csr_cert" value="} . esc($pem) . qq{">}
+        . qq{<button type="submit" class="btn btn-primary btn-small">New CSR</button></form>}
+      : '';
+
+  my $out = qq{<div class="tool-section">\n}
+          . qq{<h2 class="tool-section-title"><span class="cert-index">Certificate #$n</span>}
+          . ( $is_root ? qq{<span class="cert-index pill-root">Root-CA</span>} : '' )
+          . ( $is_intermediate ? qq{<span class="cert-index pill-intermediate">Intermediate-CA</span>} : '' )
+          . ( $cached ? qq{<span class="cert-index pill-cached">Cached</span>} : '' )
+          . qq{<span class="cn">} . esc($cn) . qq{</span>} . $csr_btn . qq{</h2>\n}
+          . qq{<table class="kv">\n};
+
+  #--- Subject --------------------------------------------------------------
+  my $subj = $decoded->Subject;
+  $out .= row_text( 'Certificate DN', join( ', ', @{$subj} ) )
+      if $subj && @{$subj};
+  $out .= row_text( 'Subject CN', $decoded->subject_cn )
+      if defined $decoded->subject_cn && length $decoded->subject_cn;
+
+  if ( defined $decoded->SubjectAltName && @{ $decoded->SubjectAltName } )
+  {
+    $out .= row( 'Subject alternate names',
+        '<span class="v-mono">'
+        . join( '<br>', map { esc($_) } @{ $decoded->SubjectAltName } )
+        . '</span>' );
+  }
+
+  # optional hostname <-> SAN/CN match - only meaningful for an end-entity
+  # (leaf) certificate, so it is suppressed for CA certificates. The field may
+  # hold several comma-separated hostnames; each is checked and reported.
+  if ( defined $CHECK_HOST && length $CHECK_HOST && !$is_ca )
+  {
+    my @names;
+    if ( $decoded->SubjectAltName )
+    {
+      for ( @{ $decoded->SubjectAltName } ) { push @names, $1 if /dNSName=(.+)/i; }
+    }
+    push @names, $decoded->subject_cn
+        if defined $decoded->subject_cn && length $decoded->subject_cn;
+
+    my @hosts = grep { length } map { s/^\s+|\s+$//gr } split /,/, $CHECK_HOST;
+    my @lines;
+    for my $h (@hosts)
+    {
+      push @lines, host_matches( $h, \@names )
+          ? qq{<span class="st-success">} . esc($h) . qq{ &#10003; matches</span>}
+          : qq{<span class="st-failed">}  . esc($h) . qq{ does NOT match</span>};
+    }
+    $out .= row( 'Hostname match', join( '<br>', @lines ) ) if @lines;
+  }
+
+  #--- Version / serial / validity -----------------------------------------
+  $out .= row_text( 'Version', $decoded->version_string );
+
+  my $serial_hex = eval { $x509 ? $x509->serial() : undef };
+  if ( defined $serial_hex )
+  {
+    $out .= row_text( 'Serial', $serial_hex . ' (' . $decoded->serial . ')' );
+  }
+  else
+  {
+    $out .= row_text( 'Serial', $decoded->serial );
+  }
+
+  my $nb = $decoded->not_before;
+  my $na = $decoded->not_after;
+  $out .= row_text( 'Do not use before', gmtime($nb) . ' GMT' );
+  $out .= row_text( 'Do not use after',  gmtime($na) . ' GMT' );
+
+  # validity status (coloured) with an expiry countdown
+  my $now = time();
+  my ( $vtxt, $vcls );
+  if    ( $nb > $now ) { $vtxt = 'not yet valid'; $vcls = 'st-failed';  }
+  elsif ( $na < $now )
+  {
+    my $ago = int( ( $now - $na ) / 86400 );
+    $vtxt = "EXPIRED ($ago day" . ( $ago == 1 ? '' : 's' ) . ' ago)';
+    $vcls = 'st-failed';
+  }
+  else
+  {
+    my $days = int( ( $na - $now ) / 86400 );
+    $vtxt = "valid (expires in $days day" . ( $days == 1 ? '' : 's' ) . ')';
+    $vcls = ( $days <= 30 ) ? 'rev-unknown' : 'st-success';   # amber within 30 days
+  }
+  $out .= row( 'Validity status', qq{<span class="$vcls">$vtxt</span>} );
+
+  #--- Certificate Transparency SCTs (present on CT-logged leaf certs) -------
+  {
+    my @sct = sort { $a <=> $b } _sct_timestamps($der);   # epoch milliseconds
+    if (@sct)
+    {
+      my $list = join( '<br>', map { esc( _fmt_utc_ms($_) ) } @sct );
+      my $n    = scalar @sct;
+      $out .= row( 'SCT timestamps',
+          qq{<span class="v-mono">$list</span> }
+        . qq{<span class="rev-detail">($n embedded; earliest }
+        . esc( _fmt_utc_ms( $sct[0] ) ) . qq{)</span>} );
+    }
+  }
+
+  #--- Security warnings ----------------------------------------------------
+  {
+    my @warn;
+    my $palg  = $decoded->PubKeyAlg   // '';
+    my $psize = $decoded->pubkey_size;
+    my $sh    = uc( $decoded->SigHashAlg // '' );
+    push @warn, "weak RSA key ($psize bits < 2048)"
+        if $palg =~ /RSA/i && defined $psize && $psize =~ /^\d+$/ && $psize < 2048;
+    push @warn, 'MD5 signature (broken)'          if $sh =~ /^MD5$/;
+    push @warn, 'SHA-1 signature (deprecated)'    if $sh =~ /^SHA-?1$/;
+    push @warn, 'self-signed end-entity certificate' if $selfsigned && !$is_ca;
+    # Over-length validity: the cap depends on the issue date (VALIDITY_PERIODE).
+    # When trust validation will run (stores present), the check moves to the
+    # trust section, which also knows whether the cert is publicly anchored and
+    # so can skip the cap for internal certificates. Here we only emit it as a
+    # fallback when the trust section will not run.
+    if ( !$is_ca && defined $nb && defined $na && $na > $nb
+         && !( $HAVE_PK && $VALIDATE_TRUST && trust_stores() ) )
+    {
+      my $span = int( ( $na - $nb ) / 86400 );
+      my ( $cap, $win ) = validity_cap_for($nb);
+      push @warn, _validity_msg( $span, $cap, $win )
+          if defined $cap && $span > $cap;
+    }
+    push @warn, 'certificate has EXPIRED'         if defined $na && $na < $now;
+    push @warn, 'certificate is not yet valid'    if defined $nb && $nb > $now;
+    push @warn, 'issued by an intercepting proxy CA (TLS inspection)'
+        if _ic_match_cn( $decoded->issuer_cn );
+    if (@warn)
+    {
+      $out .= row( 'Security warnings',
+          '<span class="st-failed">&#9888; '
+          . join( '<br>&#9888; ', map { esc($_) } @warn )
+          . '</span>' );
+    }
+  }
+
+  #--- Revocation (optional CRL check) -------------------------------------
+  if ( $do_crl )
+  {
+    my @urls = crl_urls_of($decoded);
+    my $t0 = _now();
+    my ( $rstate, $rdetail ) = crl_status( $decoded->serial, @urls );
+    $CRL_TIME += _now() - $t0;
+    $CRL_COUNT++ if @urls;
+    $rev_state = $rstate;
+    my %cls = ( good => 'st-success', revoked => 'st-failed', unknown => 'rev-unknown' );
+    my %lbl = ( good => 'good (not revoked)', revoked => 'REVOKED', unknown => 'unknown' );
+    $out .= row( 'Revocation (CRL)',
+        qq{<span class="$cls{$rstate}">$lbl{$rstate}</span> }
+        . qq{<span class="rev-detail">} . esc($rdetail) . qq{</span>} );
+  }
+
+  #--- Public key -----------------------------------------------------------
+  $out .= row_text( 'Public key algorithm',
+      $decoded->PubKeyAlg . ' (' . $decoded->pubkey_algorithm . ')' );
+
+  # Key size. Crypt::X509::pubkey_size reports the SubjectPublicKeyInfo bit
+  # string length (the DER-wrapped modulus + exponent, e.g. 2160 for a 2048-bit
+  # RSA key), which is not the key strength admins read off. For RSA, lead with
+  # the true modulus size computed from $x509->modulus; keep the raw SPKI figure
+  # as a parenthetical so the two are never confused.
+  my $size = $decoded->pubkey_size;
+  my $rsa_bits = eval {
+    return undef unless $x509;
+    my $m = $x509->modulus;
+    return undef unless defined $m && length $m;
+    $m =~ s/[^0-9A-Fa-f]//g;
+    $m =~ s/^0+//;
+    return length($m) * 4;
+  };
+  my $size_txt;
+  if ( defined $rsa_bits && $rsa_bits > 0 )
+  {
+    $size_txt = "$rsa_bits bits (RSA modulus)";
+    $size_txt .= " [SPKI bit string: $size]"
+        if defined $size && $size =~ /^\d+$/ && $size != $rsa_bits;
+  }
+  else
+  {
+    # Non-RSA (EC/EdDSA) or modulus unreadable: the raw figure is the key size
+    # for EC/EdDSA; fall back to the known SPKI-to-modulus mappings for RSA.
+    $size_txt = $size;
+    if    ( $size == 4208 ) { $size_txt .= ' (RSA modulus: 4096 bits)'; }
+    elsif ( $size == 2160 ) { $size_txt .= ' (RSA modulus: 2048 bits)'; }
+    elsif ( $size == 1136 ) { $size_txt .= ' (RSA modulus: 1024 bits)'; }
+  }
+  $out .= row_text( 'Public key size', $size_txt );
+
+  #--- Signature ------------------------------------------------------------
+  $out .= row_text( 'Signature encryption algorithm',
+      $decoded->SigEncAlg . ' (' . $decoded->sig_algorithm . ')' );
+  $out .= row_text( 'Signature hashing algorithm', $decoded->SigHashAlg );
+  my $sig_name = eval { $x509 ? $x509->sig_alg_name : undef };
+  $out .= row_text( 'Signature algorithm (OpenSSL)', $sig_name )
+      if defined $sig_name && length $sig_name;
+
+  #--- Subject detail -------------------------------------------------------
+  for my $f (
+      [ 'Subject country',  'subject_country'  ],
+      [ 'Subject state',    'subject_state'    ],
+      [ 'Subject locality', 'subject_locality' ],
+      [ 'Subject org',      'subject_org'      ],
+      [ 'Subject ou',       'subject_ou'       ],
+      [ 'Subject email',    'subject_email'    ],
+    )
+  {
+    my $m = $f->[1];
+    my $v = $decoded->$m;
+    $out .= row_text( $f->[0], $v ) if defined $v && length $v;
+  }
+
+  #--- Issuer ---------------------------------------------------------------
+  my $iss = $decoded->Issuer;
+  $out .= row_text( 'Issuer', join( ', ', @{$iss} ) ) if $iss && @{$iss};
+  for my $f (
+      [ 'Issuer CN',       'issuer_cn'       ],
+      [ 'Issuer country',  'issuer_country'  ],
+      [ 'Issuer state',    'issuer_state'    ],
+      [ 'Issuer locality', 'issuer_locality' ],
+      [ 'Issuer org',      'issuer_org'      ],
+      [ 'Issuer email',    'issuer_email'    ],
+    )
+  {
+    my $m = $f->[1];
+    my $v = $decoded->$m;
+    $out .= row_text( $f->[0], $v ) if defined $v && length $v;
+  }
+
+  #--- Key usage ------------------------------------------------------------
+  if ( defined $decoded->KeyUsage && @{ $decoded->KeyUsage } )
+  {
+    $out .= row( 'Allowed usages (KeyUsage)',
+        '<span class="v-mono">'
+        . join( '<br>', map { ku_label($_) } @{ $decoded->KeyUsage } )
+        . '</span>' );
+  }
+  if ( defined $decoded->ExtKeyUsage && @{ $decoded->ExtKeyUsage } )
+  {
+    $out .= row( 'Extended key usage (ExtKeyUsage)',
+        '<span class="v-mono">'
+        . join( '<br>', map { eku_label($_) } @{ $decoded->ExtKeyUsage } )
+        . '</span>' );
+  }
+
+  #--- Authority (issuer) key info -----------------------------------------
+  if ( defined $decoded->authorityCertIssuer
+       && @{ $decoded->authorityCertIssuer } )
+  {
+    $out .= row_text( 'Authorised by (authorityCertIssuer)',
+        join( ', ', @{ $decoded->authorityCertIssuer } ) );
+  }
+  $out .= row_text( 'Authority serial', $decoded->authority_serial )
+      if defined $decoded->authority_serial;
+  $out .= row_text( 'Authority key identifier', hex_id( $decoded->key_identifier ) )
+      if defined $decoded->key_identifier;
+  for my $f (
+      [ 'Authority CN',       'authority_cn'       ],
+      [ 'Authority country',  'authority_country'  ],
+      [ 'Authority state',    'authority_state'    ],
+      [ 'Authority locality', 'authority_locality' ],
+      [ 'Authority org',      'authority_org'      ],
+      [ 'Authority email',    'authority_email'    ],
+    )
+  {
+    my $m = $f->[1];
+    my $v = $decoded->$m;
+    $out .= row_text( $f->[0], $v ) if defined $v && length $v;
+  }
+
+  #--- CRL distribution points ---------------------------------------------
+  if ( defined $decoded->CRLDistributionPoints2 )
+  {
+    my %CRL = $decoded->CRLDistributionPoints2;
+    if ( keys %CRL )
+    {
+      my @lines;
+      for my $key ( sort keys %CRL )
+      {
+        push @lines, esc($key) . ':';
+        push @lines, map { '&nbsp;&nbsp;' . esc($_) } @{ $CRL{$key} };
+      }
+      $out .= row( 'CRL distribution points',
+          '<pre class="block">' . join( "\n", @lines ) . '</pre>' );
+    }
+  }
+
+  #--- Certificate policies -------------------------------------------------
+  if ( defined $decoded->CertificatePolicies
+       && @{ $decoded->CertificatePolicies } )
+  {
+    $out .= row( 'Certificate policies',
+        '<pre class="block">'
+        . join( "\n", map { esc($_) } @{ $decoded->CertificatePolicies } )
+        . '</pre>' );
+  }
+
+  #--- Basic constraints ----------------------------------------------------
+  if ( defined $decoded->BasicConstraints
+       && @{ $decoded->BasicConstraints } )
+  {
+    $out .= row_text( 'BasicConstraints',
+        join( ', ', @{ $decoded->BasicConstraints } ) );
+  }
+
+  #--- Subject key identifier ----------------------------------------------
+  if ( defined $decoded->subject_keyidentifier )
+  {
+    $out .= row_text( 'Subject key identifier',
+        hex_id( $decoded->subject_keyidentifier ) );
+  }
+
+  #--- Subject info access --------------------------------------------------
+  if ( defined $decoded->SubjectInfoAccess )
+  {
+    my %SIA = $decoded->SubjectInfoAccess;
+    if ( keys %SIA )
+    {
+      my @lines;
+      for my $key ( sort keys %SIA )
+      {
+        push @lines, esc($key) . ':';
+        push @lines, map { '&nbsp;&nbsp;' . esc($_) } @{ $SIA{$key} };
+      }
+      $out .= row( 'Subject info access',
+          '<pre class="block">' . join( "\n", @lines ) . '</pre>' );
+    }
+  }
+
+  #--- PGP extension --------------------------------------------------------
+  if ( defined $decoded->PGPExtension )
+  {
+    my $ct = $decoded->PGPExtension;
+    $out .= row_text( 'OpenPGP creation time',
+        scalar( localtime $ct ) );
+  }
+
+  #--- Fingerprints ---------------------------------------------------------
+  if ($x509)
+  {
+    $out .= row_copy( 'Fingerprint MD5',    $x509->fingerprint_md5() );
+    $out .= row_copy( 'Fingerprint SHA1',   $x509->fingerprint_sha1() );
+    $out .= row_copy( 'Fingerprint SHA256', $x509->fingerprint_sha256() );
+  }
+  # HPKP / key-pinning value: base64( SHA-256( SubjectPublicKeyInfo ) )
+  my $pin = cert_spki_pin($der);
+  $out .= row_copy( 'SPKI pin (pin-sha256)', $pin ) if defined $pin;
+
+  $out .= "</table>\n</div>\n";
+
+  # metadata for chain analysis
+  my $meta = {
+    idx        => $n,
+    cn         => $cn,
+    subject    => $subj_dn,
+    issuer     => $iss_dn,
+    issuer_cn  => $decoded->issuer_cn,
+    selfsigned => $selfsigned,
+    is_ca      => $is_ca,
+    not_before => $nb,
+    not_after  => $na,
+    revocation => $rev_state,
+    from_cache => ( $cached ? 1 : 0 ),
+    der        => $der,
+  };
+
+  return ( $out, $meta );
+}
+
+#------------------------------------------------------------------------------#
+# decode and render a single PKCS#10 certificate request                       #
+#------------------------------------------------------------------------------#
+sub decode_csr
+{
+  my ( $b64raw, $n ) = @_;
+
+  ( my $b64 = $b64raw ) =~ s/\s+//g;
+
+  if ( $b64 eq '' )
+  {
+    return qq{<div class="cert-error">Request #$n: empty PEM block.</div>\n};
+  }
+  if ( !$HAVE_PKCS10 )
+  {
+    return qq{<div class="cert-error">Request #$n: Perl module }
+         . qq{<code>Crypt::PKCS10</code> is not installed &ndash; cannot decode }
+         . qq{certificate signing requests.</div>\n};
+  }
+
+  my $der = MIME::Base64::decode($b64);
+  if ( !defined $der || length($der) == 0 )
+  {
+    return qq{<div class="cert-error">Request #$n: could not base64-decode the PEM block.</div>\n};
+  }
+
+  my $csr = eval {
+      Crypt::PKCS10->new( $der, acceptPEM => 0, verifySignature => 0 );
+  };
+  if ( !$csr )
+  {
+    my $e = _clean_err( Crypt::PKCS10->error );
+    $e = 'could not parse PKCS#10 request' unless length $e;
+    return qq{<div class="cert-error">Request #$n: }
+         . esc($e) . qq{</div>\n};
+  }
+
+  my $cn = eval { scalar $csr->commonName };
+  $cn = '(no common name)' unless defined $cn && length $cn;
+
+  my $out = qq{<div class="tool-section">\n}
+          . qq{<h2 class="tool-section-title"><span class="cert-index">Request #$n</span>}
+          . qq{<span class="cn">} . esc($cn) . qq{</span></h2>\n}
+          . qq{<table class="kv">\n};
+
+  $out .= row( 'Type', '<span class="v-mono">PKCS#10 certificate signing request</span>' );
+
+  #--- Subject --------------------------------------------------------------
+  my $subj = eval { scalar $csr->subject };
+  $out .= row_text( 'Subject DN', $subj ) if defined $subj && length $subj;
+
+  for my $f (
+      [ 'Subject CN',       'commonName'               ],
+      [ 'Subject org',      'organizationName'         ],
+      [ 'Subject ou',       'organizationalUnitName'   ],
+      [ 'Subject locality', 'localityName'             ],
+      [ 'Subject state',    'stateOrProvinceName'      ],
+      [ 'Subject country',  'countryName'              ],
+      [ 'Subject email',    'emailAddress'             ],
+    )
+  {
+    my $m = $f->[1];
+    my $v = eval { flat( scalar $csr->$m ) };
+    $out .= row_text( $f->[0], $v ) if defined $v && length $v;
+  }
+
+  #--- Version --------------------------------------------------------------
+  my $ver = eval { $csr->version };
+  if ( defined $ver )
+  {
+    $out .= row_text( 'Version', 'v' . ( $ver + 1 ) . " ($ver)" );
+  }
+
+  #--- Public key -----------------------------------------------------------
+  my $pkalg = eval { $csr->pkAlgorithm };
+  $out .= row_text( 'Public key algorithm', $pkalg )
+      if defined $pkalg && length $pkalg;
+
+  my $kp = eval { $csr->subjectPublicKeyParams };
+  if ( ref $kp eq 'HASH' )
+  {
+    my $kt  = $kp->{keytype};
+    my $len = $kp->{keylen};
+    my @p;
+    push @p, $kt                  if defined $kt  && length $kt;
+    push @p, "$len bits"          if defined $len && $len;
+    $out .= row_text( 'Public key size', join( ', ', @p ) ) if @p;
+  }
+
+  #--- Signature ------------------------------------------------------------
+  my $sigalg = eval { $csr->signatureAlgorithm };
+  $out .= row_text( 'Signature algorithm', $sigalg )
+      if defined $sigalg && length $sigalg;
+
+  #--- Requested extensions -------------------------------------------------
+  my $san = eval { scalar $csr->subjectAltName };
+  $out .= row( 'Subject alternate names',
+      '<span class="v-mono">' . esc($san) . '</span>' )
+      if defined $san && length $san;
+
+  for my $f (
+      [ 'Key usage',          'keyUsage'         ],
+      [ 'Extended key usage', 'extKeyUsage'      ],
+      [ 'Basic constraints',  'basicConstraints' ],
+    )
+  {
+    my $v = eval { flat( $csr->extensionValue( $f->[1] ) ) };
+    $out .= row_text( $f->[0], $v ) if defined $v && length $v;
+  }
+
+  my $exts = eval { join( ', ', $csr->extensions ) };
+  $out .= row_text( 'Requested extensions', $exts )
+      if defined $exts && length $exts;
+
+  #--- Self-signature -------------------------------------------------------
+  my $sig_ok = eval { $csr->checkSignature };
+  if ( defined $sig_ok )
+  {
+    my ( $t, $c ) = $sig_ok
+        ? ( 'valid',   'st-success' )
+        : ( 'INVALID', 'st-failed'  );
+    $out .= row( 'Self-signature', qq{<span class="$c">$t</span>} );
+  }
+
+  $out .= "</table>\n</div>\n";
+  return $out;
+}
+
+#------------------------------------------------------------------------------#
+# decode and render a single PEM private key (RSA / EC / DSA) via CryptX. Shows#
+# type, size and PUBLIC parameters only - never the private scalar.            #
+#------------------------------------------------------------------------------#
+sub decode_key
+{
+  my ( $pem, $label, $n, $password ) = @_;
+
+  if ( !$HAVE_PK )
+  {
+    return qq{<div class="cert-error">Private key #$n: Perl module }
+         . qq{<code>CryptX</code> (Crypt::PK::*) is not installed &ndash; }
+         . qq{cannot decode private keys.</div>\n};
+  }
+
+  my $encrypted =
+      ( $label =~ /ENCRYPTED/ || $pem =~ /Proc-Type:\s*4,\s*ENCRYPTED/i ) ? 1 : 0;
+
+  # candidate classes: narrow by label, else try all three
+  my @try =
+        $label =~ /^RSA/ ? ('Crypt::PK::RSA')
+      : $label =~ /^EC/  ? ('Crypt::PK::ECC')
+      : $label =~ /^DSA/ ? ('Crypt::PK::DSA')
+      :   ( 'Crypt::PK::RSA', 'Crypt::PK::ECC', 'Crypt::PK::DSA' );
+
+  my @args = ( \$pem );
+  push @args, $password if defined $password && length $password;
+
+  my ( $pk, $cls );
+  for my $c (@try)
+  {
+    my $try = eval { $c->new(@args) };
+    if ( $try && !$@ ) { $pk = $try; $cls = $c; last; }
+  }
+
+  if ( !$pk )
+  {
+    my $msg =
+        $encrypted
+        ? ( ( defined $password && length $password )
+            ? 'wrong passphrase, or unsupported encryption'
+            : 'encrypted key &ndash; passphrase required' )
+        : 'could not parse private key';
+    return qq{<div class="cert-error">Private key #$n: $msg.</div>\n};
+  }
+
+  my $type = $cls eq 'Crypt::PK::RSA' ? 'RSA'
+           : $cls eq 'Crypt::PK::ECC' ? 'EC'
+           :                            'DSA';
+  my $h = eval { $pk->key2hash } || {};
+
+  # headline (type + size/curve)
+  my $bits;
+  my $headline = $type;
+  if ( $type eq 'RSA' )
+  {
+    $bits = $h->{size} ? $h->{size} * 8 : ( $h->{N} ? length( $h->{N} ) * 4 : undef );
+    $headline .= " ${bits}-bit" if $bits;
+  }
+  elsif ( $type eq 'EC' )
+  {
+    $bits = $h->{curve_bits} || ( $h->{size} ? $h->{size} * 8 : undef );
+    $headline .= ' ' . ( $h->{curve_name} || 'unknown curve' );
+  }
+  elsif ( $type eq 'DSA' )
+  {
+    $bits = $h->{p} ? length( $h->{p} ) * 4 : undef;
+    $headline .= " ${bits}-bit" if $bits;
+  }
+
+  my $out = qq{<div class="tool-section">\n}
+          . qq{<h2 class="tool-section-title"><span class="cert-index">Private key #$n</span>}
+          . qq{<span class="cn">} . esc($headline) . qq{</span></h2>\n}
+          . qq{<table class="kv">\n};
+
+  $out .= row_text( 'Type', "$type private key" );
+  $out .= row( 'Stored encrypted',
+      $encrypted
+      ? qq{<span class="st-failed">yes</span> }
+        . qq{<span class="rev-detail">(decrypted with the supplied passphrase)</span>}
+      : qq{<span class="st-success">no</span>} );
+
+  if ( $type eq 'RSA' )
+  {
+    $out .= row_text( 'Key size', "$bits bits" ) if $bits;
+    if ( $h->{e} )
+    {
+      my $edec = ( $h->{e} =~ /^[0-9A-Fa-f]+$/ && length $h->{e} <= 15 )
+               ? ' (' . hex( $h->{e} ) . ')' : '';
+      $out .= row_text( 'Public exponent', '0x' . $h->{e} . $edec );
+    }
+    $out .= row( 'Modulus (public)',
+        '<span class="v-mono">' . esc( lc $h->{N} ) . '</span>' ) if $h->{N};
+  }
+  elsif ( $type eq 'EC' )
+  {
+    $out .= row_text( 'Curve', $h->{curve_name} ) if $h->{curve_name};
+    $out .= row_text( 'Field size', "$bits bits" ) if $bits;
+    $out .= row( 'Public point X', '<span class="v-mono">' . esc( lc $h->{pub_x} ) . '</span>' ) if $h->{pub_x};
+    $out .= row( 'Public point Y', '<span class="v-mono">' . esc( lc $h->{pub_y} ) . '</span>' ) if $h->{pub_y};
+  }
+  elsif ( $type eq 'DSA' )
+  {
+    $out .= row_text( 'Prime size', "$bits bits" ) if $bits;
+    for my $f ( [ 'Prime p', 'p' ], [ 'Subprime q', 'q' ],
+                [ 'Generator g', 'g' ], [ 'Public value y', 'y' ] )
+    {
+      $out .= row( $f->[0], '<span class="v-mono">' . esc( lc $h->{ $f->[1] } ) . '</span>' )
+          if $h->{ $f->[1] };
+    }
+  }
+
+  # standard SubjectPublicKeyInfo SHA-256 (matches `openssl ... -pubout | sha256`)
+  my $fp = pk_spki_sha256($pk);
+  $out .= row_text( 'SPKI SHA-256', $fp ) if defined $fp;
+
+  $out .= "</table>\n</div>\n";
+  return $out;
+}
+
+#------------------------------------------------------------------------------#
+# helper: sanitise a CN/DN for use as a Mermaid node label                     #
+#         (whitelist only - prevents breaking out of the diagram or the        #
+#          surrounding <pre>, and avoids Mermaid metacharacters)               #
+#------------------------------------------------------------------------------#
+sub chain_label
+{
+  my $s = shift;
+  $s = '' unless defined $s;
+  $s =~ s/[^A-Za-z0-9 ._*@\-]/ /g;
+  $s =~ s/\s+/ /g;
+  $s =~ s/^\s+|\s+$//g;
+  return $s eq '' ? '(no CN)' : $s;
+}
+
+# Normalise a DN string for issuer==subject matching in the chain diagram.
+# Different code paths build DN strings with different separators (", " vs
+# ","), so compare on a canonical form: spaces around ',' and '=' removed,
+# runs of whitespace collapsed, case folded. RDN semantics ignore exactly
+# this whitespace, so normalising cannot merge two genuinely different DNs.
+#------------------------------------------------------------------------------#
+# VALIDITY_PERIODE: maximum-leaf-validity schedule keyed on notBefore.         #
+#------------------------------------------------------------------------------#
+our @VP_TABLE;                 # sorted [ epoch, maxdays ] breakpoints
+our $VP_SRC = "\0unparsed";    # the $VALIDITY_PERIODE value @VP_TABLE was built from
+
+# days since the epoch for a YYYY-MM-DD date (UTC), or undef.
+sub _ymd_to_epoch
+{
+  my ( $y, $m, $d ) = @_;
+  require Time::Local;
+  my $t = eval { Time::Local::timegm( 0, 0, 0, $d, $m - 1, $y - 1900 ) };
+  return ( defined $t ? $t : undef );
+}
+
+sub _vp_parse
+{
+  my $src = defined $VALIDITY_PERIODE ? $VALIDITY_PERIODE : '';
+  return if $VP_SRC eq $src;
+  @VP_TABLE = (); $VP_SRC = $src;
+  for my $raw ( split /;/, $src )
+  {
+    ( my $e = $raw ) =~ s/^\s+//; $e =~ s/\s+$//;
+    next unless length $e;
+    my ( $y, $m, $d, $days ) = $e =~ m{^(\d{4})-(\d{2})-(\d{2})/(\d+)$} or do {
+      warn "decode_cer: bad VALIDITY_PERIODE entry '$e' (want YYYY-MM-DD/days)\n";
+      next;
+    };
+    my $ep = _ymd_to_epoch( $y, $m, $d );
+    next unless defined $ep;
+    push @VP_TABLE, [ $ep, $days + 0 ];
+  }
+  @VP_TABLE = sort { $a->[0] <=> $b->[0] } @VP_TABLE;
+}
+
+# Max allowed validity (days) and the window-start label for a notBefore epoch.
+# Returns ( $maxdays, 'YYYY-MM-DD' ) or () when no breakpoint applies (notBefore
+# precedes the earliest entry -> no over-length warning). Falls back to a single
+# 398-day cap when the schedule is empty/unparseable.
+sub validity_cap_for
+{
+  my $nb = shift;
+  _vp_parse();
+  unless (@VP_TABLE)
+  {
+    return ( 398, '' );                          # safe default, no window label
+  }
+  return () unless defined $nb;
+  my $hit;
+  for my $e (@VP_TABLE)
+  {
+    last if $e->[0] > $nb;                        # table is sorted ascending
+    $hit = $e;
+  }
+  return () unless $hit;                          # older than the earliest entry
+  my @g = gmtime( $hit->[0] );
+  my $label = sprintf( '%04d-%02d-%02d', $g[5] + 1900, $g[4] + 1, $g[3] );
+  return ( $hit->[1], $label );
+}
+
+# Human-readable over-length message.
+sub _validity_msg
+{
+  my ( $span, $cap, $win ) = @_;
+  my $m = "validity of $span days exceeds the $cap-day maximum";
+  $m .= " for certificates issued on/after $win" if defined $win && length $win;
+  return $m;
+}
+
+sub _dnkey
+{
+  my $s = shift;
+  return '' unless defined $s && length $s;
+  $s =~ s/\s*([,=])\s*/$1/g;      # drop spaces around separators
+  $s =~ s/\s+/ /g;                # collapse any remaining whitespace runs
+  $s =~ s/^\s+|\s+$//g;
+  return lc $s;
+}
+
+#------------------------------------------------------------------------------#
+# build the chain section (hidden until "Analyze chain" is pressed). Links are #
+# matched by Issuer DN == Subject DN. No revocation check. Returns '' for fewer#
+# than two certificates.                                                       #
+#------------------------------------------------------------------------------#
+sub render_chain
+{
+  my $metas = shift;
+  my @c = grep { defined } @{$metas};
+  return '' if @c < 2;
+
+  # Subject DN -> index (first wins); index -> meta.  Match on a normalised DN
+  # key so certificates whose DN strings use different separators still link.
+  my %subj2idx;
+  for my $m (@c)
+  {
+    my $k = _dnkey( $m->{subject} );
+    $subj2idx{$k} //= $m->{idx} if length $k;
+  }
+  my %byidx = map { $_->{idx} => $_ } @c;
+
+  # issuer link per certificate
+  my %parent;          # idx -> issuer idx that is present in the set
+  my %missing_issuer;  # idx -> issuer CN (issuer not in the set, not self-signed)
+  for my $m (@c)
+  {
+    next if $m->{selfsigned};
+    my $iss = _dnkey( $m->{issuer} );
+    next unless length $iss;
+    if ( exists $subj2idx{$iss} && $subj2idx{$iss} != $m->{idx} )
+    {
+      $parent{ $m->{idx} } = $subj2idx{$iss};
+    }
+    else
+    {
+      $missing_issuer{ $m->{idx} } = $m->{issuer_cn};
+    }
+  }
+  my %is_parent;
+  $is_parent{$_}++ for values %parent;
+
+  #--- Mermaid graph (plain text, single-line labels, no '<' or '#') -------
+  my ( @nodes, @edges, @roots, @leaves_id, @miss, @cache_id );
+  for my $m (@c)
+  {
+    my $idx = $m->{idx};
+    my $tag = $m->{selfsigned} ? 'root (self-signed)'
+            : ( !$is_parent{$idx} ? 'end-entity' : 'intermediate CA' );
+    $tag .= ', from cache' if $m->{from_cache};
+    push @nodes, sprintf( '  c%d["%d: %s (%s)"]',
+        $idx, $idx, chain_label( $m->{cn} ), $tag );
+    push @roots,     "c$idx" if $m->{selfsigned};
+    push @leaves_id, "c$idx" if !$m->{selfsigned} && !$is_parent{$idx};
+    push @cache_id,  "c$idx" if $m->{from_cache};
+  }
+  for my $idx ( sort { $a <=> $b } keys %missing_issuer )
+  {
+    push @nodes, sprintf( '  m%d["issuer not provided: %s"]',
+        $idx, chain_label( $missing_issuer{$idx} ) );
+    push @miss, "m$idx";
+  }
+  for my $m (@c)
+  {
+    my $idx = $m->{idx};
+    if ( exists $parent{$idx} )
+    {
+      push @edges, "  c$idx -->|issued by| c$parent{$idx}";
+    }
+    elsif ( exists $missing_issuer{$idx} )
+    {
+      push @edges, "  c$idx -.->|issued by| m$idx";
+    }
+  }
+
+  my @mm = ( 'graph TD', @nodes, @edges );
+  push @mm, '  classDef root fill:#e6ffec,stroke:#1a7f37,color:#16232e;';
+  push @mm, '  classDef leaf fill:#eaf2fb,stroke:#1a5fb4,color:#16232e;';
+  push @mm, '  classDef missing fill:#ffddd6,stroke:#c0362c,color:#7a1c14;';
+  push @mm, '  class ' . join( ',', @roots )     . ' root;'    if @roots;
+  push @mm, '  class ' . join( ',', @leaves_id ) . ' leaf;'    if @leaves_id;
+  push @mm, '  class ' . join( ',', @miss )      . ' missing;' if @miss;
+  # cache-completed nodes (dashed) override the role colour
+  if (@cache_id)
+  {
+    push @mm, '  classDef cache fill:#fff8e6,stroke:#9a6700,stroke-dasharray:4 3,color:#16232e;';
+    push @mm, '  class ' . join( ',', @cache_id ) . ' cache;';
+  }
+  # revoked overrides the role colour (assigned last so it wins)
+  my @revoked_id = map { "c$_->{idx}" }
+      grep { ( $_->{revocation} // '' ) eq 'revoked' } @c;
+  if (@revoked_id)
+  {
+    push @mm, '  classDef revoked fill:#ffddd6,stroke:#c0362c,color:#7a1c14,stroke-width:3px;';
+    push @mm, '  class ' . join( ',', @revoked_id ) . ' revoked;';
+  }
+  my $mermaid = join( "\n", @mm );
+
+  #--- textual analysis (explicit result + no-JS fallback) ------------------
+  my @leaves = grep { !$_->{selfsigned} && !$is_parent{ $_->{idx} } } @c;
+  @leaves = @c unless @leaves;
+  my @lines;
+  for my $leaf (@leaves)
+  {
+    my ( @path, %seen );
+    my $cur = $leaf->{idx};
+    my $status = 'loop detected';
+    while ( defined $cur && !$seen{$cur}++ )
+    {
+      my $m = $byidx{$cur};
+      push @path, "#$cur " . chain_label( $m->{cn} );
+      if ( $m->{selfsigned} )
+      {
+        $status = 'complete -> self-signed root';
+        last;
+      }
+      if ( exists $parent{$cur} ) { $cur = $parent{$cur}; next; }
+      $status = 'incomplete -> issuer not provided: '
+              . chain_label( $missing_issuer{$cur} );
+      last;
+    }
+    push @lines, join( ' -> ', @path ) . "  [$status]";
+  }
+
+  # The dashed-node caption belongs INSIDE the chain box and only when the graph
+  # actually has cache-completed (dashed) nodes - it explains that styling, so it
+  # is meaningless on a page with no chain diagram or no dashed nodes.
+  my $cache_note = @cache_id
+      ? qq{<p class="rev-detail">Dashed nodes were completed from the local CA }
+        . qq{cache (the cached CA was verified to have signed the child). This }
+        . qq{fills chain gaps; it is not a trust validation.</p>\n}
+      : '';
+
+  #--- HTML -----------------------------------------------------------------
+  my $html = qq{<div id="cert-chain-section" style="display:none">\n}
+           . qq{<div class="tool-section">\n}
+           . qq{<h2 class="tool-section-title">Certificate chain</h2>\n}
+           . qq{<p class="summary-line">Links matched by Issuer DN = Subject DN }
+           . qq{(no revocation check). Each certificate points to its issuer; }
+           . qq{the root / last certificate is at the bottom.</p>\n}
+           . qq{<pre class="mermaid">\n} . $mermaid . qq{\n</pre>\n}
+           . $cache_note
+           . qq{<div class="chain-text"><p class="summary-line">Chain (text):</p>\n<ul>\n}
+           . join( '', map { '<li><span class="v-mono">' . esc($_) . "</span></li>\n" } @lines )
+           . qq{</ul></div>\n}
+           . qq{</div>\n</div>\n};
+
+  $html .= qq{<script src="} . esc( url_join( $URL_BASE, $JS_BASE, 'mermaid.min.js' )
+           . '?v=' . asset_ver( $JS_BASE, 'mermaid.min.js' ) )
+         . qq{" nonce="$CSP_NONCE"></script>\n};
+  # Inline bootstrap carries the per-request CSP nonce (F-03). Mermaid runs in
+  # 'strict' mode with htmlLabels:false: our node labels are already plain,
+  # single-line text (chain_label strips all markup), so this changes nothing
+  # visible while disabling Mermaid's HTML-in-label path entirely.
+  $html .= qq{<script nonce="$CSP_NONCE">\n};
+  $html .= <<'JS';
+(function(){
+  try { if (window.mermaid && typeof mermaid.initialize === 'function')
+          mermaid.initialize({ startOnLoad:false, securityLevel:'strict',
+                               flowchart:{ htmlLabels:false, wrappingWidth:400, useMaxWidth:true },
+                               themeVariables:{ edgeLabelBackground:'#ffffff' } }); } catch(e){}
+  var btn = document.getElementById('analyze-chain-btn');
+  var sec = document.getElementById('cert-chain-section');
+  if (!btn || !sec) return;
+  var rendered = false;
+  btn.addEventListener('click', function(){
+    sec.style.display = 'block';
+    if (!rendered) {
+      rendered = true;
+      try {
+        if (window.mermaid && typeof mermaid.run === 'function')
+          mermaid.run({ querySelector: '#cert-chain-section .mermaid' });
+        else if (window.mermaid && typeof mermaid.init === 'function')
+          mermaid.init(undefined, sec.querySelectorAll('.mermaid'));
+        else throw new Error('mermaid not available');
+      } catch(e) {
+        var pe = sec.querySelector('.mermaid'); if (pe) pe.style.display = 'none';
+      }
+    }
+    sec.scrollIntoView({ behavior:'smooth', block:'start' });
+  });
+})();
+</script>
+JS
+  return $html;
+}
+
+#------------------------------------------------------------------------------#
+# CRL helpers                                                                  #
+#------------------------------------------------------------------------------#
+sub crl_host
+{
+    my $u = shift;
+    return ( defined $u && $u =~ m{^https?://([^/]+)} ) ? $1 : ( $u // '' );
+}
+
+#------------------------------------------------------------------------------#
+# SSRF guard (F-02). CRL / OCSP URLs come from the submitted certificate, so an#
+# attacker could point them at loopback or intranet hosts. Before every        #
+# outbound request we require an http(s) scheme, reject embedded credentials,  #
+# and block any target that is - or resolves to - a loopback / private /       #
+# link-local / ULA / multicast / reserved address. When a host name cannot be  #
+# resolved locally we fail OPEN: on this host direct egress is unresolvable and#
+# simply fails, while through the forward proxy the proxy resolves it and      #
+# enforces its own egress policy - so blocking there would break legitimate    #
+# public CRLs the server itself cannot resolve.                                #
+#------------------------------------------------------------------------------#
+sub _ip_is_blocked
+{
+    my ( $ip, $allow_internal ) = @_;
+    # $allow_internal (set when the caller allows private ranges - i.e. the
+    # target is covered by LOCAL_NETWORK): permit RFC1918 / ULA / CGNAT private
+    # ranges, but NEVER loopback, link-local, multicast, reserved or unspecified
+    # - those are the dangerous SSRF targets.
+    return 0 unless defined $ip && length $ip;
+    require Socket;
+    # IPv4 literal
+    my $p4 = eval { Socket::inet_pton( Socket::AF_INET(), $ip ) };
+    if ( defined $p4 && length $p4 == 4 )
+    {
+        my $n = unpack( 'N', $p4 );
+        return 1 if ( $n & 0xFF000000 ) == 0x00000000;   # 0.0.0.0/8
+        return 1 if ( $n & 0xFF000000 ) == 0x7F000000;   # 127.0.0.0/8 loopback
+        return 1 if ( $n & 0xFFFF0000 ) == 0xA9FE0000;   # 169.254.0.0/16 link-local
+        return 1 if ( $n & 0xF0000000 ) == 0xE0000000;   # 224.0.0.0/4 multicast
+        return 1 if ( $n & 0xF0000000 ) == 0xF0000000;   # 240.0.0.0/4 reserved
+        unless ($allow_internal)
+        {
+            return 1 if ( $n & 0xFF000000 ) == 0x0A000000;   # 10.0.0.0/8
+            return 1 if ( $n & 0xFFF00000 ) == 0xAC100000;   # 172.16.0.0/12
+            return 1 if ( $n & 0xFFFF0000 ) == 0xC0A80000;   # 192.168.0.0/16
+            return 1 if ( $n & 0xFFC00000 ) == 0x64400000;   # 100.64.0.0/10 CGNAT
+        }
+        return 0;
+    }
+    # IPv6 literal
+    my $p6 = eval { Socket::inet_pton( Socket::AF_INET6(), $ip ) };
+    if ( defined $p6 && length $p6 == 16 )
+    {
+        my @b = unpack( 'C16', $p6);
+        my $zero15 = !grep { $_ } @b[ 0 .. 14 ];
+        return 1 if $zero15 && $b[15] == 1;              # ::1 loopback
+        return 1 if !grep { $_ } @b;                     # :: unspecified
+        return 1 if $b[0] == 0xFE && ( $b[1] & 0xC0 ) == 0x80;   # fe80::/10
+        return 1 if $b[0] == 0xFF;                       # ff00::/8 multicast
+        return 1 if ( ( $b[0] & 0xFE ) == 0xFC ) && !$allow_internal;   # fc00::/7 ULA
+        # IPv4-mapped ::ffff:a.b.c.d -> check the embedded v4
+        my $v4mapped = ( !grep { $_ } @b[ 0 .. 9 ] ) && $b[10] == 0xFF && $b[11] == 0xFF;
+        return _ip_is_blocked( join '.', @b[ 12 .. 15 ] ) if $v4mapped;
+        return 0;
+    }
+    return 0;    # not an IP literal
+}
+
+sub _looks_like_ip
+{
+    my $h = shift;
+    require Socket;
+    return 1 if defined eval { Socket::inet_pton( Socket::AF_INET(),  $h ) };
+    return 1 if defined eval { Socket::inet_pton( Socket::AF_INET6(), $h ) };
+    return 0;
+}
+
+sub _resolve_ips
+{
+    my $host = shift;
+    my @ips;
+    eval {
+        require Socket;
+        my ( $err, @res ) =
+            Socket::getaddrinfo( $host, undef,
+            { socktype => Socket::SOCK_STREAM() } );
+        return if $err;
+        for my $ai (@res)
+        {
+            my ( $e, $addr ) =
+                Socket::getnameinfo( $ai->{addr}, Socket::NI_NUMERICHOST(),
+                Socket::NIx_NOSERV() );
+            push @ips, $addr if !$e && defined $addr;
+        }
+        1;
+    };
+    return @ips;
+}
+
+#------------------------------------------------------------------------------#
+# LOCAL_NETWORK: the admin's list of internal hosts/subnets. Parsed once into  #
+# hostname globs and IP/CIDR nets; used both to route targets DIRECT (never via#
+# the proxy) and to decide which private addresses may be reached directly.    #
+#------------------------------------------------------------------------------#
+our @LN_GLOBS;                 # compiled hostname globs (qr//)
+our @LN_NETS;                  # [ family, packed-network, prefixlen ]
+our $LN_SRC = "\0unparsed";    # the $LOCAL_NETWORK value @LN_* were built from
+
+sub _ln_pack
+{
+  my $ip = shift;
+  require Socket;
+  my $p4 = eval { Socket::inet_pton( Socket::AF_INET(), $ip ) };
+  return ( Socket::AF_INET(), $p4 ) if defined $p4 && length $p4 == 4;
+  my $p6 = eval { Socket::inet_pton( Socket::AF_INET6(), $ip ) };
+  return ( Socket::AF_INET6(), $p6 ) if defined $p6 && length $p6 == 16;
+  return ();
+}
+
+sub _ln_parse
+{
+  my $src = defined $LOCAL_NETWORK ? $LOCAL_NETWORK : '';
+  return if $LN_SRC eq $src;                       # already parsed this value
+  @LN_GLOBS = (); @LN_NETS = (); $LN_SRC = $src;
+  require Socket;
+  for my $raw ( split /[;,]/, $src )
+  {
+    ( my $e = $raw ) =~ s/^\s+//; $e =~ s/\s+$//;
+    next unless length $e;
+    if ( $e =~ m{^([0-9A-Fa-f:.]+)/(\d+)$} )        # CIDR
+    {
+      my ( $addr, $plen ) = ( $1, $2 );
+      my ( $fam, $pk ) = _ln_pack($addr);
+      next unless defined $pk;
+      my $max = ( $fam == Socket::AF_INET() ) ? 32 : 128;
+      next if $plen > $max;
+      push @LN_NETS, [ $fam, $pk, $plen ];
+    }
+    elsif ( _looks_like_ip($e) )                    # single IP -> /32 or /128
+    {
+      my ( $fam, $pk ) = _ln_pack($e);
+      next unless defined $pk;
+      push @LN_NETS, [ $fam, $pk, ( $fam == Socket::AF_INET() ? 32 : 128 ) ];
+    }
+    else                                            # hostname glob (case-insensitive)
+    {
+      my $re = quotemeta lc $e;
+      $re =~ s/\\\*/.*/g;                           # * -> .*
+      $re =~ s/\\\?/./g;                            # ? -> .
+      push @LN_GLOBS, qr/\A$re\z/;
+    }
+  }
+}
+
+sub _net_match
+{
+  my ( $a, $net, $plen ) = @_;
+  my $full = int( $plen / 8 );
+  my $rem  = $plen % 8;
+  return 0 if $full && substr( $a, 0, $full ) ne substr( $net, 0, $full );
+  return 1 if $rem == 0;
+  my $mask = 0xFF & ( 0xFF << ( 8 - $rem ) );
+  return ( ord( substr( $a, $full, 1 ) ) & $mask )
+      == ( ord( substr( $net, $full, 1 ) ) & $mask );
+}
+
+sub _ip_in_local
+{
+  my $ip = shift;
+  _ln_parse();
+  return 0 unless @LN_NETS;
+  my ( $fam, $pk ) = _ln_pack($ip);
+  return 0 unless defined $pk;
+  for my $n (@LN_NETS)
+  {
+    next unless $n->[0] == $fam;
+    return 1 if _net_match( $pk, $n->[1], $n->[2] );
+  }
+  return 0;
+}
+
+sub _host_glob_match
+{
+  my $h = lc shift;
+  _ln_parse();
+  for my $re (@LN_GLOBS) { return 1 if $h =~ $re; }
+  return 0;
+}
+
+# Is the target considered local? $ips = resolved addresses (arrayref, optional).
+sub host_is_local
+{
+  my ( $host, $ips ) = @_;
+  return 0 unless defined $host && length $host;
+  ( my $h = $host ) =~ s/^\[//; $h =~ s/\]$//;
+  return 1 if _host_glob_match($h);
+  return 1 if _looks_like_ip($h) && _ip_in_local($h);
+  for my $ip ( @{ $ips || [] } ) { return 1 if _ip_in_local($ip); }
+  return 0;
+}
+
+# Is a forward proxy actually in effect?
+sub proxy_active
+{
+  return ( $ENABLE_PROXY && defined $PROXY && length $PROXY ) ? 1 : 0;
+}
+
+# Routing decision for a target host. Returns ( 'proxy', $phost, $pport ) or
+# ( 'direct' ). $force_proxy ignores the local-network list (online-check
+# override, to reach the external instance of an internal domain).
+sub route_for_host
+{
+  my ( $host, $force_proxy, $ips ) = @_;
+  return ('direct') unless proxy_active();
+  return ( 'proxy', _proxy_parts() ) if $force_proxy;
+  return ('direct') if host_is_local( $host, $ips );
+  return ( 'proxy', _proxy_parts() );
+}
+
+# Point an LWP::UserAgent at the proxy iff routing for $host says so, else force
+# a direct connection. Credentials (if any) are URL-encoded into the proxy URL.
+sub apply_proxy_to_ua
+{
+  my ( $ua, $host, $force_proxy, $ips ) = @_;
+  my ( $route, $ph, $pp ) = route_for_host( $host, $force_proxy, $ips );
+  if ( $route eq 'proxy' )
+  {
+    my $p = $PROXY;
+    if ( length $PROXY_USER )
+    {
+      my ( $u, $pw ) = map {
+          my $s = $_; $s =~ s/([^A-Za-z0-9._~-])/sprintf('%%%02X',ord $1)/ge; $s
+      } ( $PROXY_USER, $PROXY_PASSWD );
+      $p =~ s{^(https?://)}{$1$u:$pw\@};
+    }
+    $ua->proxy( [ 'http', 'https' ] => $p );
+  }
+  else
+  {
+    $ua->no_proxy();                               # ensure a direct connection
+  }
+  return $route;                                   # caller uses it to decide IP-pinning (F1)
+}
+
+#------------------------------------------------------------------------------#
+# INTERCEPT_CA: detect certificates minted by a TLS-intercepting proxy.        #
+#------------------------------------------------------------------------------#
+our @IC_NAMES;                 # configured CA names, lower-cased
+our $IC_SRC = "\0unparsed";    # the $INTERCEPT_CA value @IC_NAMES was built from
+
+sub _ic_parse
+{
+  my $src = defined $INTERCEPT_CA ? $INTERCEPT_CA : '';
+  return if $IC_SRC eq $src;
+  @IC_NAMES = (); $IC_SRC = $src;
+  for my $raw ( split /;/, $src )
+  {
+    ( my $e = $raw ) =~ s/^\s+//; $e =~ s/\s+$//;
+    $e =~ s/^(["'])(.*)\1$/$2/;                     # strip surrounding quotes
+    $e =~ s/^\s+//; $e =~ s/\s+$//;
+    next unless length $e;
+    push @IC_NAMES, lc $e;
+  }
+}
+
+# Does this CN exactly match a configured interception CA (case-insensitive)?
+sub _ic_match_cn
+{
+  my $cn = shift;
+  return 0 unless defined $cn && length $cn;
+  _ic_parse();
+  return 0 unless @IC_NAMES;
+  my $lc = lc $cn;
+  for my $n (@IC_NAMES) { return 1 if $lc eq $n; }
+  return 0;
+}
+
+# Is this DER issued by (or is it) a configured interception CA? Matches the
+# Issuer CN (the intercepted leaf) or the Subject CN (the proxy CA itself).
+sub cert_is_intercepted
+{
+  my $der = shift;
+  _ic_parse();
+  return 0 unless @IC_NAMES;
+  return 0 unless defined $der && length $der;
+  my $x = eval { Crypt::X509->new( cert => $der ) };
+  return 0 unless $x && !$x->error;
+  return 1 if _ic_match_cn( $x->issuer_cn );
+  return _ic_match_cn( $x->subject_cn ) ? 1 : 0;
+}
+
+# Red page banner when any DER in the list is an interception certificate.
+sub intercept_banner
+{
+  my $ders = shift;
+  _ic_parse();
+  return '' unless @IC_NAMES && $ders && @$ders;
+  for my $d (@$ders)
+  {
+    return qq{<div class="intercept-banner" role="alert">}
+         . qq{&#9888; WARNING: Certificate generated by intercepting proxy.}
+         . qq{</div>\n}
+        if cert_is_intercepted($d);
+  }
+  return '';
+}
+
+# A notice banner shown below the title bar. $level is warn | error | info.
+# Banners are plain stacked block elements, so several (e.g. an interception
+# warning and a duplicate-certificate warning) sit one under the other.
+sub page_banner
+{
+  my ( $level, $html ) = @_;
+  my %cls = ( warn => 'page-banner--warn',
+              error => 'page-banner--error',
+              info  => 'page-banner--info' );
+  my $c = $cls{ $level // '' } || 'page-banner--info';
+  return qq{<div class="page-banner $c" role="alert">$html</div>\n};
+}
+
+# Warn when the decoded set contains the SAME certificate more than once (common
+# in a PKCS#12 bag that carries the leaf twice). The display stays faithful - it
+# still shows every copy - but the banner flags the redundancy. Returns '' when
+# there are no duplicates.
+sub dup_cert_banner
+{
+  my ($meta) = @_;
+  return '' unless $meta && ref $meta eq 'ARRAY';
+  my ( %seen, $dups );
+  for my $m (@$meta)
+  {
+    next unless $m && defined $m->{der};
+    $dups++ if $seen{ _fp( $m->{der} ) }++;
+  }
+  return '' unless $dups;
+  my $what = $dups == 1 ? 'a duplicate certificate'
+                        : "$dups duplicate certificates";
+  return page_banner( 'warn',
+      '&#9888; This container holds ' . $what
+    . ' &ndash; the same certificate appears more than once.' );
+}
+
+# Returns ( $ok, $reason ).
+sub url_is_safe
+{
+    my $url = shift;
+    return ( 0, 'empty URL' ) unless defined $url && length $url;
+    require URI;
+    my $u = eval { URI->new($url) };
+    return ( 0, 'unparseable URL' ) unless $u && $u->can('scheme');
+    my $scheme = lc( $u->scheme // '' );
+    return ( 0, "scheme not allowed: $scheme" )
+        unless $scheme eq 'http' || $scheme eq 'https';
+    if ( $u->can('userinfo') && defined $u->userinfo && length $u->userinfo )
+    {
+        return ( 0, 'embedded credentials not allowed' );
+    }
+    my $host = $u->can('host') ? $u->host : '';
+    return ( 0, 'no host' ) unless defined $host && length $host;
+    $host =~ s/^\[//; $host =~ s/\]$//;     # strip IPv6 brackets
+    my $lc = lc $host;
+    my $local = _host_glob_match($host);            # named in LOCAL_NETWORK?
+    return ( 0, 'internal host name' )
+        if !$local
+        && ( $lc eq 'localhost'
+             || $lc =~ /\.(?:localhost|local|internal|intranet|corp|home)\z/ );
+    if ( _looks_like_ip($host) )
+    {
+        # a private literal is allowed only if LOCAL_NETWORK covers it
+        return ( 0, "blocked address: $host" )
+            if _ip_is_blocked( $host, $local || _ip_in_local($host) );
+        return ( 1, 'ok', [$host] );
+    }
+    my @ips = _resolve_ips($host);
+    if (@ips)
+    {
+        my $allow = $local || host_is_local( $host, \@ips );
+        for my $ip (@ips)
+        {
+            return ( 0, "resolves to blocked address: $ip" )
+                if _ip_is_blocked( $ip, $allow );
+        }
+        # Every resolved address passed. Return them so the caller can PIN the
+        # connection to a vetted IP (F1), closing the resolve-then-connect
+        # (DNS-rebinding) window - the fetch must not re-resolve the name.
+        return ( 1, 'ok', \@ips );
+    }
+    # not locally resolvable -> fail open (see header comment); nothing to pin
+    return ( 1, 'ok (not locally resolvable; proxy resolves)', [] );
+}
+
+# Pin an http request to a vetted IP (F1). On the DIRECT path, rewrite the URL
+# host to the IP url_is_safe validated and carry the original name in Host:, so
+# the fetch cannot re-resolve to a different (blocked) address between the check
+# and the connection. Returns ( $effective_url, $host_header | undef ). Only
+# http is pinned - https would then fail certificate/SNI verification, and these
+# transports (CRL, OCSP) are http in practice; via the proxy we do NOT pin (the
+# proxy is the egress control and resolves the name itself).
+sub _pin_request
+{
+    my ( $url, $ips, $route ) = @_;
+    return ( $url, undef ) unless $route && $route eq 'direct';
+    return ( $url, undef ) unless $ips && @$ips;
+    require URI;
+    my $u = eval { URI->new($url) } or return ( $url, undef );
+    return ( $url, undef ) unless $u->can('scheme') && lc( $u->scheme // '' ) eq 'http';
+    my $h = $u->can('host') ? ( $u->host // '' ) : '';
+    ( my $bare = $h ) =~ s/^\[//; $bare =~ s/\]$//;
+    return ( $url, undef ) if _looks_like_ip($bare);          # already an IP
+    my $port = $u->can('port') ? $u->port : undef;            # default 80 for http
+    my $hostport = ( defined $port && $port != 80 ) ? "$bare:$port" : $bare;
+    my $ip  = $ips->[0];
+    my $pu  = $u->clone;
+    $pu->host( $ip =~ /:/ ? "[$ip]" : $ip );
+    return ( $pu->as_string, $hostport );
+}
+
+# GET with a pre-validated URL and per-hop redirect validation. $ua must have
+# max_redirect(0) set; we follow redirects manually, re-checking each target.
+# $route ('direct'|'proxy') enables IP-pinning on the direct path (F1).
+# Returns ( $response, $error_string ). On a blocked URL $response is undef.
+sub safe_lwp_get
+{
+    my ( $ua, $url, $max_hops, $route ) = @_;
+    $max_hops = 5 unless defined $max_hops;
+    require URI;
+    my $res;
+    for ( 0 .. $max_hops )
+    {
+        my ( $ok, $why, $ips ) = url_is_safe($url);
+        return ( undef, "blocked URL ($why)" ) unless $ok;
+        my ( $eff, $hosthdr ) = _pin_request( $url, $ips, $route );
+        $res = defined $hosthdr ? $ua->get( $eff, 'Host' => $hosthdr ) : $ua->get($eff);
+        if ( $res && $res->is_redirect )
+        {
+            my $loc = $res->header('Location');
+            last unless defined $loc && length $loc;
+            $url = URI->new_abs( $loc, $url )->as_string;
+            next;
+        }
+        return ( $res, undef );
+    }
+    return ( $res, 'too many redirects' );
+}
+
+#------------------------------------------------------------------------------#
+# Online certificate check: connect to a live host:port, capture the served    #
+# chain with `openssl s_client -showcerts`, and decode it like a pasted chain. #
+# Guarded by $ENABLE_ONLINE_CHECK. Internal (RFC1918) targets are allowed by a #
+# per-request flag (default on). The proxy path uses a pure-Perl CONNECT tunnel#
+# so OpenSSL < 1.1.0 (no s_client -proxy) still works.                         #
+#------------------------------------------------------------------------------#
+
+# Parse "host", "host:port" or "[v6]:port" -> ( $host, $port, $err ).
+sub _split_host_port
+{
+  my ( $in, $default_port ) = @_;
+  $in = '' unless defined $in;
+  $in =~ s/^\s+|\s+$//g;
+  return ( undef, undef, 'no host given' ) unless length $in;
+  $in =~ s{^[a-z]+://}{}i;                      # tolerate a pasted scheme
+  $in =~ s{/.*$}{};                             # and a trailing path
+  my ( $host, $port );
+  if ( $in =~ /^\[([^\]]+)\](?::(\d+))?$/ )     # [v6] or [v6]:port
+  {
+    $host = $1; $port = $2;
+  }
+  elsif ( $in =~ /^([^:]+):(\d+)$/ )            # host:port (v4 / name)
+  {
+    $host = $1; $port = $2;
+  }
+  else                                          # bare host / bare v6
+  {
+    $host = $in;
+  }
+  $port = $default_port unless defined $port && length $port;
+  return ( undef, undef, 'invalid host' ) unless defined $host && length $host && $host !~ /\s/;
+  return ( undef, undef, 'invalid port' ) unless $port =~ /^\d+$/ && $port >= 1 && $port <= 65535;
+  return ( $host, $port, undef );
+}
+
+# Host-safety gate for the online check. Returns ( $ok, $reason ). Through the
+# proxy the proxy resolves and enforces egress, so we fail open there (as the
+# CRL fetch does); for a direct connection we resolve and block by range.
+# hostname of a URL (IPv6 brackets stripped), '' if unparseable.
+sub _url_host
+{
+  my $url = shift;
+  return '' unless defined $url && length $url;
+  require URI;
+  my $u = eval { URI->new($url) };
+  my $h = ( $u && $u->can('host') ) ? ( $u->host // '' ) : '';
+  $h =~ s/^\[//; $h =~ s/\]$//;
+  return $h;
+}
+
+# ( $proxy_host, $proxy_port ) from $PROXY, or () if not configured.
+sub _proxy_parts
+{
+  return () unless defined $PROXY && length $PROXY;
+  my $p = $PROXY;
+  $p =~ s{^[a-z]+://}{}i;
+  $p =~ s{/.*$}{};
+  return ( $1, $2 ) if $p =~ /^(.+):(\d+)$/;
+  return ( $p, 3128 );                          # bare host -> default proxy port
+}
+
+# Proxy-Authorization header line (with CRLF) when proxy credentials are set.
+sub _proxy_auth_header
+{
+  return '' unless length $PROXY_USER;
+  require MIME::Base64;
+  my $tok = MIME::Base64::encode_base64( "$PROXY_USER:$PROXY_PASSWD", '' );
+  return "Proxy-Authorization: Basic $tok\r\n";
+}
+
+# Fork a loopback forwarder that CONNECT-tunnels one TCP connection through the
+# HTTP proxy to $thost:$tport. openssl s_client then connects to 127.0.0.1:<port>
+# and is relayed to the target. Returns ( $lport, $fpid ) or ( undef, undef,
+# $err ). Core modules only - no s_client -proxy (OpenSSL < 1.1.0 lacks it).
+sub _connect_tunnel_fork
+{
+  my ( $thost, $tport, $phost, $pport, $timeout ) = @_;
+  require IO::Socket::INET;
+  require IO::Select;
+  require POSIX;
+  my $srv = IO::Socket::INET->new(
+      LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1,
+      Proto => 'tcp', ReuseAddr => 1 );
+  return ( undef, undef, "cannot open local tunnel socket: $!" ) unless $srv;
+  my $lport = $srv->sockport;
+
+  my $fpid = fork();
+  return ( undef, undef, "fork failed: $!" ) unless defined $fpid;
+  if ( $fpid == 0 )
+  {
+    # forwarder child: accept openssl, CONNECT through the proxy, relay bytes.
+    $SIG{ALRM} = sub { POSIX::_exit(0) };
+    alarm( $timeout + 10 );
+    my $cli = eval { $srv->timeout($timeout); $srv->accept() };
+    close $srv;
+    POSIX::_exit(0) unless $cli;
+    my $up = IO::Socket::INET->new( PeerAddr => $phost, PeerPort => $pport,
+                                    Proto => 'tcp', Timeout => $timeout );
+    POSIX::_exit(0) unless $up;
+    print $up "CONNECT $thost:$tport HTTP/1.1\r\n"
+            . "Host: $thost:$tport\r\n"
+            . _proxy_auth_header()
+            . "Proxy-Connection: close\r\n\r\n";
+    # read proxy response headers; require a 2xx
+    my $ok = 0;
+    {
+      local $/ = "\n";
+      while ( my $line = <$up> )
+      {
+        $ok = 1 if $line =~ m{^HTTP/\d(?:\.\d)?\s+2\d\d};
+        last if $line eq "\r\n" || $line eq "\n";
+      }
+    }
+    POSIX::_exit(0) unless $ok;
+    binmode $cli; binmode $up;
+    my $sel = IO::Select->new( $cli, $up );
+    RELAY: while ( my @ready = $sel->can_read(30) )
+    {
+      for my $fh (@ready)
+      {
+        my $buf;
+        my $n = sysread( $fh, $buf, 32768 );
+        last RELAY if !defined $n || $n == 0;
+        my $other = ( $fh == $cli ) ? $up : $cli;
+        my $off = 0;
+        while ( $off < length $buf )
+        {
+          my $w = syswrite( $other, $buf, length($buf) - $off, $off );
+          last RELAY unless defined $w;
+          $off += $w;
+        }
+      }
+    }
+    close $cli; close $up;
+    POSIX::_exit(0);
+  }
+  close $srv;                                    # parent does not accept
+  return ( $lport, $fpid );
+}
+
+# Run openssl s_client with a wall-clock timeout (it otherwise blocks on a dead
+# host or a half-open TLS). Returns ( $stdout, $stderr, $rc, $timed_out ).
+sub openssl_sclient
+{
+  my ( $args, $timeout ) = @_;
+  return ( '', 'OpenSSL not available', -1, 0 ) unless $HAVE_OPENSSL;
+  $timeout = 15 unless $timeout && $timeout > 0;
+  my $cenv = _openssl_child_env();               # provider env for the openssl child
+  require File::Temp; require POSIX;
+  my $dir = conv_tmp_dir();
+  my ( $ofh, $outf ) = File::Temp::tempfile( 'cvscXXXXXX', DIR => $dir, SUFFIX => '.out', UNLINK => 0 );
+  my ( $efh, $errf ) = File::Temp::tempfile( 'cvscXXXXXX', DIR => $dir, SUFFIX => '.err', UNLINK => 0 );
+  close $ofh; close $efh;
+  my $pid = fork();
+  if ( !defined $pid ) { unlink $outf, $errf; return ( '', "fork failed: $!", -1, 0 ); }
+  if ( $pid == 0 )
+  {
+    open my $ci, '<', '/dev/null';
+    open my $co, '>', $outf or POSIX::_exit(127);
+    open my $ce, '>', $errf or POSIX::_exit(127);
+    POSIX::dup2( fileno($ci), 0 );
+    POSIX::dup2( fileno($co), 1 );
+    POSIX::dup2( fileno($ce), 2 );
+    $ENV{$_} = $cenv->{$_} for keys %$cenv;   # provider env, child only (3.x binary)
+    { exec( $OPENSSL, @$args ) };
+    POSIX::_exit(127);
+  }
+  my $deadline = time + $timeout;
+  my ( $done, $timed_out ) = ( 0, 0 );
+  while ( time < $deadline )
+  {
+    my $r = waitpid( $pid, POSIX::WNOHANG() );
+    if ( $r == $pid ) { $done = 1; last; }
+    select( undef, undef, undef, 0.2 );
+  }
+  my $rc;
+  if ( !$done )
+  {
+    $timed_out = 1;
+    kill 'TERM', $pid;
+    select( undef, undef, undef, 0.5 );
+    if ( waitpid( $pid, POSIX::WNOHANG() ) != $pid ) { kill 'KILL', $pid; waitpid( $pid, 0 ); }
+    $rc = -1;
+  }
+  else { $rc = $? >> 8; }
+  my ( $out, $e ) = ( '', '' );
+  if ( open my $r, '<:raw', $outf ) { local $/; my $d = <$r>; close $r; $out = $d if defined $d; }
+  if ( open my $r, '<',     $errf ) { local $/; my $d = <$r>; close $r; $e   = $d if defined $d; }
+  unlink $outf, $errf;
+  return ( $out, $e, $rc, $timed_out );
+}
+
+# Fetch and return the served certificate chain (DER list) from $host:$port.
+# Returns ( \@ders, $err, \%info ). $starttls is '' or smtp/imap/pop3/ftp.
+sub online_fetch_chain
+{
+  my ( $host, $port, $starttls, $force_proxy, $timeout ) = @_;
+  $timeout = $ONLINE_TIMEOUT unless $timeout;
+  return ( undef, 'OpenSSL not available', {} ) unless $HAVE_OPENSSL;
+
+  my ( $connect_host, $connect_port ) = ( $host, $port );
+  my ( $fpid, %info );
+  $info{host} = $host; $info{port} = $port;
+  $info{starttls} = $starttls || '';
+
+  # Resolve once (literal IPs pass through), then let LOCAL_NETWORK decide the
+  # route. @ips also drives the direct-path SSRF check and the rebinding guard.
+  my @ips = _looks_like_ip($host) ? ($host) : _resolve_ips($host);
+  my ( $route, $phost, $pport ) = route_for_host( $host, $force_proxy, \@ips );
+  my $via_proxy = ( $route eq 'proxy' ) ? 1 : 0;
+  $info{via_proxy} = $via_proxy ? "$phost:$pport" : '';
+  $info{route}     = $via_proxy ? 'proxy' : 'direct';
+
+  if ($via_proxy)
+  {
+    return ( undef, 'no proxy configured', \%info ) unless defined $phost;
+    my ( $lport, $pid, $terr ) = _connect_tunnel_fork( $host, $port, $phost, $pport, $timeout );
+    return ( undef, "proxy tunnel failed: $terr", \%info ) unless defined $lport;
+    $fpid = $pid;
+    ( $connect_host, $connect_port ) = ( '127.0.0.1', $lport );
+  }
+  else
+  {
+    # Direct connection: enforce the SSRF guard. A private target is allowed
+    # only if LOCAL_NETWORK covers it; loopback/link-local/multicast never.
+    return ( undef, "cannot resolve host: $host", \%info ) unless @ips;
+    my $local = host_is_local( $host, \@ips );
+    for my $ip (@ips)
+    {
+      return ( undef, "target address not allowed: $ip"
+                 . ( $local ? '' : ' (not in LOCAL_NETWORK)' ), \%info )
+          if _ip_is_blocked( $ip, $local );
+    }
+    # Pin the connection to a vetted IP (F1): connect by address, not name, so
+    # s_client cannot re-resolve to a different (blocked) host between this check
+    # and the TLS connection. SNI/hostname-match still use the original name.
+    $connect_host = $ips[0];
+  }
+
+  my $connect = ( $connect_host =~ /:/ )              # bracket an IPv6 literal
+              ? "[$connect_host]:$connect_port" : "$connect_host:$connect_port";
+  my @args = ( 's_client', '-connect', $connect, '-showcerts', '-status' );
+  push @args, ( '-servername', $host ) unless _looks_like_ip($host);   # SNI (not for IPs)
+  push @args, ( '-starttls', $starttls ) if $starttls;
+
+  my ( $out, $e, $rc, $to ) = openssl_sclient( \@args, $timeout );
+
+  if ( defined $fpid ) { kill 'TERM', $fpid; waitpid( $fpid, 0 ); }   # reap the forwarder
+
+  my $both = "$out\n$e";
+  my @ders;
+  while ( $both =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/sg )
+  {
+    my $d = cert_der_from_pem($1);
+    push @ders, $d if defined $d && length $d;
+  }
+  if ( !@ders )
+  {
+    return ( undef, 'connection timed out', \%info ) if $to;
+    my $msg = _sclient_err($both);
+    return ( undef, $msg, \%info );
+  }
+  $info{served} = scalar @ders;
+
+  # Negotiated TLS version / cipher and OCSP-stapling status, parsed from the
+  # same s_client output (data that was previously discarded).
+  my $sess = _parse_sclient_session($both);
+  $info{$_} = $sess->{$_} for grep { defined $sess->{$_} } keys %$sess;
+
+  return ( \@ders, undef, \%info );
+}
+
+# Short, safe message from s_client output when no certificate came back.
+sub _sclient_err
+{
+  my $t = shift; $t = '' unless defined $t;
+  ( my $f = $t ) =~ s/\s+/ /g; $f =~ s/^\s+|\s+$//g;
+  return 'connection refused'                 if $f =~ /connect:errno|Connection refused/i;
+  return 'could not resolve the host'         if $f =~ /getaddrinfo|Name or service not known|nodename nor servname/i;
+  return 'no route / network unreachable'     if $f =~ /No route to host|Network is unreachable/i;
+  return 'TLS handshake failed (the port may not speak TLS, or needs StartTLS)'
+                                              if $f =~ /handshake failure|wrong version number|unknown protocol|ssl handshake|alert/i;
+  return 'proxy refused the CONNECT tunnel'   if $f =~ /CONNECT|407|Forbidden/i;
+  return 'no certificate was served';
+}
+
+# Parse the negotiated TLS parameters and the OCSP-stapling result out of
+# s_client (-status) output. Returns a hashref with any of: tls_version,
+# tls_cipher, staple ('none' | 'good' | 'revoked' | 'unknown' | 'present').
+# The SSL-Session "Protocol:" / "Cipher:" lines are authoritative; a null
+# cipher (0000 / (NONE)) means the handshake produced no usable session.
+sub _parse_sclient_session
+{
+  my $t = shift;
+  $t = '' unless defined $t;
+  my %o;
+  if ( $t =~ /^\s*Protocol\s*:\s*(\S.*?)\s*$/m ) { $o{tls_version} = $1; }
+  if ( $t =~ /^\s*Cipher\s*:\s*(\S+)/m )
+  {
+    my $c = $1;
+    $o{tls_cipher} = $c unless $c =~ /^(?:0000|\(NONE\)|NONE)$/i;
+  }
+  if ( $t =~ /OCSP response:\s*no response sent/i ) { $o{staple} = 'none'; }
+  elsif ( $t =~ /OCSP Response Status:\s*successful/i )
+  {
+    my ($cs) = $t =~ /Cert Status:\s*(\w+)/i;
+    $o{staple} = defined $cs ? lc($cs) : 'present';
+  }
+  elsif ( $t =~ /OCSP Response Status:/i ) { $o{staple} = 'present'; }
+  return \%o;
+}
+
+# Decode a list of certificate DERs as a chain (leaf..root), with cache
+# completion, harvesting and the per-cert view. Returns ( $html, \@meta,
+# \@missing ). @missing lists the NON-self-signed intermediates that had to be
+# backfilled from the cache because they were not in @$ders - i.e. for the
+# online check, the intermediates the server failed to send. Each entry is
+# { cn => subject CN of the missing intermediate, needed_by => comma list of
+# the served certs whose issuer it is }. A missing *root* is normal (clients
+# ship roots) and is NOT reported here.
+sub decode_chain_section
+{
+  my ( $ders, $do_crl ) = @_;
+  my ( @pairs, %seen, @meta );
+  for my $d (@$ders)
+  {
+    next unless defined $d && length $d;
+    ca_cache_harvest($d);
+    next if $seen{ _fp($d) }++;
+    push @pairs, [ $d, 0 ];
+  }
+  my @served_ders = map { $_->[0] } @pairs;          # exactly what the input gave
+  my @filled;                                        # DERs added from the cache
+  for my $cp ( cache_completion_ders( \@served_ders ) )
+  {
+    next if $seen{ _fp( $cp->[0] ) }++;
+    push @pairs, $cp;
+    push @filled, $cp->[0];
+  }
+  my $ordered = order_cert_pairs( \@pairs );
+  my ( $html, $n ) = ( '', 0 );
+  for my $cp (@$ordered)
+  {
+    my ( $h, $m ) = decode_one( MIME::Base64::encode_base64( $cp->[0] ), ++$n, $do_crl, $cp->[1] );
+    $html .= $h;
+    push @meta, $m if $m;
+  }
+
+  my $missing = _missing_intermediates( \@served_ders, \@filled );
+  return ( $html, \@meta, $missing );
+}
+
+# Classify cache-backfilled certs against what was actually served. Given the
+# served DERs and the DERs that had to be filled from the cache, return the
+# NON-self-signed fills (missing intermediates) as
+# [ { cn, needed_by }, ... ]; a self-signed fill (a missing root) is omitted,
+# since clients ship roots and an absent root is not a server misconfiguration.
+sub _missing_intermediates
+{
+  my ( $served, $filled ) = @_;
+  # served cert's issuer DN -> subject CN(s) that still need that issuer
+  my %served_iss;
+  for my $d (@$served)
+  {
+    my $x = eval { Crypt::X509->new( cert => $d ) };
+    next unless $x && !$x->error;
+    my $i  = $x->Issuer;
+    my $ik = _dnkey( ( $i && @$i ) ? join( ',', @$i ) : '' );
+    next unless length $ik;
+    push @{ $served_iss{$ik} }, ( _cn_of_der($d) || '(unnamed certificate)' );
+  }
+  my @missing;
+  for my $d (@$filled)
+  {
+    my $x = eval { Crypt::X509->new( cert => $d ) };
+    next unless $x && !$x->error;
+    next if _self_signed($x);                         # a missing root is not a misconfig
+    my $s  = $x->Subject;
+    my $sk = _dnkey( ( $s && @$s ) ? join( ',', @$s ) : '' );
+    my $needed_by = ( length $sk && $served_iss{$sk} ) ? join( ', ', @{ $served_iss{$sk} } ) : '';
+    push @missing, { cn => ( _cn_of_der($d) || '(unnamed intermediate)' ),
+                     needed_by => $needed_by };
+  }
+  return \@missing;
+}
+
+# all http(s) CRL distribution point URLs of a decoded certificate
+sub crl_urls_of
+{
+    my $decoded = shift;
+    my @urls;
+    return @urls unless defined $decoded->CRLDistributionPoints2;
+    my %C = $decoded->CRLDistributionPoints2;
+    for my $k ( keys %C )
+    {
+        for my $v ( @{ $C{$k} } )
+        {
+            while ( $v =~ m{(https?://\S+)}g ) { push @urls, $1; }
+        }
+    }
+    # de-duplicate, keep order
+    my %seen;
+    return grep { !$seen{$_}++ } @urls;
+}
+
+# Reduce a parsed Crypt::X509::CRL to a small, fast-to-reload index:
+#   { nu => nextUpdate epoch, list => { decimal-serial => revocationDate|1 } }
+sub _crl_to_index
+{
+    my $crl = shift;
+    my %list;
+    my $rev = $crl->revocation_list;
+    if ( ref $rev eq 'HASH' )
+    {
+        for my $s ( keys %$rev )
+        {
+            my $rd = eval { $rev->{$s}{revocationDate} };
+            $list{"$s"} = ( defined $rd && $rd =~ /^\d+$/ ) ? $rd : 1;
+        }
+    }
+    return { nu => scalar $crl->next_update, list => \%list };
+}
+
+# Normalise a hex serial for comparison: uppercase, no leading zeros (keep one).
+sub _hexnorm
+{
+    my $h = uc( shift // '' );
+    $h =~ s/^0+//;
+    return length $h ? $h : '0';
+}
+
+# A decimal serial (as the decoder carries it) -> normalised hex, to look it up
+# in an openssl-built CRL index (whose keys are hex). Done once per certificate.
+sub _serial_to_hexnorm
+{
+    my ($dec) = @_;
+    return unless defined $dec && $dec =~ /^\d+$/;
+    require Math::BigInt;
+    ( my $h = Math::BigInt->new($dec)->as_hex ) =~ s/^-?0x//i;
+    return _hexnorm($h);
+}
+
+# openssl text date ("MMM D HH:MM:SS YYYY GMT") -> epoch, or undef.
+sub _parse_openssl_date
+{
+    my ($s) = @_;
+    return unless defined $s;
+    my %mon = ( Jan => 0, Feb => 1, Mar => 2, Apr => 3, May => 4,  Jun => 5,
+                Jul => 6, Aug => 7, Sep => 8, Oct => 9, Nov => 10, Dec => 11 );
+    return unless $s =~ /(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})\s*GMT/;
+    return unless exists $mon{$1};
+    require Time::Local;
+    return eval { Time::Local::timegm( $5, $4, $3, $2, $mon{$1}, $6 - 1900 ) };
+}
+
+# Parse `openssl crl -text` output into the same small index _crl_to_index
+# produces, but with HEX serial keys and fmt => 'hex':
+#   { nu => nextUpdate epoch, list => { HEX-serial => revDate epoch|1 }, fmt }.
+# Serials are kept as hex (openssl prints them that way) so a huge leaf CRL needs
+# no per-entry bignum conversion; crl_status converts the one cert serial to hex.
+sub _parse_crl_text
+{
+    my ($text) = @_;
+    return unless defined $text;
+    my %list;
+    my $nu = ( $text =~ /Next Update:\s*([^\n]+)/ ) ? _parse_openssl_date($1) : undef;
+    while ( $text =~ /Serial Number:\s*([0-9A-Fa-f]+)[^\n]*\n\s*Revocation Date:\s*([^\n]+)/g )
+    {
+        my $rd = _parse_openssl_date($2);
+        $list{ _hexnorm($1) } = defined $rd ? $rd : 1;
+    }
+    return { nu => $nu, list => \%list, fmt => 'hex' };
+}
+
+# Fallback CRL parse via the openssl binary - robust on the big end-entity CRLs
+# that the pure-Perl Crypt::X509::CRL chokes on. Returns the index, or undef.
+sub _crl_index_via_openssl
+{
+    my ($der) = @_;
+    return unless $HAVE_OPENSSL && defined $der && length $der;
+    my ( $out, undef, $rc ) =
+        openssl_exec( [ 'crl', '-inform', 'DER', '-noout', '-text' ], $der );
+    return if !defined $out || ( defined $rc && $rc != 0 );
+    return _parse_crl_text($out);
+}
+
+# Load a CRL as a serial index (fresh cached index, else fetch+parse+cache, else
+# stale index). Returns the index hashref, the string 'TOOBIG', or undef. The
+# expensive pure-Perl ASN.1 parse happens only on the first fetch; afterwards the
+# cached index is reloaded (fast) until the CRL's nextUpdate.
+sub _crl_load
+{
+    my $url = shift;
+    eval { File::Path::make_path( $CRL_CACHE, { mode => 0700 } ) } unless -d $CRL_CACHE;
+    my $base = "$CRL_CACHE/" . Digest::MD5::md5_hex($url);
+    my $if   = "$base.idx";                                   # parsed serial index (Storable)
+    my $bf   = "$base.toobig";                                # negative-cache marker
+
+    # Remembered as oversized recently? Skip the (futile, bandwidth-wasting)
+    # re-download until the marker expires.
+    if ( $CRL_TOOBIG_TTL > 0 && -f $bf
+         && ( time - ( stat $bf )[9] ) < $CRL_TOOBIG_TTL )
+    {
+        return 'TOOBIG';
+    }
+
+    # fast path: a cached parsed index that is still fresh - no re-download and,
+    # crucially, no re-parse of the CRL.
+    my $stale;
+    if ( -f $if )
+    {
+        my $idx = eval { require Storable; Storable::retrieve($if) };
+        if ( ref $idx eq 'HASH' && defined $idx->{nu} )
+        {
+            return $idx if time <= $idx->{nu};                # still fresh
+            $stale = $idx;                                    # keep as a fallback
+        }
+    }
+
+    # fetch (optionally through the proxy); cap the download so a huge CRL can
+    # neither stall the transfer nor be parsed
+    my $ua = LWP::UserAgent->new( timeout => $CRL_TIMEOUT,
+                                  agent   => 'decode_cer-crl/1.0' );
+    $ua->max_size($CRL_MAX);
+    $ua->max_redirect(0);          # redirects are followed manually and each
+                                   # hop re-validated by safe_lwp_get (F-02)
+    # route this distribution point through the proxy unless it is local
+    my $route = apply_proxy_to_ua( $ua, _url_host($url), 0 );
+    my ( $res, $ssrf_err ) = safe_lwp_get( $ua, $url, undef, $route );   # pin IP on direct (F1)
+    return 'BLOCKED' if defined $ssrf_err && !$res;    # SSRF guard refused it
+    if ( $res && $res->is_success )
+    {
+        # truncated by max_size, or simply too large -> do not parse. Record a
+        # marker so we do not re-download it on the next request.
+        if ( $res->header('Client-Aborted') || ( $res->content_length || 0 ) > $CRL_MAX )
+        {
+            if ( $CRL_TOOBIG_TTL > 0 && open my $m, '>', $bf ) { close $m; }
+            return 'TOOBIG';
+        }
+        my $der = $res->decoded_content( charset => 'none' );
+        if ( defined $der && length($der) > $CRL_MAX )
+        {
+            if ( $CRL_TOOBIG_TTL > 0 && open my $m, '>', $bf ) { close $m; }
+            return 'TOOBIG';
+        }
+        # Parse: the fast pure-Perl path first, then the openssl binary as a
+        # fallback for the big leaf CRLs Crypt::X509::CRL cannot handle (or if it
+        # is not installed at all).
+        my $idx;
+        my $crl = eval { Crypt::X509::CRL->new( crl => $der ) };
+        if ( $crl && !$crl->error ) { $idx = _crl_to_index($crl); }
+        else                        { $idx = _crl_index_via_openssl($der); }
+        if ($idx)
+        {
+            # Serialise to a fresh 0600 temp (O_EXCL, no symlink following) and
+            # rename into place, so a reader never sees a half-written index.
+            eval {
+                require Storable; require Fcntl;
+                my $itmp = "$if.$$.tmp";
+                if ( sysopen my $sfh, $itmp,
+                     Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0600 )
+                {
+                    Storable::store_fd( $idx, $sfh );
+                    if ( close $sfh ) { rename $itmp, $if or unlink $itmp; }
+                    else              { unlink $itmp; }
+                }
+            };
+            unlink $bf;                                       # no longer oversized
+            return $idx;
+        }
+    }
+    return $stale;                                            # stale index, else undef
+}
+
+sub crl_get
+{
+    my $url = shift;
+    return $CRL_MEM{$url} if exists $CRL_MEM{$url};
+    my $crl = eval { _crl_load($url) };
+    return $CRL_MEM{$url} = $crl;    # may be undef
+}
+
+# ( state, detail ) where state is good | revoked | unknown
+sub crl_status
+{
+    my ( $serial, @urls ) = @_;
+    $serial = "$serial";    # force decimal string (matches CRL list keys)
+    return ( 'unknown', 'no CRL distribution point' ) unless @urls;
+
+    for my $url (@urls)
+    {
+        next unless $url =~ m{^https?://};
+        my $crl = crl_get($url);
+        next unless $crl;
+        if ( !ref $crl && $crl eq 'TOOBIG' )
+        {
+            return ( 'unknown', 'CRL not checked - larger than '
+                . int( $CRL_MAX / 1_000_000 ) . ' MB (' . crl_host($url) . ')' );
+        }
+        if ( !ref $crl && $crl eq 'BLOCKED' )
+        {
+            return ( 'unknown', 'CRL not checked - distribution point blocked by '
+                . 'the SSRF guard (' . crl_host($url) . ')' );
+        }
+
+        my $nu      = $crl->{nu};
+        my $expired = ( defined $nu && time > $nu ) ? 1 : 0;
+        my $list    = $crl->{list};
+
+        # The openssl-built index keys serials by hex; the pure-Perl one by
+        # decimal (no fmt). Convert the cert's serial to match the index at hand.
+        my $key = ( ( $crl->{fmt} // '' ) eq 'hex' ) ? _serial_to_hexnorm($serial) : $serial;
+        if ( ref $list eq 'HASH' && defined $key && exists $list->{$key} )
+        {
+            my $rd   = $list->{$key};
+            my $when = ( $rd && $rd =~ /^\d+$/ ) ? ' on ' . gmtime($rd) . ' GMT' : '';
+            return ( 'revoked',
+                'listed in CRL ' . crl_host($url) . $when );
+        }
+
+        my $d = 'not listed in CRL ' . crl_host($url)
+              . ( defined $nu ? ' (nextUpdate ' . gmtime($nu) . ' GMT)' : '' );
+        $d .= ' [CRL EXPIRED]' if $expired;
+        return ( $expired ? 'unknown' : 'good', $d );
+    }
+    return ( 'unknown', 'CRL fetch/parse failed for all distribution points' );
+}
+
+#------------------------------------------------------------------------------#
+# "New query" + "Analyze chain" controls, plus the (hidden) chain section      #
+#------------------------------------------------------------------------------#
+sub chain_controls
+{
+  my $meta = shift;
+  my $n    = scalar @{$meta};
+  my $buttons = qq{<div class="action-row">\n}
+              . qq{<a class="btn" href="/cgi-bin/} . esc($ProgName) . qq{">New query</a>\n};
+  $buttons .= $n > 1
+      ? qq{<button type="button" class="btn" id="analyze-chain-btn">Analyze chain</button>\n}
+      : qq{<button type="button" class="btn" disabled }
+        . qq{title="Needs more than one decoded certificate">Analyze chain</button>\n};
+  $buttons .= qq{</div>\n};
+
+  # What the controls render *after* the "New query" button: the chain diagram
+  # and the trust table. The chain diagram is hidden (display:none) until the
+  # user clicks "Analyze chain", so it is NOT visible content - only the trust
+  # table (shown when "Validate trust" is on) counts. If nothing VISIBLE follows
+  # (a lone CRL / CSR / key, or a cert whose chain auto-completed but with trust
+  # validation off), the foot "New query" would be a redundant neighbour, so
+  # record only whether visible content followed.
+  my $chain = render_chain($meta);              # hidden until "Analyze chain"
+  my $trust = trust_section($meta);             # visible when present
+
+  $CONTROLS_SHOWN = 1;
+  $POST_CONTROLS_CONTENT = 1 if $trust =~ /\S/;
+  return $buttons . $chain . $trust;
+}
+
+#------------------------------------------------------------------------------#
+# decode a PKCS#12 / PFX: reuse decode_one for its certificates (+ chain) and  #
+# decode_key for the private key (public parameters only). Returns ( $html,    #
+# \@cert_meta ).                                                               #
+#------------------------------------------------------------------------------#
+sub decode_pfx
+{
+  my ( $der, $pass, $do_crl ) = @_;
+  $pass = '' unless defined $pass;
+  $do_crl = 0 unless $do_crl;
+  my @meta;
+
+  if ( !$HAVE_OPENSSL && !$HAVE_PKCS12 )
+  {
+    return ( qq{<div class="cert-error">PKCS#12 decoding unavailable &ndash; need the }
+           . qq{openssl binary (<code>OPENSSL_BIN</code>) or the Perl module }
+           . qq{<code>Crypt::OpenSSL::PKCS12</code>.</div>\n}, \@meta );
+  }
+
+  # Prefer the openssl binary (a 3.x build reads modern AES-256/PBKDF2 and legacy
+  # RC2-40 containers, as well as IBM keytool p12); fall back to the in-process
+  # XS module (system libcrypto) when the binary is absent or cannot read it.
+  my ( $leaf, $ca, $key, $mac_ok ) = ( '', '', '', 0 );
+  if ( $HAVE_OPENSSL )
+  {
+    my ( $blocks ) = _pfx_extract_cli( $der, $pass );
+    if ( $blocks && @$blocks )
+    {
+      $mac_ok = 1;                                  # openssl decrypted it -> password/MAC ok
+      ( $leaf, $ca, $key ) = _pfx_split_blocks($blocks);
+    }
+  }
+  if ( $leaf eq '' && $key eq '' && $HAVE_PKCS12 )
+  {
+    utf8::downgrade( $der, 1 );    # the XS parser needs octets, not UTF-8
+    my $p12 = eval { Crypt::OpenSSL::PKCS12->new_from_string($der) };
+    if ( $p12 )
+    {
+      $mac_ok = eval { $p12->mac_ok($pass) } ? 1 : 0;
+      $leaf = eval { $p12->certificate($pass) };    $leaf = '' unless defined $leaf;
+      $ca   = eval { $p12->ca_certificate($pass) }; $ca   = '' unless defined $ca;
+      $key  = eval { $p12->private_key($pass) };    $key  = '' unless defined $key;
+    }
+  }
+
+  if ( $leaf eq '' && $key eq '' )
+  {
+    # If the only reader was 1.0.2 (XS or a 1.0.2 CLI), a modern container is the
+    # likely cause - point the admin at a 3.x binary.
+    my $note = openssl_cap('modern_p12') ? '' : _openssl_cap_note('Reading this PKCS#12');
+    return ( qq{<div class="cert-error">Could not extract any content &ndash; }
+           . qq{wrong password, or unsupported encryption.</div>\n} . $note, \@meta );
+  }
+
+  my @blocks = extract_blocks( "$leaf\n$ca" );    # [ label, body ] per CERTIFICATE
+
+  #--- summary --------------------------------------------------------------
+  my $out = qq{<div class="tool-section">\n}
+          . qq{<h2 class="tool-section-title">PKCS#12 / PFX</h2>\n}
+          . qq{<table class="kv">\n};
+  $out .= row( 'Password / MAC',
+      $mac_ok ? qq{<span class="st-success">verified</span>}
+              : qq{<span class="rev-unknown">not verified</span>} );
+  $out .= row_text( 'Certificates', scalar @blocks );
+  $out .= row_text( 'Private key',  ( $key ne '' ? 'present' : 'none' ) );
+
+  if ( $key ne '' && @blocks )
+  {
+    my $key_fp = key_pem_spki_sha256($key);
+    my $crt_fp = cert_spki_sha256($leaf);
+    if ( defined $key_fp && defined $crt_fp )
+    {
+      my $match = ( $key_fp eq $crt_fp );
+      $out .= row( 'Key matches certificate',
+          $match ? qq{<span class="st-success">yes</span>}
+                 : qq{<span class="st-failed">no</span>} );
+    }
+  }
+  $out .= "</table>\n</div>\n";
+
+  #--- certificates (reuse decode_one; collect chain meta) ------------------
+  my $cert_n = 0;
+  for my $b (@blocks)
+  {
+    my ( $label, $body ) = @{$b};
+    my ( $h, $m ) = decode_one( $body, ++$cert_n, $do_crl );
+    $out .= $h;
+    push @meta, $m if $m;
+  }
+
+  #--- private key (metadata only; never shows the key) ---------------------
+  if ( $key ne '' )
+  {
+    my ($klabel) = $key =~ /-----BEGIN (.*?)-----/;
+    $out .= decode_key( $key, $klabel || 'PRIVATE KEY', 1, undef );
+  }
+
+  return ( $out, \@meta );
+}
+
+#------------------------------------------------------------------------------#
+# conversion helpers (PEM <-> PFX, key re-encoding)                            #
+#   All key material is handled in memory only: OpenSSL is driven through      #
+#   stdin/stdout with pass phrases passed via the environment (never argv      #
+#   or temp files). Enabled only over HTTPS and with "Allow conversion".       #
+#------------------------------------------------------------------------------#
+
+# split a text blob into complete PEM blocks (with BEGIN/END markers)
+sub split_pem
+{
+  my $t = shift;
+  return () unless defined $t;
+  my @out;
+  while ( $t =~ /(-----BEGIN [^-]+-----.*?-----END [^-]+-----)/gs ) { push @out, $1; }
+  return @out;
+}
+
+# load a private key (any format, optionally encrypted) via CryptX; returns
+# ($pk_object, $class) or (undef, undef)
+sub load_pk
+{
+  my ( $pem, $pass ) = @_;
+  return ( undef, undef ) unless $HAVE_PK && defined $pem && length $pem;
+  for my $cls (qw(Crypt::PK::RSA Crypt::PK::ECC Crypt::PK::DSA))
+  {
+    my $pk = eval {
+      ( defined $pass && length $pass )
+        ? $cls->new( \$pem, $pass )
+        : $cls->new( \$pem );
+    };
+    return ( $pk, $cls ) if $pk && eval { $pk->is_private };
+  }
+  return ( undef, undef );
+}
+
+# traditional (PKCS#1 / SEC1) PEM for a loaded key
+sub key_traditional { my $pk = shift; return eval { $pk->export_key_pem('private') }; }
+
+# CN and self-signed flag of a certificate PEM
+sub cert_cn_selfsigned
+{
+  my $pem = shift;
+  my ($b64) = $pem =~ /-----BEGIN CERTIFICATE-----(.*?)-----END/s;
+  return ( undef, 0 ) unless $b64;
+  my $der = MIME::Base64::decode_base64($b64);
+  my $d   = eval { Crypt::X509->new( cert => $der ) };
+  return ( undef, 0 ) if !$d || $d->error;
+  my $cn   = $d->subject_cn;
+  my $subj = $d->Subject;
+  my $iss  = $d->Issuer;
+  my $sdn  = ( $subj && @$subj ) ? join( ',', @$subj ) : '';
+  my $idn  = ( $iss  && @$iss  ) ? join( ',', @$iss  ) : '';
+  my $self = ( length $sdn && $sdn eq $idn ) ? 1 : 0;
+  return ( $cn, $self );
+}
+
+# safe file-name base from a CN ("*.net.acme.com" -> "wildcard.net.acme.com")
+sub safe_name
+{
+  my $cn = shift;
+  $cn = 'certificate' unless defined $cn && length $cn;
+  $cn =~ s/\*/wildcard/g;
+  $cn =~ s/[^A-Za-z0-9._-]+/_/g;
+  $cn =~ s/^[._-]+//;
+  $cn =~ s/[._-]+$//;
+  $cn = 'certificate' unless length $cn;
+  return $cn;
+}
+
+# run openssl with stdin -> stdout; returns ($out, $err). Passphrases are never
+# passed through the environment (mod_perl does not reliably propagate %ENV to
+# the child) - callers use "-pass* file:..." instead (see _pass_arg).
+# Run openssl in a mod_perl-safe way: IPC::Open3 dups the parent's STDIN/STDOUT,
+# which under ModPerl::Registry are tied to the Apache request (not real OS file
+# descriptors), so the child sees empty stdin and its stdout is lost - exactly
+# the "unable to load key: no start line" / empty-output failures seen here.
+# Instead we fork, point the child's fd 0/1/2 at real temp files via dup2 (raw
+# fds, immune to the tie), exec openssl, then read the output back from the
+# files. Returns ( stdout, stderr, exit-code ). Works identically under plain
+# CGI and mod_perl.
+sub openssl_exec
+{
+  my ( $args, $stdin, $opt ) = @_;
+  return ( '', 'OpenSSL not available', -1 ) unless $HAVE_OPENSSL;
+  # raw_env (used by the version probe) skips provider-env injection to avoid a
+  # detection cycle; every other call gets OPENSSL_CONF/MODULES in the child.
+  my $cenv = ( $opt && $opt->{raw_env} ) ? {} : _openssl_child_env();
+  require File::Temp;
+  require POSIX;
+  my $dir = conv_tmp_dir();
+  my ( $ifh, $inf )  = File::Temp::tempfile( 'cvxXXXXXX', DIR => $dir, SUFFIX => '.in',  UNLINK => 0 );
+  my ( $ofh, $outf ) = File::Temp::tempfile( 'cvxXXXXXX', DIR => $dir, SUFFIX => '.out', UNLINK => 0 );
+  my ( $efh, $errf ) = File::Temp::tempfile( 'cvxXXXXXX', DIR => $dir, SUFFIX => '.err', UNLINK => 0 );
+  binmode $ifh; print $ifh ( defined $stdin ? $stdin : '' ); close $ifh;
+  close $ofh; close $efh;
+
+  my $pid = fork();
+  if ( !defined $pid ) { unlink $inf, $outf, $errf; return ( '', "fork failed: $!", -1 ); }
+  if ( $pid == 0 )
+  {
+    open my $ci, '<', $inf  or POSIX::_exit(127);
+    open my $co, '>', $outf or POSIX::_exit(127);
+    open my $ce, '>', $errf or POSIX::_exit(127);
+    POSIX::dup2( fileno($ci), 0 );
+    POSIX::dup2( fileno($co), 1 );
+    POSIX::dup2( fileno($ce), 2 );
+    $ENV{$_} = $cenv->{$_} for keys %$cenv;   # provider env, child only (3.x binary)
+    { exec( $OPENSSL, @$args ) };     # block form avoids the "unreachable" warning
+    POSIX::_exit(127);                # only reached if exec() fails
+  }
+  waitpid( $pid, 0 );
+  my $rc = $? >> 8;
+  my ( $out, $e ) = ( '', '' );
+  if ( open my $r, '<:raw', $outf ) { local $/; my $d = <$r>; close $r; $out = $d if defined $d; }
+  if ( open my $r, '<',     $errf ) { local $/; my $d = <$r>; close $r; $e   = $d if defined $d; }
+  unlink $inf, $outf, $errf;
+  return ( $out, $e, $rc );
+}
+
+sub openssl_run
+{
+  my ( $args, $stdin ) = @_;
+  my ( $out, $e, $rc ) = openssl_exec( $args, $stdin );
+  return ( undef, ( $e || 'conversion failed' ) ) if $rc != 0;
+  return ( $out, undef );
+}
+
+# Read a PKCS#12 (PFX / keytool p12) with the openssl BINARY and return
+# ( \@pem_blocks, undef ) - the key (unencrypted) plus every certificate - or
+# ( undef, $err ). The key never leaves the 0600 temp output; only the PEM text
+# is read back. On a 3.x binary a first attempt uses the configured providers;
+# if that fails it retries with -legacy, which force-loads the legacy provider
+# even when OPENSSL_CONF is not set (covers old RC2-40/3DES containers). On
+# 1.0.2 the single attempt reads legacy containers natively.
+sub _pfx_extract_cli
+{
+  my ( $der, $pass ) = @_;
+  return ( undef, 'OpenSSL not available' )
+      unless $HAVE_OPENSSL && defined $der && length $der;
+  my $dir = conv_tmp_dir();
+  require File::Temp;
+  my ( $pfh, $p12 ) =
+      eval { File::Temp::tempfile( 'cvpfxXXXXXX', DIR => $dir, SUFFIX => '.p12', UNLINK => 0 ) };
+  return ( undef, 'temp file error' ) unless $pfh;
+  binmode $pfh; print $pfh $der; close $pfh;
+  my ( $passarg, $pwf ) = _pass_arg( defined $pass ? $pass : '', $dir );   # file:PATH
+
+  my @tries = openssl_cap('legacy_flag') ? ( [], [ '-legacy' ] ) : ( [] );
+  my ( @blocks, $err );
+  for my $extra (@tries)
+  {
+    my ( $out, $e, $rc ) = openssl_capture(
+        [ 'pkcs12', '-in', $p12, '-nodes', '-passin', $passarg, @$extra ] );
+    if ( $rc == 0 && defined $out )
+    {
+      @blocks = ();
+      while ( $out =~ /(-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----)/sg )
+      { push @blocks, $1; }
+      last if @blocks;
+    }
+    else { $err = $e; }
+  }
+  unlink grep { defined } ( $p12, $pwf );
+  return @blocks ? ( \@blocks, undef ) : ( undef, $err || 'could not read PKCS#12' );
+}
+
+# Split the PEM blocks from _pfx_extract_cli into ( $leaf, $ca, $key ): the leaf
+# is the certificate whose public key matches the private key (else the first
+# certificate), $ca is every other certificate joined, $key is the key PEM ('').
+sub _pfx_split_blocks
+{
+  my $blocks = shift;
+  my @certs  = grep { /BEGIN CERTIFICATE-----/ } @$blocks;
+  my ($key)  = grep { /PRIVATE KEY-----/ }       @$blocks;
+  $key = '' unless defined $key;
+  my $leaf = '';
+  if ( length $key )
+  {
+    my $kfp = key_pem_spki_sha256($key);
+    if ( defined $kfp )
+    {
+      for my $i ( 0 .. $#certs )
+      {
+        my $f = cert_spki_sha256( $certs[$i] );
+        if ( defined $f && $f eq $kfp ) { $leaf = splice( @certs, $i, 1 ); last; }
+      }
+    }
+  }
+  $leaf = shift @certs if $leaf eq '' && @certs;
+  return ( $leaf, join( "\n", @certs ), $key );
+}
+
+# A short note shown when a feature needs a capability the configured binary
+# lacks (e.g. reading modern AES-256/PBKDF2 PKCS#12 on a 1.0.2 build).
+sub _openssl_cap_note
+{
+  my $what = shift;
+  my $v = openssl_cap('version');
+  $v = length $v ? "OpenSSL $v" : 'the configured OpenSSL';
+  return qq{<div class="info-tip">$what needs OpenSSL&nbsp;3.x with the legacy }
+       . qq{provider; this host runs } . esc($v) . qq{. Point <code>OPENSSL_BIN</code> }
+       . qq{at a 3.x build (with <code>OPENSSL_CONF</code>/<code>OPENSSL_MODULES</code>) }
+       . qq{to enable it.</div>\n};
+}
+
+# Run an openssl conversion fully through temp files (-in / -out) - the same
+# AIX-proven channel as make_pfx. Feeding the key on stdin via IPC::Open3 is
+# unreliable on this host (openssl then sees no input -> "unable to load key:
+# no start line"), and AIX has no /dev/stdin, so the input is written to a 0600
+# temp file and the result read back from another. $args must NOT contain
+# -in/-out (they are appended). Returns ( $bytes, $err ).
+sub key_convert_file
+{
+  my ( $args, $input ) = @_;
+  return ( undef, 'OpenSSL not available' ) unless $HAVE_OPENSSL;
+  require File::Temp;
+  my $dir = conv_tmp_dir();
+  my ( $ifh, $inf )  = File::Temp::tempfile( 'cvcnvXXXXXX', DIR => $dir, SUFFIX => '.in',  UNLINK => 0 );
+  binmode $ifh; print $ifh $input; close $ifh;
+  my ( $ofh, $outf ) = File::Temp::tempfile( 'cvcnvXXXXXX', DIR => $dir, SUFFIX => '.out', UNLINK => 0 );
+  close $ofh;
+  my ( undef, $err ) = openssl_run( [ @$args, '-in', $inf, '-out', $outf ] );
+  my $bytes;
+  if ( !defined $err )
+  {
+    if ( -s $outf && open my $r, '<:raw', $outf ) { local $/; $bytes = <$r>; close $r; }
+    else { $err = 'empty output'; }
+  }
+  unlink $inf, $outf;
+  return ( defined $bytes ) ? ( $bytes, undef ) : ( undef, $err || 'conversion failed' );
+}
+
+# key format conversions (input: a traditional/pkcs8 PEM), all file-based.
+sub key_to_pkcs8 { my $k = shift; return key_convert_file( [qw(pkcs8 -topk8 -nocrypt)], $k ); }
+sub key_to_encrypted
+{
+  my ( $k, $pass ) = @_;
+  my ( $passarg, $pwf ) = _pass_arg($pass);       # password via file, not env
+  my ( $out, $err ) = key_convert_file(
+      [ 'pkcs8', '-topk8', '-v2', 'aes-256-cbc', '-passout', $passarg ], $k );
+  unlink $pwf if defined $pwf;
+  return ( $out, $err );
+}
+
+# PEM chain -> binary PKCS#7 (.p7b). crl2pkcs7 -certfile needs a real file (it
+# cannot read certs from stdin), and AIX has no /dev/stdin, so the chain PEM is
+# written to a brief 0600 temp file and passed as -certfile.
+sub chain_to_p7b_der
+{
+  my ($pem) = @_;
+  return ( undef, 'OpenSSL not available' ) unless $HAVE_OPENSSL;
+  require File::Temp;
+  my ( $fh, $f ) =
+      File::Temp::tempfile( 'cvp7bXXXXXX', DIR => conv_tmp_dir(), SUFFIX => '.pem', UNLINK => 0 );
+  binmode $fh; print $fh $pem; close $fh;
+  my ( $ofh, $outf ) =
+      File::Temp::tempfile( 'cvp7bXXXXXX', DIR => conv_tmp_dir(), SUFFIX => '.p7b', UNLINK => 0 );
+  close $ofh;
+  my ( undef, $e ) =
+      openssl_run( [ 'crl2pkcs7', '-nocrl', '-certfile', $f, '-outform', 'DER', '-out', $outf ] );
+  my ( $out, $err ) = ( undef, $e );
+  if ( !defined $err )
+  {
+    if ( -s $outf && open my $r, '<:raw', $outf ) { local $/; $out = <$r>; close $r; }
+    else { $err = 'empty output'; }
+  }
+  unlink $f, $outf;
+  return ( $out, $err );
+}
+
+# build a PKCS#12 from components (key + leaf + chain), friendlyName = CN.
+# openssl pkcs12 -export needs a *seekable* -in (it reads the file twice), so
+# a pipe cannot be used: the combined PEM is written to a private 0600 temp
+# file (O_EXCL) and unlinked immediately after the one openssl call.
+# Write a secret (password) to a transient 0600 file and return its path; the
+# caller unlinks it.  Passwords are handed to OpenSSL via "-pass* file:PATH"
+# rather than "env:VAR": under mod_perl a localised %ENV does not reliably reach
+# the exec'd openssl child (getenv returns NULL -> "Can't read environment
+# variable ..."), whereas a file is always readable by the child.
+# Directory for all short-lived conversion temp files. '' -> system temp.
+sub conv_tmp_dir
+{
+  require File::Spec;
+  return File::Spec->tmpdir unless length $CONV_TMP;
+  # A configured CONV_TMP (e.g. a 0700 subdir of the cache dir such as
+  # /www/certcache/spool) is created on demand, so every temp writer can rely on
+  # it existing - not just the bundle store. 0700: the short-lived key/PFX/
+  # password temps inside must never be listable or readable by other local users.
+  unless ( -d $CONV_TMP )
+  {
+    require File::Path;
+    eval { File::Path::make_path( $CONV_TMP, { mode => 0700 } ); };
+  }
+  return $CONV_TMP;
+}
+
+# Cryptographically strong random hex token. Prefers CryptX's CSPRNG, falls
+# back to /dev/urandom, and only as a last resort to a weaker PID/time/rand mix.
+sub conv_rand_token
+{
+  my $n = shift || 16;
+  my $bytes;
+  # CSPRNG only: Crypt::PRNG (libtomcrypt) then /dev/urandom. There is NO weak
+  # fallback - this token gates server-side key retrieval and seeds the CSP
+  # nonce, so on an entropy failure we fail CLOSED (return undef) rather than
+  # mint a guessable value. Callers treat undef as "no token" (omit the panel);
+  # page_head aborts the request.
+  eval { require Crypt::PRNG; $bytes = Crypt::PRNG::random_bytes($n); 1 }
+    or eval {
+      open my $u, '<:raw', '/dev/urandom' or die;
+      read( $u, $bytes, $n ) == $n or die;
+      close $u; 1;
+    }
+    or return undef;
+  return unpack( 'H*', $bytes );
+}
+
+# Best-effort reaper for stranded conversion temp files. The normal flow
+# unlinks each temp explicitly; this catches anything a crash (SIGKILL) left
+# behind on an earlier request. It only ever touches files this tool creates
+# (fixed name prefixes) and only once they are past their TTL, so it is safe
+# to call at the top of any conversion request. Password/PFX/signature temps
+# use $CONV_TMP_TTL; token bundles their own, longer $CONV_BUNDLE_TTL.
+sub conv_tmp_reap
+{
+  my $dir = conv_tmp_dir();
+  return unless -d $dir;
+  opendir my $dh, $dir or return;
+  my $now = time;
+  while ( defined( my $e = readdir $dh ) )
+  {
+    next unless $e =~ /^(cvpw|cvpfx|cvp12|cvjks|cvp7b|cvcnv|cvx|decsig_|cvb_|ocsp_)/;
+    my $kind = $1;
+    my $p    = "$dir/$e";
+    next unless -f $p;
+    my $ttl = ( $kind eq 'cvb_' ) ? $CONV_BUNDLE_TTL : $CONV_TMP_TTL;
+    my $age = $now - ( ( stat $p )[9] || $now );
+    unlink $p if $age > $ttl;
+  }
+  closedir $dh;
+}
+
+# Symmetric keystream cipher for the server-side bundle: SHA-256 in counter mode
+# keyed by the token. It is an XOR, so the one routine both encrypts and
+# decrypts. The token is a 128-bit random value that lives ONLY in the client's
+# form; the on-disk file is named by the token's HASH and holds only ciphertext,
+# so a bundle stranded in the temp dir (e.g. a crash before reaping) reveals
+# neither the token nor, without it, the private key it protects. Core
+# Digest::SHA only (no CryptX dependency), so it works wherever the tool runs.
+# Each bundle gets a fresh random token, so a keystream is never reused.
+sub _bundle_crypt
+{
+  my ( $data, $tok ) = @_;
+  require Digest::SHA;
+  my $out = '';
+  my $ctr = 0;
+  for ( my $pos = 0 ; $pos < length $data ; $pos += 32, $ctr++ )
+  {
+    my $ks    = Digest::SHA::sha256( $tok . pack( 'N', $ctr ) );
+    my $chunk = substr( $data, $pos, 32 );
+    $out .= $chunk ^ substr( $ks, 0, length $chunk );
+  }
+  return $out;
+}
+
+# F-01: keep private-key material server-side. Store the conversion bundle
+# (key/cert/inter/root/cn) encrypted in a 0600 file under the temp dir, named by
+# the HASH of an unguessable token; the HTML form carries only the token itself.
+# Returns the token, or undef on failure (caller then omits the download panel).
+sub conv_bundle_store
+{
+  my ($c) = @_;
+  require Storable;
+  require Fcntl;
+  require Digest::SHA;
+  my $dir = conv_tmp_dir();
+  unless ( -d $dir )
+  {
+    require File::Path;
+    eval { File::Path::make_path( $dir, { mode => 0700 } ); };
+  }
+  my $frozen = eval {
+    Storable::nfreeze(
+      {
+        key   => $c->{key},
+        cert  => $c->{cert},
+        inter => $c->{inter},
+        root  => $c->{root},
+        cn    => $c->{cn},
+      }
+    );
+  };
+  return unless defined $frozen;
+  for ( 1 .. 5 )    # retry on the (vanishingly unlikely) token collision
+  {
+    my $tok = conv_rand_token(16) or return;
+    my $p = "$dir/cvb_" . Digest::SHA::sha256_hex($tok) . '.dat';
+    if ( sysopen my $fh, $p,
+         Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0600 )
+    {
+      binmode $fh;
+      print $fh _bundle_crypt( $frozen, $tok );
+      if ( close $fh ) { return $tok; }
+      unlink $p;
+      return;
+    }
+  }
+  return;
+}
+
+# Load a bundle by token. Validates the token shape, enforces the TTL, and
+# returns the thawed hashref (or undef). Not single-use: each download button
+# is its own POST, so the bundle must survive repeated reads until its TTL.
+sub conv_bundle_load
+{
+  my ($tok) = @_;
+  return unless defined $tok && $tok =~ /\A[a-f0-9]{32}\z/;
+  require Digest::SHA;
+  my $dir = conv_tmp_dir();
+  my $p   = "$dir/cvb_" . Digest::SHA::sha256_hex($tok) . '.dat';
+  return unless -f $p;
+  my $age = time - ( ( stat $p )[9] || 0 );
+  if ( $age > $CONV_BUNDLE_TTL ) { unlink $p; return; }
+  open my $fh, '<:raw', $p or return;
+  local $/;
+  my $blob = <$fh>;
+  close $fh;
+  return unless defined $blob;
+  require Storable;
+  my $frozen = _bundle_crypt( $blob, $tok );      # token-keyed keystream (XOR)
+  my $c = eval { Storable::thaw($frozen) };
+  return ( ref $c eq 'HASH' ) ? $c : undef;
+}
+
+sub _pw_file
+{
+  my ( $val, $dir ) = @_;
+  $val = '' unless defined $val;
+  require File::Temp;
+  $dir = conv_tmp_dir() unless defined $dir && length $dir;
+  my ( $fh, $p ) = File::Temp::tempfile( 'cvpwXXXXXX',
+      DIR => $dir, SUFFIX => '.txt', UNLINK => 0 );
+  binmode $fh;
+  print $fh $val;
+  close $fh;
+  chmod 0600, $p;
+  return $p;
+}
+
+# Choose an OpenSSL "-pass*" argument for a password.
+#   non-empty -> file:PATH  (secret kept off the command line; caller unlinks
+#                            the path returned as the second value)
+#   empty     -> pass:      (empty string on argv is not a secret, and OpenSSL
+#                            cannot read a password line from an empty file)
+# Returns ( $passarg, $pwfile_or_undef ).
+sub _pass_arg
+{
+  my ( $val, $dir ) = @_;
+  if ( defined $val && length $val )
+  {
+    my $pwf = _pw_file( $val, $dir );
+    return ( "file:$pwf", $pwf );
+  }
+  return ( 'pass:', undef );
+}
+
+sub make_pfx
+{
+  my ( $key, $leaf, $chain, $cn, $pass, $alias ) = @_;
+  return ( undef, 'OpenSSL not available' ) unless $HAVE_OPENSSL;
+  my $name = _jks_alias( $alias, $cn );          # friendlyName: user alias, else CN
+  my $combined = join( "\n", grep { defined && length } ( $key, $leaf, $chain ) ) . "\n";
+  require File::Temp;
+  require File::Spec;
+  my $dir = length $CONV_TMP ? $CONV_TMP : File::Spec->tmpdir;
+  my ( $fh, $path ) = eval {
+    File::Temp::tempfile( 'cvpfxXXXXXX', DIR => $dir, SUFFIX => '.pem', UNLINK => 0 );
+  };
+  return ( undef, "temp file error: $@" ) unless $fh;
+  # Write the PKCS#12 to a temp file (-out) and read it back, rather than
+  # capturing openssl's binary stdout: stdout capture of binary output through
+  # IPC::Open3 is unreliable on some platforms (observed: empty result on AIX).
+  my ( $ofh, $opath ) = eval {
+    File::Temp::tempfile( 'cvp12XXXXXX', DIR => $dir, SUFFIX => '.p12', UNLINK => 0 );
+  };
+  close $ofh if $ofh;
+  my ( $passarg, $pwf ) = _pass_arg( $pass, $dir );   # password via file, not env
+  my ( $bytes, $errmsg );
+  eval {
+    binmode $fh;
+    print $fh $combined;
+    close $fh;
+    # 3.x defaults to AES-256/PBKDF2/SHA256-MAC; PFX_EXPORT_LEGACY emits the old
+    # RC2-40/3DES/SHA1 scheme for maximum compatibility (-legacy; 3.x only).
+    my @leg = ( $PFX_EXPORT_LEGACY && openssl_cap('legacy_flag') ) ? ( '-legacy' ) : ();
+    my ( $out, $err, $rc ) = openssl_capture(
+        [ 'pkcs12', '-export', '-in', $path, '-name', $name,
+          '-passout', $passarg, '-out', $opath, @leg ] );
+    if ( $rc != 0 )
+    {
+      ( $errmsg = ( defined $err ? $err : '' ) ) =~ s/\s+/ /g;
+      $errmsg =~ s/^\s+|\s+$//g;
+      $errmsg ||= 'pkcs12 export failed';
+    }
+    elsif ( defined $opath && -s $opath )
+    {
+      open my $r, '<:raw', $opath or die "cannot read PKCS#12 output: $!";
+      local $/; $bytes = <$r>; close $r;
+    }
+    else
+    {
+      ( $errmsg = ( defined $err ? $err : '' ) ) =~ s/\s+/ /g;
+      $errmsg =~ s/^\s+|\s+$//g;
+      $errmsg ||= 'pkcs12 produced no output';
+    }
+  };
+  my $ex = $@;
+  unlink grep { defined } ( $path, $pwf, $opath );  # remove key, password, output
+  return ( undef, $ex ) if $ex && !defined $bytes;
+  return ( undef, $errmsg ) if defined $errmsg;
+  return ( $bytes, undef );
+}
+
+# Run keytool and capture ( stdout, stderr, exit-code ). We never rely on
+# keytool's stdout for the result (we read the output keystore file); this just
+# runs it with no stdin (all passwords are supplied via :file + -noprompt, so
+# keytool never blocks on a prompt) and surfaces stderr on failure.
+sub keytool_capture
+{
+  my ($args) = @_;
+  return ( '', 'keytool not available', -1 ) unless $HAVE_KEYTOOL;
+  require IPC::Open3; require Symbol;
+  my ( $wtr, $rdr, $err ) = ( undef, undef, Symbol::gensym() );
+  my $pid = eval { IPC::Open3::open3( $wtr, $rdr, $err, $KEYTOOL, @$args ) };
+  return ( '', "exec failed: $@", -1 ) unless $pid;
+  close $wtr;                      # no stdin: keytool must not wait on a prompt
+  local $/;
+  my $out = <$rdr>; $out = '' unless defined $out;
+  my $e   = <$err>; $e   = '' unless defined $e;
+  waitpid( $pid, 0 );
+  return ( $out, $e, $? >> 8 );
+}
+
+# Build a legacy Java KeyStore (.jks) containing the private key + its
+# certificate chain. keytool cannot import loose PEM, so we first build a
+# PKCS#12 with openssl (as for the PFX download) and then convert it with
+# keytool -importkeystore. The same user-supplied password protects the
+# transient p12, the JKS store and the key entry; it is handed to both tools
+# only through 0600 files (openssl -pass file:, keytool -*pass:file). Returns
+# ( $bytes, undef ) or ( undef, $error ).
+# keystore alias: user value, else the leaf CN, else a constant; reduced to a
+# safe character set (keytool aliases are case-insensitive; keep it portable).
+sub _jks_alias
+{
+  my ( $alias, $cn ) = @_;
+  $alias = '' unless defined $alias;
+  $cn    = '' unless defined $cn;
+  $alias = length $alias ? $alias : ( length $cn ? $cn : 'certificate' );
+  $alias =~ s/[^A-Za-z0-9._-]+/_/g;
+  $alias =~ s/^_+|_+$//g;
+  $alias = 'certificate' unless length $alias;
+  return $alias;
+}
+
+sub make_jks
+{
+  my ( $key, $leaf, $chain, $cn, $pass, $alias ) = @_;
+  return ( undef, 'OpenSSL not available' )  unless $HAVE_OPENSSL;
+  return ( undef, 'keytool not available (set $KEYTOOL)' ) unless $HAVE_KEYTOOL;
+  $pass = '' unless defined $pass;
+  return ( undef, 'A keystore password of at least 6 characters is required (JKS/keytool minimum).' )
+      unless length $pass >= 6;
+
+  $alias = _jks_alias( $alias, $cn );
+
+  require File::Temp;
+  require File::Spec;
+  my $dir = length $CONV_TMP ? $CONV_TMP : File::Spec->tmpdir;
+  my $combined = join( "\n", grep { defined && length } ( $key, $leaf, $chain ) ) . "\n";
+
+  my ( $pfh,   $ppath ) = eval { File::Temp::tempfile( 'cvjksXXXXXX', DIR => $dir, SUFFIX => '.pem', UNLINK => 0 ) };
+  return ( undef, "temp file error: $@" ) unless $pfh;
+  my ( $p12fh, $p12 )   = eval { File::Temp::tempfile( 'cvjksXXXXXX', DIR => $dir, SUFFIX => '.p12', UNLINK => 0 ) };
+  close $p12fh if $p12fh;
+  my ( $jfh,   $jks )   = eval { File::Temp::tempfile( 'cvjksXXXXXX', DIR => $dir, SUFFIX => '.jks', UNLINK => 0 ) };
+  close $jfh if $jfh;
+
+  my ( $passarg, $pwf ) = _pass_arg( $pass, $dir );   # ( "file:PATH", PATH )
+  my ( $bytes, $errmsg );
+  eval {
+    binmode $pfh; print $pfh $combined; close $pfh;
+
+    # 1) PEM -> PKCS#12. This p12 is transient and immediately re-imported by
+    #    keytool; on a 3.x openssl, build it with the legacy scheme so IBM SDK
+    #    Java 8 keytool can read it (its PKCS#12 support predates PBES2/AES-256).
+    my @leg = openssl_cap('legacy_flag') ? ( '-legacy' ) : ();
+    my ( undef, $e1, $rc1 ) = openssl_capture(
+        [ 'pkcs12', '-export', '-in', $ppath, '-name', $alias,
+          '-passout', $passarg, '-out', $p12, @leg ] );
+    if ( $rc1 != 0 || !( -s $p12 ) )
+    {
+      ( $errmsg = ( defined $e1 ? $e1 : '' ) ) =~ s/\s+/ /g;
+      $errmsg =~ s/^\s+|\s+$//g;
+      $errmsg ||= 'pkcs12 export failed';
+      die "pfx\n";
+    }
+
+    # 2) PKCS#12 -> JKS. keytool would try to LOAD an existing dest file, so
+    #    remove the empty temp first and let keytool create a fresh keystore.
+    unlink $jks;
+    my ( undef, $e2, $rc2 ) = keytool_capture(
+        [ '-importkeystore', '-noprompt',
+          '-srckeystore',  $p12, '-srcstoretype',  'PKCS12',
+          '-srcstorepass:file', $pwf, '-srckeypass:file',  $pwf,
+          '-destkeystore', $jks, '-deststoretype', 'JKS',
+          '-deststorepass:file', $pwf, '-destkeypass:file', $pwf,
+          '-alias', $alias ] );
+    if ( $rc2 != 0 || !( -s $jks ) )
+    {
+      ( $errmsg = ( defined $e2 ? $e2 : '' ) ) =~ s/\s+/ /g;
+      $errmsg =~ s/^\s+|\s+$//g;
+      # keytool's JKS "proprietary format" note is informational, not an error.
+      $errmsg =~ s/\bWarning:.*$//;
+      $errmsg =~ s/^\s+|\s+$//g;
+      $errmsg ||= 'keytool import failed';
+      die "jks\n";
+    }
+
+    open my $r, '<:raw', $jks or die "cannot read keystore output: $!";
+    local $/; $bytes = <$r>; close $r;
+  };
+  my $ex = $@;
+  unlink grep { defined } ( $ppath, $p12, $jks, $pwf );   # key, p12, jks, password
+  return ( undef, $errmsg ) if defined $errmsg;
+  return ( undef, $ex ) if $ex && !defined $bytes;
+  return ( $bytes, undef );
+}
+
+# Run keytool capturing its STDOUT and STDERR via temp-file redirection (not an
+# IPC::Open3 pipe). Unlike keytool_capture(), this is used where we actually
+# consume keytool's STDOUT (the JKS import listing): under mod_perl the standard
+# handles are tied to Apache and an Open3 stdout pipe can come back empty, so we
+# fork/exec with STDOUT/STDERR redirected to 0600 temp files and read them back.
+# Returns ( $stdout, $stderr, $exit_code ).
+sub keytool_capture_out
+{
+  my ($args) = @_;
+  return ( '', 'keytool not available', -1 ) unless $HAVE_KEYTOOL;
+  require File::Temp;
+  require POSIX;
+  my $dir = conv_tmp_dir();
+  my ( $ofh, $op ) = eval { File::Temp::tempfile( 'ktoutXXXXXX', DIR => $dir, UNLINK => 0 ) };
+  my ( $efh, $ep ) = eval { File::Temp::tempfile( 'kterrXXXXXX', DIR => $dir, UNLINK => 0 ) };
+  unless ( $ofh && $efh ) { unlink grep { defined } ( $op, $ep ); return ( '', "temp file error: $@", -1 ); }
+  chmod 0600, $op, $ep;
+
+  my $pid = fork();
+  if ( !defined $pid )
+  {
+    close $ofh; close $efh; unlink $op, $ep;
+    return ( '', "fork failed: $!", -1 );
+  }
+  if ( $pid == 0 )
+  {
+    # child: redirect the real OS descriptors 0/1/2 to the temp files, so the
+    # exec'd keytool inherits them. Under mod_perl the Perl STD* handles are tied
+    # and need not sit on fds 0/1/2, so we dup at the fd level (POSIX::dup2),
+    # not via `open STDOUT` - otherwise keytool's stdout would still go to Apache.
+    open my $dn, '<', '/dev/null';
+    POSIX::dup2( fileno($dn),  0 ) if $dn;
+    POSIX::dup2( fileno($ofh), 1 );
+    POSIX::dup2( fileno($efh), 2 );
+    { exec( $KEYTOOL, @$args ) };      # block form avoids the "unreachable" warning
+    POSIX::_exit(127);                 # exec failed; _exit avoids mod_perl END/DESTROY
+  }
+  close $ofh; close $efh;
+  waitpid( $pid, 0 );
+  my $rc = $? >> 8;
+  my $out = do { local $/; open my $r, '<', $op or return ( '', "read failed: $!", -1 ); my $d = <$r>; close $r; defined $d ? $d : '' };
+  my $e   = do { local $/; open my $r, '<', $ep or return ( '', "read failed: $!", -1 ); my $d = <$r>; close $r; defined $d ? $d : '' };
+  unlink $op, $ep;
+  return ( $out, $e, $rc );
+}
+
+#------------------------------------------------------------------------------#
+# Java KeyStore (JKS / JCEKS) IMPORT                                           #
+#                                                                              #
+# There is no OpenSSL / pure-Perl reader for these proprietary Java formats, so#
+# import is a keytool bridge:                                                  #
+#   Tier A - every certificate, with the STORE password alone:                 #
+#            keytool -list -rfc  ->  PEM certs  ->  the normal decode_one path.#
+#            In JKS a certificate carries no password (only private keys do),  #
+#            so one store password lists a whole truststore.                   #
+#   Tier B - one private key BY ALIAS (conversion-gated, HTTPS only):          #
+#            keytool -importkeystore -srcalias A  ->  PKCS#12  ->  the existing#
+#            PFX component / conversion path. keytool applies ONE -srckeypass  #
+#            per run, so a store with several keys under different passwords is#
+#            handled one alias at a time (the inventory lists the key aliases).#
+# All passwords reach keytool only through 0600 files (:file), never argv/env. #
+#------------------------------------------------------------------------------#
+
+# Identify a Java KeyStore by its magic number. Returns 'JKS', 'JCEKS' or undef
+# (undef => not a Java keystore we handle; PKCS#12 starts with 0x30 and goes
+# through the PFX path instead).
+sub jks_detect_type
+{
+  my ($der) = @_;
+  return undef unless defined $der && length $der >= 4;
+  my $m = substr( $der, 0, 4 );
+  return 'JKS'   if $m eq "\xFE\xED\xFE\xED";
+  return 'JCEKS' if $m eq "\xCE\xCE\xCE\xCE";
+  return undef;
+}
+
+# keytool invocations are locale-forced to English so our parsing of the entry
+# listing never depends on the server's JVM locale.
+sub _keytool_en
+{
+  return ( '-J-Duser.language=en', '-J-Duser.country=US' );
+}
+
+# Extract every PEM certificate from keytool output. keytool is inconsistent
+# about streams (errors on stdout; IBM Java 8 emits -rfc certs on stderr while
+# OpenJDK uses stdout), so callers pass stdout and stderr concatenated.
+sub _jks_extract_certs
+{
+  my ($text) = @_;
+  $text = '' unless defined $text;
+  my @c;
+  while ( $text =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/sg )
+  { push @c, $1; }
+  return \@c;
+}
+
+# Parse a plain `keytool -list` listing into ( \@all_aliases, \@key_aliases ).
+# Entry-type token varies by vendor: OpenJDK/Oracle say "PrivateKeyEntry",
+# IBM Java 8 (IBMJCE) says "keyEntry"; both mean a private-key entry. The alias
+# is the first comma-delimited field (date fields contain commas too).
+sub _jks_inventory
+{
+  my ($text) = @_;
+  $text = '' unless defined $text;
+  my ( @all, @keys );
+  for my $ln ( split /\n/, $text )
+  {
+    next unless $ln =~ /\b(PrivateKeyEntry|keyEntry|trustedCertEntry)\b/;
+    my $tok = $1;
+    my ($alias) = $ln =~ /^\s*(.+?),\s/;
+    $alias = $ln unless defined $alias;
+    $alias =~ s/^\s+|\s+$//g;
+    next unless length $alias;
+    push @all, $alias;
+    push @keys, $alias if $tok eq 'PrivateKeyEntry' || $tok eq 'keyEntry';
+  }
+  return ( \@all, \@keys );
+}
+
+# Group `keytool -list -rfc` output into per-alias "slots" so the certificate
+# display can be labelled with the alias each cert belongs to - essential when a
+# store holds several keys and the user must know which alias (and key password)
+# to extract. Returns [ { alias, is_key, certs => [PEM,...] }, ... ] in listing
+# order. "Alias name:" is locale-forced to English (see _keytool_en).
+sub _jks_entries
+{
+  my ( $text, $key_set ) = @_;
+  $text    = ''  unless defined $text;
+  $key_set = {}  unless ref $key_set eq 'HASH';
+  my @entries;
+  my @parts = split /^Alias name:[ \t]*/m, $text;
+  shift @parts;                                  # preamble before the first alias
+  for my $p (@parts)
+  {
+    my ($alias) = $p =~ /\A(.*)/;                 # first line is the alias name
+    $alias = '' unless defined $alias;
+    $alias =~ s/\s+\z//;
+    my @certs;
+    while ( $p =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/sg )
+    { push @certs, $1; }
+    next unless @certs;
+    push @entries, { alias => $alias, is_key => ( $key_set->{$alias} ? 1 : 0 ), certs => \@certs };
+  }
+  return \@entries;
+}
+
+# Map a keytool failure (stderr) to a short, safe message.
+sub _jks_keytool_err
+{
+  my ( $e, $default ) = @_;
+  $e = '' unless defined $e;
+  $e =~ s/^Picked up JAVA_TOOL_OPTIONS:.*$//mg;   # JVM launcher noise, not an error
+  ( my $flat = $e ) =~ s/\s+/ /g;
+  $flat =~ s/^\s+|\s+$//g;
+  return 'Wrong store password, or the keystore integrity check failed.'
+      if $flat =~ /password was incorrect|tampered|integrity|HMAC|failed to decrypt safe contents/i;
+  return 'Wrong key password for this alias.'
+      if $flat =~ /Cannot recover key|Get Key failed|UnrecoverableKey|recover.*key/i;
+  $flat =~ s/\bWarning:.*$//;                 # drop keytool's "proprietary format" note
+  $flat =~ s/^\s+|\s+$//g;
+  return length $flat ? $flat : ( $default || 'keytool failed' );
+}
+
+# Tier A: list a keystore with the store password only.
+# Returns ( \@cert_pems, \@key_aliases, \@all_aliases, undef, \@entries )  or
+#         ( undef, undef, undef, $error ). \@entries groups the certs by alias.
+sub jks_list
+{
+  my ( $jks_path, $type, $store_pass ) = @_;
+  return ( undef, undef, undef, 'keytool not available (set $KEYTOOL)' ) unless $HAVE_KEYTOOL;
+  my $dir = conv_tmp_dir();
+  my $spf = _pw_file( defined $store_pass ? $store_pass : '', $dir );
+
+  my @common = ( '-keystore', $jks_path, '-storetype', $type,
+                 '-storepass:file', $spf, _keytool_en() );
+
+  my ( @certs, @key_aliases, @all_aliases, $entries, $err );
+  eval {
+    # certificates (RFC/PEM) - store password only, no key password needed
+    my ( $out, $e, $rc ) = keytool_capture_out( [ '-list', '-rfc', @common ] );
+    # keytool is inconsistent about streams (errors on stdout; IBM Java 8 puts
+    # -rfc certs on stderr, OpenJDK on stdout), so scan both for certs and errors.
+    my $both = "$out\n$e";
+    if ( $rc != 0 ) { $err = _jks_keytool_err( $both, 'could not read the keystore' ); die "x\n"; }
+    @certs = @{ _jks_extract_certs($both) };
+
+    # entry inventory (plain -list): one line per alias, ending in the entry type.
+    my ( $lout, $le, $lrc ) = keytool_capture_out( [ '-list', @common ] );
+    if ( $lrc == 0 )
+    {
+      ( my $all, my $keys ) = _jks_inventory( "$lout\n$le" );
+      @all_aliases = @$all;
+      @key_aliases = @$keys;
+    }
+    $entries = _jks_entries( $both, { map { $_ => 1 } @key_aliases } );
+  };
+  unlink $spf if defined $spf;
+  return ( undef, undef, undef, $err ) if defined $err;
+  return ( \@certs, \@key_aliases, \@all_aliases, undef, $entries );
+}
+
+# Tier B: extract ONE private-key entry (by alias) to an in-memory PKCS#12.
+# Returns ( $p12_bytes, $p12_pass, undef ) or ( undef, undef, $error ).
+# The destination PKCS#12 password is an ephemeral random token - it never
+# leaves the server and is handed straight to pfx_components().
+sub jks_extract_key
+{
+  my ( $jks_path, $type, $store_pass, $key_pass, $alias ) = @_;
+  return ( undef, undef, 'keytool not available (set $KEYTOOL)' ) unless $HAVE_KEYTOOL;
+  $key_pass = ( defined $key_pass && length $key_pass ) ? $key_pass : $store_pass;
+  my $dir  = conv_tmp_dir();
+  my $dpw  = conv_rand_token(16);           # ephemeral PKCS#12 password (>=6 for keytool)
+  return ( undef, undef, 'no secure randomness available' ) unless defined $dpw;
+
+  my $spf  = _pw_file( defined $store_pass ? $store_pass : '', $dir );
+  my $kpf  = _pw_file( defined $key_pass   ? $key_pass   : '', $dir );
+  my $dpf  = _pw_file( $dpw, $dir );
+
+  require File::Temp;
+  my ( $p12fh, $p12 ) = eval { File::Temp::tempfile( 'cvjksXXXXXX', DIR => $dir, SUFFIX => '.p12', UNLINK => 0 ) };
+  close $p12fh if $p12fh;
+
+  my ( $bytes, $err );
+  eval {
+    unlink $p12;                             # let keytool create a fresh dest
+    my ( $out, $e, $rc ) = keytool_capture_out(
+        [ '-importkeystore', '-noprompt',
+          '-srckeystore',  $jks_path, '-srcstoretype', $type,
+          '-srcstorepass:file', $spf, '-srcalias', $alias, '-srckeypass:file', $kpf,
+          '-destkeystore', $p12, '-deststoretype', 'PKCS12',
+          '-deststorepass:file', $dpf, '-destkeypass:file', $dpf,
+          _keytool_en() ] );
+    if ( $rc != 0 || !( -s $p12 ) ) { $err = _jks_keytool_err( "$out\n$e", 'key extraction failed' ); die "x\n"; }
+    # Some keytool builds exit 0 on a wrong source key password and still create a
+    # destination keystore that holds no recoverable private key. Confirm a private
+    # key is actually present; if not, report it as a key-password failure so a bad
+    # password never yields bytes. The check uses the openssl binary rather than
+    # "keytool -list": keytool localizes and varies the entry-type label by vendor
+    # (the IBM JDK on AIX does not print "PrivateKeyEntry"), which rejected valid
+    # extractions. It is fail-safe: only a clean openssl read (rc 0) that finds no
+    # PRIVATE KEY block counts as a failure; if openssl is unavailable or cannot
+    # parse the p12, the extraction is trusted (keytool already returned 0).
+    if ( $HAVE_OPENSSL )
+    {
+        my ( $vout, $ve, $vrc ) = openssl_exec(
+            [ 'pkcs12', '-in', $p12, '-nocerts', '-nodes',
+              '-passin', 'file:' . $dpf ] );
+        if ( defined $vrc && $vrc == 0
+             && ( !defined $vout
+                  || $vout !~ /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/ ) )
+        {
+            $err = 'Wrong key password for this alias.';
+            die "x\n";
+        }
+    }
+    open my $r, '<:raw', $p12 or die "cannot read extracted keystore: $!";
+    local $/; $bytes = <$r>; close $r;
+  };
+  unlink grep { defined } ( $spf, $kpf, $dpf, $p12 );
+  return ( undef, undef, $err ) if defined $err;
+  return ( $bytes, $dpw, undef );
+}
+
+# Read key + certificates out of a PKCS#12 using the openssl BINARY (not
+# Crypt::OpenSSL::PKCS12). keytool's p12 carries an IBM bag attribute
+# (1.3.18.0.2.28.24 = IBM_SDK_JAVA_8_PKCS12) that the Perl XS module chokes on,
+# while the openssl command-line reads it fine - and openssl_exec() already
+# captures reliably under mod_perl (fork/exec + temp files). Returns the same
+# component hashref pfx_components() does, or undef.
+sub jks_p12_components
+{
+  my ( $der, $pass ) = @_;
+  return undef unless $HAVE_OPENSSL && defined $der && length $der;
+  # _pfx_extract_cli drives the openssl binary (with the 3.x -legacy retry for
+  # keytool's older PBE) and returns the key + certificate PEM blocks; the key
+  # material only ever lands in its 0600 temp output, never the page.
+  my ( $blocks ) = _pfx_extract_cli( $der, $pass );
+  return ( $blocks && @$blocks ) ? pem_components( $blocks, undef ) : undef;
+}
+
+# Orchestrate a JKS/JCEKS decode. Returns ( $html, \@meta, $conv ) where $conv
+# is undef (no key entries), { need_https => 1 } (keys present but connection not
+# secure), { error => MSG } (ambiguous/failed extraction) or
+# { components => <hashref>, alias => A }. The key is extracted (to show its
+# public parameters) whenever the connection is secure, exactly as a PFX decode
+# does; the "Allow conversion" checkbox then gates only the download panel.
+sub decode_jks
+{
+  my ( $der, $type, $store_pass, $key_pass, $alias, $do_crl, $https ) = @_;
+  $do_crl    = 0  unless $do_crl;
+  $https     = 0  unless $https;
+  $alias     = '' unless defined $alias;
+  my @meta;
+
+  require File::Temp;
+  my $dir = conv_tmp_dir();
+  my ( $kfh, $kpath ) = eval { File::Temp::tempfile( 'cvjksXXXXXX', DIR => $dir, SUFFIX => '.ks', UNLINK => 0 ) };
+  return ( qq{<div class="cert-error">Temporary file error.</div>\n}, \@meta, undef )
+      unless $kfh;
+  binmode $kfh; print $kfh $der; close $kfh;
+
+  my ( $html, $conv );
+  {
+    my ( $certs, $key_aliases, $all_aliases, $err, $entries ) = jks_list( $kpath, $type, $store_pass );
+    if ( defined $err )
+    {
+      $html = qq{<div class="cert-error">} . esc($err) . qq{</div>\n};
+    }
+    else
+    {
+      my $nkey  = scalar @$key_aliases;
+      my $ncert = scalar @$certs;
+
+      $html  = qq{<div class="tool-section">\n}
+             . qq{<h2 class="tool-section-title">Java KeyStore</h2>\n}
+             . qq{<table class="kv">\n};
+      $html .= row_text( 'Store type',  $type );
+      $html .= row( 'Store password', qq{<span class="st-success">verified</span>} );
+      $html .= row_text( 'Entries',     scalar @$all_aliases ) if @$all_aliases;
+      $html .= row_text( 'Certificates', $ncert );
+      $html .= row_text( 'Private keys', $nkey );
+      if ($nkey)
+      {
+        $html .= row( 'Key aliases',
+            join( ', ', map { qq{<code>} . esc($_) . qq{</code>} } @$key_aliases ) );
+      }
+      $html .= "</table>\n</div>\n";
+
+      # Tier A: decode every certificate. When we have the per-alias grouping,
+      # head each slot with its alias + entry type so a multi-key store makes
+      # clear which alias (and key password) holds which certificate. Fall back
+      # to a flat list if the grouping could not be parsed.
+      my $cert_n = 0;
+      my $show_slots = ( $entries && @$entries ) ? 1 : 0;
+      if ($show_slots)
+      {
+        for my $ent (@$entries)
+        {
+          my $kind = $ent->{is_key} ? 'private-key entry' : 'trusted certificate';
+          $html .= qq{<p class="jks-slot">Alias <code>} . esc( $ent->{alias} )
+                 . qq{</code> &mdash; $kind</p>\n};
+          for my $pem ( @{ $ent->{certs} } )
+          {
+            for my $b ( extract_blocks($pem) )
+            {
+              my ( $label, $body ) = @{$b};
+              my ( $h, $m ) = decode_one( $body, ++$cert_n, $do_crl );
+              $html .= $h;
+              push @meta, $m if $m;
+            }
+          }
+        }
+      }
+      else
+      {
+        for my $b ( extract_blocks( join( "\n", @$certs ) ) )
+        {
+          my ( $label, $body ) = @{$b};
+          my ( $h, $m ) = decode_one( $body, ++$cert_n, $do_crl );
+          $html .= $h;
+          push @meta, $m if $m;
+        }
+      }
+
+      # Tier B: resolve a key alias and extract it. Key material is only touched
+      # over HTTPS (it is written to a 0600 temp file, never the page). The
+      # extraction runs regardless of "Allow conversion" so the key's public
+      # parameters can be shown like a PFX decode; downloads are gated later.
+      if ($nkey)
+      {
+        if ( !$https )
+        {
+          $conv = { need_https => 1 };
+        }
+        else
+        {
+          my $target;
+          if ( length $alias )
+          {
+            if ( grep { $_ eq $alias } @$key_aliases ) { $target = $alias; }
+            else
+            {
+              $conv = { error => "Alias '$alias' is not a private-key entry. Private-key aliases: "
+                               . join( ', ', @$key_aliases ) . '.' };
+            }
+          }
+          elsif ( $nkey == 1 ) { $target = $key_aliases->[0]; }
+          else
+          {
+            $conv = { error => "This keystore holds $nkey private keys ("
+                             . join( ', ', @$key_aliases )
+                             . '). keytool applies one key password per run, so enter one of these in the "Key alias" field (with its key password) to extract it.' };
+          }
+
+          if ( defined $target )
+          {
+            my ( $p12, $p12pass, $e2 ) = jks_extract_key( $kpath, $type, $store_pass, $key_pass, $target );
+            if ( defined $e2 ) { $conv = { error => "Alias '$target': " . $e2 }; }
+            else
+            {
+              my $c = jks_p12_components( $p12, $p12pass );
+              undef $p12;                    # drop key material from memory asap
+              $conv = $c ? { components => $c, alias => $target }
+                         : { error => "Could not read the key extracted for alias '$target'." };
+            }
+          }
+        }
+      }
+    }
+  }
+  unlink $kpath if defined $kpath;
+  return ( $html, \@meta, $conv );
+}
+
+# stream a file as a download and stop
+sub stream_download
+{
+  my ( $query, $filename, $mime, $bytes ) = @_;
+  my @hdr = (
+      -type                   => $mime,
+      -attachment             => $filename,
+      -X_Content_Type_Options => 'nosniff',
+      -'Cache-Control' => 'no-store, no-cache, must-revalidate, private',
+      -Pragma         => 'no-cache',
+      -Expires        => '0',
+      -Content_length => length($bytes),
+  );
+  push @hdr, ( '-Strict_Transport_Security' => $HSTS )
+      if length $HSTS && is_https($query);          # HTTPS-only (F2)
+  print $query->header(@hdr);
+  binmode STDOUT;
+  print $bytes;
+}
+
+# tiny helper: base64 decode a posted component field
+# normalise an input blob (uploaded file or pasted text) to PEM the decoder
+# understands. PEM passes through; PKCS#7 (PEM or DER) and binary DER
+# certificates / keys / CSRs are converted via openssl when available; with
+# no openssl a binary DER certificate is still wrapped directly. Non-PEM text
+# passes through unchanged (so "no PEM block" is still reported for garbage).
+# Does a DER blob look like a PKCS#8 EncryptedPrivateKeyInfo?
+#   SEQUENCE { AlgorithmIdentifier SEQUENCE { OID, ... }, encryptedData OCTET STRING }
+# A certificate's first inner element (tbsCertificate) starts with [0]/INTEGER,
+# not an OID, and its second element is a SEQUENCE - so this does not misfire
+# on certificates or on unencrypted keys.
+sub _is_enc_pkcs8_der
+{
+  my $b = shift;
+  return 0 unless defined $b && length($b) > 8;
+  my $ok = eval {
+    my ( $t,  $hl )               = _tlv( $b, 0 );        return 0 unless $t  == 0x30;
+    my ( $t1, $h1, undef, $tot1 ) = _tlv( $b, $hl );      return 0 unless $t1 == 0x30;  # AlgId
+    my ( $ta )                    = _tlv( $b, $hl + $h1 );return 0 unless $ta == 0x06;  # OID first
+    my ( $t2 )                    = _tlv( $b, $hl + $tot1 );                             # 2nd element
+    return 0 unless defined $t2 && $t2 == 0x04;                                         # OCTET STRING
+    1;
+  };
+  return $ok ? 1 : 0;
+}
+
+sub normalize_blob
+{
+  my $b = shift;
+  return '' unless defined $b && length $b;
+  if ( $b =~ /-----BEGIN PKCS7-----/ )
+  {
+    my ($o) = openssl_run( [qw(pkcs7 -print_certs)], $b );
+    return ( defined $o && $o =~ /BEGIN CERTIFICATE/ ) ? $o : '';
+  }
+  if ( substr( $b, 0, 1 ) eq "\x30" )            # binary DER (SEQUENCE)
+  {
+    if ($HAVE_OPENSSL)
+    {
+      for my $args ( [qw(pkcs7 -inform DER -print_certs)],
+                     [qw(x509  -inform DER)],
+                     [qw(crl   -inform DER)],
+                     [qw(req   -inform DER)],
+                     [qw(pkey  -inform DER)] )     # unencrypted key only (no passphrase here)
+      {
+        my ($o) = openssl_run( $args, $b );
+        return $o if defined $o && $o =~ /-----BEGIN /;
+      }
+    }
+    # An encrypted PKCS#8 private key (DER) is not converted above - those
+    # attempts have no passphrase. Wrap it verbatim as an ENCRYPTED PRIVATE KEY
+    # PEM block; the normal key path decrypts it with the passphrase field,
+    # over HTTPS, exactly like a pasted encrypted PEM key.
+    return "-----BEGIN ENCRYPTED PRIVATE KEY-----\n"
+         . MIME::Base64::encode_base64($b)
+         . "-----END ENCRYPTED PRIVATE KEY-----\n"
+        if _is_enc_pkcs8_der($b);
+    return '' if $HAVE_OPENSSL;
+    my $d = eval { Crypt::X509->new( cert => $b ) };   # fallback: single DER cert
+    return ( $d && !$d->error ) ? cert_pem_from_der($b) : '';
+  }
+  return $b;                                      # text passes through
+}
+
+#------------------------------------------------------------------------------#
+# conversion download dispatch (must run before any page output)               #
+#------------------------------------------------------------------------------#
+#------------------------------------------------------------------------------#
+# CSR generator ("New CSR"): a separate screen primed from a decoded cert.     #
+#   - Subject + SAN are copied from the cert and are editable.                 #
+#   - A new key can be generated (RSA/EC + size/curve + digest) OR an existing #
+#     private key pasted (same-key renewal).                                   #
+#   - The CSR is public (shown + downloadable client-side). A newly generated  #
+#     key is secret: HTTPS + "Allow conversion" gated, server-side only, never #
+#     placed in the page (downloaded via the same token bundle as conversions).#
+#   - SAN values are whitelisted per type and Subject values are passed through#
+#     openssl -subj (escaped), so no value can inject openssl.cnf directives.  #
+#------------------------------------------------------------------------------#
+
+# Validated CSR select defaults (out-of-range config -> built-in default).
+sub _csr_defaults
+{
+  my %d;
+  $d{alg}    = ( lc( $CSR_DEFAULT_KEY_ALG // '' ) eq 'ec' ) ? 'ec' : 'rsa';
+  $d{bits}   = ( { 2048 => 1, 3072 => 1, 4096 => 1 }->{ $CSR_DEFAULT_RSA_BITS || 0 } )
+             ? ( $CSR_DEFAULT_RSA_BITS + 0 ) : 2048;
+  $d{curve}  = ( { 'P-256' => 1, 'P-384' => 1, 'P-521' => 1 }->{ $CSR_DEFAULT_EC_CURVE // '' } )
+             ? $CSR_DEFAULT_EC_CURVE : 'P-256';
+  $d{digest} = ( { sha256 => 1, sha384 => 1, sha512 => 1 }->{ lc( $CSR_DEFAULT_DIGEST // '' ) } )
+             ? lc($CSR_DEFAULT_DIGEST) : 'sha256';
+  return \%d;
+}
+
+# Pick a submitted value if it is in the allowed set, else the fallback.
+sub _csr_pick
+{
+  my ( $val, $allowed, $fallback ) = @_;
+  $val = '' unless defined $val;
+  return ( exists $allowed->{$val} ) ? $val : $fallback;
+}
+
+# Build a <select> (values HTML-escaped; optional display labels).
+sub _csr_select
+{
+  my ( $name, $opts, $sel, $labels ) = @_;
+  $sel = '' unless defined $sel;
+  my $h = qq{<select class="csr-in" name="} . esc($name) . qq{">};
+  for my $o (@$opts)
+  {
+    my $lab = ( $labels && defined $labels->{$o} ) ? $labels->{$o} : $o;
+    my $s = ( lc("$o") eq lc("$sel") ) ? ' selected' : '';
+    $h .= qq{<option value="} . esc($o) . qq{"$s>} . esc($lab) . qq{</option>};
+  }
+  return $h . qq{</select>};
+}
+
+# Sanitise a Subject DN value: drop control chars/newlines, neutralise the
+# openssl.cnf variable/escape metacharacters defensively, trim, cap length.
+sub _csr_clean_dn
+{
+  my $v = shift;
+  return '' unless defined $v;
+  $v = flat($v) if ref $v;                 # Crypt::X509 may return an arrayref
+  $v =~ s/[\x00-\x1f\x7f]//g;               # control chars incl CR/LF
+  $v =~ s/[\$\\]//g;                         # cnf $-expansion / escape chars
+  $v =~ s/^\s+|\s+$//g;
+  $v = substr( $v, 0, 256 ) if length $v > 256;
+  return $v;
+}
+
+# Validate one SAN entry. Returns ( CANON_TYPE, CLEAN_VALUE ) or () if invalid.
+# The per-type whitelists exclude '$', '\\', whitespace and control chars, so a
+# value can never carry an openssl.cnf directive into the generated [san] block.
+sub _csr_san_ok
+{
+  my ( $type, $val ) = @_;
+  return () unless defined $val;
+  $val =~ s/[\x00-\x1f\x7f]//g;
+  $val =~ s/^\s+|\s+$//g;
+  return () unless length $val && length $val <= 255;
+  $type = lc( $type // 'dns' );
+  if ( $type eq 'ip' )
+  {
+    return () unless _looks_like_ip($val);
+    return ( 'IP', $val );
+  }
+  if ( $type eq 'email' )
+  {
+    return () unless $val =~ /\A[^\@\s\$\\]+\@[^\@\s\$\\]+\.[^\@\s\$\\]+\z/;
+    return ( 'email', $val );
+  }
+  if ( $type eq 'uri' )
+  {
+    return () unless $val =~ m{\A[A-Za-z][A-Za-z0-9+.\-]*://[^\s\$\\]+\z};
+    return ( 'URI', $val );
+  }
+  # default: DNS (hostnames and wildcards)
+  return () unless $val =~ /\A[A-Za-z0-9*._\-]+\z/ && $val =~ /\./;
+  return ( 'DNS', $val );
+}
+
+# Subject components primed from a certificate PEM.
+sub _csr_subject_from_cert
+{
+  my $pem = shift;
+  my $der = cert_der_from_pem($pem);
+  return {} unless defined $der && length $der;
+  my $d = eval { Crypt::X509->new( cert => $der ) };
+  return {} if !$d || $d->error;
+  return {
+    CN    => _csr_clean_dn( $d->subject_cn ),
+    O     => _csr_clean_dn( $d->subject_org ),
+    OU    => _csr_clean_dn( $d->subject_ou ),
+    C     => _csr_clean_dn( $d->subject_country ),
+    ST    => _csr_clean_dn( $d->subject_state ),
+    L     => _csr_clean_dn( $d->subject_locality ),
+    email => _csr_clean_dn( $d->subject_email ),
+  };
+}
+
+# SAN entries primed from a certificate PEM, as [ [ TYPE, VALUE ], ... ].
+sub _csr_san_from_cert
+{
+  my $pem = shift;
+  my $der = cert_der_from_pem($pem);
+  return [] unless defined $der && length $der;
+  my $d = eval { Crypt::X509->new( cert => $der ) };
+  return [] if !$d || $d->error || !$d->SubjectAltName;
+  my @out;
+  for my $s ( @{ $d->SubjectAltName } )
+  {
+    my ( $t, $v );
+    if    ( $s =~ /^dNSName=(.+)/i )                   { ( $t, $v ) = ( 'DNS',   $1 ); }
+    elsif ( $s =~ /^iPAddress=(.+)/i )                 { ( $t, $v ) = ( 'IP',    $1 ); }
+    elsif ( $s =~ /^rfc822Name=(.+)/i )                { ( $t, $v ) = ( 'email', $1 ); }
+    elsif ( $s =~ /^uniformResourceIdentifier=(.+)/i ) { ( $t, $v ) = ( 'URI',   $1 ); }
+    else { next; }
+    my @ok = _csr_san_ok( $t, $v );
+    push @out, [ @ok ] if @ok;
+  }
+  return \@out;
+}
+
+# Write a prompt=no openssl.cnf carrying ONLY the SAN extension (the Subject is
+# passed via -subj, which is not subject to cnf variable expansion). Returns
+# ( $path, $have_san ).
+sub _csr_write_cnf
+{
+  my ( $san, $dir ) = @_;
+  require File::Temp;
+  my ( $fh, $path ) =
+      File::Temp::tempfile( 'cvcnfXXXXXX', DIR => $dir, SUFFIX => '.cnf', UNLINK => 0 );
+  my ( @lines, %ctr );
+  for my $e (@$san)
+  {
+    my ( $type, $val ) = @$e;
+    $ctr{$type}++;
+    push @lines, "$type.$ctr{$type} = $val";
+  }
+  my $have = @lines ? 1 : 0;
+  # The DN is supplied via -subj, so [ dn ] stays empty. Do NOT set "prompt = no":
+  # with -subj OpenSSL never prompts, and prompt=no over an empty [ dn ] makes
+  # OpenSSL 1.0.2 fail with "no objects specified in config file". req_extensions
+  # / [ v3_req ] are emitted only when there are real SAN entries, so no empty
+  # extension section is left dangling either.
+  my $txt = "[ req ]\ndistinguished_name = dn\n";
+  $txt .= "req_extensions = v3_req\n" if $have;
+  $txt .= "[ dn ]\n";
+  $txt .= "[ v3_req ]\nsubjectAltName = \@san_sect\n[ san_sect ]\n"
+        . join( "\n", @lines ) . "\n" if $have;
+  binmode $fh; print $fh $txt; close $fh;
+  chmod 0600, $path;
+  return ( $path, $have );
+}
+
+# Generate a fresh private key file (traditional PEM). Returns ( $path, $err ).
+# genrsa / ecparam are used (not genpkey) so this works on OpenSSL 1.0.2 - 3.x.
+sub _csr_newkey
+{
+  my ( $alg, $bits, $curve, $dir ) = @_;
+  require File::Temp;
+  my ( $kfh, $kf ) =
+      File::Temp::tempfile( 'cvcsrkXXXXXX', DIR => $dir, SUFFIX => '.key', UNLINK => 0 );
+  close $kfh;
+  chmod 0600, $kf;
+  my @args;
+  if ( $alg eq 'ec' )
+  {
+    my %c = ( 'P-256' => 'prime256v1', 'P-384' => 'secp384r1', 'P-521' => 'secp521r1' );
+    @args = ( 'ecparam', '-name', ( $c{$curve} || 'prime256v1' ), '-genkey', '-noout', '-out', $kf );
+  }
+  else { @args = ( 'genrsa', '-out', $kf, ( $bits + 0 ) ); }
+  my ( undef, $err, $rc ) = openssl_capture( \@args );
+  if ( $rc != 0 || !( -s $kf ) ) { unlink $kf; return ( undef, _clean_err($err) || 'key generation failed' ); }
+  return ( $kf, undef );
+}
+
+# Build the CSR from a key file + subject + SAN + digest. Returns ( $pem, $err ).
+# The subject is handed to openssl via -subj (slashes/plus/backslash escaped),
+# SAN via the generated cnf; neither path lets a field value inject a directive.
+# Ensure the Common Name is also present as a subjectAltName. Modern browsers
+# (Chrome 58+) ignore the CN and match the hostname only against the SAN, and the
+# CA/Browser Forum Baseline Requirements mandate it - so a CSR whose CN is not in
+# the SAN yields a cert Chrome rejects (ERR_CERT_COMMON_NAME_INVALID). The CN is
+# added as an IP entry when it is an IP literal, else as a DNS entry when it is a
+# valid hostname/wildcard; a CN that is neither (e.g. a human name on a client
+# cert) is left out. Deduplicated case-insensitively. Returns a new SAN arrayref.
+sub _csr_san_with_cn
+{
+  my ( $cn, $san ) = @_;
+  my @out = @{ $san || [] };
+  return \@out unless defined $cn && length $cn;
+  for my $e (@out) { return \@out if lc( $e->[1] ) eq lc($cn); }   # already covered
+  my @ok = _looks_like_ip($cn) ? _csr_san_ok( 'IP', $cn ) : _csr_san_ok( 'DNS', $cn );
+  return \@out unless @ok;                                         # not a name/IP
+  unshift @out, [ @ok ];                                          # CN first
+  return \@out;
+}
+
+sub csr_build
+{
+  my ( $keyfile, $subj, $san, $digest, $passfile ) = @_;
+  return ( undef, 'OpenSSL not available' ) unless $HAVE_OPENSSL;
+  my @parts;
+  for my $f ( [ 'C', 'C' ], [ 'ST', 'ST' ], [ 'L', 'L' ], [ 'O', 'O' ],
+              [ 'OU', 'OU' ], [ 'CN', 'CN' ], [ 'email', 'emailAddress' ] )
+  {
+    my $v = $subj->{ $f->[0] };
+    next unless defined $v && length $v;
+    ( my $e = $v ) =~ s{([\\/+])}{\\$1}g;        # escape -subj metacharacters
+    push @parts, $f->[1] . '=' . $e;
+  }
+  return ( undef, 'a Common Name (CN) is required' )
+      unless grep { /^CN=/ } @parts;
+  my $subjstr = '/' . join( '/', @parts );
+
+  my $dir = conv_tmp_dir();
+  # Fold the CN into the SAN set (browser/BR requirement) before writing the cnf.
+  my ( $cnf, $have_san ) = _csr_write_cnf( _csr_san_with_cn( $subj->{CN}, $san ), $dir );
+  require File::Temp;
+  my ( $cfh, $csrf ) =
+      File::Temp::tempfile( 'cvcsrXXXXXX', DIR => $dir, SUFFIX => '.csr', UNLINK => 0 );
+  close $cfh;
+
+  my @args = ( 'req', '-new', '-key', $keyfile, '-subj', $subjstr,
+               "-$digest", '-config', $cnf, '-out', $csrf );
+  push @args, '-reqexts', 'v3_req' if $have_san;
+  push @args, '-passin', 'file:' . $passfile if defined $passfile && length $passfile;
+
+  my ( undef, $err, $rc ) = openssl_capture( \@args );
+  my ( $pem, $e );
+  if ( $rc == 0 && -s $csrf && open my $r, '<:raw', $csrf ) { local $/; $pem = <$r>; close $r; }
+  else { $e = _clean_err($err) || 'CSR generation failed'; }
+  unlink grep { defined } ( $cnf, $csrf );
+  return defined $pem ? ( $pem, undef ) : ( undef, $e );
+}
+
+# Screen 1: the primed CSR form (reached from the "New CSR" button).
+sub csr_form_page
+{
+  my ( $query, %opt ) = @_;
+  my $pem   = $query->param('p_csr_cert');
+  $pem = '' unless defined $pem;
+  my $subj = _csr_subject_from_cert($pem);
+  my $san  = _csr_san_from_cert($pem);
+  my $def  = _csr_defaults();
+
+  # Prefer the submitted value for each field over the certificate-derived one.
+  # This is what lets csr_generate_page hand control back here with an error so
+  # the entry mask returns WITH the user's input - instead of a dead-end error
+  # page they can only leave via the browser Back button (which, being a no-store
+  # POST result, then shows "Document Expired").
+  my $val = sub {
+    my ( $param, $fallback ) = @_;
+    my $v = scalar $query->param($param);
+    return defined $v ? $v : $fallback;
+  };
+
+  page_head( $query, no_store => 1 );
+  print "<h1>New Certificate Request (CSR)</h1>\n";
+
+  unless ($HAVE_OPENSSL)
+  {
+    print qq{<div class="cert-error">CSR generation needs the openssl binary }
+        . qq{(<code>OPENSSL_BIN</code>), which is not available on this host.</div>\n};
+    page_foot( $query, new_query => 1 );
+    return;
+  }
+
+  print qq{<div class="cert-error">} . esc( $opt{error} ) . qq{</div>\n}
+      if length( $opt{error} // '' );
+
+  my $cn = $subj->{CN} // '';
+  if ( length $pem )
+  {
+    print qq{<p class="lead">Primed from }
+        . ( length $cn ? qq{<span class="v-mono">} . esc($cn) . qq{</span>} : 'the certificate' )
+        . qq{ &ndash; review and edit the fields, then generate. Issuer, validity and }
+        . qq{serial are not carried over.</p>\n};
+  }
+  else
+  {
+    print qq{<p class="lead">Fill in the subject and SAN below, then generate. A new }
+        . qq{key is created unless you paste an existing one.</p>\n};
+  }
+
+  print $query->start_form( -method => 'POST' );
+  print qq{<input type="hidden" name="p_csr_go" value="1">\n};
+
+  #--- Subject --------------------------------------------------------------
+  print qq{<div class="tool-section"><h2 class="tool-section-title">Subject</h2>\n};
+  print qq{<div class="csr-grid">\n};
+  my $field = sub {
+    my ( $label, $name, $val, $req, $span ) = @_;
+    print qq{<div class="csr-f} . ( $span ? ' csr-span' : '' ) . qq{"><label>} . esc($label)
+        . ( $req ? qq{ <span class="req">*</span>} : '' ) . qq{</label>}
+        . qq{<input class="csr-in" type="text" name="$name" value="} . esc( $val // '' ) . qq{"></div>\n};
+  };
+  $field->( 'Common name (CN)',        'p_csr_cn',    $val->('p_csr_cn',    $subj->{CN}), 1 );
+  $field->( 'Organization (O)',        'p_csr_o',     $val->('p_csr_o',     $subj->{O}) );
+  $field->( 'Organizational unit (OU)','p_csr_ou',    $val->('p_csr_ou',    $subj->{OU}) );
+  $field->( 'Country (C)',             'p_csr_c',     $val->('p_csr_c',     $subj->{C}) );
+  $field->( 'State / province (ST)',   'p_csr_st',    $val->('p_csr_st',    $subj->{ST}) );
+  $field->( 'Locality (L)',            'p_csr_l',     $val->('p_csr_l',     $subj->{L}) );
+  $field->( 'Email address',           'p_csr_email', $val->('p_csr_email', $subj->{email}), 0, 1 );
+  print qq{</div></div>\n};
+
+  #--- SAN ------------------------------------------------------------------
+  print qq{<div class="tool-section"><h2 class="tool-section-title">Subject alternative names</h2>\n};
+  print qq{<div id="csr-san-rows">\n};
+  my $sanrow = sub {
+    my ( $type, $val ) = @_;
+    print qq{<div class="csr-san-row">}
+        . _csr_select( 'p_san_type', [ 'DNS', 'IP', 'email', 'URI' ], $type )
+        . qq{<input class="csr-in csr-san-val" type="text" name="p_san_val" value="}
+        . esc( $val // '' ) . qq{" placeholder="host.example.com">}
+        . qq{<button type="button" class="csr-ic" data-csr-del aria-label="Remove name">&times;</button></div>\n};
+  };
+  # Submitted SAN rows take precedence (re-render after a failed generate); fall
+  # back to the certificate-derived SAN on first load.
+  my @post_vals  = $query->multi_param('p_san_val');
+  my @post_types = $query->multi_param('p_san_type');
+  my @san_rows;
+  if (@post_vals) { push @san_rows, [ ( $post_types[$_] // 'DNS' ), $post_vals[$_] ] for 0 .. $#post_vals; }
+  else            { @san_rows = @$san; }
+  if   (@san_rows) { $sanrow->( $_->[0], $_->[1] ) for @san_rows; }
+  else             { $sanrow->( 'DNS', '' ); }
+  print qq{</div>\n};
+  print qq{<button type="button" class="btn btn-small" id="csr-san-add">+ Add name</button>\n};
+  print qq{</div>\n};
+
+  #--- Key & signature ------------------------------------------------------
+  print qq{<div class="tool-section"><h2 class="tool-section-title">Key &amp; signature</h2>\n};
+  my $keymode = $val->( 'p_csr_keymode', 'new' );
+  my $new_ck  = $keymode eq 'existing' ? '' : ' checked';
+  my $exi_ck  = $keymode eq 'existing' ? ' checked' : '';
+  my $conv_ck = $query->param('p_allowconv') ? ' checked' : '';
+  print qq{<label class="csr-radio"><input type="radio" name="p_csr_keymode" value="new"$new_ck> }
+      . qq{Generate a new private key</label>\n};
+  print qq{<div class="csr-keyrow">\n};
+  print qq{<div class="csr-f"><label>Algorithm</label>}
+      . _csr_select( 'p_csr_alg', [ 'RSA', 'EC' ], $val->( 'p_csr_alg', $def->{alg} eq 'ec' ? 'EC' : 'RSA' ) ) . qq{</div>\n};
+  print qq{<div class="csr-f"><label>RSA size</label>}
+      . _csr_select( 'p_csr_bits', [ 2048, 3072, 4096 ], $val->( 'p_csr_bits', $def->{bits} ) ) . qq{</div>\n};
+  print qq{<div class="csr-f"><label>EC curve</label>}
+      . _csr_select( 'p_csr_curve', [ 'P-256', 'P-384', 'P-521' ], $val->( 'p_csr_curve', $def->{curve} ) ) . qq{</div>\n};
+  print qq{<div class="csr-f"><label>Signature digest</label>}
+      . _csr_select( 'p_csr_digest', [ 'sha256', 'sha384', 'sha512' ], $val->( 'p_csr_digest', $def->{digest} ),
+                     { sha256 => 'SHA-256', sha384 => 'SHA-384', sha512 => 'SHA-512' } ) . qq{</div>\n};
+  print qq{</div>\n};
+  print qq{<label class="csr-radio"><input type="radio" name="p_csr_keymode" value="existing"$exi_ck> }
+      . qq{Use an existing private key &ndash; paste below (for a same-key renewal)</label>\n};
+  print qq{<textarea class="cer-input csr-key" name="p_csr_key" rows="6" }
+      . qq{placeholder="-----BEGIN PRIVATE KEY-----">} . esc( $val->( 'p_csr_key', '' ) ) . qq{</textarea>\n};
+  print qq{<div class="pw-field"><label>Key password (only if the pasted key is encrypted) }
+      . qq{<input type="password" name="p_csr_keypass" autocomplete="off"></label></div>\n};
+  print qq{<label class="checkbox-label"><input type="checkbox" name="p_allowconv" value="1"$conv_ck> }
+      . qq{Allow download of a newly generated private key (over HTTPS)</label>\n};
+  print qq{<div class="note-tip">The CSR is public and downloadable. A newly generated }
+      . qq{private key downloads only over HTTPS with the box above ticked, and is never }
+      . qq{shown on the page.</div>\n};
+  print qq{</div>\n};
+
+  print qq{<div class="action-row"><button type="submit" class="btn btn-primary">Generate CSR</button> }
+      . qq{<a class="btn" href="/cgi-bin/} . esc($ProgName) . qq{">Cancel</a></div>\n};
+  print $query->end_form;
+
+  print qq{<script nonce="$CSP_NONCE">\n};
+  print <<'JS';
+(function(){
+  var rows = document.getElementById('csr-san-rows');
+  var add  = document.getElementById('csr-san-add');
+  if (add && rows) add.addEventListener('click', function(){
+    var first = rows.querySelector('.csr-san-row');
+    if (!first) return;
+    var clone = first.cloneNode(true);
+    var inp = clone.querySelector('input.csr-san-val'); if (inp) inp.value = '';
+    rows.appendChild(clone);
+  });
+  if (rows) rows.addEventListener('click', function(ev){
+    var b = ev.target.closest ? ev.target.closest('[data-csr-del]') : null;
+    if (!b) return;
+    var all = rows.querySelectorAll('.csr-san-row');
+    if (all.length > 1) { b.parentNode.remove(); }
+    else { var i = b.parentNode.querySelector('input.csr-san-val'); if (i) i.value = ''; }
+  });
+})();
+JS
+  print qq{</script>\n};
+  page_foot( $query, new_query => 1 );
+}
+
+# Screen 2: generate the CSR and show the result.
+sub csr_generate_page
+{
+  my $query = shift;
+
+  # On any failure, hand control back to the entry form with the error and the
+  # user's input preserved, instead of a dead-end error page (a no-store POST
+  # result whose browser-Back then shows "Document Expired"). page_head is
+  # therefore emitted only on success below; csr_form_page emits its own.
+  my $fail = sub { csr_form_page( $query, error => $_[0] ); };
+
+  return $fail->('CSR generation needs the openssl binary, which is not available on this host.')
+      unless $HAVE_OPENSSL;
+  return $fail->('CSR generation handles private-key material and is only available over HTTPS.')
+      unless is_https($query);
+
+  my %subj = (
+    CN    => _csr_clean_dn( scalar $query->param('p_csr_cn') ),
+    O     => _csr_clean_dn( scalar $query->param('p_csr_o') ),
+    OU    => _csr_clean_dn( scalar $query->param('p_csr_ou') ),
+    C     => _csr_clean_dn( scalar $query->param('p_csr_c') ),
+    ST    => _csr_clean_dn( scalar $query->param('p_csr_st') ),
+    L     => _csr_clean_dn( scalar $query->param('p_csr_l') ),
+    email => _csr_clean_dn( scalar $query->param('p_csr_email') ),
+  );
+  return $fail->('A Common Name (CN) is required.') unless length $subj{CN};
+
+  my @types = $query->multi_param('p_san_type');
+  my @vals  = $query->multi_param('p_san_val');
+  my @san;
+  for my $i ( 0 .. $#vals )
+  {
+    my @ok = _csr_san_ok( $types[$i], $vals[$i] );
+    push @san, [ @ok ] if @ok;
+  }
+
+  my $digest  = _csr_pick( scalar $query->param('p_csr_digest'),
+                           { sha256 => 1, sha384 => 1, sha512 => 1 }, 'sha256' );
+  my $keymode = ( ( $query->param('p_csr_keymode') // 'new' ) eq 'existing' ) ? 'existing' : 'new';
+  my $dir     = conv_tmp_dir();
+  my ( $keyfile, $passfile, $genkey, $cn_base );
+  $cn_base = safe_name( $subj{CN} );
+
+  if ( $keymode eq 'existing' )
+  {
+    my $kp = scalar $query->param('p_csr_key');
+    $kp = '' unless defined $kp;
+    $kp =~ s/\r//g;
+    return $fail->('Paste a PEM private key, or choose "Generate a new private key".')
+        unless $kp =~ /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+    require File::Temp;
+    my ( $kfh, $kf ) =
+        File::Temp::tempfile( 'cvcsrkXXXXXX', DIR => $dir, SUFFIX => '.key', UNLINK => 0 );
+    binmode $kfh; print $kfh $kp; close $kfh; chmod 0600, $kf;
+    $keyfile = $kf;
+    my $pass = scalar $query->param('p_csr_keypass');
+    $passfile = _pw_file( $pass, $dir ) if defined $pass && length $pass;
+  }
+  else
+  {
+    unless ( $query->param('p_allowconv') )
+    {
+      return $fail->( 'To generate a NEW private key you must tick '
+                    . '"Allow download of a newly generated private key" on the form, '
+                    . 'so the key can be delivered to you. Nothing was generated.' );
+    }
+    my $alg   = ( uc( $query->param('p_csr_alg') // '' ) eq 'EC' ) ? 'ec' : 'rsa';
+    my $bits  = _csr_pick( scalar $query->param('p_csr_bits'),
+                           { 2048 => 1, 3072 => 1, 4096 => 1 }, 2048 );
+    my $curve = _csr_pick( scalar $query->param('p_csr_curve'),
+                           { 'P-256' => 1, 'P-384' => 1, 'P-521' => 1 }, 'P-256' );
+    my $err;
+    ( $keyfile, $err ) = _csr_newkey( $alg, $bits, $curve, $dir );
+    return $fail->( 'Key generation failed: ' . $err ) if $err;
+    $genkey = 1;
+  }
+
+  my ( $csr_pem, $cerr ) = csr_build( $keyfile, \%subj, \@san, $digest, $passfile );
+
+  my $key_pem;
+  if ( $genkey && defined $keyfile && open my $r, '<:raw', $keyfile )
+  { local $/; $key_pem = <$r>; close $r; }
+  unlink grep { defined } ( $keyfile, $passfile );
+
+  return $fail->( $cerr || 'CSR generation failed.' ) unless defined $csr_pem;
+
+  # Success: now emit the page and show the generated CSR (and key, if new).
+  page_head( $query, no_store => 1 );
+  print "<h1>Certificate signing request</h1>\n";
+
+  #--- the CSR (public) -----------------------------------------------------
+  print qq{<div class="tool-section"><h2 class="tool-section-title">Generated CSR</h2>\n};
+  print qq{<p class="rev-detail">This request is public &ndash; copy it or download it and }
+      . qq{submit it to your CA.</p>\n};
+  print qq{<textarea id="csr-pem" class="cer-input" rows="12" readonly>} . esc($csr_pem)
+      . qq{</textarea>\n};
+  print qq{<div class="action-row"><button type="button" class="btn" id="csr-copy">Copy</button> }
+      . qq{<button type="button" class="btn" id="csr-dl" data-fname="} . esc( "$cn_base.csr" )
+      . qq{">Download .csr</button></div>\n};
+  print qq{</div>\n};
+
+  #--- CSR summary (reuse the PKCS#10 view) ---------------------------------
+  if ($HAVE_PKCS10)
+  {
+    my ($body) = $csr_pem =~ /-----BEGIN[^-]+-----(.*?)-----END/s;
+    print decode_csr( $body, 1 ) if defined $body;
+  }
+
+  #--- the new private key (secret; gated download via the token bundle) ----
+  if ( $genkey && defined $key_pem && length $key_pem )
+  {
+    conv_tmp_reap();
+    my $tok = conv_bundle_store( { key => $key_pem, cn => $subj{CN} } );
+    if ( defined $tok )
+    {
+      print qq{<div class="tool-section conv-section"><h2 class="tool-section-title">New private key</h2>\n};
+      print qq{<div class="conv-caution">This is the <strong>unencrypted private key</strong> for the }
+          . qq{request above. Keep it safe &ndash; it is streamed only to you over this HTTPS }
+          . qq{connection (<code>Cache-Control: no-store</code>), built from a 0600 server-side file }
+          . qq{that is removed immediately, and is never shown on the page.</div>\n};
+      print $query->start_form( -method => 'POST' );
+      print qq{<input type="hidden" name="p_allowconv" value="1">\n};
+      print qq{<input type="hidden" name="cv_token" value="$tok">\n};
+      my $item = sub {
+        my ( $val, $label, $desc ) = @_;
+        print qq{<div class="conv-item"><button type="submit" name="dl" value="$val" }
+            . qq{class="btn conv-btn">$label</button><span class="conv-desc">$desc</span></div>\n};
+      };
+      $item->( 'key_trad',  'Private key &ndash; traditional', 'Unencrypted PKCS#1 / SEC1 (<code>RSA/EC PRIVATE KEY</code>).' );
+      $item->( 'key_pkcs8', 'Private key &ndash; PKCS#8',      'Unencrypted PKCS#8 (<code>PRIVATE KEY</code>).' );
+      $item->( 'key_enc',   'Private key &ndash; encrypted',   'AES-256 PKCS#8; set the password at right.' );
+      print qq{<div class="pw-field"><label>Password for the encrypted key }
+          . qq{<input type="password" name="out_keypass" autocomplete="off"></label></div>\n};
+      print $query->end_form;
+      print qq{</div>\n};
+    }
+  }
+
+  print qq{<script nonce="$CSP_NONCE">\n};
+  print <<'JS';
+(function(){
+  var ta = document.getElementById('csr-pem');
+  var cp = document.getElementById('csr-copy');
+  var dl = document.getElementById('csr-dl');
+  if (cp && ta) cp.addEventListener('click', function(){
+    ta.select(); try { document.execCommand('copy'); } catch(e){}
+  });
+  if (dl && ta) dl.addEventListener('click', function(){
+    try {
+      var blob = new Blob([ta.value], { type: 'application/pkcs10' });
+      var u = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = u; a.download = dl.getAttribute('data-fname') || 'request.csr';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function(){ URL.revokeObjectURL(u); }, 1000);
+    } catch(e){}
+  });
+})();
+JS
+  print qq{</script>\n};
+  page_foot( $query, new_query => 1 );
+}
+
+sub handle_download
+{
+  my $query = shift;
+  my $act = $query->param('dl');
+  return 0 unless defined $act && length $act;
+
+  if ( !is_https($query) || !$query->param('p_allowconv') )
+  {
+    print $query->header( -type => 'text/plain', -status => '403 Forbidden',
+                          -X_Content_Type_Options => 'nosniff',
+                          -'Cache-Control' => 'no-store' );
+    print "Conversion is only available over HTTPS with 'Allow conversion' enabled.\n";
+    return 1;
+  }
+
+  # F-01: key material is held server-side; the form carries only a token.
+  conv_tmp_reap();
+  my $bundle = conv_bundle_load( scalar $query->param('cv_token') );
+  unless ($bundle)
+  {
+    print $query->header( -type => 'text/plain', -status => '400 Bad Request',
+                          -X_Content_Type_Options => 'nosniff',
+                          -'Cache-Control' => 'no-store' );
+    print "Conversion session expired or invalid. Please decode the "
+        . "certificate again to start a new download session.\n";
+    return 1;
+  }
+  my $key   = defined $bundle->{key}   ? $bundle->{key}   : '';
+  my $leaf  = defined $bundle->{cert}  ? $bundle->{cert}  : '';
+  my $inter = defined $bundle->{inter} ? $bundle->{inter} : '';
+  my $root  = defined $bundle->{root}  ? $bundle->{root}  : '';
+  my $cn    = defined $bundle->{cn}    ? $bundle->{cn}    : '';
+  my $base  = safe_name($cn);
+
+  my $pem_mime = 'application/x-pem-file';
+  my ( $bytes, $err, $fname, $mime );
+
+  if ( $act eq 'cert' )        { $bytes = $leaf; $fname = "$base.crt"; $mime = $pem_mime; }
+  elsif ( $act eq 'cert_der' ) { $bytes = cert_der_from_pem($leaf); $fname = "$base.der"; $mime = 'application/pkix-cert'; }
+  elsif ( $act eq 'key_der_trad' )  { $bytes = pem_body_der($key); $fname = "${base}_key_trad.der"; $mime = 'application/octet-stream'; }
+  elsif ( $act eq 'key_der_pkcs8' ) { ( $bytes, $err ) = key_convert_file( [qw(pkcs8 -topk8 -nocrypt -outform DER)], $key ); $fname = "${base}_key_pkcs8.der"; $mime = 'application/octet-stream'; }
+  elsif ( $act eq 'key_der_enc' )   { my ( $pa, $pwf ) = _pass_arg( scalar $query->param('out_derpass') ); ( $bytes, $err ) = key_convert_file( [ 'pkcs8', '-topk8', '-v2', 'aes-256-cbc', '-outform', 'DER', '-passout', $pa ], $key ); unlink $pwf if defined $pwf; $fname = "${base}_key_encrypted.der"; $mime = 'application/octet-stream'; }
+  elsif ( $act eq 'chain_p7b' )        { ( $bytes, $err ) = chain_to_p7b_der( join( "\n", grep { length } ( $leaf, $inter ) ) ); $fname = "${base}_fullchain.p7b"; $mime = 'application/x-pkcs7-certificates'; }
+  elsif ( $act eq 'chain_p7b_root' )   { $err = 'no root certificate available' unless length $root; unless ($err) { ( $bytes, $err ) = chain_to_p7b_der( join( "\n", grep { length } ( $leaf, $inter, $root ) ) ); } $fname = "${base}_fullchain_with_root.p7b"; $mime = 'application/x-pkcs7-certificates'; }
+  elsif ( $act eq 'key_trad' ) { $bytes = $key;  $fname = "$base.key"; $mime = $pem_mime; }
+  elsif ( $act eq 'key_pkcs8' ){ ( $bytes, $err ) = key_to_pkcs8($key);   $fname = "${base}_pkcs8.key"; $mime = $pem_mime; }
+  elsif ( $act eq 'key_enc' )  { ( $bytes, $err ) = key_to_encrypted( $key, scalar $query->param('out_keypass') ); $fname = "${base}_encrypted.key"; $mime = $pem_mime; }
+  elsif ( $act eq 'inter' )    { $bytes = $inter; $fname = "${base}_intermediates.pem"; $mime = $pem_mime;
+                                 $err = 'no intermediate certificates' unless length $bytes; }
+  elsif ( $act eq 'inter_root' ){ $err = 'no root certificate available' unless length $root;
+                                  $bytes = join( "\n", grep { length } ( $inter, $root ) ) . "\n";
+                                  $fname = "${base}_intermediates_with_root.pem"; $mime = $pem_mime; }
+  elsif ( $act eq 'fullchain' ){ $bytes = join( "\n", grep { length } ( $leaf, $inter, $root ) ) . "\n";
+                                 $fname = "${base}_fullchain.pem"; $mime = $pem_mime; }
+  elsif ( $act eq 'bundle' )   { $bytes = join( "\n", grep { length } ( $key, $leaf, $inter, $root ) ) . "\n";
+                                 $fname = "${base}_bundle.pem"; $mime = $pem_mime; }
+  elsif ( $act eq 'pfx' )      { ( $bytes, $err ) = make_pfx( $key, $leaf, $inter, $cn, scalar $query->param('out_pfxpass'), scalar $query->param('out_pfxalias') );
+                                 $fname = "$base.pfx"; $mime = 'application/x-pkcs12'; }
+  elsif ( $act eq 'pfx_root' ) { $err = 'no root certificate available' unless length $root;
+                                 unless ($err) { ( $bytes, $err ) = make_pfx( $key, $leaf, join( "\n", grep { length } ( $inter, $root ) ), $cn, scalar $query->param('out_pfxpass'), scalar $query->param('out_pfxalias') ); }
+                                 $fname = "${base}_with_root.pfx"; $mime = 'application/x-pkcs12'; }
+  elsif ( $act eq 'jks' )      { ( $bytes, $err ) = make_jks( $key, $leaf, $inter, $cn,
+                                     scalar $query->param('out_jkspass'), scalar $query->param('out_jksalias') );
+                                 $fname = "$base.jks"; $mime = 'application/octet-stream'; }
+  elsif ( $act eq 'jks_root' ) { $err = 'no root certificate available' unless length $root;
+                                 unless ($err) { ( $bytes, $err ) = make_jks( $key, $leaf, join( "\n", grep { length } ( $inter, $root ) ), $cn,
+                                     scalar $query->param('out_jkspass'), scalar $query->param('out_jksalias') ); }
+                                 $fname = "${base}_with_root.jks"; $mime = 'application/octet-stream'; }
+  else { $err = 'unknown action'; }
+
+  if ( defined $err || !defined $bytes || $bytes eq '' )
+  {
+    # Render a proper, styled error page (HTTP 200 so Apache does not replace
+    # it with its own ErrorDocument), rather than a bare text/plain 400.
+    page_head( $query, no_store => 1 );
+    print "<h1>Conversion failed</h1>\n";
+    print qq{<div class="tool-section conv-section">\n}
+        . qq{<div class="conv-caution">}
+        . esc( 'Conversion failed: ' . ( $err || 'empty output' ) )
+        . qq{</div>\n}
+        . qq{<p class="rev-detail">Use your browser&rsquo;s Back button to return }
+        . qq{to the decoded certificate, then try the download again.</p>\n}
+        . qq{</div>\n};
+    page_foot( $query, new_query => 1 );
+    return 1;
+  }
+
+  stream_download( $query, $fname, $mime, $bytes );
+  return 1;
+}
+
+#------------------------------------------------------------------------------#
+# render the conversion / download panel from normalised components            #
+#   $c = { key=>traditional PEM, cert=>leaf PEM, inter=>[PEM..],               #
+#          root=>PEM|undef, cn=>common name }                                  #
+#------------------------------------------------------------------------------#
+# Shown on the results page when a private key was decoded over HTTPS but
+# "Allow conversion" was not ticked: explain how to enable downloads WITHOUT
+# putting the key back into the page (re-exposing it is exactly what F-01
+# avoids, so there is no retroactive "enable" button).
+sub conv_disabled_notice
+{
+  $POST_CONTROLS_CONTENT = 1;
+  return
+      qq{<div class="tool-section conv-section">\n}
+    . qq{<h2 class="tool-section-title">Conversion / download</h2>\n}
+    . qq{<div class="conv-caution">A private key is present in this input. To }
+    . qq{download it or build a PFX / JKS / PEM bundle, tick }
+    . qq{<strong>&ldquo;Allow conversion&rdquo;</strong> on the input form and }
+    . qq{decode again. For security the key is never written into this results }
+    . qq{page, so downloads cannot be enabled afterwards without re-submitting.}
+    . qq{</div>\n}
+    . qq{</div>\n};
+}
+
+sub conversion_panel
+{
+  my ( $query, $c ) = @_;
+  return unless is_https($query) && $query->param('p_allowconv');
+  return unless defined $c->{key} && length $c->{key};   # need a private key
+  $POST_CONTROLS_CONTENT = 1;                            # a panel will be emitted
+
+  my $inter_pem = join( "\n", @{ $c->{inter} || [] } );
+  my $has_root  = ( defined $c->{root} && length $c->{root} ) ? 1 : 0;
+
+  # Sweep any crash-stranded temp files, then stash the key material SERVER-SIDE
+  # and hand the browser only an opaque token. The private key never enters the
+  # HTML/DOM; downloads re-fetch the bundle by token (F-01).
+  conv_tmp_reap();
+  my $cv_token = conv_bundle_store(
+    {
+      key   => $c->{key},
+      cert  => $c->{cert},
+      inter => $inter_pem,
+      root  => $c->{root},
+      cn    => $c->{cn},
+    }
+  );
+  unless ( defined $cv_token )
+  {
+    print qq{<div class="tool-section">\n};
+    print qq{<h2 class="tool-section-title">Conversion / download</h2>\n};
+    print qq{<div class="cert-error">Conversion is temporarily unavailable }
+        . qq{(could not create a secure download session). Please retry.</div>\n};
+    print qq{</div>\n};
+    return;
+  }
+
+  print qq{<div class="tool-section conv-section">\n};
+  print qq{<h2 class="tool-section-title">Conversion / download</h2>\n};
+  print qq{<div class="conv-caution">Several outputs here contain your }
+      . qq{<strong>unencrypted private key</strong> &ndash; not only the PFX / JKS files, }
+      . qq{but also the private-key downloads in the PEM and DER blocks. They are built on }
+      . qq{demand and streamed only to you over this HTTPS connection }
+      . qq{(<code>Cache-Control: no-store</code>). Any temporary server-side files are }
+      . qq{private to the web-server account (mode 0600), never logged, and removed }
+      . qq{automatically.</div>\n};
+  print qq{<p class="rev-detail">Generated PKCS#12 files use the OpenSSL default }
+      . qq{algorithms of this host.</p>\n};
+  if ( $c->{from_cache} )
+  {
+    print qq{<p class="rev-detail">Some chain certificates were completed from the }
+        . qq{local CA cache (each verified to have signed its child). Downloads below }
+        . qq{include them.</p>\n};
+  }
+  unless ($has_root)
+  {
+    print qq{<div class="cert-error">No root certificate present &ndash; the chain }
+        . qq{cannot be verified, so it is not possible to tell whether an }
+        . qq{intermediate certificate is missing.</div>\n};
+  }
+
+  print $query->start_form( -method => 'POST' );
+  print qq{<input type="hidden" name="p_allowconv" value="1">\n};
+  print qq{<input type="hidden" name="cv_token" value="$cv_token">\n};
+  print qq{<div class="conv-invalid" role="alert" aria-live="assertive"></div>\n};
+
+  # one export row: [ button ] [ description ]; buttons share a width so they
+  # line up vertically, with the explanation to the right.
+  my $item = sub {
+    my ( $val, $label, $desc ) = @_;
+    print qq{<div class="conv-item">}
+        . qq{<button type="submit" name="dl" value="$val" class="btn conv-btn">$label</button>}
+        . qq{<span class="conv-desc">$desc</span></div>\n};
+  };
+
+  #--- PEM block ------------------------------------------------------------
+  print qq{<div class="conv-block"><span class="conv-label">PEM</span>\n};
+  $item->( 'cert', 'Certificate', 'End-entity certificate (<code>-----BEGIN CERTIFICATE-----</code>).' )
+      if defined $c->{cert} && length $c->{cert};
+  $item->( 'key_trad', 'Private key &ndash; traditional', 'Unencrypted PKCS#1 / SEC1 key (<code>RSA/EC/DSA PRIVATE KEY</code>).' );
+  $item->( 'key_pkcs8', 'Private key &ndash; PKCS#8', 'Unencrypted PKCS#8 key (<code>PRIVATE KEY</code>).' )
+      if $HAVE_OPENSSL;
+  $item->( 'fullchain', 'Full chain', 'Leaf + intermediates (+ root), leaf first &ndash; for web servers.' );
+  $item->( 'inter', 'Intermediates', 'CA certificates only, without the root.' )
+      if length $inter_pem;
+  $item->( 'inter_root', 'Intermediates + root', 'CA certificates including the root.' )
+      if $has_root;
+  $item->( 'bundle', 'Everything bundle', 'Private key + leaf + chain in one file.' );
+  if ($HAVE_OPENSSL)
+  {
+    print qq{<div class="conv-item">}
+        . qq{<button type="submit" name="dl" value="key_enc" class="btn conv-btn">Encrypted key</button>}
+        . qq{<span class="conv-desc">Passphrase-protected PKCS#8, AES-256. Passphrase: }
+        . qq{<input type="password" name="out_keypass" autocomplete="new-password" class="pw-input pw-sm"></span></div>\n};
+  }
+  print qq{</div>\n};
+
+  #--- DER block ------------------------------------------------------------
+  print qq{<div class="conv-block"><span class="conv-label">DER</span>\n};
+  $item->( 'cert_der', 'Certificate', 'Binary X.509 certificate (<code>.der</code>).' )
+      if defined $c->{cert} && length $c->{cert};
+  $item->( 'key_der_trad', 'Private key &ndash; traditional', 'Binary PKCS#1 / SEC1 key.' );
+  $item->( 'key_der_pkcs8', 'Private key &ndash; PKCS#8', 'Binary PKCS#8 key.' )
+      if $HAVE_OPENSSL;
+  $item->( 'chain_p7b', 'Full chain (PKCS#7, no root)', 'Leaf + intermediates as a binary PKCS#7 bundle (<code>.p7b</code>).' )
+      if $HAVE_OPENSSL && defined $c->{cert} && length $c->{cert};
+  $item->( 'chain_p7b_root', 'Full chain (PKCS#7, with root)', 'Leaf + intermediates + root as a binary PKCS#7 bundle (<code>.p7b</code>).' )
+      if $HAVE_OPENSSL && defined $c->{cert} && length $c->{cert} && $has_root;
+  if ($HAVE_OPENSSL)
+  {
+    print qq{<div class="conv-item">}
+        . qq{<button type="submit" name="dl" value="key_der_enc" class="btn conv-btn">Encrypted key</button>}
+        . qq{<span class="conv-desc">Passphrase-protected PKCS#8 DER, AES-256. Passphrase: }
+        . qq{<input type="password" name="out_derpass" autocomplete="new-password" class="pw-input pw-sm"></span></div>\n};
+  }
+  print qq{</div>\n};
+
+  my $alias_def = esc( defined $c->{cn} ? $c->{cn} : '' );   # alias fields prefill with the CN
+
+  #--- PKCS#12 / PFX block ---------------------------------------------------
+  if ($HAVE_OPENSSL)
+  {
+    print qq{<div class="conv-block"><span class="conv-label">PKCS#12 / PFX</span>\n};
+    print qq{<div class="conv-row"><label class="checkbox-label" style="margin:0">PFX password: }
+        . qq{<input type="password" name="out_pfxpass" autocomplete="new-password" class="pw-input pw-sm"></label>}
+        . qq{ <label class="checkbox-label" style="margin:0">Alias: }
+        . qq{<input type="text" name="out_pfxalias" value="$alias_def" class="pw-input pw-sm conv-alias"></label></div>\n};
+    $item->( 'pfx', 'Build PFX (no root)', 'PKCS#12 with key + leaf + intermediates, without the root.' );
+    $item->( 'pfx_root', 'Build PFX (with root)', 'PKCS#12 including the root certificate.' )
+        if $has_root;
+    print qq{</div>\n};
+  }
+
+  #--- Java KeyStore (JKS) block --------------------------------------------
+  # Needs both openssl (PEM -> PKCS#12) and keytool (PKCS#12 -> JKS).
+  if ( $HAVE_OPENSSL && $HAVE_KEYTOOL )
+  {
+    print qq{<div class="conv-block"><span class="conv-label">Java KeyStore</span>\n};
+    print qq{<div class="conv-row"><label class="checkbox-label" style="margin:0">Keystore password: }
+        . qq{<input type="password" name="out_jkspass" autocomplete="new-password" class="pw-input pw-sm"></label>}
+        . qq{ <label class="checkbox-label" style="margin:0">Alias: }
+        . qq{<input type="text" name="out_jksalias" value="$alias_def" class="pw-input pw-sm conv-alias"></label></div>\n};
+    $item->( 'jks', 'Build JKS (no root)', 'Legacy Java KeyStore (<code>.jks</code>) with key + leaf + intermediates. Password min. 6 chars.' );
+    $item->( 'jks_root', 'Build JKS (with root)', 'Java KeyStore including the root certificate.' )
+        if $has_root;
+    print qq{<div class="conv-row conv-note">Note: <code>.jks</code> is the legacy format. On Java 8+ the }
+        . qq{<code>.p12</code> above also loads directly as a keystore of type <code>PKCS12</code>.</div>\n};
+    print qq{</div>\n};
+  }
+
+  print $query->end_form;
+  print qq{</div>\n};
+}
+
+# gather normalised components from a decoded PFX
+sub pfx_components
+{
+  my ( $der, $pass ) = @_;
+  $pass = '' unless defined $pass;
+
+  # Prefer the openssl binary (3.x reads modern + legacy + IBM keytool p12); the
+  # XS module (system libcrypto) is the fallback. Both yield the same hashref.
+  if ( $HAVE_OPENSSL )
+  {
+    my ( $blocks ) = _pfx_extract_cli( $der, $pass );
+    if ( $blocks && @$blocks )
+    {
+      my $c = pem_components( $blocks, undef );
+      return $c if $c;
+    }
+  }
+
+  return undef unless $HAVE_PKCS12;
+  # Match decode_pfx exactly: the XS parser needs octets (not UTF-8), and
+  # new_from_string takes ONLY the DER - the password goes to the accessors.
+  # (Passing the password to new_from_string makes the XS call croak, which is
+  # why the conversion panel never appeared for a PFX.)
+  utf8::downgrade( $der, 1 );
+  my $p12  = eval { Crypt::OpenSSL::PKCS12->new_from_string($der) } or return undef;
+  my $leaf = eval { $p12->certificate($pass) };
+  my $ca   = eval { $p12->ca_certificate($pass) };
+  my $key  = eval { $p12->private_key($pass) };
+  return undef unless defined $key && length $key;
+  my ($pk) = load_pk( $key, undef );
+  my $key_trad = $pk ? key_traditional($pk) : $key;
+  my ( @inter, $root );
+  for my $pem ( split_pem( defined $ca ? $ca : '' ) )
+  {
+    my ( undef, $self ) = cert_cn_selfsigned($pem);
+    if ($self) { $root = $pem; } else { push @inter, $pem; }
+  }
+  my ($cn) = cert_cn_selfsigned( defined $leaf ? $leaf : '' );
+  return cache_complete_components( { key => $key_trad, cert => $leaf, inter => \@inter, root => $root, cn => $cn } );
+}
+
+# gather normalised components from pasted PEM blocks (+ passphrase)
+sub pem_components
+{
+  my ( $blocks, $pass ) = @_;      # $blocks: arrayref of full PEM strings
+  my ( $key_pem, @certs );
+  for my $pem (@$blocks)
+  {
+    if    ( $pem =~ /PRIVATE KEY-----/ )            { $key_pem = $pem unless defined $key_pem; }
+    elsif ( $pem =~ /BEGIN CERTIFICATE-----/ )      { push @certs, $pem; }
+  }
+  return undef unless defined $key_pem;
+  my ($pk) = load_pk( $key_pem, $pass );
+  return undef unless $pk;
+  my $key_trad = key_traditional($pk);
+  my $key_fp   = key_pem_spki_sha256($key_trad);
+  my ( $leaf, @rest );
+  for my $pem (@certs)
+  {
+    my $fp = cert_spki_sha256($pem);
+    if ( !defined $leaf && defined $key_fp && defined $fp && $fp eq $key_fp )
+    { $leaf = $pem; } else { push @rest, $pem; }
+  }
+  return undef unless defined $leaf;           # need the cert that matches the key
+  my ( @inter, $root );
+  for my $pem (@rest)
+  {
+    my ( undef, $self ) = cert_cn_selfsigned($pem);
+    if ($self) { $root = $pem; } else { push @inter, $pem; }
+  }
+  my ($cn) = cert_cn_selfsigned($leaf);
+  return cache_complete_components( { key => $key_trad, cert => $leaf, inter => \@inter, root => $root, cn => $cn } );
+}
+
+#------------------------------------------------------------------------------#
+# CA-certificate cache: harvest uploaded CAs and complete broken chains.       #
+#   A cached CA is only ever added to a chain when it is verified to have      #
+#   signed the child certificate (CryptX). Signature-verified completion       #
+#   is NOT a trust validation - it only fills gaps.                            #
+#------------------------------------------------------------------------------#
+our @CA_CACHE_CERTS;
+our $CA_CACHE_LOADED = 0;
+
+# certificate signature OID (hex of the OID value octets) -> [ key type, hash ]
+our %SIGALG = (
+  '2A864886F70D010105' => [ 'RSA', 'SHA1'   ],
+  '2A864886F70D01010B' => [ 'RSA', 'SHA256' ],
+  '2A864886F70D01010C' => [ 'RSA', 'SHA384' ],
+  '2A864886F70D01010D' => [ 'RSA', 'SHA512' ],
+  '2A8648CE3D040301'   => [ 'ECC', 'SHA1'   ],
+  '2A8648CE3D040302'   => [ 'ECC', 'SHA256' ],
+  '2A8648CE3D040303'   => [ 'ECC', 'SHA384' ],
+  '2A8648CE3D040304'   => [ 'ECC', 'SHA512' ],
+);
+
+sub ca_enabled { return ( length $CA_CACHE && $HAVE_PK ) ? 1 : 0; }
+
+sub cert_pem_from_der
+{
+  my $der = shift;
+  return "-----BEGIN CERTIFICATE-----\n" . MIME::Base64::encode_base64($der)
+       . "-----END CERTIFICATE-----\n";
+}
+sub cert_der_from_pem
+{
+  my $pem = shift;
+  my ($b) = $pem =~ /-----BEGIN CERTIFICATE-----(.*?)-----END/s;
+  return undef unless $b;
+  return MIME::Base64::decode_base64($b);
+}
+# DER bytes of any single PEM block (used for the traditional key -> DER)
+sub pem_body_der
+{
+  my $pem = shift;
+  my ($b) = $pem =~ /-----BEGIN [^-]+-----(.*?)-----END/s;
+  return undef unless defined $b;
+  return MIME::Base64::decode_base64($b);
+}
+sub _fp { require Digest::SHA; return Digest::SHA::sha256_hex( $_[0] ); }
+
+sub _self_signed
+{
+  my $d = shift;
+  my $s = $d->Subject; my $i = $d->Issuer;
+  my $sdn = ( $s && @$s ) ? join( ',', @$s ) : '';
+  my $idn = ( $i && @$i ) ? join( ',', @$i ) : '';
+  return ( length $sdn && $sdn eq $idn ) ? 1 : 0;
+}
+
+# split a certificate DER into (tbsCertificate DER, sigAlg OID hex, signature)
+sub cert_sig_parts
+{
+  my $d = shift;
+  my ( $t, $hl ) = _tlv( $d, 0 );                 return unless $t == 0x30;
+  my $o = $hl;
+  my ( $t1, $h1, $l1, $v1 ) = _tlv( $d, $o );     return unless $t1 == 0x30;  # tbsCertificate
+  my $tbs = substr( $d, $o, $v1 );
+  my $p = $o + $v1;
+  my ( $t2, $h2, $l2, $v2 ) = _tlv( $d, $p );     return unless $t2 == 0x30;  # sigAlg
+  my ( $ot, $oh, $ol )      = _tlv( $d, $p + $h2 );return unless $ot == 0x06;  # OID
+  my $oid = uc unpack( 'H*', substr( $d, $p + $h2 + $oh, $ol ) );
+  $p += $v2;
+  my ( $t3, $h3, $l3 ) = _tlv( $d, $p );          return unless $t3 == 0x03;  # BIT STRING
+  my $sig = substr( $d, $p + $h3 + 1, $l3 - 1 );  # drop the "unused bits" byte
+  return ( $tbs, $oid, $sig );
+}
+
+# CryptX public key + type ('RSA'|'ECC') from a certificate DER
+# Import the SPKI as a PEM "PUBLIC KEY" block: older CryptX releases do not
+# reliably auto-detect a raw DER SubjectPublicKeyInfo, but handle PEM robustly.
+sub cert_pubkey
+{
+  my $der = shift;
+  return ( undef, undef ) unless $HAVE_PK;
+  my $spki = _spki_from_cert_der($der);
+  return ( undef, undef ) unless defined $spki;
+  my $pem = "-----BEGIN PUBLIC KEY-----\n"
+          . MIME::Base64::encode_base64($spki)
+          . "-----END PUBLIC KEY-----\n";
+  for my $cls (qw(Crypt::PK::RSA Crypt::PK::ECC))
+  {
+    my $pk = eval { $cls->new( \$pem ) };
+    return ( $pk, ( $cls =~ /RSA/ ? 'RSA' : 'ECC' ) ) if $pk;
+  }
+  return ( undef, undef );
+}
+
+# verified: did $issuer_der sign $child_der?
+# Try the pure-Perl CryptX path first; if it cannot confirm, fall back to an
+# openssl signature check (robust across CryptX versions / key encodings).
+sub cert_signed_by
+{
+  my ( $child_der, $issuer_der ) = @_;
+  my ( $tbs, $oid, $sig ) = cert_sig_parts($child_der);
+  return 0 unless defined $sig;
+  my $alg = $SIGALG{$oid};
+  return 0 unless $alg;                            # unknown algorithm -> do not trust
+  my ( $type, $hash ) = @$alg;
+
+  if ($HAVE_PK)
+  {
+    my ( $pk, $pktype ) = cert_pubkey($issuer_der);
+    if ( $pk && $pktype eq $type )
+    {
+      # X.509 RSA signatures are PKCS#1 v1.5; pass the padding EXPLICITLY.
+      # CryptX's verify_message default is not reliably v1.5 across versions
+      # (CryptX 0.091 rejects a valid signature unless 'v1.5' is given), so a
+      # 3-argument call silently fails.  ECDSA takes no padding argument.
+      my $ok = eval {
+          $type eq 'RSA'
+              ? $pk->verify_message( $sig, $tbs, $hash, 'v1.5' )
+              : $pk->verify_message( $sig, $tbs, $hash );
+      };
+      return 1 if $ok;
+    }
+  }
+
+  # fallback: openssl dgst -verify against the issuer's public key
+  return cert_signed_by_openssl( $child_der, $issuer_der, $tbs, $sig, $hash );
+}
+
+# openssl signature-verification fallback.  Writes the issuer public key (PEM),
+# the tbsCertificate bytes and the signature to short-lived 0600 temp files and
+# runs `openssl dgst -<hash> -verify pub -signature sig tbs`.  No key material.
+sub cert_signed_by_openssl
+{
+  my ( $child_der, $issuer_der, $tbs, $sig, $hash ) = @_;
+  return 0 unless $HAVE_OPENSSL;
+  require File::Temp;
+  require Fcntl;
+
+  # issuer public key as PEM (via openssl, no temp file needed for this step)
+  my ( $pub, $perr, $prc ) =
+      openssl_capture( [qw(x509 -pubkey -noout)], cert_pem_from_der($issuer_der) );
+  return 0 unless $prc == 0 && $pub =~ /PUBLIC KEY/;
+
+  my $dir = ( length $CONV_TMP && -d $CONV_TMP ) ? $CONV_TMP
+          : ( $ENV{TMPDIR} && -d $ENV{TMPDIR} ) ? $ENV{TMPDIR} : '/tmp';
+  my @tmp;
+  my $ok = 0;
+  my $write = sub {
+    my ( $suf, $data ) = @_;
+    my ( $fh, $pn ) = File::Temp::tempfile(
+        "decsig_XXXXXX", DIR => $dir, SUFFIX => $suf, UNLINK => 0 );
+    binmode $fh; print $fh $data; close $fh;
+    chmod 0600, $pn;
+    push @tmp, $pn;
+    return $pn;
+  };
+  eval {
+    my $pubf = $write->( '.pem', $pub );
+    my $tbsf = $write->( '.bin', $tbs );
+    my $sigf = $write->( '.sig', $sig );
+    my $dg = lc $hash;                             # sha1 / sha256 / sha384 / sha512
+    my ( $out, $err, $rc ) =
+        openssl_capture( [ 'dgst', "-$dg", '-verify', $pubf, '-signature', $sigf, $tbsf ] );
+    $ok = 1 if $rc == 0 && $out =~ /Verified\s+OK/i;
+  };
+  unlink @tmp if @tmp;
+  return $ok;
+}
+
+# Reliable CA detection from the basicConstraints cA BOOLEAN in the DER. This is
+# the authoritative CA marker per RFC 5280 and is present even when KeyUsage is
+# absent (many enterprise roots, e.g. "... Root CA", carry CA:TRUE but no
+# KeyUsage). Reading the actual cA boolean also avoids the Crypt::X509
+# BasicConstraints accessor, which reports truthy even for CA:FALSE leaves.
+sub _bc_is_ca
+{
+  my $der  = shift;
+  my $exts = _extensions_der($der);
+  return 0 unless defined $exts;
+  my $oid = pack( 'H*', '0603551D13' );                # OID 2.5.29.19 basicConstraints
+  my ( $p, $elen, $extn ) = ( 0, length $exts, undef );
+  while ( $p < $elen )
+  {
+    my ( $t, $hl, $len, $tot ) = _tlv( $exts, $p );
+    last unless $t == 0x30;
+    my $ec = $p + $hl;
+    my ( $ot, $oh, $ol, $otot ) = _tlv( $exts, $ec );
+    if ( $ot == 0x06 && substr( $exts, $ec, $otot ) eq $oid )
+    {
+      my $q = $ec + $otot;
+      my ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q );
+      if ( $ct == 0x01 ) { $q += $ctot; ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q ); }  # skip critical
+      if ( $ct == 0x04 ) { $extn = substr( $exts, $q + $ch, $cl ); last; }
+    }
+    $p += $tot;
+  }
+  return 0 unless defined $extn;
+  # extnValue content is SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLen INTEGER OPT }
+  my ( $st, $sh, $sl ) = _tlv( $extn, 0 );
+  return 0 unless $st == 0x30 && $sl > 0;              # empty SEQUENCE -> cA FALSE
+  my ( $bt, $bh, $bl ) = _tlv( $extn, $sh );
+  return 0 unless $bt == 0x01 && $bl >= 1;             # first element is the cA BOOLEAN
+  return ( ord( substr( $extn, $sh + $bh, 1 ) ) != 0 ) ? 1 : 0;   # cA TRUE?
+}
+
+sub cert_is_ca
+{
+  my $der = shift;
+  return 1 if _bc_is_ca($der);                         # basicConstraints cA:TRUE (authoritative)
+  my $d = eval { Crypt::X509->new( cert => $der ) };
+  return 0 if !$d || $d->error;
+  return ( $d->KeyUsage && grep { /keyCertSign/i } @{ $d->KeyUsage } ) ? 1 : 0;
+}
+
+# Fingerprints of the certificates in the primed trust-store bundles. Those
+# <sha256>.pem cache entries were deliberately seeded by prime_trust.pl and must
+# NOT count against the harvest flood-cap below (the cap bounds CAs harvested
+# from web uploads, so a primed cache can never starve a legitimate harvest -
+# e.g. an internal root). Cache filenames are the lower-case SHA-256, so the
+# exemption is a filename-vs-fingerprint compare, no file reads. Loaded once per
+# process; a cap heuristic only (trust is decided separately against the bundles).
+our %CA_BUNDLE_FP;
+our $CA_BUNDLE_FP_LOADED = 0;
+sub ca_bundle_fps
+{
+  return \%CA_BUNDLE_FP if $CA_BUNDLE_FP_LOADED;
+  $CA_BUNDLE_FP_LOADED = 1;
+  %CA_BUNDLE_FP = ();                      # rebuild fresh (bundles may have been re-primed)
+  for my $st ( trust_stores() )
+  {
+    $CA_BUNDLE_FP{ lc _fp($_) } = 1 for @{ trust_store_ders( $st->{path} ) };
+  }
+  return \%CA_BUNDLE_FP;
+}
+
+# store a CA certificate in the cache (deduplicated by SHA-256 fingerprint)
+sub ca_cache_harvest
+{
+  my $der = shift;
+  return unless ca_enabled() && defined $der && length $der;
+  return unless cert_is_ca($der);
+  eval {
+    unless ( -d $CA_CACHE )
+    {
+      require File::Path;
+      File::Path::make_path( $CA_CACHE, { mode => 0700 } );   # dir needs the x bit
+    }
+    my $f = "$CA_CACHE/" . _fp($der) . '.pem';
+    unless ( -e $f )
+    {
+      # Cap the number of HARVESTED CA files so the cache cannot be flooded with
+      # unique self-signed CAs from web uploads. Trust is always bounded to the
+      # trust stores, so a full cache only loses the auto-complete convenience,
+      # never trust. The primed trust-store roots are exempt (ca_bundle_fps), so
+      # seeding all four stores never starves a real harvest. Count once, only
+      # when actually about to add a new entry.
+      if ( $CA_CACHE_MAX > 0 && opendir my $dh, $CA_CACHE )
+      {
+        my $fps = ca_bundle_fps();
+        my $n = 0;
+        while ( defined( my $e = readdir $dh ) )
+        {
+          next unless $e =~ /\.pem$/;
+          next if $e =~ /_trust\.pem$/;                 # a trust bundle, not a cache entry
+          ( my $stem = $e ) =~ s/\.pem$//;
+          next if $fps->{ lc $stem };                   # a primed trust-store root -> exempt
+          $n++;
+        }
+        closedir $dh;
+        return if $n >= $CA_CACHE_MAX;                  # harvest cap reached -> do not persist more
+      }
+      require Fcntl;
+      my $tmp = "$f.$$.tmp";
+      # O_EXCL: create a fresh file, never follow a pre-existing symlink at the
+      # temp path; 0600; written then atomically renamed into place.
+      if ( sysopen my $fh, $tmp,
+           Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0600 )
+      {
+        print $fh cert_pem_from_der($der);
+        if ( close $fh ) { rename $tmp, $f or unlink $tmp; }
+        else             { unlink $tmp; }             # short write -> discard
+      }
+    }
+  };
+}
+
+# lazily load the cached CA certificates (once per request)
+sub ca_cache_list
+{
+  return \@CA_CACHE_CERTS if $CA_CACHE_LOADED;
+  $CA_CACHE_LOADED = 1;
+  @CA_CACHE_CERTS = ();
+  return \@CA_CACHE_CERTS unless ca_enabled() && -d $CA_CACHE;
+  if ( opendir my $dh, $CA_CACHE )
+  {
+    for my $e ( sort readdir $dh )
+    {
+      next unless $e =~ /\.pem$/;
+      next if $e =~ /_trust\.pem$/;                 # a trust bundle (multi-cert), not a cache entry
+      open my $fh, '<', "$CA_CACHE/$e" or next;
+      local $/; my $pem = <$fh>; close $fh;
+      my $der = cert_der_from_pem($pem) or next;
+      my $d = eval { Crypt::X509->new( cert => $der ) };
+      next if !$d || $d->error;
+      # Keep cached certificates only until they expire: an expired CA cannot
+      # usefully complete a chain, so drop the file and skip it.
+      my $na = eval { $d->not_after };
+      if ( defined $na && $na =~ /^\d+$/ && time > $na )
+      {
+        unlink "$CA_CACHE/$e";
+        next;
+      }
+      my $s   = $d->Subject;
+      my $ski = $d->subject_keyidentifier;
+      push @CA_CACHE_CERTS, {
+          der     => $der,
+          subject => ( $s && @$s ) ? join( ',', @$s ) : '',
+          ski     => ( defined $ski ? uc unpack( 'H*', $ski ) : '' ),
+      };
+    }
+    closedir $dh;
+  }
+  return \@CA_CACHE_CERTS;
+}
+
+# find the verified issuer DER of $child_der among @$known, then the cache
+# Return ALL certificates in the pool that cryptographically signed the child,
+# in pool order. (More than one is the cross-signing case: a self-signed root
+# and one or more cross-signed siblings share the same issuing key.)
+sub find_issuer_candidates
+{
+  my ( $child_der, $known ) = @_;
+  my $d = eval { Crypt::X509->new( cert => $child_der ) };
+  return () if !$d || $d->error;
+  return () if _self_signed($d);                   # a root needs no issuer
+  my $iss = $d->Issuer;
+  my $idn = ( $iss && @$iss ) ? join( ',', @$iss ) : '';
+  my $aki = $d->key_identifier;
+  my $akihex = defined $aki ? uc unpack( 'H*', $aki ) : '';
+  my $child_fp = _fp($child_der);
+
+  my @pool = map { { der => $_ } } @$known;
+  push @pool, @{ ca_cache_list() };
+  push @pool, map { { der => $_ } } @{ customer_trust_ders() };   # admin-curated roots
+  my @matched;                                      # all candidates that sign the child
+  for my $cand (@pool)
+  {
+    next if _fp( $cand->{der} ) eq $child_fp;
+    my $csub = $cand->{subject};
+    my $cski = $cand->{ski};
+    if ( !defined $csub || !defined $cski )
+    {
+      my $cd = eval { Crypt::X509->new( cert => $cand->{der} ) };
+      next if !$cd || $cd->error;
+      my $s = $cd->Subject; $csub = ( $s && @$s ) ? join( ',', @$s ) : '';
+      my $k = $cd->subject_keyidentifier; $cski = defined $k ? uc unpack( 'H*', $k ) : '';
+    }
+    my $match = ( length $akihex && length $cski && $akihex eq $cski )
+             || ( length $idn && length $csub && $idn eq $csub );
+    next unless $match;
+    next unless cert_signed_by( $child_der, $cand->{der} );   # cryptographic proof
+    push @matched, $cand->{der};
+  }
+  return @matched;
+}
+
+# Choose one issuer from the candidates that all sign a child, by how well it
+# advances toward a trust anchor. $trusted / $selfsigned are coderefs (der ->
+# bool). Order of preference:
+#   1. a candidate that is itself trusted  -> stop at the anchor (covers the
+#      USERTrust case: the self-signed root IS in the store);
+#   2. else a NON-self-signed candidate    -> a cross-sign that keeps climbing
+#      toward a trusted root, in preference to a self-signed dead-end (covers
+#      Let's Encrypt "Root YR" cross-signed by ISRG Root X1: the self-signed
+#      Root YR is not yet in any store, but the cross-sign reaches X1);
+#   3. else the first candidate.
+# This is pure (no crypto) so it is unit-tested directly.
+sub _pick_issuer
+{
+  my ( $cand, $trusted, $selfsigned ) = @_;
+  return undef unless $cand && @$cand;
+  for my $c (@$cand) { return $c if $trusted->($c); }
+  for my $c (@$cand) { return $c unless $selfsigned->($c); }
+  return $cand->[0];
+}
+
+# Single best issuer for chain/diagram building (no trust store in play): prefer
+# a self-signed root so the chain terminates at an anchor rather than detouring
+# up a legacy cross-sign.
+sub find_issuer_der
+{
+  my ( $child_der, $known ) = @_;
+  my @matched = find_issuer_candidates( $child_der, $known );
+  return undef unless @matched;
+  for my $m (@matched)
+  {
+    my $d = eval { Crypt::X509->new( cert => $m ) };
+    return $m if $d && !$d->error && _self_signed($d);
+  }
+  return $matched[0];
+}
+
+# walk from the leaf up, returning (\@ordered_ca_ders, \@is_from_cache)
+sub resolve_chain
+{
+  my ( $leaf_der, $known ) = @_;
+  return ( [], [] ) unless ca_enabled();
+  my %known_fp = map { _fp($_) => 1 } @$known;
+  my ( @chain, @fromcache, %seen );
+  my $cur = $leaf_der;
+  while (1)
+  {
+    my $iss = find_issuer_der( $cur, $known );
+    last unless defined $iss;
+    my $fp = _fp($iss);
+    last if $seen{$fp}++;                           # loop guard
+    push @chain, $iss;
+    push @fromcache, ( $known_fp{$fp} ? 0 : 1 );
+    my $d = eval { Crypt::X509->new( cert => $iss ) };
+    last if !$d || _self_signed($d);                # reached a root
+    $cur = $iss;
+  }
+  return ( \@chain, \@fromcache );
+}
+
+# extend chain metadata with cache-completed CA certificates (for the diagram)
+sub complete_meta_with_cache
+{
+  my $metas = shift;
+  return $metas unless ca_enabled();
+  my @known = grep { defined } map { $_->{der} } @$metas;
+  my %have  = map { _fp($_) => 1 } @known;
+  # Suppress a cache cert that is the cross-sign twin of one already present
+  # (same public key / SPKI): adding it would only dangle as an orphan node -
+  # e.g. the self-signed Let's Encrypt "Root YR" pulled from cache when the
+  # cross-signed Root YR (issued by ISRG Root X1) is already in the chain. The
+  # key identifies the CA; a self-signed root and its cross-signed twin share it.
+  my %have_id;
+  for my $der (@known) { my $id = _spki_fp($der); $have_id{$id}++ if length $id; }
+  my $maxidx = 0;
+  $_->{idx} && $_->{idx} > $maxidx and $maxidx = $_->{idx} for @$metas;
+  my @add;
+  for my $m (@$metas)
+  {
+    next unless defined $m->{der};
+    my ( $chain, $fc ) = resolve_chain( $m->{der}, \@known );
+    for my $i ( 0 .. $#$chain )
+    {
+      my $der = $chain->[$i];
+      my $fp  = _fp($der);
+      next if $have{$fp}++;
+      my $id = _spki_fp($der);
+      next if length $id && $have_id{$id}++;        # cross-sign twin already shown
+      my $d = eval { Crypt::X509->new( cert => $der ) };
+      next if !$d || $d->error;
+      my $s = $d->Subject; my $iss = $d->Issuer;
+      push @add, {
+          idx        => ++$maxidx,
+          cn         => $d->subject_cn,
+          subject    => ( $s   && @$s   ) ? join( ',', @$s   ) : '',
+          issuer     => ( $iss && @$iss ) ? join( ',', @$iss ) : '',
+          issuer_cn  => $d->issuer_cn,
+          selfsigned => _self_signed($d),
+          der        => $der,
+          from_cache => ( $fc->[$i] ? 1 : 0 ),
+      };
+      push @known, $der;
+    }
+  }
+  return [ @$metas, @add ];
+}
+
+# Given a list of certificate DERs, return the EXTRA CA DERs from the cache that
+# complete their chains, each as [ der, 1 ] (1 = came from cache).  The input
+# DERs themselves are not returned.  Used to decode certificates in chain order.
+sub cache_completion_ders
+{
+  my $known = shift;                               # arrayref of DER
+  my @add;
+  return @add unless ca_enabled();
+  my %have = map { _fp($_) => 1 } @$known;
+  my @pool = @$known;
+  for my $der (@$known)
+  {
+    my ( $chain, $fc ) = resolve_chain( $der, \@pool );
+    for my $i ( 0 .. $#$chain )
+    {
+      my $d  = $chain->[$i];
+      my $fp = _fp($d);
+      next if $have{$fp}++;
+      push @add, [ $d, ( $fc->[$i] ? 1 : 0 ) ];
+      push @pool, $d;
+    }
+  }
+  return @add;
+}
+
+# Order [ der, cached ] pairs as a chain: leaf -> intermediate(s) -> root.
+# Certificates that are not part of any chain keep their original relative
+# order and follow the chain(s).  Matching uses the normalised DN key so
+# different DN-string formats still link.
+sub order_cert_pairs
+{
+  my $pairs = shift;                               # arrayref of [ der, cached ]
+  my @info;
+  for my $p (@$pairs)
+  {
+    my $d = eval { Crypt::X509->new( cert => $p->[0] ) };
+    my ( $sk, $ik, $ss ) = ( '', '', 0 );
+    if ( $d && !$d->error )
+    {
+      my $s = $d->Subject; my $i = $d->Issuer;
+      $sk = _dnkey( ( $s && @$s ) ? join( ',', @$s ) : '' );
+      $ik = _dnkey( ( $i && @$i ) ? join( ',', @$i ) : '' );
+      $ss = _self_signed($d) ? 1 : 0;
+    }
+    push @info, { der => $p->[0], cached => $p->[1],
+                  subj => $sk, iss => $ik, self => $ss, fp => _fp( $p->[0] ) };
+  }
+  my %bysubj;
+  for my $x (@info) { $bysubj{ $x->{subj} } //= $x if length $x->{subj}; }
+  my %is_issuer;                                   # subjects that issue someone
+  for my $x (@info) { next if $x->{self}; $is_issuer{ $x->{iss} }++ if length $x->{iss}; }
+  # leaves: not self-signed and nobody's issuer (true end-entities first)
+  my @leaves = grep { !$_->{self} && !$is_issuer{ $_->{subj} } } @info;
+
+  my ( @ordered, %used );
+  my $emit = sub {
+    my $x = shift;
+    while ( $x && !$used{ $x->{fp} }++ )
+    {
+      push @ordered, $x;
+      last if $x->{self};                          # reached a root
+      last if $x->{iss} eq $x->{subj};             # self-issued without the flag
+      $x = $bysubj{ $x->{iss} };                   # climb to the issuer
+    }
+  };
+  $emit->($_) for @leaves;
+  # append anything not yet emitted (strays / extra roots) in original order
+  for my $x (@info) { push @ordered, $x unless $used{ $x->{fp} }++; }
+
+  return [ map { [ $_->{der}, $_->{cached} ] } @ordered ];
+}
+
+# complete a conversion component set (key/cert/inter/root) from the cache;
+# sets ->{from_cache} when any intermediate or root came from the cache
+sub cache_complete_components
+{
+  my $c = shift;
+  return $c unless ca_enabled() && defined $c->{cert};
+  my $leaf_der = cert_der_from_pem( $c->{cert} );
+  return $c unless defined $leaf_der;
+  my @known = grep { defined } map { cert_der_from_pem($_) }
+      ( @{ $c->{inter} || [] }, ( defined $c->{root} ? ( $c->{root} ) : () ) );
+  my ( $chain, $fc ) = resolve_chain( $leaf_der, \@known );
+  return $c unless $chain && @$chain;
+  my ( @ni, $nr, $used );
+  for my $i ( 0 .. $#$chain )
+  {
+    my $d = eval { Crypt::X509->new( cert => $chain->[$i] ) };
+    next if !$d || $d->error;
+    my $pem = cert_pem_from_der( $chain->[$i] );
+    if ( _self_signed($d) ) { $nr = $pem; } else { push @ni, $pem; }
+    $used = 1 if $fc->[$i];
+  }
+  $c->{inter} = \@ni;
+  $c->{root}  = $nr if defined $nr;
+  $c->{from_cache} = $used ? 1 : 0;
+  return $c;
+}
+
+# run openssl capturing stdout, stderr and exit code (optional stdin).
+# Delegates to openssl_exec so it is mod_perl-safe (see openssl_exec).
+sub openssl_capture
+{
+  my ( $args, $stdin ) = @_;
+  return openssl_exec( $args, $stdin );
+}
+
+# an LWP::UserAgent honouring the proxy settings (for the OCSP POST)
+sub proxied_ua
+{
+  require LWP::UserAgent;
+  my $host = shift;
+  my $ua = LWP::UserAgent->new( timeout => $CRL_TIMEOUT, agent => 'decode_cer-ocsp/1.0' );
+  $ua->max_redirect(0);          # do not auto-follow responder redirects (F-02)
+  my $route = apply_proxy_to_ua( $ua, ( defined $host ? $host : '' ), 0 );
+  return wantarray ? ( $ua, $route ) : $ua;
+}
+
+# OCSP check for a certificate DER -> (status, detail)
+#   status: good | revoked | unknown | none (no responder) | error
+sub ocsp_check
+{
+  my ( $cert_der, $known ) = @_;
+  return ( 'error', 'OpenSSL not available' ) unless $HAVE_OPENSSL;
+  return ( 'error', 'LWP not available' )     unless eval { require LWP::UserAgent; 1 };
+  my $cert_pem = cert_pem_from_der($cert_der);
+
+  my ( $uri ) = openssl_capture( [qw(x509 -ocsp_uri -noout)], $cert_pem );
+  ( $uri ) = split /\s+/, ( defined $uri ? $uri : '' );
+  $uri = '' unless defined $uri;
+  return ( 'none', '' ) unless $uri =~ m{^https?://};
+
+  # SSRF guard (F-02): the responder URL comes from the certificate's AIA.
+  my ( $ok, $why, $ips ) = url_is_safe($uri);
+  return ( 'unknown', "OCSP responder blocked ($why)" ) unless $ok;
+
+  my $issuer_der = find_issuer_der( $cert_der, $known );
+  return ( 'unknown', 'issuer certificate not available' ) unless defined $issuer_der;
+  my $issuer_pem = cert_pem_from_der($issuer_der);
+
+  require File::Temp; require File::Spec;
+  my $dir = length $CONV_TMP ? $CONV_TMP : File::Spec->tmpdir;
+  my @tmp;
+  my $mk = sub {
+    my ( $fh, $p ) = File::Temp::tempfile( 'ocsp_XXXXXXXX', DIR => $dir, SUFFIX => '.tmp', UNLINK => 0 );
+    binmode $fh; print $fh $_[0]; close $fh; push @tmp, $p; return $p;
+  };
+  my ( $status, $detail );
+  eval {
+    my $cp = $mk->($cert_pem);
+    my $ip = $mk->($issuer_pem);
+    my ( $rfh, $reqp ) = File::Temp::tempfile( 'ocsp_XXXXXXXX', DIR => $dir, SUFFIX => '.ocsp', UNLINK => 0 );
+    close $rfh; push @tmp, $reqp;
+    my ( undef, undef, $rc1 ) =
+        openssl_capture( [ 'ocsp', '-issuer', $ip, '-cert', $cp, '-reqout', $reqp, '-no_nonce' ] );
+    die "could not build OCSP request\n" if $rc1 != 0;
+    open my $rf, '<:raw', $reqp or die "req read\n";
+    local $/; my $req = <$rf>; close $rf;
+    die "empty OCSP request\n" unless defined $req && length $req;
+
+    my ( $ua, $route ) = proxied_ua( _url_host($uri) );
+    my ( $eff, $hosthdr ) = _pin_request( $uri, $ips, $route );   # pin IP on direct (F1)
+    my $resp = defined $hosthdr
+        ? $ua->post( $eff, 'Host' => $hosthdr,
+                     'Content-Type' => 'application/ocsp-request', Content => $req )
+        : $ua->post( $eff,
+                     'Content-Type' => 'application/ocsp-request', Content => $req );
+    die 'responder: ' . $resp->status_line . "\n" unless $resp->is_success;
+    my $respder = $resp->decoded_content( charset => 'none' );
+
+    my $respp = $mk->($respder);
+    my ( $out, $e2 ) =
+        openssl_capture( [ 'ocsp', '-respin', $respp, '-issuer', $ip, '-cert', $cp,
+                           '-CAfile', $ip, '-resp_text', '-no_nonce' ] );
+    my $text = ( defined $out ? $out : '' ) . ( defined $e2 ? $e2 : '' );
+    if ( $text =~ /Cert Status:\s*(\w+)/i )
+    {
+      my $s = lc $1;
+      if    ( $s eq 'good' )    { $status = 'good';    $detail = 'not revoked'; }
+      elsif ( $s eq 'revoked' ) { $status = 'revoked';
+          my ($rt) = $text =~ /Revocation Time:\s*(.+)/i;
+          $detail = 'REVOKED' . ( $rt ? " ($rt)" : '' ); }
+      else                      { $status = 'unknown'; $detail = 'responder returned unknown'; }
+    }
+    else { $status = 'error'; $detail = 'could not parse the OCSP response'; }
+  };
+  my $ex = $@;
+  unlink @tmp;
+  return ( $status, $detail ) if defined $status;
+  ( $detail = ( $ex || 'OCSP error' ) ) =~ s/\s+/ /g;
+  $detail =~ s/^\s+|\s+$//g;
+  return ( 'error', $detail );
+}
+
+# render an "OCSP revocation" section for the non-root certs in the chain
+sub ocsp_section
+{
+  my $meta = shift;
+  return '' unless $HAVE_OPENSSL && eval { require LWP::UserAgent; 1 };
+  my @c = grep { defined && defined $_->{der} } @$meta;
+  return '' unless @c;
+  my @known = map { $_->{der} } @c;
+  my %cls = ( good => 'st-success', revoked => 'st-failed',
+              unknown => 'rev-unknown', error => 'rev-detail' );
+  my ( $rows, $any ) = ( '', 0 );
+  for my $m (@c)
+  {
+    my $d = eval { Crypt::X509->new( cert => $m->{der} ) };
+    next if !$d || $d->error || _self_signed($d);
+    my $t0 = _now();
+    my ( $st, $detail ) = ocsp_check( $m->{der}, \@known );
+    $OCSP_TIME += _now() - $t0;
+    next if $st eq 'none';
+    $OCSP_COUNT++;
+    $any = 1;
+    my $cl = $cls{$st} || 'rev-detail';
+    $rows .= row( chain_label( $m->{cn} ) || 'certificate',
+        qq{<span class="$cl">} . esc( uc $st ) . qq{</span> }
+      . qq{<span class="rev-detail">} . esc($detail) . qq{</span>} );
+  }
+  return '' unless $any;
+  $POST_CONTROLS_CONTENT = 1;
+  return qq{<div class="tool-section">\n}
+       . qq{<h2 class="tool-section-title">OCSP revocation</h2>\n}
+       . qq{<table class="kv">\n$rows</table>\n}
+       . qq{<p class="rev-detail">Queried live from each certificate's OCSP responder }
+       . qq{(via the proxy). The responder signature is checked against the issuer.</p>\n}
+       . qq{</div>\n};
+}
+
+# render a small timing summary for the revocation checks performed this
+# request. Returns '' when neither a CRL nor an OCSP check actually ran.
+sub revocation_timing_html
+{
+  return '' unless $CRL_COUNT || $OCSP_COUNT;
+  $POST_CONTROLS_CONTENT = 1;
+  my @parts;
+  push @parts, sprintf( 'CRL: %s for %d certificate%s',
+      _fmt_secs($CRL_TIME), $CRL_COUNT, ( $CRL_COUNT == 1 ? '' : 's' ) )
+      if $CRL_COUNT;
+  push @parts, sprintf( 'OCSP: %s for %d certificate%s',
+      _fmt_secs($OCSP_TIME), $OCSP_COUNT, ( $OCSP_COUNT == 1 ? '' : 's' ) )
+      if $OCSP_COUNT;
+  my $total = _fmt_secs( $CRL_TIME + $OCSP_TIME );
+  return qq{<p class="rev-timing">Revocation checks: }
+       . join( ' &middot; ', map { esc($_) } @parts )
+       . qq{ &middot; total } . esc($total) . qq{</p>\n};
+}
+
+sub _fmt_secs
+{
+  my $s = shift || 0;
+  return sprintf( '%.0f ms', $s * 1000 ) if $s < 1;
+  return sprintf( '%.2f s', $s );
+}
+
+# trust-verify a leaf against ($TRUST_CA + cache roots), chain as -untrusted
+# The trust stores available for "Trust verification", in preference order.
+# Each is { key, label, path } and only listed when its PEM file is readable:
+#   configured  $TRUST_CA                              (explicit admin store)
+#   mozilla     $CA_CACHE/mozilla_trust.pem            (prime_trust.pl)
+#   chrome      $CHROME_CA or $CA_CACHE/chrome_trust.pem (prime_trust.pl)
+# The first entry is the default (preserves the historical $TRUST_CA-else-
+# Mozilla behaviour). When two or more exist the form offers a selector.
+sub trust_stores
+{
+  my @s;
+  push @s, { key => 'configured', label => 'Configured store', path => $TRUST_CA }
+      if defined $TRUST_CA && length $TRUST_CA && -r $TRUST_CA;
+  if ( defined $CA_CACHE && length $CA_CACHE )
+  {
+    my $m = "$CA_CACHE/mozilla_trust.pem";
+    push @s, { key => 'mozilla', label => 'Mozilla (CCADB)', path => $m } if -r $m;
+  }
+  # Chrome / Microsoft / Apple: $<X>_CA, else $CA_CACHE/<name>_trust.pem
+  for my $st ( [ 'chrome',    $CHROME_CA,    'chrome',    'Chrome Root Store' ],
+               [ 'microsoft', $MICROSOFT_CA, 'microsoft', 'Microsoft (CCADB)' ],
+               [ 'apple',     $APPLE_CA,     'apple',     'Apple (CCADB)'     ] )
+  {
+    my ( $key, $cfg, $file, $label ) = @$st;
+    my $path = ( defined $cfg && length $cfg )
+             ? $cfg
+             : ( defined $CA_CACHE && length $CA_CACHE ? "$CA_CACHE/${file}_trust.pem" : '' );
+    push @s, { key => $key, label => $label, path => $path }
+        if length $path && -r $path;
+  }
+  # Customer / enterprise trust anchors: a drop-in directory of *.pem roots.
+  # Listed last; included only when the dir exists, is readable, and holds at
+  # least one *.pem (an empty dir is not a store).
+  if ( defined $CUSTOMER_TRUSTED_CA_DIR && length $CUSTOMER_TRUSTED_CA_DIR
+       && -d $CUSTOMER_TRUSTED_CA_DIR && -r _ )
+  {
+    push @s, { key => 'customer', label => 'Customer / Enterprise',
+               path => $CUSTOMER_TRUSTED_CA_DIR, dir => 1 }
+        if @{ trust_store_ders($CUSTOMER_TRUSTED_CA_DIR) };
+  }
+  return @s;
+}
+
+# Trust anchors of one store as a list of DER, memoised by path for the request
+# (each store is read once however many leaves are verified against it).
+our %TRUST_DER_CACHE;
+sub trust_store_ders
+{
+  my $path = shift;
+  return $TRUST_DER_CACHE{$path} if defined $path && exists $TRUST_DER_CACHE{$path};
+  my @d;
+  if ( defined $path && length $path && -d $path )
+  {
+    # a drop-in directory: concatenate every *.pem (customer trust anchors),
+    # sorted for a stable order; each file may hold one or more PEM blocks.
+    if ( opendir my $dh, $path )
+    {
+      for my $e ( sort grep { /\.pem$/i } readdir $dh )
+      {
+        my $f = "$path/$e";
+        next unless -f $f && -r $f && open my $fh, '<', $f;
+        local $/; my $b = <$fh>; close $fh;
+        push @d, grep { defined && length } map { cert_der_from_pem($_) } split_pem($b);
+      }
+      closedir $dh;
+    }
+  }
+  elsif ( defined $path && length $path && -r $path && open my $f, '<', $path )
+  {
+    local $/; my $b = <$f>; close $f;
+    @d = grep { defined && length } map { cert_der_from_pem($_) } split_pem($b);
+  }
+  $TRUST_DER_CACHE{$path} = \@d if defined $path;
+  return \@d;
+}
+
+# Anchor DERs of the customer trust dir (empty list ref when unconfigured). Used
+# both as a trust store and as an extra chain-completion source, so an uploaded
+# chain ending at a customer root completes to that root in the diagram.
+sub customer_trust_ders
+{
+  return []
+    unless defined $CUSTOMER_TRUSTED_CA_DIR && length $CUSTOMER_TRUSTED_CA_DIR
+        && -d $CUSTOMER_TRUSTED_CA_DIR;
+  return trust_store_ders($CUSTOMER_TRUSTED_CA_DIR);
+}
+
+#------------------------------------------------------------------------------#
+# Browser distrust constraints on legacy roots.                                #
+#                                                                              #
+# These live in the browser root programs (Chrome Root Store "SCTNotAfter",    #
+# Mozilla "DistrustAfter"), NOT in the certificate - so a chain can be TRUSTED #
+# by the configured store yet already be rejected by Chrome for newly issued   #
+# certificates. This is a curated list keyed by the anchor's CN; review the    #
+# dates periodically. Dates are YYYY-MM-DD (UTC):                              #
+#   sct = Chrome SCTNotAfter (a leaf's earliest SCT must be before this date)  #
+#   off = full TLS distrust  (every certificate under the root then fails)     #
+# The 'sct' dates are the values Chrome ACTUALLY set in its Root Store         #
+# (root_store.textproto, sct_not_after_sec, gated to Chrome 153+), confirmed   #
+# 2026-11: all four multi-purpose Sectigo roots = 2026-09-30 (Sectigo's own    #
+# table had forecast 2026-06-15; Chrome revised it). COMODO CA and AAA are     #
+# already removed from the Chrome store (their 'off' dates have passed). Prefer#
+# the primed Chrome store (prime_trust.pl writes chrome_distrust.tsv) over     #
+# this curated table when you want authoritative, self-updating dates.         #
+#------------------------------------------------------------------------------#
+our %CT_DISTRUST = (
+  'USERTrust RSA Certification Authority' => { sct => '2026-09-30', off => '2027-04-15' },
+  'USERTrust ECC Certification Authority' => { sct => '2026-09-30', off => '2027-04-15' },
+  'COMODO RSA Certification Authority'    => { sct => '2026-09-30', off => '2027-04-15' },
+  'COMODO ECC Certification Authority'    => { sct => '2026-09-30', off => '2027-04-15' },
+  'COMODO Certification Authority'        => { off => '2026-04-15' },
+  'AAA Certificate Services'              => { off => '2025-04-15' },
+);
+
+sub _ymd { my @t = gmtime( $_[0] ); sprintf( '%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3] ) }
+
+# Authoritative Chrome SCTNotAfter data (sha256_hex -> epoch seconds, and the
+# Chrome min_version that gates the constraint), primed by prime_trust.pl. Loaded
+# once per process; when present, the dates override the hard-coded %CT_DISTRUST
+# 'sct' dates for the roots we flag (so a Chrome-store change like 2026-06-15 ->
+# 2026-09-30 needs no code edit), and the min_version drives the "Chrome NNN+"
+# label instead of a hard-coded version. The TSV is fp<TAB>epoch<TAB>min_version;
+# an older two-column file (no version) is still read.
+our %CHROME_SCT_NA;
+our %CHROME_SCT_VER;                      # fp -> major version string, e.g. '153'
+our $CHROME_SCT_LOADED = 0;
+sub _chrome_distrust_file
+{
+  return $CHROME_DISTRUST if defined $CHROME_DISTRUST && length $CHROME_DISTRUST;
+  return "$CA_CACHE/chrome_distrust.tsv" if defined $CA_CACHE && length $CA_CACHE;
+  return '';
+}
+sub load_chrome_distrust
+{
+  return if $CHROME_SCT_LOADED;          # once per mod_perl process
+  $CHROME_SCT_LOADED = 1;
+  my $f = _chrome_distrust_file();
+  return unless length $f && -r $f;
+  open my $fh, '<', $f or return;
+  while ( my $line = <$fh> )
+  {
+    $line =~ s/\r?\n\z//;
+    next if $line eq '' || $line =~ /^#/;
+    my ( $fp, $ep, $ver ) = split /\t/, $line;
+    next unless defined $fp && defined $ep
+             && $fp =~ /^[0-9a-fA-F]{64}$/ && $ep =~ /^\d+$/;
+    $CHROME_SCT_NA{ lc $fp } = $ep + 0;
+    $CHROME_SCT_VER{ lc $fp } = $1 if defined $ver && $ver =~ /^(\d+)/;  # major only
+  }
+  close $fh;
+}
+
+# Effective distrust entry for an anchor: the curated %CT_DISTRUST{$cn} record,
+# but with its 'sct' (SCTNotAfter) date replaced by the authoritative primed
+# value when this anchor's fingerprint is in chrome_distrust.tsv. The curated
+# CN list still gates WHICH roots we warn about (so routine lifecycle
+# constraints on healthy roots are not surfaced as noise).
+sub _distrust_entry
+{
+  my ( $cn, $fp ) = @_;
+  return undef unless defined $cn && length $cn;
+  my $cur = $CT_DISTRUST{$cn};
+  return undef unless $cur;
+  my %e = %$cur;
+  if ( defined $fp && length $fp )
+  {
+    my $ep = $CHROME_SCT_NA{ lc $fp };
+    $e{sct} = _ymd($ep) if defined $ep;    # authoritative, self-updating
+    my $v = $CHROME_SCT_VER{ lc $fp };
+    $e{sct_ver} = $v if defined $v && length $v;   # Chrome major version gating it
+  }
+  return \%e;
+}
+
+# ( CN, today 'YYYY-MM-DD', leaf earliest SCT epoch?, anchor fp? ) -> a hashref
+# classifying the browser distrust of a chain anchor:
+#   msg     prose note ('' if not constrained)
+#   active  1 if THIS certificate is actually distrusted now (not just a warning)
+#   stores  { <store key> => 1 } the stores the active distrust applies to
+#           (SCTNotAfter is Chrome-only; a reached full-distrust date is
+#           Chrome + Mozilla). Empty unless active.
+#   label   cell label for an affected store, e.g. 'DISTRUSTED (Chrome 153+)'
+# The SCTNotAfter constraint is gated to Chrome 153+, hence that label suffix.
+sub _distrust_info
+{
+  my ( $cn, $today, $sct_epoch, $fp ) = @_;
+  my $none = { msg => '', active => 0, stores => {} };
+  my $e = _distrust_entry( $cn, $fp );
+  return $none unless $e;
+
+  # Full TLS distrust already in force -> every current browser (Chrome+Mozilla).
+  if ( $e->{off} && $today ge $e->{off} )
+  {
+    return {
+      active => 1, label => 'DISTRUSTED', stores => { chrome => 1, mozilla => 1 },
+      msg => qq{"$cn" is distrusted for TLS in Chrome/Mozilla as of $e->{off} - chains through it fail in current browsers},
+    };
+  }
+  if ( $e->{sct} )
+  {
+    my $cut  = $e->{sct};
+    my $offs = $e->{off} ? qq{; full distrust $e->{off}} : '';
+    my $base = qq{"$cn" has a Chrome SCTNotAfter date of $cut};
+    # Version that gates the constraint: the primed min_version ("Chrome 153+")
+    # when chrome_distrust.tsv carries it, else generic.
+    my $vmaj  = ( defined $e->{sct_ver} && length $e->{sct_ver} ) ? $e->{sct_ver} : '';
+    my $clabel = $vmaj ? "Chrome $vmaj+" : 'newer Chrome';   # cell label suffix
+    my $cnote  = $vmaj ? "Chrome $vmaj+" : 'Chrome';         # note phrasing (no doubling)
+    if ( defined $sct_epoch )            # precise: compare this cert's earliest SCT
+    {
+      my $sd = _ymd($sct_epoch);
+      return ( $sd gt $cut )
+        ? { active => 1, label => "DISTRUSTED ($clabel)", stores => { chrome => 1 },
+            msg => qq{$base; this certificate's earliest SCT ($sd) is after it, so it is distrusted in $cnote$offs} }
+        : { active => 0, stores => {},
+            msg => qq{$base; this certificate's earliest SCT ($sd) is before it, so it is still accepted in Chrome$offs} };
+    }
+    return ( $today ge $cut )            # no SCT seen: date-based heuristic
+      ? { active => 1, label => "DISTRUSTED? ($clabel)", stores => { chrome => 1 },
+          msg => qq{$base: TLS certificates whose earliest SCT is after that date are distrusted in $cnote$offs} }
+      : { active => 0, stores => {}, msg => qq{$base$offs} };
+  }
+  return { active => 0, stores => {}, msg => qq{"$cn" is scheduled for full TLS distrust on $e->{off}} }
+      if $e->{off};
+  return $none;
+}
+
+# backward-compatible string form
+# subject CN of a certificate DER (for the distrust lookup)
+sub _cn_of_der
+{
+  my $der = shift;
+  my $d = eval { Crypt::X509->new( cert => $der ) };
+  return '' unless $d && !$d->error;
+  my $cn = eval { $d->subject_cn };
+  return $cn if defined $cn && length $cn;
+  my $s = eval { $d->Subject };
+  if ( $s && @$s ) { for (@$s) { return $1 if /^CN=(.+)/i; } }
+  return '';
+}
+
+# distrust classification for the first constrained anchor in the built chain
+# (hashref as _distrust_info; the all-clear hashref when none is constrained)
+sub chain_distrust_info
+{
+  my ( $chain, $sct_epoch ) = @_;
+  load_chrome_distrust();                 # pull authoritative SCTNotAfter dates if primed
+  my $today = _ymd( time );
+  for my $der (@$chain)
+  {
+    my $i = _distrust_info( _cn_of_der($der), $today, $sct_epoch, _fp($der) );
+    return $i if length $i->{msg};
+  }
+  return { msg => '', active => 0, stores => {} };
+}
+
+# backward-compatible string form (first distrust note in the chain, or '')
+# Build the trust chain from $leaf_der toward an anchor in ONE store and decide
+# membership. $trusted_der is that store's anchor list (from trust_store_ders).
+# Returns ( reached_bool, \@chain ). Issuer selection prefers a trusted candidate,
+# then a cross-sign that keeps climbing, over a self-signed dead-end (the
+# USERTrust and Let's Encrypt "Root YR" cases). Pure Perl - no "openssl verify".
+sub verify_trust_store
+{
+  my ( $leaf_der, $others, $trusted_der ) = @_;
+  my %trusted_fp   = map { _fp($_) => 1 } @$trusted_der;
+  # Index anchors by public key (SPKI) too: a cross-signed CA shares its key with
+  # the self-signed root in the store, so the chain can stop at that CA as
+  # trusted instead of being dragged up a legacy cross-sign to a missing anchor.
+  my %trusted_spki = map { my $s = _spki_fp($_); length $s ? ( $s => 1 ) : () } @$trusted_der;
+  my $is_trusted = sub {
+    my $der = shift;
+    return 1 if $trusted_fp{ _fp($der) };
+    my $s = _spki_fp($der);
+    return ( length $s && $trusted_spki{$s} ) ? 1 : 0;
+  };
+  my $self_signed_der = sub {
+    my $cd = eval { Crypt::X509->new( cert => $_[0] ) };
+    ( $cd && !$cd->error && _self_signed($cd) ) ? 1 : 0;
+  };
+  my @pool = ( @$others, ( map { $_->{der} } @{ ca_cache_list() } ), @$trusted_der );
+  my @chain = ($leaf_der);
+  my %seen  = ( _fp($leaf_der) => 1 );
+  my $reached = $is_trusted->($leaf_der);
+  my $cur  = $leaf_der;
+  my $hops = 0;
+  while ( !$reached && $hops++ < 20 )
+  {
+    my $d = eval { Crypt::X509->new( cert => $cur ) };
+    last if !$d || $d->error;
+    last if _self_signed($d);                       # a root: trust = membership
+    my @cand = find_issuer_candidates( $cur, \@pool );
+    last unless @cand;
+    my $iss = _pick_issuer( \@cand, $is_trusted, $self_signed_der );
+    last unless defined $iss;
+    last if $seen{ _fp($iss) }++;
+    push @chain, $iss;
+    $reached = 1 if $is_trusted->($iss);
+    $cur = $iss;
+  }
+  return ( $reached, \@chain );
+}
+
+# Validity over a set of chain DERs: '', 'expired' or 'not yet valid' (store-
+# independent - the dates are a property of the certificates, not the anchors).
+sub chain_validity
+{
+  my $ders = shift;
+  for my $c (@$ders)
+  {
+    my $d = eval { Crypt::X509->new( cert => $c ) };
+    next if !$d || $d->error;
+    my $na = eval { $d->not_after };
+    my $nb = eval { $d->not_before };
+    return 'expired'       if defined $na && $na =~ /^\d+$/ && time > $na;
+    return 'not yet valid' if defined $nb && $nb =~ /^\d+$/ && time < $nb;
+  }
+  return '';
+}
+
+# render a "Trust verification" section: for each end-entity leaf, a table of
+# TRUSTED / UNTRUSTED against EVERY available trust store, plus one validity and
+# one browser-distrust note. Gated by the "Validate trust" checkbox.
+sub trust_section
+{
+  my $meta = shift;
+  return '' unless $HAVE_PK;
+  return '' unless $VALIDATE_TRUST;                 # "Validate trust" unchecked
+  my @c = grep { defined && defined $_->{der} } @$meta;
+  return '' unless @c;
+  # A trust-table "leaf" is an END-ENTITY: the subject whose trust a browser
+  # would actually judge. Intermediates and roots are CA certificates and must
+  # not get their own row (they are issuers in the chain, not the thing being
+  # validated). Select by CA-ness (basicConstraints cA / keyCertSign), which is
+  # robust - matching issuer-DN against subject-DN strings fails when a chain
+  # cert came from the CA cache and its DN is formatted differently.
+  my @leaves = grep { !$_->{selfsigned} && !cert_is_ca( $_->{der} ) } @c;
+  # Fallbacks for uploads with no end-entity: an intermediate on its own, then
+  # a self-signed root on its own (a membership check - "is my root trusted?").
+  @leaves = grep { !$_->{selfsigned} } @c unless @leaves;
+  @leaves = @c unless @leaves;
+  return '' unless @leaves;
+
+  # Deduplicate leaves by fingerprint. A PKCS#12 bag can legitimately carry the
+  # same end-entity certificate twice (keystore leaf + chain copy); the chain
+  # graphic shows that faithfully, but the trust table judges a *certificate*,
+  # so two identical rows would only repeat the same verdict. Keep first order.
+  {
+    my ( %seen_leaf, @uniq );
+    for my $l (@leaves)
+    {
+      my $fp = _fp( $l->{der} );
+      next if $seen_leaf{$fp}++;
+      push @uniq, $l;
+    }
+    @leaves = @uniq;
+  }
+
+  my @stores = trust_stores();
+  return '' unless @stores;                         # nothing to validate against
+
+  my %cls = ( trusted => 'st-success', untrusted => 'rev-unknown',
+              expired => 'st-failed', 'not yet valid' => 'rev-unknown' );
+  my $multi  = ( @leaves > 1 );
+  my $blocks = '';
+  for my $leaf (@leaves)
+  {
+    my @others = map { $_->{der} } grep { $_ != $leaf } @c;
+    my @leaf_sct = sort { $a <=> $b } _sct_timestamps( $leaf->{der} );   # ms
+    my $sct_epoch = @leaf_sct ? int( $leaf_sct[0] / 1000 ) : undef;
+
+    my %allchain;                                   # union of every store's chain
+    my @results;
+    for my $st (@stores)
+    {
+      my ( $reached, $chain ) =
+          verify_trust_store( $leaf->{der}, \@others, trust_store_ders( $st->{path} ) );
+      $allchain{ _fp($_) } = $_ for @$chain;
+      push @results, { key => $st->{key}, label => $st->{label}, reached => $reached };
+    }
+    my $validity = chain_validity( [ values %allchain ] );
+    my $dinfo    = chain_distrust_info( [ values %allchain ], $sct_epoch );
+    my $dnote    = $dinfo->{msg};
+
+    my $rows = qq{<tr><th>Trust store</th><th>Result</th></tr>\n};
+    for my $r (@results)
+    {
+      my ( $text, $cl );
+      if ( length $validity )                       # global: expired / not yet valid
+      {
+        ( $text, $cl ) = ( uc $validity, $cls{$validity} || 'rev-detail' );
+      }
+      elsif ( !$r->{reached} )                       # chain reaches no anchor here
+      {
+        ( $text, $cl ) = ( 'UNTRUSTED', $cls{untrusted} );
+      }
+      elsif ( $dinfo->{active} && $dinfo->{stores}{ $r->{key} } )
+      {
+        # anchor IS in this store, but this browser distrusts the certificate
+        # (e.g. Chrome's SCTNotAfter) - distinct from "not in the store".
+        ( $text, $cl ) = ( $dinfo->{label} || 'DISTRUSTED', 'st-failed' );
+      }
+      else                                           # reaches an anchor, trusted
+      {
+        ( $text, $cl ) = ( 'TRUSTED', $cls{trusted} );
+      }
+      $rows .= row( esc( $r->{label} ),
+          qq{<span class="$cl">} . esc($text) . qq{</span>} );
+    }
+    my $notes = '';
+    $notes .= qq{<div class="conv-caution">Chain validity: } . esc($validity) . qq{.</div>}
+        if length $validity;
+    $notes .= qq{<div class="conv-caution">Browser distrust: } . esc($dnote) . qq{.</div>}
+        if length $dnote;
+
+    # Over-length validity check, anchor-aware. The CA/B caps apply to publicly
+    # trusted leaves; an internal certificate (not anchored in any public store)
+    # has no fixed maximum, so we skip the cap and say why instead of warning.
+    {
+      my $pub  = grep { $_->{reached}
+                        && $_->{key} =~ /^(?:configured|mozilla|chrome|microsoft|apple)$/
+                      } @results;
+      my $cust = grep { $_->{reached} && $_->{key} eq 'customer' } @results;
+      my ( $nb, $na ) = ( $leaf->{not_before}, $leaf->{not_after} );
+      if ( !$leaf->{is_ca} && defined $nb && defined $na && $na > $nb )
+      {
+        my $span = int( ( $na - $nb ) / 86400 );
+        if ($pub)
+        {
+          my ( $cap, $win ) = validity_cap_for($nb);
+          $notes .= qq{<div class="conv-caution">&#9888; }
+                  . esc( _validity_msg( $span, $cap, $win ) ) . qq{.</div>}
+              if defined $cap && $span > $cap;
+        }
+        elsif ($cust)
+        {
+          $notes .= qq{<div class="rev-detail">Anchored only in the customer }
+                  . qq{trust store &ndash; treated as internal; }
+                  . qq{validity-period check skipped.</div>};
+        }
+        else
+        {
+          $notes .= qq{<div class="rev-detail">No CA found in the public trust }
+                  . qq{stores &ndash; considered internal; validity-period check }
+                  . qq{skipped.</div>};
+        }
+      }
+    }
+    my $head = $multi
+        ? qq{<p class="rev-detail" style="margin:.7em 0 .2em"><strong>}
+          . esc( chain_label( $leaf->{cn} ) || 'certificate' ) . qq{</strong></p>\n}
+        : '';
+    $blocks .= $head . qq{<table class="kv">\n$rows</table>\n} . $notes;
+  }
+
+  return qq{<div class="tool-section">\n}
+       . qq{<h2 class="tool-section-title">Trust verification</h2>\n}
+       . $blocks
+       . qq{<p class="rev-detail">The chain is built with signature-verified }
+       . qq{issuer resolution and checked against each available trust store. }
+       . qq{<strong>TRUSTED</strong> = the chain reaches a certificate in that }
+       . qq{store; <strong>UNTRUSTED</strong> = it does not; }
+       . qq{<strong>DISTRUSTED</strong> = the anchor IS in the store but that }
+       . qq{browser rejects this certificate via distrust metadata (e.g. Chrome's }
+       . qq{SCTNotAfter - see the note). This checks the chain and validity dates; }
+       . qq{it does not perform name or policy validation, nor CT-log enforcement, }
+       . qq{so a membership pass is not by itself a browser's verdict.</p>\n}
+       . qq{</div>\n};
+}
+
+#------------------------------------------------------------------------------#
+# main                                                                         #
+#------------------------------------------------------------------------------#
+if ( handle_download($query) ) { %CRL_MEM = (); exit 0; }
+
+# CSR generator: a separate screen reached from the per-certificate "New CSR"
+# button. p_csr_go marks the generate submission; p_csr_cert (alone) the initial
+# primed form. Both fully render and exit before the decode dispatch below.
+if ( defined $query->param('p_csr_go') )   { csr_generate_page($query); %CRL_MEM = (); exit 0; }
+if ( defined $query->param('p_csr_cert') ) { csr_form_page($query);     %CRL_MEM = (); exit 0; }
+if ( defined $query->param('p_csr_new') )  { csr_form_page($query);     %CRL_MEM = (); exit 0; }
+
+# Input may be pasted text and/or uploaded files, each of which may be PEM,
+# PKCS#7, or binary DER. normalize_blob() converts everything to PEM text; the
+# results are concatenated and any text outside BEGIN/END markers is ignored.
+my $cert_in = '';
+{
+  my @fhs = eval { $query->upload('p_pemfiles') };
+  for my $fh (@fhs)
+  {
+    next unless $fh;
+    local $/;
+    binmode $fh;
+    my $d = <$fh>;
+    $cert_in .= "\n" . normalize_blob($d) if defined $d && length $d;
+  }
+}
+{
+  my $t = $query->param('p_cert');
+  $cert_in .= "\n" . normalize_blob($t) if defined $t && length $t;
+}
+
+# optional hostname to check against each certificate's SAN / CN
+$CHECK_HOST = $query->param('p_hostname');
+$CHECK_HOST = '' unless defined $CHECK_HOST;
+$CHECK_HOST =~ s/^\s+|\s+$//g;
+
+# "Validate trust" checkbox (default on). A hidden companion field (p_trustseen)
+# marks a real form submission, so an un-ticked box reads as off while a fresh
+# page (no companion) keeps the default-on.
+if ( defined $query->param('p_trustseen') )
+{
+  $VALIDATE_TRUST = $query->param('p_validatetrust') ? 1 : 0;
+}
+else { $VALIDATE_TRUST = 1; }
+
+my $pfx_name = $query->param('p_pfx');
+
+if ( defined $pfx_name && length $pfx_name )
+{
+  #-----------------------------------------------------------------------#
+  # PKCS#12 / PFX decode (HTTPS only - contains a private key)             #
+  #-----------------------------------------------------------------------#
+  page_head( $query, no_store => 1 );
+  print "<h1>PKCS#12 / PFX decode</h1>\n";
+
+  if ( !is_https($query) )
+  {
+    print qq{<div class="cert-error">PKCS#12 / PFX files are only processed over }
+        . qq{HTTPS. This connection is not secure.</div>\n};
+    print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
+        . esc($ProgName) . qq{">New query</a></p>\n};
+  }
+  elsif ( !$HAVE_PKCS12 )
+  {
+    print qq{<div class="cert-error">PKCS#12 decoding unavailable &ndash; Perl }
+        . qq{module <code>Crypt::OpenSSL::PKCS12</code> is not installed.</div>\n};
+    print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
+        . esc($ProgName) . qq{">New query</a></p>\n};
+  }
+  else
+  {
+    my $pass = $query->param('p_pfx_pass');
+    my $fh   = eval { $query->upload('p_pfx') };
+    my $der  = '';
+    if ($fh) { local $/; binmode $fh; $der = <$fh>; $der = '' unless defined $der; }
+
+    if ( $der eq '' )
+    {
+      print qq{<div class="cert-error">The uploaded file is empty or could not be }
+          . qq{read.</div>\n};
+      print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
+          . esc($ProgName) . qq{">New query</a></p>\n};
+    }
+    else
+    {
+      my $do_crl = ( $query->param('p_crl') && $HAVE_CRL ) ? 1 : 0;
+      my ( $h, $meta ) = decode_pfx( $der, $pass, $do_crl );
+      print intercept_banner( [ map { $_->{der} } grep { $_->{der} } @{ $meta || [] } ] );
+      print dup_cert_banner($meta);
+      print $h;
+      my $meta_full = complete_meta_with_cache($meta);
+      for my $m ( @$meta_full )
+      {
+        next unless $m->{from_cache} && defined $m->{der};
+        my ( $h ) = decode_one( MIME::Base64::encode_base64( $m->{der} ), $m->{idx}, 0, 1 );
+        print $h;
+      }
+      print chain_controls( $meta_full );
+      print ocsp_section($meta) if $query->param('p_ocsp');
+      print revocation_timing_html();
+      if ( $query->param('p_allowconv') )
+      {
+        my $c = pfx_components( $der, $pass );
+        conversion_panel( $query, $c ) if $c;
+      }
+      else
+      {
+        # a PFX always carries a key; explain how to enable re-export
+        print conv_disabled_notice();
+      }
+    }
+  }
+
+  page_foot( $query, new_query => 1 );
+}
+elsif ( length( $query->param('p_jks') // '' ) )
+{
+  #-----------------------------------------------------------------------#
+  # Java KeyStore (JKS / JCEKS) import                                     #
+  #   Tier A (all certs) needs only the store password; Tier B reads the   #
+  #   key over HTTPS (shows its public parameters like a PFX decode), and  #
+  #   the download panel is additionally gated by "Allow conversion".      #
+  #-----------------------------------------------------------------------#
+  page_head( $query, no_store => 1 );
+  print "<h1>Java KeyStore (JKS / JCEKS) import</h1>\n";
+
+  if ( !$HAVE_KEYTOOL )
+  {
+    print qq{<div class="cert-error">Java KeyStore import is unavailable &ndash; }
+        . qq{<code>keytool</code> was not found (set <code>\$KEYTOOL</code>).</div>\n};
+    print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
+        . esc($ProgName) . qq{">New query</a></p>\n};
+  }
+  else
+  {
+    my $fh  = eval { $query->upload('p_jks') };
+    my $der = '';
+    if ($fh) { local $/; binmode $fh; $der = <$fh>; $der = '' unless defined $der; }
+
+    my $type = jks_detect_type($der);
+    if ( $der eq '' )
+    {
+      print qq{<div class="cert-error">The uploaded file is empty or could not be }
+          . qq{read.</div>\n};
+    }
+    elsif ( !defined $type )
+    {
+      print qq{<div class="cert-error">This is not a JKS or JCEKS keystore }
+          . qq{(bad magic number). }
+          . ( substr( $der, 0, 1 ) eq "\x30"
+              ? qq{It looks like a PKCS#12 file &ndash; use the PFX upload instead.}
+              : qq{BKS/UBER and other provider formats are not supported.} )
+          . qq{</div>\n};
+    }
+    else
+    {
+      my $do_crl = ( $query->param('p_crl') && $HAVE_CRL ) ? 1 : 0;
+      my ( $h, $meta, $conv ) = decode_jks(
+          $der, $type,
+          scalar $query->param('p_jks_storepass'),
+          scalar $query->param('p_jks_keypass'),
+          scalar $query->param('p_jks_alias'),
+          $do_crl, is_https($query) );
+      print intercept_banner( [ map { $_->{der} } grep { $_->{der} } @{ $meta || [] } ] );
+      print $h;
+
+      my $meta_full = complete_meta_with_cache($meta);
+      for my $m ( @$meta_full )
+      {
+        next unless $m->{from_cache} && defined $m->{der};
+        my ( $hc ) = decode_one( MIME::Base64::encode_base64( $m->{der} ), $m->{idx}, 0, 1 );
+        print $hc;
+      }
+      print chain_controls( $meta_full );
+      print ocsp_section($meta) if $query->param('p_ocsp');
+      print revocation_timing_html();
+
+      if ( $conv )
+      {
+        $POST_CONTROLS_CONTENT = 1;      # the $conv branch always renders a section
+        if ( $conv->{need_https} )
+        {
+          print qq{<div class="tool-section conv-section">\n}
+              . qq{<h2 class="tool-section-title">Private key</h2>\n}
+              . qq{<div class="conv-caution">A private key is present in this }
+              . qq{keystore. Connect over <strong>HTTPS</strong> to read its }
+              . qq{parameters or extract it.</div>\n</div>\n};
+        }
+        elsif ( $conv->{error} )
+        {
+          print qq{<div class="tool-section conv-section">\n}
+              . qq{<h2 class="tool-section-title">Conversion / download</h2>\n}
+              . qq{<div class="conv-caution">} . esc( $conv->{error} ) . qq{</div>\n}
+              . qq{</div>\n};
+        }
+        elsif ( $conv->{components} )
+        {
+          # show the extracted key's public parameters (never the private key
+          # itself), the same view a PFX decode gives. Then, as for a PFX, the
+          # download buttons appear only when "Allow conversion" is ticked.
+          my $k = $conv->{components}{key};
+          if ( defined $k && length $k )
+          {
+            my ($klabel) = $k =~ /-----BEGIN (.*?)-----/;
+            print decode_key( $k, $klabel || 'PRIVATE KEY', 1, undef );
+          }
+          if ( $query->param('p_allowconv') ) { conversion_panel( $query, $conv->{components} ); }
+          else                                { print conv_disabled_notice(); }
+        }
+      }
+    }
+  }
+
+  page_foot( $query, new_query => 1 );
+}
+elsif ( length( $query->param('p_host') // '' ) )
+{
+  #-----------------------------------------------------------------------#
+  # Online certificate check: fetch and decode a live server's chain.     #
+  #-----------------------------------------------------------------------#
+  page_head( $query, no_store => 1 );
+  print "<h1>Online certificate check</h1>\n";
+
+  if ( !$ENABLE_ONLINE_CHECK )
+  {
+    print qq{<div class="cert-error">The online certificate check is disabled on }
+        . qq{this server (<code>\$ENABLE_ONLINE_CHECK</code> is off).</div>\n};
+  }
+  elsif ( !$HAVE_OPENSSL )
+  {
+    print qq{<div class="cert-error">The online check needs the <code>openssl</code> }
+        . qq{binary, which was not found.</div>\n};
+  }
+  else
+  {
+    my $starttls = lc( $query->param('p_starttls') // '' );
+    $starttls = '' unless $starttls =~ /^(?:smtp|imap|pop3|ftp)$/;   # 1.0.2u set
+    my %defport = ( '' => 443, smtp => 587, imap => 143, pop3 => 110, ftp => 21 );
+    my ( $host, $port, $perr ) =
+        _split_host_port( scalar $query->param('p_host'), $defport{$starttls} );
+
+    # Routing follows the proxy config + LOCAL_NETWORK automatically. The only
+    # override: "Ignore local network" forces an otherwise-local target through
+    # the proxy (to reach the external instance of an internal domain).
+    my $force_proxy = ( proxy_active() && $query->param('p_force_proxy') ) ? 1 : 0;
+    my $do_crl      = ( $query->param('p_crl') && $HAVE_CRL ) ? 1 : 0;
+
+    if ( defined $perr )
+    {
+      print qq{<div class="cert-error">} . esc($perr) . qq{</div>\n};
+    }
+    else
+    {
+      my ( $ders, $err, $info ) =
+          online_fetch_chain( $host, $port, $starttls, $force_proxy, $ONLINE_TIMEOUT );
+      if ( defined $err )
+      {
+        print qq{<div class="cert-error">}
+            . esc("Could not fetch $host:$port") . qq{ &ndash; } . esc($err) . qq{</div>\n};
+      }
+      else
+      {
+        print intercept_banner($ders);           # red banner if a proxy-minted cert
+        $CHECK_HOST = $host;                     # drive the per-cert hostname match
+        print qq{<div class="tool-section">\n<h2 class="tool-section-title">Server</h2>\n}
+            . qq{<table class="kv">\n};
+        print row_text( 'Target', "$host:$port" );
+        print row_text( 'StartTLS', $starttls ) if length $starttls;
+        print row_text( 'Connection',
+            $info->{via_proxy} ? "via proxy ($info->{via_proxy})" : 'direct' );
+        print row_text( 'TLS protocol', $info->{tls_version} ) if length( $info->{tls_version} // '' );
+        print row_text( 'Cipher',       $info->{tls_cipher} )  if length( $info->{tls_cipher} // '' );
+        print row_text( 'Certificates served', $info->{served} );
+        if ( defined $info->{staple} )
+        {
+          my %lab = (
+            none    => 'not stapled',
+            good    => 'stapled (status: good)',
+            revoked => 'stapled (status: REVOKED)',
+            unknown => 'stapled (status: unknown)',
+            present => 'stapled',
+          );
+          print row_text( 'OCSP stapling', $lab{ $info->{staple} } || 'stapled' );
+        }
+        print "</table>\n</div>\n";
+
+        my ( $h, $meta, $missing ) = decode_chain_section( $ders, $do_crl );
+
+        # The server's job is to send the full chain minus the root. If an
+        # intermediate had to be backfilled from the cache, the server is
+        # misconfigured - say so loudly and name the missing cert, rather than
+        # quietly presenting a chain the server did not actually serve.
+        if ( $missing && @$missing )
+        {
+          print qq{<div class="chain-warn" role="alert">\n};
+          print qq{<strong>&#9888; Incomplete chain &ndash; the server is misconfigured.</strong> }
+              . qq{It did not send }
+              . ( @$missing == 1 ? qq{this intermediate certificate}
+                                 : qq{these intermediate certificates} )
+              . qq{, which a TLS client needs to build a path to a trusted root:\n};
+          print qq{<ul>\n};
+          for my $m (@$missing)
+          {
+            my $li = qq{<span class="v-mono">} . esc( $m->{cn} ) . qq{</span>};
+            $li .= qq{ &mdash; issuer of } . esc( $m->{needed_by} ) if length $m->{needed_by};
+            print qq{<li>$li</li>\n};
+          }
+          print qq{</ul>\n};
+          print qq{Clients that do not already cache the missing intermediate(s) may fail to }
+              . qq{validate this server (the common &ldquo;works in one browser, fails in another&rdquo; }
+              . qq{symptom). The certificates below marked <em>Cached</em> were filled in from this }
+              . qq{tool&#39;s local CA cache for analysis &ndash; they are <strong>not</strong> what the }
+              . qq{server sent. Fix the server to present the full chain (leaf + all intermediates).\n};
+          print qq{</div>\n};
+        }
+
+        print $h;
+        print chain_controls( $meta );
+        print ocsp_section($meta) if $query->param('p_ocsp');
+        print revocation_timing_html();
+      }
+    }
+  }
+
+  page_foot( $query, new_query => 1 );
+}
+elsif ( defined $cert_in && length $cert_in )
+{
+  #-----------------------------------------------------------------------#
+  # decode page                                                           #
+  #-----------------------------------------------------------------------#
+  my $do_crl     = ( $query->param('p_crl') && $HAVE_CRL ) ? 1 : 0;
+  my $password   = $query->param('p_pass');
+  my $https      = is_https($query);
+  my @blocks     = extract_blocks($cert_in);       # certificates + CSRs
+  my @key_blocks = extract_key_blocks($cert_in);   # private keys
+  my @crl_blocks = extract_crl_blocks($cert_in);   # X.509 CRLs
+
+  # no-store header whenever private-key material is involved
+  page_head( $query, no_store => ( @key_blocks ? 1 : 0 ) );
+  print "<h1>PEM CER Decode &ndash; Public Key</h1>\n";
+
+  # Bound the number of PEM blocks per request (independent of the byte cap):
+  # thousands of tiny blocks would each cost a parse + fingerprint + O(N^2)
+  # chain sort. Refuse the whole request rather than decode a flood.
+  my $too_many = 0;
+  {
+    my $n = scalar(@blocks) + scalar(@key_blocks) + scalar(@crl_blocks);
+    if ( $MAX_BLOCKS > 0 && $n > $MAX_BLOCKS )
+    {
+      $too_many = 1;
+      @blocks = @key_blocks = @crl_blocks = ();
+      print qq{<div class="cert-error">Too many PEM blocks in the input }
+          . qq{($n found; the limit is $MAX_BLOCKS per request). Please split }
+          . qq{the input and submit fewer certificates at a time.</div>\n};
+    }
+  }
+
+  if ( !$too_many && !@blocks && !@key_blocks && !@crl_blocks )
+  {
+    print qq{<div class="login-notice">No PEM block found in the input. }
+        . qq{A block must be delimited by }
+        . qq{<code>-----BEGIN CERTIFICATE-----</code>, }
+        . qq{<code>-----BEGIN CERTIFICATE REQUEST-----</code>, }
+        . qq{<code>-----BEGIN X509 CRL-----</code> or }
+        . qq{<code>-----BEGIN PRIVATE KEY-----</code> and the matching }
+        . qq{<code>END</code> marker.</div>\n};
+  }
+  my @cert_meta;
+  if ( @blocks || @key_blocks || @crl_blocks )
+  {
+    my $count = scalar(@blocks) + scalar(@key_blocks) + scalar(@crl_blocks);
+    print qq{<p class="summary-line">Found $count PEM block}
+        . ( $count == 1 ? '' : 's' )
+        . qq{ in the input. Any text outside the BEGIN/END markers was ignored.</p>\n};
+
+    # Harvest every CA certificate up front, before any per-certificate CRL or
+    # OCSP lookup runs.  Otherwise a slow revocation check on one certificate
+    # could abort the request before a later CA cert is reached and cached.
+    # ca_cache_harvest() is a no-op for non-CA certs and deduplicates by digest.
+    for my $b ( @blocks )
+    {
+      my ( $label, $body ) = @{$b};
+      next if $label =~ /REQUEST/;
+      my $der = eval { MIME::Base64::decode_base64($body) };
+      ca_cache_harvest($der) if defined $der && length $der;
+    }
+
+    # --- certificates: decode in CHAIN order (leaf -> intermediate -> root) ---
+    # Collect the input certificates, add any cache-completed CAs, order the
+    # whole set leaf..root, then decode - so the displayed boxes and their
+    # numbers follow the chain regardless of upload / paste order.  CSRs are
+    # not part of a chain and are shown afterwards.
+    my @csr_blocks;
+    my @cert_pairs;                                # [ der, cached ]
+    my %seen_fp;
+    for my $b ( @blocks )
+    {
+      if ( $b->[0] =~ /REQUEST/ ) { push @csr_blocks, $b; next; }
+      my $der = eval { MIME::Base64::decode_base64( $b->[1] ) };
+      next unless defined $der && length $der;
+      next if $seen_fp{ _fp($der) }++;
+      push @cert_pairs, [ $der, 0 ];
+    }
+    for my $cp ( cache_completion_ders( [ map { $_->[0] } @cert_pairs ] ) )
+    {
+      next if $seen_fp{ _fp( $cp->[0] ) }++;
+      push @cert_pairs, $cp;
+    }
+    my $ordered = order_cert_pairs( \@cert_pairs );
+
+    print intercept_banner( [ map { $_->[0] } @$ordered ] );
+
+    my $cert_n = 0;
+    for my $cp ( @$ordered )
+    {
+      my ( $h, $meta ) = decode_one(
+          MIME::Base64::encode_base64( $cp->[0] ), ++$cert_n, $do_crl, $cp->[1] );
+      print $h;
+      push @cert_meta, $meta if $meta;
+    }
+    my $csr_n = 0;
+    for my $b ( @csr_blocks )
+    {
+      my ($h) = decode_csr( $b->[1], ++$csr_n );
+      print $h;
+    }
+
+    # --- private keys (HTTPS only) ---
+    my $key_n = 0;
+    for my $k ( @key_blocks )
+    {
+      my ( $label, $pem ) = @{$k};
+      $key_n++;
+      if ( !$https )
+      {
+        print qq{<div class="cert-error">Private key #$key_n: private keys are }
+            . qq{only processed over HTTPS. This connection is not secure, so the }
+            . qq{key was not decoded.</div>\n};
+      }
+      else
+      {
+        print decode_key( $pem, $label, $key_n, $password );
+      }
+    }
+
+    # --- CRLs ---
+    my $crl_n = 0;
+    for my $cpem ( @crl_blocks )
+    {
+      print decode_crl( $cpem, ++$crl_n );
+    }
+  }
+
+  # Key / request match: do the pasted certificate, key and/or CSR share a
+  # public key? (Shown only when at least two of those kinds are present.)
+  print match_check_section( \@blocks, \@key_blocks, $https ) unless $too_many;
+
+  # @cert_meta already holds the input + cache-completed certificates in chain
+  # order (decoded above), so no second completion pass is needed here.
+  my $meta_full = \@cert_meta;
+  print chain_controls( $meta_full );
+  print ocsp_section( \@cert_meta ) if $query->param('p_ocsp');
+  print revocation_timing_html();
+
+  if ( $https && $query->param('p_allowconv') )
+  {
+    my $c = pem_components( [ split_pem($cert_in) ], $password );
+    if ($c) { conversion_panel( $query, $c ); }
+    else
+    {
+      $POST_CONTROLS_CONTENT = 1;
+      print qq{<div class="login-notice">To build a PFX or re-encode a key, paste }
+          . qq{the private key together with its matching certificate (and any }
+          . qq{chain) in one go.</div>\n};
+    }
+  }
+  elsif ( $https && @key_blocks )
+  {
+    # key decoded, HTTPS, but downloads not enabled -> explain how to enable
+    print conv_disabled_notice();
+  }
+
+  page_foot( $query, new_query => 1 );
+}
+else
+{
+  #-----------------------------------------------------------------------#
+  # initial input form                                                    #
+  #-----------------------------------------------------------------------#
+  page_head($query);
+  print "<h1>Certificate Tools</h1>\n";
+
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">PEM/DER</h2>\n};
+  print qq{<p class="form-intro">Paste one or more X.509 certificates, PKCS#10 }
+      . qq{certificate signing requests, CRLs or private keys (RSA / EC / DSA) }
+      . qq{below &ndash; or select one or more files (PEM, DER or PKCS#7) &ndash; and press }
+      . qq{<strong>Decode</strong>. Uploaded files and pasted text are combined; }
+      . qq{each block is decoded separately and any text outside the BEGIN/END }
+      . qq{markers is ignored. Private keys are only processed over HTTPS and }
+      . qq{only their public parameters are shown.</p>\n};
+  print $query->start_multipart_form( -method => 'POST' );
+  print qq{<div class="cer-form">\n};
+  print qq{<label for="p_cert">PEM input &ndash; certificates, CSRs, CRLs or private keys:</label>\n};
+  print $query->textarea(
+      -name    => 'p_cert',
+      -id      => 'p_cert',
+      -rows    => 16,
+      -columns => 80,
+      -class   => 'cer-input',
+      -default => '',
+      -placeholder =>
+          "-----BEGIN CERTIFICATE-----\n"
+        . "MIIE...paste one or more PEM blocks here...\n"
+        . "-----END CERTIFICATE-----\n\n"
+        . "Certificates, PKCS#10 CSRs, CRLs and RSA/EC/DSA private keys are all accepted.\n"
+        . "Text outside the BEGIN/END markers is ignored.",
+  );
+  print qq{<div class="file-row"><label for="p_pemfiles">&hellip; or select file(s) }
+      . qq{&ndash; PEM, binary DER or PKCS#7: </label>\n}
+      . qq{<input type="file" name="p_pemfiles" id="p_pemfiles" multiple }
+      . qq{accept=".pem,.crt,.cer,.der,.key,.txt,.p7b,.p7c,.chain"></div>\n};
+  print qq{<div class="file-row"><label for="p_hostname">Check hostname(s) against SAN/CN (optional, comma-separated): </label>\n}
+      . qq{<input type="text" name="p_hostname" id="p_hostname" class="pw-input" }
+      . qq{placeholder="e.g. www.example.com, mail.example.com" autocapitalize="off" spellcheck="false"></div>\n};
+  print validate_trust_checkbox();
+  print qq{</div>\n};
+  # passphrase for encrypted private keys - only offered over HTTPS
+  if ( is_https($query) )
+  {
+    if ( $HAVE_PK )
+    {
+      print qq{<div class="pw-field"><label for="p_pass">Passphrase }
+          . qq{<span class="rev-detail">(only for encrypted private keys)</span>: }
+          . qq{</label><input type="password" name="p_pass" id="p_pass" }
+          . qq{class="pw-input" autocomplete="new-password" autocapitalize="off" }
+          . qq{autocorrect="off" spellcheck="false" }
+          . qq{data-lpignore="true" data-1p-ignore data-bwignore></div>\n};
+    }
+  }
+  else
+  {
+    print qq{<p class="rev-detail">Private keys and passphrases are only accepted }
+        . qq{over HTTPS; this page is not secure.</p>\n};
+  }
+  print crl_options_html();
+  print allowconv_checkbox($query);
+  print qq{<div class="action-row">\n};
+  print $query->submit( -name => 'p_query', -value => 'Decode', -class => 'btn' );
+  print qq{</div>\n};
+  print $query->end_form;
+  print qq{</div>\n};
+
+  # Generate CSR: a standalone entry to the (blank) CSR form with config
+  # defaults, for building a request without first decoding a certificate. Same
+  # screen the per-certificate "New CSR" button reaches, just not primed. Needs
+  # the openssl binary, like that button.
+  if ($HAVE_OPENSSL)
+  {
+    print qq{<div class="tool-section">\n};
+    print qq{<h2 class="tool-section-title">Generate CSR</h2>\n};
+    print qq{<p class="rev-detail">Build a new Certificate Signing Request from }
+        . qq{scratch &ndash; fill in the subject and SAN, then generate a new key or }
+        . qq{paste an existing one. You can also start one pre-filled from any }
+        . qq{decoded end-entity certificate via its &ldquo;New CSR&rdquo; button.</p>\n};
+    print $query->start_form( -method => 'POST' );
+    print qq{<input type="hidden" name="p_csr_new" value="1">\n};
+    print qq{<div class="action-row">}
+        . qq{<button type="submit" class="btn btn-primary">Generate CSR</button></div>\n};
+    print $query->end_form;
+    print qq{</div>\n};
+  }
+
+  # PKCS#12 / PFX upload - HTTPS only (it carries a private key)
+  if ( is_https($query) && $HAVE_PKCS12 )
+  {
+    print qq{<div class="tool-section">\n};
+    print qq{<h2 class="tool-section-title">PKCS#12 / PFX file</h2>\n};
+    print qq{<p class="rev-detail">Upload a .pfx/.p12 file to decode its }
+        . qq{certificate(s) and the public parameters of its key. HTTPS only; }
+        . qq{the private key itself is never shown.</p>\n};
+    print $query->start_multipart_form( -method => 'POST' );
+    print qq{<div class="pw-field"><label for="p_pfx">PFX file: </label>}
+        . qq{<input type="file" name="p_pfx" id="p_pfx" accept=".pfx,.p12"></div>\n};
+    print qq{<div class="pw-field"><label for="p_pfx_pass">Password: </label>}
+        . qq{<input type="password" name="p_pfx_pass" id="p_pfx_pass" class="pw-input" }
+        . qq{autocomplete="new-password" autocapitalize="off" autocorrect="off" }
+        . qq{spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore></div>\n};
+    print validate_trust_checkbox();
+    print crl_options_html();
+    print allowconv_checkbox($query);
+    print qq{<div class="action-row">};
+    print $query->submit( -name => 'p_pfxbtn', -value => 'Decode PFX', -class => 'btn' );
+    print qq{</div>\n};
+    print $query->end_form;
+    print qq{</div>\n};
+  }
+  elsif ( is_https($query) && !$HAVE_PKCS12 )
+  {
+    print qq{<p class="rev-detail">PKCS#12 / PFX upload unavailable &ndash; install }
+        . qq{<code>Crypt::OpenSSL::PKCS12</code>.</p>\n};
+  }
+
+  # Java KeyStore (JKS / JCEKS) upload. Listing certificates needs only the
+  # store password and works over plain HTTP; extracting a key needs HTTPS +
+  # "Allow conversion" (enforced in the handler).
+  if ( $HAVE_KEYTOOL )
+  {
+    print qq{<div class="tool-section">\n};
+    print qq{<h2 class="tool-section-title">Java KeyStore (JKS / JCEKS)</h2>\n};
+    print qq{<p class="rev-detail">Upload a <code>.jks</code>/<code>.jceks</code> }
+        . qq{keystore to list <strong>every certificate</strong> in it &ndash; the }
+        . qq{<em>store password</em> alone is enough (certificates carry no password }
+        . qq{of their own). To extract a <strong>private key</strong> to PEM/PFX, tick }
+        . qq{&ldquo;Allow conversion&rdquo; (HTTPS only) and, if the store holds more }
+        . qq{than one key, name the <em>key alias</em>.</p>\n};
+    print $query->start_multipart_form( -method => 'POST' );
+    print qq{<div class="pw-field"><label for="p_jks">Keystore file: </label>}
+        . qq{<input type="file" name="p_jks" id="p_jks" accept=".jks,.jceks,.keystore,.ks"></div>\n};
+    print qq{<div class="pw-field"><label for="p_jks_storepass">Store password: </label>}
+        . qq{<input type="password" name="p_jks_storepass" id="p_jks_storepass" class="pw-input" }
+        . qq{autocomplete="new-password" autocapitalize="off" autocorrect="off" }
+        . qq{spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore></div>\n};
+    print qq{<div class="pw-field"><label for="p_jks_keypass">Key password }
+        . qq{<span class="rev-detail">(if different from the store password)</span>: </label>}
+        . qq{<input type="password" name="p_jks_keypass" id="p_jks_keypass" class="pw-input" }
+        . qq{autocomplete="new-password" autocapitalize="off" autocorrect="off" }
+        . qq{spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore></div>\n};
+    print qq{<div class="pw-field"><label for="p_jks_alias">Key alias }
+        . qq{<span class="rev-detail">(only when extracting one of several keys)</span>: </label>}
+        . qq{<input type="text" name="p_jks_alias" id="p_jks_alias" class="pw-input" }
+        . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></div>\n};
+    print validate_trust_checkbox();
+    print crl_options_html();
+    print allowconv_checkbox($query);
+    print qq{<div class="action-row">};
+    print $query->submit( -name => 'p_jksbtn', -value => 'Import keystore', -class => 'btn' );
+    print qq{</div>\n};
+    print $query->end_form;
+    print qq{</div>\n};
+  }
+
+  # Online certificate check (opt-in via $ENABLE_ONLINE_CHECK).
+  if ( $ENABLE_ONLINE_CHECK && $HAVE_OPENSSL )
+  {
+    print qq{<div class="tool-section">\n};
+    print qq{<h2 class="tool-section-title">Check a live server</h2>\n};
+    print qq{<p class="rev-detail">Connect to a <code>host:port</code> and decode the }
+        . qq{certificate chain it serves. Targets follow the proxy configuration: }
+        . qq{hosts in the local network are reached directly, everything else via the }
+        . qq{proxy (if one is configured).</p>\n};
+    print $query->start_form( -method => 'POST' );
+    print qq{<div class="file-row"><label for="p_host">Host (host or host:port): </label>}
+        . qq{<input type="text" name="p_host" id="p_host" class="pw-input" }
+        . qq{placeholder="e.g. ldap.acme.com:636" autocapitalize="off" autocorrect="off" }
+        . qq{spellcheck="false"></div>\n};
+    print qq{<div class="file-row"><label for="p_starttls">StartTLS: </label>}
+        . qq{<select name="p_starttls" id="p_starttls">}
+        . qq{<option value="">none (implicit TLS, e.g. 443/465/636/993)</option>}
+        . qq{<option value="smtp">SMTP (25/587)</option>}
+        . qq{<option value="imap">IMAP (143)</option>}
+        . qq{<option value="pop3">POP3 (110)</option>}
+        . qq{<option value="ftp">FTP (21)</option>}
+        . qq{</select></div>\n};
+    # The only routing override: force a normally-local target through the proxy.
+    # Shown only when it can matter (a proxy is active AND a local network is set).
+    if ( proxy_active() && length $LOCAL_NETWORK )
+    {
+      my $tip = esc("Local network: $LOCAL_NETWORK");
+      print qq{<label class="checkbox-label">}
+          . qq{<input type="checkbox" name="p_force_proxy" value="1"> }
+          . qq{Ignore local network (fetch via proxy) }
+          . qq{<span class="info-tip" title="$tip" aria-label="$tip">&#9432;</span></label>\n};
+    }
+    print validate_trust_checkbox();
+    print crl_options_html();
+    print qq{<div class="action-row">};
+    print $query->submit( -name => 'p_onlinebtn', -value => 'Fetch certificate', -class => 'btn' );
+    print qq{</div>\n};
+    print $query->end_form;
+    print qq{</div>\n};
+  }
+
+  page_foot($query);
+}
+
+# request-scoped CRL memo: drop all cached CRL objects now so no XS
+# Crypt::X509::CRL object survives the request in a persistent interpreter
+%CRL_MEM = ();
+
+exit(0);
+
+#------------------------------------------------------------------------------#
+# --- eof ---                                                                  #
+#------------------------------------------------------------------------------#
+
+#------------------------------------------------------------------------------#
+# Test certs
+#------------------------------------------------------------------------------#
+
+#-----BEGIN CERTIFICATE-----
+#MIIE1DCCA7ygAwIBAgIJALgXOesqWwlAMA0GCSqGSIb3DQEBDQUAMGsxCzAJBgNV
+#BAYTAlVTMREwDwYDVQQKEwhGYWtlIE9yZzEkMCIGA1UECxMbRGlnaXRhbCBDZXJ0
+#aWZpY2F0ZSBTaWduaW5nMSMwIQYDVQQDExpGYWtlIENlcnRpZmljYXRlIEF1dGhv
+#cml0eTAeFw0xMDEyMjEwNTA0MTNaFw0yMDEyMjgwNTA0MTNaMGsxCzAJBgNVBAYT
+#AlVTMREwDwYDVQQKEwhGYWtlIE9yZzEkMCIGA1UECxMbRGlnaXRhbCBDZXJ0aWZp
+#Y2F0ZSBTaWduaW5nMSMwIQYDVQQDExpGYWtlIENlcnRpZmljYXRlIEF1dGhvcml0
+#eTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALgaiXC+DB50YOKcqAcH
+#3KGniKWwlQy+uFHmwx9ja1lCh1DoY7bN6jSNgKBGPtnP8enrbrRKO+c/OBvE72wf
+#e1FYWbacnash+qvtRY3Jgg11zo/7J068oxKIFoaAVH7GliYKbg5t7XCveuO+ZFDW
+#3VqCcAGkPTW0BkYVpo6mLU/LfbtDZQ1dj0R0H1680bK2K57Zs4q0ZYUBpg/TZyiz
+#HeqvJYtDSz/n300Arbsw35TM7WGvrFiEPFszpebowm+Rx/1o0AZaeWsN8UBibzz9
+#mFstQ7xp27BiflC3UooqzU5pwxDngqVkMbSYJJfz6WrntgbSdNGwV72s09MLphct
+#ZQcCAwEAAaOCAXkwggF1MB0GA1UdDgQWBBQo0MyabPyHM7PZRzKyU3nMJhBaJzCB
+#nQYDVR0jBIGVMIGSgBQo0MyabPyHM7PZRzKyU3nMJhBaJ6FvpG0wazELMAkGA1UE
+#BhMCVVMxETAPBgNVBAoTCEZha2UgT3JnMSQwIgYDVQQLExtEaWdpdGFsIENlcnRp
+#ZmljYXRlIFNpZ25pbmcxIzAhBgNVBAMTGkZha2UgQ2VydGlmaWNhdGUgQXV0aG9y
+#aXR5ggkAuBc56ypbCUAwDAYDVR0TBAUwAwEB/zALBgNVHQ8EBAMCAQYwEQYJYIZI
+#AYb4QgEBBAQDAgAHMCQGCisGAQQBmkkIAQEEFjAUAgEAGA8yMDEwMTIyMTA1MDQx
+#MlowYAYDVR0fBFkwVzAloCOgIYYfaHR0cDovL2NhLm1heWZpcnN0Lm9yZy9tZnBs
+#LmNybDAuoCygKoYoaHR0cHM6Ly9tZW1iZXJzLm1heWZpcnN0Lm9yZy9jYS9tZnBs
+#LmNybDANBgkqhkiG9w0BAQ0FAAOCAQEApw2R/cSexmO6oXe/N85xGUtIoWAbhoRv
+#Z13xzgQJVRxKK1/GPRr5FUdQ8yQjouot4ohpTo9SPRiYR6QV0Sp3zPJ9vsOAIu7b
+#BHV9HNdPvT3CsMe9+iqtVot8YoenwPiuDKp8iL6SWwa10Sf3gP5vQuh4WlWhe8/p
+#p+hqugUpGoryb3VLyv486u2s+QL55Hn12EscOctS5hGfJzWV3bl0DQgLdQy+hjeO
+#RXS3mCa/p7pcXdwCCa/gM5TZlMWv34K4J6bytvPGAhTBHhms7rFvpRa4Xj0M01DO
+#tdFlHUEbReRNxT0Es4fK2Le2PLpi6pVyWLkYDsAJV1kTr2Mbjd8zBQ==
+#-----END CERTIFICATE-----
+
+#-----BEGIN CERTIFICATE-----
+#MIICUzCCAb+gAwIBAgIEL66avTAKBgYrJAMDAQIFADBPMQswCQYDVQQGEwJERTEc
+#MBoGA1UEChQTRGV1dHNjaGUgVGVsZWtvbSBBRzEiMAwGBwKCBgEKBxQTATEwEgYD
+#VQQDFAtOS1MgQ0EgNjpQTjAiGA8yMDAyMDMyNjA4MzYwMFoYDzIwMDUwMzI2MDgz
+#NjAwWjAxMQswCQYDVQQGEwJERTEiMAwGBwKCBgEKBxQTATIwEgYDVQQDFAtTY2hl
+#ZmUsIEphbjCBoTANBgkqhkiG9w0BAQEFAAOBjwAwgYsCgYEAhBvwtSFblyKUcguX
+#buvxdEhoUu/+8vB2MT9uP6HQgQW6fALzuxUmZLQnSUhmnlpRh85tp9fEY0olGbQr
+#9V1eMIo0F4BiSravo5NZZIt5sXyY3UTE0CNjBpolyyMNtTp1KvpKyVUA/NoxtPiY
+#KMx393wKePSLsThmkmBm7pUkXdECBQDAAAABo1owWDAOBgNVHQ8BAf8EBAMCBDAw
+#RgYDVR0RBD8wPaAeBgcCggYBCgMAoBMwETEPMA0GA1UEBBQGU2NoZWZloBsGBwKC
+#BgEKAwCgEDAOMQwwCgYDVQQqFANKYW4wCgYGKyQDAwECBQADgYEAT2I1LLcNPUo3
+#xJv1ZQ1AgdpHvGCmLLV4emN/CIStG+c+4PWT6vUZDdF5+wEVVBc0JRMkG5/HnLiF
+#OdRuKP0FaVo4mQXgyMT1lcwsBG/9w8+2nuvUoUmjbHZ9FtRkevmM7n3aM1M9ui7x
+#xCBGu81Gbojl7VMy0kTJcw0M6RbbsGU=
+#-----END CERTIFICATE-----

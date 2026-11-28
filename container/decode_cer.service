@@ -1,0 +1,35 @@
+# decode_cer - classic systemd service (works with any Podman, no Quadlet)
+#
+# Use this OR the Quadlet unit (decode_cer.container), not both. This one drives
+# the container through decode_cer-ctl.sh, so it works on Podman versions without
+# Quadlet and is identical on SLES 15 SP7 and Rocky 10.
+#
+# Install (system-wide, rootful):
+#   install -m 0755 decode_cer-ctl.sh /usr/local/bin/decode_cer-ctl.sh
+#   install -m 0644 decode_cer.service /etc/systemd/system/decode_cer.service
+#   systemctl daemon-reload
+#   systemctl enable --now decode_cer
+#   systemctl status decode_cer          # start / stop / restart / reload likewise
+#
+# Rootless (per-user): put ctl.sh on PATH, this file in ~/.config/systemd/user/,
+# change WantedBy to default.target, and use `systemctl --user ...`.
+#
+# Settings (image tag, SERVER_NAME, ports, mount paths, PRIME_SCHEDULE) come from
+# /etc/decode_cer/decode_cer.env - see decode_cer-ctl.sh for the variable names.
+
+[Unit]
+Description=decode_cer X.509 Certificate Toolbox (container)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/decode_cer-ctl.sh run-fg
+ExecStop=/usr/local/bin/decode_cer-ctl.sh stop
+ExecReload=/usr/local/bin/decode_cer-ctl.sh reload
+Restart=on-failure
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

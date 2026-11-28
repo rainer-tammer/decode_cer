@@ -1,0 +1,66 @@
+/blib/
+/.build/
+_build/
+cover_db/
+inc/
+Build
+!Build/
+Build.bat
+.last_cover_stats
+/Makefile
+/Makefile.old
+/MANIFEST.bak
+/META.yml
+/META.json
+/MYMETA.*
+nytprof.out
+/pm_to_blib
+*.o
+*.bs
+device_table
+
+# Python bytecode cache (from tools/md2html.py)
+__pycache__/
+*.pyc
+
+# editor/backup artifacts
+*.bak
+*.orig
+
+# release tarballs
+/decode_cer-*.tar.gz
+
+# container build context / output
+/container/build/
+
+# --------------------------------------------------------------------------
+# Certificates & keys - never commit key or certificate material by accident.
+# The test suite generates all of its certs into temp dirs at runtime, and the
+# trust stores live in CA_CACHE, so none of these belong in the repo. If you
+# ever need to track a sample on purpose, add it with: git add -f <file>
+# NOTE: these are extension globs; a key with NO extension (OpenSSH id_rsa,
+# privkey, ...) is not caught - do not drop one in the tree.
+# --------------------------------------------------------------------------
+*.pem
+*.cer
+*.cert
+*.crt
+*.der
+*.csr
+*.req
+*.key
+*.pvk
+*.ppk
+*.p8
+*.pk8
+*.p12
+*.pfx
+*.p7
+*.p7b
+*.p7c
+*.p7s
+*.p7m
+*.jks
+*.jceks
+*.keystore
+*.ks

@@ -1,0 +1,251 @@
+/* IBM Plex, served locally from /fonts/. Adjust the file names/paths to match
+   the files actually present under /fonts/. font-display:swap -> the system
+   fallback shows until the web font loads. */
+@font-face{font-family:'IBM Plex Sans';font-weight:400;font-style:normal;font-display:swap;
+  src:url(/fonts/IBMPlexSans-Regular.woff2) format('woff2'),
+      url(/fonts/IBMPlexSans-Regular.woff)  format('woff');}
+@font-face{font-family:'IBM Plex Sans';font-weight:600;font-style:normal;font-display:swap;
+  src:url(/fonts/IBMPlexSans-SemiBold.woff2) format('woff2'),
+      url(/fonts/IBMPlexSans-SemiBold.woff)  format('woff');}
+@font-face{font-family:'IBM Plex Mono';font-weight:400;font-style:normal;font-display:swap;
+  src:url(/fonts/IBMPlexMono-Regular.woff2) format('woff2'),
+      url(/fonts/IBMPlexMono-Regular.woff)  format('woff');}
+@font-face{font-family:'IBM Plex Mono';font-weight:600;font-style:normal;font-display:swap;
+  src:url(/fonts/IBMPlexMono-SemiBold.woff2) format('woff2'),
+      url(/fonts/IBMPlexMono-SemiBold.woff)  format('woff');}
+:root{
+  --font-ui:'IBM Plex Sans',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;
+  --font-mono:'IBM Plex Mono',Consolas,Menlo,'Courier New',monospace;
+  --color-accent:#1a5fb4; --color-accent-dark:#164a8f; --color-accent-bg:#eaf2fb; --color-accent-border:#9bc3e6;
+  --color-danger:#c0362c; --color-danger-dark:#9a2b23; --color-danger-bg:#ffddd6; --color-danger-border:#f0b4ab; --color-danger-text:#7a1c14;
+  --color-success:#1a7f37; --color-success-bg:#e6ffec; --color-success-border:#9bd9a8;
+  --color-focus:#2d8fef;
+  --color-warn:#8a6d00; --color-warn-bg:#fff3cd; --color-warn-border:#e0a800;
+  --color-ink:#222; --color-heading:#16232e; --color-label:#444; --color-muted:#555; --color-faint:#888; --color-border:#ccc;
+}
+html{min-height:100%;}
+body{font-family:var(--font-ui);margin:0;background:#f4f5f7;color:var(--color-ink);
+     display:flex;flex-direction:column;min-height:100vh;box-sizing:border-box;}
+body>main{flex:1 0 auto;}
+body>footer.app-footer{flex:0 0 auto;margin-top:auto;}
+header.app-titlebar{display:flex;align-items:center;gap:1.4em;background:#fff;
+     border-bottom:1px solid var(--color-border);padding:0.6em 1em;position:relative;z-index:200;}
+.app-titlebar-brand{display:flex;align-items:center;gap:0.6em;}
+.app-titlebar-brand .app-logo{display:inline-block;width:34px;height:34px;flex:0 0 auto;
+     vertical-align:middle;}
+header.app-titlebar .app-name{font-size:1.15em;font-weight:600;color:var(--color-heading);}
+nav.menu{display:flex;align-items:center;gap:1.1em;margin-left:auto;}
+nav.menu a{color:var(--color-accent);text-decoration:none;font-weight:500;font-size:0.95em;}
+nav.menu a:hover{text-decoration:underline;}
+nav.menu .menu-sep{color:var(--color-border);user-select:none;}
+main{max-width:1400px;box-sizing:border-box;margin:2em auto;padding:0 2%;width:100%;}
+h1{font-size:1.4em;color:var(--color-heading);}
+main h2{font-size:1.1em;margin-top:1.8em;}
+p.lead{color:var(--color-muted);margin:0 0 1.4em;max-width:52em;}
+.tool-section .form-intro{color:var(--color-muted);margin:0 0 1em;}
+code,.mono{font-family:var(--font-mono);}
+.muted{color:var(--color-faint);font-style:italic;}
+/* section box (green) */
+.tool-section{background:#e8faf1;border:1px solid #cdeede;border-radius:6px;
+     padding:0 1.1em 1em;margin:1.2em 0;box-sizing:border-box;}
+.tool-section-title{margin:0 -1.1em 0.8em;font-size:1.15em;background:#b7e6cd;
+     border-bottom:1px solid #a9dcc2;padding:0.45em 1.1em;border-radius:5px 5px 0 0;color:var(--color-heading);}
+.tool-section-title .cn{font-family:var(--font-mono);color:var(--color-accent-dark);}
+.cert-index{font-family:var(--font-mono);font-size:0.7em;background:var(--color-accent-bg);
+     color:var(--color-accent);border:1px solid var(--color-accent-border);border-radius:999px;
+     padding:1px 9px;margin-right:0.5em;vertical-align:middle;}
+/* CA marker pills (share .cert-index shape) */
+.pill-root{background:#e6ffec;color:#1a7f37;border-color:#9bd9a8;}         /* trust anchor: green */
+.pill-intermediate{background:#fff4e5;color:#9a6700;border-color:#e8c37e;} /* intermediate: amber */
+.pill-cached{background:#eceff2;color:#555;border-color:#c9ced4;}          /* from CA cache: grey */
+/* ExtKeyUsage readable name; raw OID is shown in the title tooltip on hover */
+.eku-name{text-decoration:underline dotted;text-underline-offset:2px;cursor:help;}
+/* conversion / download panel */
+.conv-block{border:1px solid #cdeede;border-radius:5px;background:#f3fbf7;padding:0.4em 0.8em 0.7em;margin:0.7em 0;}
+.conv-label{display:inline-block;font-size:0.72em;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;
+     color:var(--color-muted);background:#dff3e8;border:1px solid #c0e4d1;border-radius:999px;padding:1px 10px;margin:0.2em 0 0.1em;}
+.conv-group{display:flex;flex-wrap:wrap;gap:0.5em;margin:0.6em 0;}
+.conv-row{display:flex;flex-wrap:wrap;align-items:center;gap:0.5em;margin:0.5em 0;}
+.conv-row .pw-input{width:16em;min-width:0;max-width:100%;box-sizing:border-box;}
+.conv-row .conv-alias{width:24em;}   /* alias field 50% wider than the password */
+/* vertical export rows: fixed-width button + description to the right */
+.conv-item{display:flex;align-items:center;gap:0.9em;margin:0.4em 0;}
+.conv-btn{min-width:16em;text-align:center;flex:0 0 auto;}
+.conv-desc{color:var(--color-muted);font-size:0.9em;}
+.conv-desc code{font-size:0.95em;}
+.pw-sm{min-width:11em;margin-left:0.3em;}
+@media(max-width:640px){.conv-item{flex-wrap:wrap;}.conv-btn{min-width:0;width:100%;}}
+/* file picker row under the PEM textarea */
+.file-row{margin-top:0.5em;display:flex;flex-wrap:wrap;align-items:center;gap:0.4em;}
+/* decode spinner overlay */
+.spinner-overlay{position:fixed;inset:0;background:rgba(244,245,247,0.78);z-index:9999;
+     display:none;align-items:center;justify-content:center;}
+.spinner-overlay.on{display:flex;}
+.spinner-box{background:#fff;border:1px solid var(--color-border);border-radius:8px;
+     padding:1.4em 1.8em;text-align:center;box-shadow:0 4px 18px rgba(0,0,0,0.12);max-width:22em;}
+.spinner{width:46px;height:46px;margin:0 auto 0.7em;border:5px solid #cdeede;
+     border-top-color:var(--color-accent);border-radius:50%;animation:cer-spin 0.8s linear infinite;}
+.spinner-text{font-weight:600;color:var(--color-heading);}
+.spinner-sub{margin-top:0.4em;font-size:0.85em;color:var(--color-muted);}
+@keyframes cer-spin{to{transform:rotate(360deg);}}
+/* key/value spec table */
+table.kv{border-collapse:collapse;width:100%;background:#fff;}
+table.kv th,table.kv td{border:1px solid var(--color-border);padding:0.35em 0.6em;text-align:left;vertical-align:top;}
+table.kv th{background:#eaecef;color:var(--color-label);font-weight:600;white-space:nowrap;width:20em;}
+table.kv tr:hover td{background:#f0f6ff;}
+table.kv td{overflow-wrap:anywhere;}
+table.kv td .v-mono{font-family:var(--font-mono);font-size:0.92em;}
+pre.block{margin:0;font-family:var(--font-mono);font-size:0.9em;white-space:pre-wrap;word-break:break-word;}
+.st-success{color:var(--color-success);font-weight:600;}
+.st-failed{color:var(--color-danger);font-weight:700;}
+.rev-unknown{color:var(--color-warn);font-weight:600;}
+.rev-detail{color:var(--color-muted);font-size:0.9em;}
+/* JKS slot label: which alias (and entry type) the following certificate(s) belong to */
+.jks-slot{margin:1.4em 0 0.3em;font-weight:600;color:var(--color-accent,#1f4e79);}
+.jks-slot code{font-weight:600;}
+/* copy-to-clipboard button next to a value */
+.copy-btn{margin-left:0.5em;padding:0 0.35em;font-size:0.95em;line-height:1.3;cursor:pointer;
+  border:1px solid var(--color-border,#ccc);border-radius:3px;background:#f2f4f7;color:var(--color-muted,#555);vertical-align:baseline;}
+.copy-btn:hover{background:#e6e9ee;color:#1f4e79;}
+.copy-btn.copied{background:#d8efdb;border-color:#9ccfa4;color:#1f7a33;}
+.copy-btn.copied::after{content:" \2713";}
+@media print{.copy-btn{display:none;}}
+.rev-timing{color:var(--color-muted);font-size:0.85em;margin:0.6em 0 0;font-variant-numeric:tabular-nums;}
+/* form */
+.cer-form label{display:block;margin:0 0 0.4em;color:var(--color-label);font-size:0.95em;}
+textarea.cer-input{width:100%;box-sizing:border-box;min-height:16em;font-family:var(--font-mono);
+     font-size:0.88em;line-height:1.4;padding:0.7em;border:1px solid var(--color-border);
+     border-radius:4px;background:#1e1e1e;color:#d4d4d4;white-space:pre;}
+textarea.cer-input:focus{outline:none;border-color:var(--color-focus);box-shadow:0 0 0 2px rgba(45,143,239,0.25);}
+textarea.cer-input::placeholder{color:#7d7d7d;opacity:1;}
+.checkbox-label{display:block;margin:0.8em 0 0.2em;font-size:0.9em;font-weight:normal;color:var(--color-label);}
+.checkbox-label input[type=checkbox]{margin-right:0.4em;}
+.pw-field{margin:0.8em 0 0.2em;font-size:0.95em;color:var(--color-label);}
+.pw-input{margin-left:0.4em;height:2.2rem;padding:0 0.55em;border:1px solid var(--color-border);border-radius:4px;font-family:var(--font-mono);font-size:0.95rem;line-height:normal;min-width:18em;max-width:100%;box-sizing:border-box;vertical-align:middle;}
+/* hostname field: twice the standard input width */
+.file-row .pw-input{width:36em;min-width:0;max-width:100%;box-sizing:border-box;}
+.pw-input:focus{outline:none;border-color:var(--color-focus);box-shadow:0 0 0 2px rgba(45,143,239,0.25);}
+.action-row{display:flex;align-items:center;gap:0.7em;margin:1em 0 0;}
+.action-row-foot{margin-top:2em;padding-top:1.2em;border-top:1px solid var(--color-border,#ccc);}
+.btn{display:inline-block;background:var(--color-accent);color:#fff;border:none;border-radius:4px;
+     padding:0.5em 1.1em;font-size:0.95em;cursor:pointer;text-decoration:none;font-family:inherit;
+     line-height:1.2;box-sizing:border-box;}
+.btn:hover{background:var(--color-accent-dark);}
+.btn-gray{background:#8a9199;}
+.btn-gray:hover{background:#737b83;}
+.btn:disabled,.btn[disabled]{background:#c3cad2;color:#eef1f4;cursor:not-allowed;}
+.btn:disabled:hover,.btn[disabled]:hover{background:#c3cad2;}
+.btn-small{padding:0.2em 0.6em;font-size:0.85em;vertical-align:middle;line-height:1.15;}
+.btn-primary{background:var(--color-accent);font-weight:600;}
+/* CSR generator ---------------------------------------------------------- */
+.csr-new-form{float:right;margin:-0.1em 0 0;}
+.csr-grid{display:grid;grid-template-columns:1fr 1fr;gap:0.7em 1.2em;}
+.csr-f label{display:block;font-size:0.82em;color:var(--color-label);margin:0 0 0.25em;font-weight:500;}
+.csr-span{grid-column:1 / -1;}
+.csr-in{width:100%;box-sizing:border-box;border:1px solid var(--color-border);border-radius:3px;
+     padding:0.5em 0.6em;font-size:0.9em;background:#fff;color:var(--color-ink);font-family:var(--font-mono);}
+.csr-in:focus{outline:none;border-color:var(--color-focus);box-shadow:0 0 0 2px rgba(45,143,239,0.25);}
+.req{color:var(--color-danger);}
+.csr-san-row{display:flex;gap:0.5em;align-items:center;padding:0.3em 0;}
+.csr-san-row select.csr-in{width:7em;flex:0 0 auto;}
+.csr-san-val{flex:1;}
+.csr-ic{border:1px solid var(--color-border);background:#fff;color:var(--color-muted);border-radius:4px;
+     width:1.9em;height:1.9em;cursor:pointer;line-height:1;font-size:1.1em;flex:0 0 auto;}
+.csr-ic:hover{border-color:var(--color-danger);color:var(--color-danger);}
+.csr-keyrow{display:grid;grid-template-columns:repeat(4,1fr);gap:0.8em;margin:0.6em 0 0.2em 1.6em;}
+.csr-radio{display:block;margin:0.7em 0 0.2em;font-size:0.92em;color:var(--color-ink);}
+.csr-radio input{margin-right:0.4em;}
+textarea.csr-key{min-height:7em;margin-top:0.4em;}
+.note-tip{font-size:0.82em;color:var(--color-muted);background:#f3fbf7;border:1px solid #c0e4d1;
+     border-radius:5px;padding:0.6em 0.8em;margin-top:0.8em;}
+/* Floating Top/Bottom jump buttons on long results pages, pinned bottom-right
+   so they never overlap the title bar. Hidden when printing. */
+.page-nav{position:fixed;right:1em;bottom:1em;z-index:50;display:flex;flex-direction:column;gap:0.4em;}
+.page-nav .btn{box-shadow:0 1px 4px rgba(0,0,0,0.25);opacity:0.9;}
+.page-nav .btn:hover{opacity:1;}
+@media print{.page-nav{display:none;}}
+/* banners */
+.login-notice{color:var(--color-accent);background:var(--color-accent-bg);border:1px solid var(--color-accent-border);
+     border-radius:4px;padding:0.55em 0.8em;font-size:0.95em;margin:1em 0;}
+.cert-error{color:var(--color-danger-text);background:var(--color-danger-bg);border:1px solid var(--color-danger-border);
+     border-radius:4px;padding:0.55em 0.8em;font-size:0.95em;margin:1em 0;}
+.chain-warn{color:var(--color-warn);background:var(--color-warn-bg);border:1px solid var(--color-warn-border);
+     border-radius:4px;padding:0.6em 0.85em;font-size:0.95em;margin:1em 0;}
+.chain-warn strong{color:var(--color-warn);}
+.chain-warn ul{margin:0.4em 0 0.2em;padding-left:1.3em;}
+.chain-warn li{margin:0.2em 0;}
+.chain-warn .v-mono{font-family:var(--font-mono);font-size:0.9em;}
+.info-tip{display:inline-block;margin-left:0.35em;color:var(--color-muted);cursor:help;font-size:0.95em;}
+.intercept-banner{background:var(--color-danger-bg);color:var(--color-danger-text);
+     border:1px solid var(--color-danger-border);border-left:5px solid var(--color-danger-text);
+     border-radius:4px;padding:0.7em 1em;margin:0 0 1.1em;font-weight:bold;font-size:1.02em;}
+/* Stackable notice banners below the title bar (several sit one under another). */
+.page-banner{border-radius:4px;padding:0.7em 1em;margin:0 0 0.9em;font-weight:600;font-size:1.0em;}
+.page-banner--warn{background:var(--color-warn-bg);color:var(--color-warn);
+     border:1px solid var(--color-warn-border);border-left:5px solid var(--color-warn-border);}
+.page-banner--error{background:var(--color-danger-bg);color:var(--color-danger-text);
+     border:1px solid var(--color-danger-border);border-left:5px solid var(--color-danger-text);}
+.page-banner--info{background:var(--color-accent-bg);color:var(--color-accent-dark);
+     border:1px solid var(--color-accent-border);border-left:5px solid var(--color-accent);}
+.summary-line{color:var(--color-muted);font-size:0.95em;margin:0 0 0.4em;}
+/* certificate chain */
+pre.mermaid{background:#fff;border:1px solid var(--color-border);border-radius:6px;
+     padding:1em;margin:0 0 0.8em;overflow:auto;text-align:center;}
+/* edge ("issued by") label on the same white as the diagram background */
+.mermaid .edgeLabel,.mermaid .edgeLabel p{background-color:#fff !important;}
+.mermaid .edgeLabel rect{fill:#fff !important;}
+.chain-text ul{margin:0.2em 0 0;padding-left:1.2em;}
+.chain-text li{margin:0.2em 0;}
+.chain-text .v-mono{font-family:var(--font-mono);font-size:0.9em;}
+/* footer */
+footer.app-footer{text-align:center;color:var(--color-faint);font-size:0.8em;padding:1.6em 1em;}
+footer.app-footer .foot-app{font-variant-numeric:tabular-nums;font-weight:600;}
+footer.app-footer .foot-ossl{font-variant-numeric:tabular-nums;}
+footer.app-footer .foot-sep{margin:0 0.5em;opacity:0.6;}
+footer.app-footer a{color:var(--color-accent);text-decoration:none;}
+footer.app-footer a:hover{text-decoration:underline;}
+
+/* --- visible keyboard focus (buttons, checkboxes, reset, nav, links) ------ */
+.btn:focus-visible,
+.checkbox-label input:focus-visible,
+.file-row input[type=file]:focus-visible,
+nav.menu a:focus-visible,
+footer.app-footer a:focus-visible,
+.conv-btn:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px;}
+/* fallback for engines without :focus-visible */
+.btn:focus,.conv-btn:focus{outline:2px solid var(--color-focus);outline-offset:2px;}
+.btn:focus:not(:focus-visible),.conv-btn:focus:not(:focus-visible){outline:none;}
+
+/* --- the conversion panel is the one place key material leaves the server;
+       mark it so it is not mistaken for an ordinary output section --------- */
+/* the conversion panel mirrors the green section treatment, but in a soft red
+   to flag that it handles the private key (a slightly "dangerous" function) */
+.tool-section.conv-section{background:#fbeeee;border-color:#e2b6b6;}
+.tool-section.conv-section>.tool-section-title{background:#edc4c4;border-bottom-color:#e0aeae;}
+.conv-caution{color:#8a2525;background:#fbe3e3;border:1px solid #eeb9b9;
+     border-radius:4px;padding:0.5em 0.75em;font-size:0.9em;margin:0.2em 0 0.8em;}
+/* inline, non-navigating validation message for the download password fields */
+.conv-invalid{color:var(--color-danger-text);background:var(--color-danger-bg);border:1px solid var(--color-danger-border);
+     border-radius:4px;padding:0.4em 0.7em;font-size:0.88em;margin:0.4em 0;display:none;}
+.conv-invalid.on{display:block;}
+
+/* --- comfortable tap targets --------------------------------------------- */
+.checkbox-label{padding:0.15em 0;}
+.checkbox-label input[type=checkbox]{width:1.1em;height:1.1em;}
+
+/* --- small screens -------------------------------------------------------- */
+@media(max-width:640px){
+  main{padding:0 4%;margin:1.2em auto;}
+  .btn{padding:0.6em 1.1em;min-height:44px;}
+  .pw-input,.pw-sm,.conv-row .pw-input,.file-row .pw-input{min-width:0;width:100%;margin-left:0;}
+  .pw-field,.conv-row{display:flex;flex-direction:column;align-items:stretch;gap:0.3em;}
+  /* key/value spec table: drop the fixed 20em label column and let it wrap */
+  table.kv th{width:auto;white-space:normal;}
+}
+/* very narrow: stack each spec row (label above value) so nothing is clipped */
+@media(max-width:480px){
+  table.kv,table.kv tbody,table.kv tr,table.kv th,table.kv td{display:block;width:auto;}
+  table.kv tr{margin-bottom:0.5em;}
+  table.kv th{border-bottom:none;}
+  table.kv td{border-top:none;}
+}
