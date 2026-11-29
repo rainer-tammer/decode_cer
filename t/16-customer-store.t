@@ -12,8 +12,8 @@ use File::Temp ();
 use MIME::Base64 ();           # cert_der_from_pem() calls decode_base64
 require "$FindBin::Bin/testlib.pl";
 
-my $openssl = '/usr/bin/openssl';
-plan skip_all => 'openssl not found' unless -x $openssl;
+my $openssl = find_openssl();
+plan skip_all => 'openssl not found' unless $openssl;
 
 main::load_decls(
     'sub trust_stores', 'sub trust_store_ders', 'sub customer_trust_ders',

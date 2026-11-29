@@ -13,9 +13,8 @@ use Digest::SHA ();
 use CGI ();                    # esc() -> CGI::escapeHTML
 require "$FindBin::Bin/testlib.pl";
 
-my $OPENSSL = -x '/usr/bin/openssl' ? '/usr/bin/openssl'
-            : ( `which openssl 2>/dev/null` =~ /(\S+)/ ? $1 : '' );
-plan skip_all => 'openssl not found' unless $OPENSSL && -x $OPENSSL;
+my $OPENSSL = find_openssl();
+plan skip_all => 'openssl not found' unless $OPENSSL;
 
 main::load_decls( 'sub _tlv', 'sub _spki_from_cert_der', 'sub _spki_from_csr_der',
                   'sub cert_spki_sha256' );

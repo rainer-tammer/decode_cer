@@ -1,4 +1,4 @@
-decode_cer version 1.0.3
+decode_cer version 1.0.4
 
 decode_cer
 ==========
@@ -17,8 +17,8 @@ Features
 ========
 
 - Tile-based landing screen. The home page opens on a responsive grid of tool
-  tiles — Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore and Check a
-  live server (only the ones the deployment supports are shown) — each with a
+  tiles, Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore and Check a
+  live server (only the ones the deployment supports are shown), each with a
   short description and a Run tool button. Picking a tile opens just that tool's
   form, selected server-side via ?tool=<id> (no extra client-side script, and
   each tool is bookmarkable). A Tools button sits beside every New query button:
@@ -33,11 +33,11 @@ Features
   .crl, …). Binary DER certs / keys / CRLs and .p7b/.p7c bundles are converted
   to PEM (via openssl) and combined with any pasted text before decoding. Binary
   DER must be uploaded as a file (it cannot be pasted into the text box). A
-  passphrase-encrypted PKCS#8 DER private key is accepted too — it is wrapped as
+  passphrase-encrypted PKCS#8 DER private key is accepted too: it is wrapped as
   an ENCRYPTED PRIVATE KEY block and decoded with the passphrase field, over
   HTTPS.
 - The whole request (pasted text + uploaded files) is posted in one body, capped
-  by $MAX_POST (default 4 MiB) and decoded server-side in a single response —
+  by $MAX_POST (default 4 MiB) and decoded server-side in a single response:
   there is no client-side batching, so a very large certificate list is simply
   one large upload; raise $MAX_POST if you need more.
 - CSR generator (New CSR button on each end-entity certificate): opens a
@@ -67,14 +67,14 @@ Features
   for end-entity (leaf) certificates.
 - SPKI pin (pin-sha256, base64) shown per certificate, alongside the
   MD5/SHA-1/SHA-256 fingerprints.
-- Trust verification (pure Perl — no openssl verify): when the "Validate trust"
-  box is ticked, each end-entity leaf — and a self-signed root uploaded on its
-  own — is checked for membership against every available trust store (full
+- Trust verification (pure Perl, no openssl verify): when the "Validate trust"
+  box is ticked, each end-entity leaf, and a self-signed root uploaded on its
+  own, is checked for membership against every available trust store (full
   detail under Multi-store trust verification below), reporting trusted /
   untrusted / distrusted / expired. It validates the chain and validity dates,
   not names or policies, and is deliberately distinct from cache completion: the
   individual $CA_CACHE entries are a completion aid and are never used as trust
-  anchors — only the trust stores and $CUSTOMER_TRUSTED_CA_DIR decide trust. The
+  anchors, only the trust stores and $CUSTOMER_TRUSTED_CA_DIR decide trust. The
   section is shown only when at least one store exists.
 - Cross-signing aware trust. Trust anchors are matched by public key (SPKI), not
   only by fingerprint, so a cross-signed CA that shares a trusted root's key
@@ -85,13 +85,13 @@ Features
   trusted candidate first (stop there), otherwise a cross-signed
   (non-self-signed) candidate that keeps climbing toward a trusted root in
   preference to a self-signed dead-end. This is what makes a brand-new
-  cross-signed root validate before it lands in the trust stores — e.g. Let's
+  cross-signed root validate before it lands in the trust stores, e.g. Let's
   Encrypt's Generation Y ISRG Root YR (RSA) / Root YE (ECDSA), cross-signed by
   the already-trusted ISRG Root X1 / X2: the chain must include the cross-signed
   Root YR (issuer ISRG Root X1), not the self-signed one, and X1 must be in the
   selected store.
 - Browser-distrust warning. The trust section flags when a chain anchor is under
-  a browser distrust constraint — Chrome's SCTNotAfter or a full TLS distrust —
+  a browser distrust constraint, Chrome's SCTNotAfter or a full TLS distrust,
   from a curated list of affected Sectigo legacy roots (USERTrust / COMODO /
   AAA). This is browser metadata, not part of the certificate; the verdict
   against the configured trust store is unchanged. When the leaf carries
@@ -106,18 +106,17 @@ Features
   Mozilla), the Chrome, Microsoft and Apple root stores can be primed
   (prime_trust.pl), and your own Customer / Enterprise roots can be trusted via
   a drop-in directory ($CUSTOMER_TRUSTED_CA_DIR, see below). A "Validate trust"
-  checkbox (default on) controls the trust section; when ticked, each leaf — or,
-  if only self-signed certificates were uploaded, each root on its own — is
+  checkbox (default on) controls the trust section; when ticked, each leaf, or,
+  if only self-signed certificates were uploaded, each root on its own, is
   validated against every available store and the result is a per-store table:
   TRUSTED (the chain reaches an anchor in that store), UNTRUSTED (it does not),
   or DISTRUSTED (the anchor is in the store but that browser rejects this
-  certificate via distrust metadata — e.g. Chrome's SCTNotAfter, labelled
-  "Chrome 153+"). So a Sectigo chain can read TRUSTED under Mozilla/Microsoft/
-  Apple yet DISTRUSTED under Chrome for a post-cutoff SCT, all in one view.
-  Validation is a chain-and-dates membership check plus the curated distrust
-  metadata; it does not enforce CT logging, so a membership pass is not by
-  itself a browser's verdict. One validity note and one distrust note are shown
-  under the table.
+  certificate via distrust metadata, e.g. Chrome's SCTNotAfter, labelled "Chrome
+  153+"). So a Sectigo chain can read TRUSTED under Mozilla/Microsoft/ Apple yet
+  DISTRUSTED under Chrome for a post-cutoff SCT, all in one view. Validation is
+  a chain-and-dates membership check plus the curated distrust metadata; it does
+  not enforce CT logging, so a membership pass is not by itself a browser's
+  verdict. One validity note and one distrust note are shown under the table.
 - Customer / enterprise trust anchors ($CUSTOMER_TRUSTED_CA_DIR). A drop-in
   directory of .pem files, each a root your organisation trusts but that no
   public program ships (e.g. an internal ACME Group Root CA 1). Every .pem in
@@ -146,7 +145,7 @@ Features
   $CUSTOMER_TRUSTED_CA_DIR (trust anchors): admin-owned, read-only to the web
 					    user
 
-Because entries here are trust anchors, the directory must not be web-writable —
+Because entries here are trust anchors, the directory must not be web-writable;
 otherwise anyone who could drop a file in it could have their own root trusted
 (a MITM foothold). Recommended permissions:
 
@@ -172,7 +171,7 @@ when empty or unset ('').
   KeyUsage keyCertSign. A certificate pulled from the CA cache to complete a
   chain additionally carries a grey Cached pill.
 - Extended key usage OIDs are shown by their readable name and purpose (e.g.
-  serverAuth — TLS Web Server Authentication), with the raw OID in a hover
+  serverAuth, TLS Web Server Authentication), with the raw OID in a hover
   tooltip. Known standard and vendor OIDs (incl. Intel AMT) are mapped in
   %EKU_NAME; unknown OIDs fall back to the dotted OID.
 - PKCS#10 CSRs (-----BEGIN CERTIFICATE REQUEST-----): subject, key
@@ -190,7 +189,7 @@ when empty or unset ('').
   reappears.
 - Key / request matcher. When a certificate, a private key and/or a PKCS#10 CSR
   are pasted together, a Key / request match section reports whether they share
-  a public key (comparing the SubjectPublicKeyInfo SHA-256) — answering "is this
+  a public key (comparing the SubjectPublicKeyInfo SHA-256), answering "is this
   the right key/CSR for this certificate?". It covers cert↔key, cert↔CSR and
   key↔CSR; key rows appear over HTTPS only.
 - Copy-to-clipboard buttons on the fingerprints (MD5/SHA-1/SHA-256) and the SPKI
@@ -207,8 +206,8 @@ when empty or unset ('').
 - Java KeyStore import (.jks / .jceks): there is no OpenSSL/pure-Perl reader for
   these proprietary Java formats, so import is a keytool bridge in two tiers.
   Tier A lists every certificate in the keystore with the store password alone
-  (keytool -list -rfc) — in JKS a certificate carries no password of its own
-  (only private keys do), so one password reads a whole truststore — and each
+  (keytool -list -rfc): in JKS a certificate carries no password of its own
+  (only private keys do), so one password reads a whole truststore, and each
   cert flows into the normal certificate view, chain analysis and trust table.
   The certificates are grouped by alias/slot, each slot labelled with its alias
   and whether it is a private-key entry, so in a multi-key store you can see
@@ -220,7 +219,7 @@ when empty or unset ('').
   only the download buttons. Fields: store password (required), key password
   (optional; blank ⇒ store password), key alias (optional). keytool applies one
   key password per run, so a keystore holding several keys under different key
-  passwords is handled one alias at a time — submit with no alias and the result
+  passwords is handled one alias at a time: submit with no alias and the result
   lists the private-key aliases to choose from. Needs keytool at run time; the
   upload block is hidden when it is absent. Magic-sniffed (JKS 0xFEEDFEED, JCEKS
   0xCECECECE); a PKCS#12 is redirected to the PFX upload, and BKS/UBER are not
@@ -239,13 +238,13 @@ when empty or unset ('').
   A CRL larger than $CRL_MAX (6 MB) is reported "not checked" and that decision
   is remembered for $CRL_TOOBIG_TTL so it is not re-downloaded every request;
   the first fetch of a large (but under-cap) CRL is slow in pure Perl, after
-  which the cached index is fast — OCSP remains the quickest option for big-CRL
+  which the cached index is fast, OCSP remains the quickest option for big-CRL
   CAs such as Sectigo.
 - Optional OCSP revocation check (opt-in checkbox): each non-root certificate is
-  queried live from its OCSP responder (routed per PROXY + LOCAL_NETWORK) — the
+  queried live from its OCSP responder (routed per PROXY + LOCAL_NETWORK): the
   request is built and the signed response verified with openssl, the HTTP POST
   goes via LWP. Result per certificate: good / revoked / unknown.
-- Online certificate check (opt-in, off by default — set $ENABLE_ONLINE_CHECK =
+- Online certificate check (opt-in, off by default: set $ENABLE_ONLINE_CHECK =
   1). A Check a live server form opens a TLS connection to a host:port and
   decodes the certificate chain the server actually serves, running it through
   the same chain analysis, trust table and optional CRL/OCSP checks as pasted
@@ -253,12 +252,12 @@ when empty or unset ('').
   IANA code), key-exchange group, handshake signature, ALPN protocol, TLS
   compression, secure-renegotiation and (TLS 1.2) extended-master-secret status,
   plus OCSP-stapling. An optional "Show offered groups & signature algorithms"
-  box — shown only when the local openssl was built with enable-ssl-trace —
-  adds, via s_client -trace, the groups, signature algorithms and TLS versions
-  the client offered and the cipher's full IANA name. StartTLS is supported for
-  smtp / imap / pop3 / ftp (implicit TLS otherwise, e.g. 443/465/636/993). The
-  fetch uses the system openssl s_client; when PROXY is set, non-local targets
-  are tunnelled through it by a built-in Perl CONNECT forwarder
+  box, shown only when the local openssl was built with enable-ssl-trace, adds,
+  via s_client -trace, the groups, signature algorithms and TLS versions the
+  client offered and the cipher's full IANA name. StartTLS is supported for smtp
+  / imap / pop3 / ftp (implicit TLS otherwise, e.g. 443/465/636/993). The fetch
+  uses the system openssl s_client; when PROXY is set, non-local targets are
+  tunnelled through it by a built-in Perl CONNECT forwarder
   (_connect_tunnel_fork, core modules only), so it works even on OpenSSL 1.0.2u,
   which has no s_client -proxy. Routing follows PROXY + LOCAL_NETWORK (see
   Forward proxy and the local network below): targets in the local network are
@@ -269,7 +268,7 @@ when empty or unset ('').
   Revocation lookups ignore it and always follow PROXY + LOCAL_NETWORK.
   SSRF-guarded: on the direct path, loopback, link-local and multicast are
   always refused, and a private (RFC1918/CGNAT/ULA) target is refused unless
-  LOCAL_NETWORK covers it. The direct path also pins the vetted IP — the
+  LOCAL_NETWORK covers it. The direct path also pins the vetted IP: the
   connection is made to the address that passed the guard, not by re-resolving
   the name, so DNS rebinding between the check and the connection cannot
   redirect it (the CRL/OCSP http fetches pin the same way, carrying the original
@@ -283,17 +282,17 @@ when empty or unset ('').
   job; only the root may be omitted. If an intermediate had to be backfilled
   from the local CA cache, the result shows a prominent "the server is
   misconfigured" warning that names the missing intermediate(s) and the served
-  certificate each one is the issuer of — rather than silently presenting a
-  chain the server never sent. The backfilled certificates are still shown
-  (marked Cached) so the full picture is visible, but clearly flagged as not
-  served by the server. A missing root is not flagged (clients ship roots).
+  certificate each one is the issuer of, rather than silently presenting a chain
+  the server never sent. The backfilled certificates are still shown (marked
+  Cached) so the full picture is visible, but clearly flagged as not served by
+  the server. A missing root is not flagged (clients ship roots).
 - Intercepting-proxy detection (INTERCEPT_CA). On a network with a
   TLS-inspecting ("SSL inspection") proxy, an HTTPS fetch through the proxy
-  returns a certificate the proxy minted, not the origin server's — easy to
+  returns a certificate the proxy minted, not the origin server's, easy to
   mistake for the real thing. List the inspecting proxy's CA name(s) in
   INTERCEPT_CA and any decoded certificate issued by (or that is) one of them
-  raises a prominent red banner — "⚠ WARNING: Certificate generated by
-  intercepting proxy." — plus a per-certificate warning. Matched
+  raises a prominent red banner, "⚠ WARNING: Certificate generated by
+  intercepting proxy.", plus a per-certificate warning. Matched
   case-insensitively against the Issuer CN (the intercepted leaf) or Subject CN
   (the proxy CA itself); it fires in every flow (online check, paste, PFX, JKS).
 - Revocation timing. When a CRL or OCSP check runs, a one-line summary at the
@@ -303,12 +302,12 @@ when empty or unset ('').
 - CA-certificate cache / chain auto-completion. Every decoded CA (intermediate
   or root) certificate is stored in a web-writable cache dir ($CA_CACHE,
   deduplicated by SHA-256). When a decoded chain is missing an issuer, it is
-  filled from the cache — but a cached CA is only ever added when it is
+  filled from the cache, but a cached CA is only ever added when it is
   cryptographically verified to have signed the child (RSA/ECDSA via CryptX),
   matched by Authority/Subject Key Identifier or issuer/subject DN.
   Auto-completed certificates are drawn as dashed nodes in the chain diagram,
   shown as full decoded boxes marked with a grey Cached pill, and included in
-  full-chain / PFX downloads. Signature-verified completion only fills gaps — it
+  full-chain / PFX downloads. Signature-verified completion only fills gaps: it
   is not a trust validation. Cached certificates are kept until they expire: an
   entry past its notAfter is dropped from the cache the next time the cache is
   read. Because intermediates are cached too, a later upload of just a leaf +
@@ -316,7 +315,7 @@ when empty or unset ('').
   PFX / full-chain formats) from the cache alone. Set $CA_CACHE='' to disable.
   The $CA_CACHE_MAX flood-cap counts only genuinely harvested entries: the
   trust-store roots that prime_trust.pl --cache seeds into the cache, and the
-  *_trust.pem bundles, are exempt — so seeding all four stores (~200+ roots)
+  *_trust.pem bundles, are exempt, so seeding all four stores (~200+ roots)
   never consumes the cap or starves the harvest of a real upload.
 - Conversion / download (opt-in checkbox "Allow conversion", default off, HTTPS
   only). On the decoded page: The download buttons are grouped into PEM, DER,
@@ -373,13 +372,13 @@ Revocation (CRL). A CRL is parsed once into a cached serial index; later checks
 reload the index. OCSP is the fast alternative for big-CRL CAs.
 
 Trust verification (pure Perl). When the "Validate trust" checkbox is ticked
-(default), each end-entity leaf — or, when only self-signed certificates were
-uploaded, each root on its own — is validated against every available trust
-store (Mozilla, Chrome, Microsoft, Apple, a configured $TRUST_CA bundle, and/or
-your $CUSTOMER_TRUSTED_CA_DIR enterprise roots). The chain is walked upward with
-signature-verified issuer resolution — preferring a trusted anchor, then a
-cross-sign that keeps climbing, over a self-signed dead-end — and the result is
-a per-store table.
+(default), each end-entity leaf, or, when only self-signed certificates were
+uploaded, each root on its own, is validated against every available trust store
+(Mozilla, Chrome, Microsoft, Apple, a configured $TRUST_CA bundle, and/or your
+$CUSTOMER_TRUSTED_CA_DIR enterprise roots). The chain is walked upward with
+signature-verified issuer resolution, preferring a trusted anchor, then a
+cross-sign that keeps climbing, over a self-signed dead-end, and the result is a
+per-store table.
 
 Each cell is one of three verdicts:
 
@@ -389,7 +388,7 @@ Each cell is one of three verdicts:
 	   every certificate in the chain is within its validity dates.
 
   Verdict: UNTRUSTED
-  Meaning: The chain does not reach any anchor in that store — the root it ends
+  Meaning: The chain does not reach any anchor in that store: the root it ends
 	   at is not present (e.g. a brand-new root not yet shipped, or the
 	   wrong hierarchy). This is about store membership, nothing else.
 
@@ -399,7 +398,7 @@ Each cell is one of three verdicts:
 	   part of the certificate. Today that means Chrome's SCTNotAfter: a
 	   Sectigo legacy root (USERTrust/COMODO) whose SCTNotAfter date has
 	   passed for this leaf's earliest SCT. Labelled "(Chrome 153+)" because
-	   the constraint is version-gated — older Chrome still trusts it. It is
+	   the constraint is version-gated; older Chrome still trusts it. It is
 	   applied only to the affected store(s) (SCTNotAfter → Chrome only; a
 	   reached full-distrust date → Chrome + Mozilla).
 
@@ -409,7 +408,7 @@ validity note and one browser-distrust note are shown once under each leaf's
 table.
 
     Membership is not a browser verdict. TRUSTED here means "an anchor for this
-    chain is in that store" — it does not perform hostname/policy validation or
+    chain is in that store": it does not perform hostname/policy validation or
     CT-log enforcement. DISTRUSTED is the one case where the tool does fold in a
     known browser rejection, from its curated/primed distrust data. Treat the
     table as a strong indicator, and the DISTRUSTED note as the actionable one.
@@ -444,13 +443,13 @@ Optional – conversion / download:
   File::Spec (all core). Traditional-PEM and plain certificate downloads work
   without openssl; the PKCS#8/encrypted/PFX buttons are hidden when it is not
   found.
-- for the Java KeyStore features — both the .jks download buttons and the
-  JKS/JCEKS import upload — additionally the keytool binary from a JDK/JRE.
+- for the Java KeyStore features, both the .jks download buttons and the
+  JKS/JCEKS import upload, additionally the keytool binary from a JDK/JRE.
   $KEYTOOL defaults to '' = auto-discover ($PATH, then the usual JDK layouts:
   Linux /usr/lib/jvm/, Oracle /usr/java/, AIX /usr/java); set an absolute path
-  to pin one — an explicit config value always wins. Both are hidden when
-  keytool is not found. Verified with IBM SDK Java 8 (AIX) and OpenJDK 17–21
-  (Linux). JKS import* reads the extracted key with the openssl binary, not
+  to pin one, an explicit config value always wins. Both are hidden when keytool
+  is not found. Verified with IBM SDK Java 8 (AIX) and OpenJDK 17–21 (Linux).
+  JKS import* reads the extracted key with the openssl binary, not
   Crypt::OpenSSL::PKCS12.
 
 Optional – CRL revocation check:
@@ -602,8 +601,8 @@ Upgrading from 1.0.1 to 1.0.3
 1.0.3 is a security release (external audit). Most fixes need no action, but the
 trust-store directory layout changed and requires a one-time migration. If you
 run a stock install with the trust bundles under /www/certcache, do the
-following (the container image does all of this automatically — just pull the
-new image).
+following (the container image does all of this automatically; just pull the new
+image).
 
 Why: previously the primed trust bundles lived in the web-user-writable
 $CA_CACHE dir, so a web-user write primitive could replace your trust anchors.
@@ -635,7 +634,7 @@ web user nobody:
 (Your customer-trusted-ca.d roots, if any, move under the new
 customer-trusted-ca.d/; they were already root-owned.)
 
-3. Update decode_cer.cfg — the keys that must change:
+3. Update decode_cer.cfg, the keys that must change:
 
 Key                      Old              New
 -----------------------  ---------------  ------------------------------------
@@ -645,7 +644,7 @@ CONV_TMP                 (empty / /tmp)   /www/certcache/tmp
 CUSTOMER_TRUSTED_CA_DIR  your path        /www/certcache/customer-trusted-ca.d
 
 The vendor bundles (MOZILLA_CA/CHROME_CA/MICROSOFT_CA/APPLE_CA/CHROME_DISTRUST)
-now default to $TRUSTED_CA_DIR/<name>, so you normally leave them blank — set
+now default to $TRUSTED_CA_DIR/<name>, so you normally leave them blank; set
 TRUSTED_CA_DIR and they all resolve. TRUST_CA is now only an optional extra
 admin bundle (the "Configured store"); it is no longer the Mozilla fallback, so
 leave it empty unless you point it at a separate bundle.
@@ -693,11 +692,25 @@ revocation-timing formatter, and the OpenSSL password-argument selector. A
 source file that fails to compile only because an optional module is missing on
 the build host is skipped rather than failed.
 
+A handful of tests shell out to a real openssl (and one to keytool) to
+cross-check the pure-Perl parsers; they skip themselves when no binary is found.
+By default the binary is resolved as $DECODE_CER_OPENSSL → $OPENSSL → the usual
+locations (/usr/bin, /usr/local/openssl/bin, /opt/freeware/bin, /usr/local/bin)
+→ $PATH. To run them against a specific build, e.g. the /usr/local/openssl 3.5.x
+build on AIX rather than a system openssl: pass its path on the make command
+line or in the environment:
+
+    make test DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl
+    # or, equivalently, without regenerating the Makefile:
+    DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl prove -I. t/
+
+(DECODE_CER_KEYTOOL does the same for the JKS-import test.)
+
 make install deliberately installs nothing (the destinations depend on your
 Apache layout); it prints the same file-placement guide shown below, which is
 also in the INSTALL file. Copy the files by hand:
 
-1. CGI script — copy decode_cer.mpl into your Apache cgi-bin directory and make
+1. CGI script: copy decode_cer.mpl into your Apache cgi-bin directory and make
    it executable:
 
     cp decode_cer.mpl /path/to/cgi-bin/
@@ -711,14 +724,14 @@ Make sure the directory executes CGI, e.g.:
         Require all granted
     </Directory>
 
-1. Mermaid — copy js/mermaid.min.js to a location served by your web server,
+1. Mermaid: copy js/mermaid.min.js to a location served by your web server,
    under $URL_BASE/$JS_BASE (default /decode_cer/js/):
 
     cp js/mermaid.min.js /path/to/docroot/decode_cer/js/
 
 Adjust $URL_BASE / $JS_BASE in the script to match your layout.
 
-1. Stylesheet + icon — copy decode_cer.css and the logo decode_cer.svg to a
+1. Stylesheet + icon: copy decode_cer.css and the logo decode_cer.svg to a
    location served by your web server, under $URL_BASE/$CSS_BASE (default
    /decode_cer/css/). decode_cer.svg is the browser favicon (the title-bar logo
    is inlined in the page, so it always renders):
@@ -732,7 +745,7 @@ prime_trust.pl already carries the 100 px PNG embedded as base64 for its mail
 header; imageconvert.pl (included) is the helper that re-encodes a PNG into that
 pasteable Perl block if the icon changes.
 
-1. Help page — copy README.html under $URL_BASE/$HELP_BASE (default
+1. Help page: copy README.html under $URL_BASE/$HELP_BASE (default
    /decode_cer/help/) so the Help menu link resolves:
 
     cp README.html /path/to/docroot/decode_cer/help/
@@ -756,9 +769,9 @@ list:
     CRL_MAX     = 6_000_000
 
 Rules: blank lines and # comments are ignored; key names are case-insensitive
-(PROXY, proxy and Proxy are the same key — the canonical spelling is UPPERCASE);
+(PROXY, proxy and Proxy are the same key; the canonical spelling is UPPERCASE);
 values may be bare or wrapped in matching quotes; integers may use _ separators.
-The file is parsed as plain data — it is never eval'd or executed — and only the
+The file is parsed as plain data: it is never eval'd or executed, and only the
 whitelisted keys below are honoured (unknown keys and malformed integers are
 ignored). Keep it root-owned; if it sets PROXY_PASSWD, restrict it to the web
 group (chmod 0640 /etc/decode_cer.cfg). A fully commented template ships as
@@ -767,7 +780,7 @@ decode_cer.cfg.sample. When the file is absent, the built-in defaults apply.
     Renamed in this release. The proxy keys are now PROXY, ENABLE_PROXY,
     PROXY_USER, PROXY_PASSWD (previously CRL_PROXY, enable_proxy, proxy_user,
     proxy_pass), and the OpenSSL binary key is now OPENSSL_BIN (previously
-    OPENSSL) — it reads clearly beside the new OPENSSL_CONF / OPENSSL_MODULES.
+    OPENSSL): it reads clearly beside the new OPENSSL_CONF / OPENSSL_MODULES.
     All old names are still accepted as deprecated aliases (a warning is
     logged); update your config when convenient.
 
@@ -787,7 +800,7 @@ not):
   Variable: $TRUST_FORWARDED_PROTO
   Default: 0
   Meaning: 0 = detect HTTPS only via $query->https (this server terminates TLS).
-	   1 = also trust HTTPS=on / X-Forwarded-Proto: https — only behind a
+	   1 = also trust HTTPS=on / X-Forwarded-Proto: https, only behind a
 	   trusted TLS-terminating reverse proxy
 
   Variable: $HSTS
@@ -830,8 +843,8 @@ not):
   Variable: $INTERCEPT_CA
   Default: ''
   Meaning: Names of TLS-intercepting proxy CAs (semicolon-separated, quotes
-	   optional). A certificate issued by — or that is — one of these raises
-	   a red "intercepting proxy" banner. Matched case-insensitively against
+	   optional). A certificate issued by, or that is, one of these raises a
+	   red "intercepting proxy" banner. Matched case-insensitively against
 	   Issuer/Subject CN. '' = off
 
   Variable: $CRL_CACHE
@@ -848,7 +861,7 @@ not):
   Default: 6000000 (6 MB)
   Meaning: Max CRL size (bytes); a larger CRL is reported "not checked". The
 	   first fetch of a big CRL still parses it in pure Perl (slow), but a
-	   parsed serial index is cached so later checks are fast — OCSP stays
+	   parsed serial index is cached so later checks are fast, OCSP stays
 	   the quickest path
 
   Variable: $CRL_TOOBIG_TTL
@@ -861,8 +874,8 @@ not):
   Default: 0
   Meaning: 1 shows the Check a live server form (online certificate check). Off
 	   by default. Needs openssl; non-local targets use $PROXY when set (via
-	   a built-in Perl CONNECT tunnel, so OpenSSL < 1.1.0 works). Read-only
-	   — no private keys
+	   a built-in Perl CONNECT tunnel, so OpenSSL < 1.1.0 works). Read-only,
+	   no private keys
 
   Variable: $ONLINE_TIMEOUT
   Default: 15
@@ -902,7 +915,7 @@ not):
   Meaning: 1 builds the download PFX with the old RC2-40/3DES + SHA-1-MAC scheme
 	   (adds -legacy; 3.x only, ignored on 1.0.2) for ancient consumers
 	   (legacy Windows import, old keytool). 3.x otherwise emits
-	   AES-256/PBKDF2/SHA-256-MAC. Reading old PFX is unaffected — that is
+	   AES-256/PBKDF2/SHA-256-MAC. Reading old PFX is unaffected, that is
 	   handled by the legacy provider
 
   Variable: $CSR_DEFAULT_KEY_ALG
@@ -957,7 +970,7 @@ not):
   Variable: $CA_CACHE_MAX
   Default: 500
   Meaning: Max number of harvested CA .pem files; once reached, new CAs are not
-	   persisted (caps disk only — trust stays bounded to $TRUST_CA). Primed
+	   persisted (caps disk only; trust stays bounded to $TRUST_CA). Primed
 	   trust-store roots and *_trust.pem bundles are exempt. 0 = no cap
 
   Variable: $TRUST_CA
@@ -992,7 +1005,7 @@ not):
 	   /etc/decode_cer/customer-trusted-ca.d). Its own Customer / Enterprise
 	   column in the trust table, and an extra chain-completion source. A
 	   trust anchor set, so it must be admin-owned and read-only to the web
-	   user (dir 0755 root:root, files 0644 root:root) — never web-writable.
+	   user (dir 0755 root:root, files 0644 root:root), never web-writable.
 	   '' = off
 
   Variable: $CHROME_DISTRUST
@@ -1025,12 +1038,12 @@ not):
 
   Variable: $CONTACT_EMAIL
   Default: change.me@acme.com
-  Meaning: Reserved — not shown as of 1.0.1. The footer contact line was
-	   removed; the footer now reads decode_cer vX.Y.Z | openssl vX.Y.Z (the
-	   openssl segment appears when the $OPENSSL_BIN binary is present and
-	   its version detected). Version, OpenSSL, run mode, copyright and
-	   licence moved to the About dialog (click the title-bar logo). The key
-	   is still parsed. Key name is CONTACT_EMAIL (underscore — the parser
+  Meaning: Reserved, not shown as of 1.0.1. The footer contact line was removed;
+	   the footer now reads decode_cer vX.Y.Z | openssl vX.Y.Z (the openssl
+	   segment appears when the $OPENSSL_BIN binary is present and its
+	   version detected). Version, OpenSSL, run mode, copyright and licence
+	   moved to the About dialog (click the title-bar logo). The key is
+	   still parsed. Key name is CONTACT_EMAIL (underscore: the parser
 	   accepts only \w+ key names)
 
   Variable: @menu (MENU)
@@ -1061,12 +1074,12 @@ key conversion, the online check, OCSP and the PFX/JKS download build. All the
 parsing of certificates is pure Perl or the XS modules, which link the system
 libcrypto; only the command-line binary is swapped by this setting. That
 separation matters on a host like AIX where Apache and the Perl XS modules are
-built against the system OpenSSL 1.0.2 — do not rebuild those against a newer
+built against the system OpenSSL 1.0.2: do not rebuild those against a newer
 library. Instead install a private OpenSSL 3.x build apart from the system one
 (e.g. under /usr/local/openssl) and point OPENSSL_BIN at it.
 
 Why 3.x: reading modern PKCS#12 (AES-256-CBC / PBKDF2 / SHA-256 MAC) needs 3.x,
-and reading old PKCS#12 (RC2-40 / single-DES — IBM keytool, legacy Windows) on
+and reading old PKCS#12 (RC2-40 / single-DES, IBM keytool, legacy Windows) on
 3.x needs its legacy provider. In OpenSSL 3.x the default and base providers are
 compiled into libcrypto, but legacy is a separate loadable module
 (ossl-modules/legacy.so) that must be activated.
@@ -1090,7 +1103,7 @@ Activation is via the binary's openssl.cnf. The minimal provider block:
 Confirm with openssl list -providers (both default and legacy, status: active).
 Two traps: legacy.so must live in the binary's MODULESDIR (check openssl version
 -m; usually <prefix>/lib/ossl-modules, not plain <prefix>/lib), and once
-[legacy_sect] is activated the default provider no longer loads implicitly —
+[legacy_sect] is activated the default provider no longer loads implicitly,
 [default_sect] activate = 1 must be present too.
 
 How the tool uses the version:
@@ -1100,7 +1113,7 @@ How the tool uses the version:
   it drives every version-sensitive branch, so the code never hard-codes a
   release.
 - OPENSSL_CONF / OPENSSL_MODULES, when set, are injected into the forked openssl
-  child only and only when the binary is 3.x — a 1.0.2 CLI is never handed a 3.x
+  child only and only when the binary is 3.x, a 1.0.2 CLI is never handed a 3.x
   openssl.cnf. Leave them empty to use the 3.x binary's burned-in OPENSSLDIR /
   MODULESDIR. Pair them with a 3.x OPENSSL_BIN.
 - Reading a PFX tries the binary first with the configured providers, then
@@ -1119,22 +1132,22 @@ Every end-entity certificate's box carries a New CSR button (top-right of the
 header). It opens a separate screen primed from that certificate, so a renewal
 starts from the values already in use:
 
-- Subject — CN, O, OU, C, ST, L and emailAddress are copied from the
+- Subject, CN, O, OU, C, ST, L and emailAddress are copied from the
   certificate's subject and are all editable (only the CN is required).
-- SAN — the Subject Alternative Names are copied as an editable list (DNS / IP /
+- SAN, the Subject Alternative Names are copied as an editable list (DNS / IP /
   email / URI), with add and remove controls.
-- Key & signature — either generate a new private key (algorithm RSA or EC,
+- Key & signature, either generate a new private key (algorithm RSA or EC,
   size/curve and signature digest chosen from select boxes whose defaults come
   from the CSR_DEFAULT_ config keys), or use an existing private key* by pasting
   it (with an optional password if it is encrypted) for a same-key renewal.
 
-Issuer, validity, serial, AKI/SKI, CRL and OCSP are not carried over — a CSR
-only requests a subject, a public key and SANs; the CA sets the rest.
+Issuer, validity, serial, AKI/SKI, CRL and OCSP are not carried over, a CSR only
+requests a subject, a public key and SANs; the CA sets the rest.
 
 The screen's actions are Generate CSR, Cancel and Tools. Cancel returns to the
 decoded certificate by re-decoding it (the decoded page is a no-store POST
 result, so a plain browser Back would hit "Document Expired"). Only the
-certificate — which is public — is resubmitted; a private key or
+certificate, which is public, is resubmitted; a private key or
 password-protected source (a PFX bag, a keystore) is never carried back, and the
 returned page says so in an info banner.
 
@@ -1142,7 +1155,7 @@ Security model. The CSR itself is public: it is shown in a text box and
 downloaded client-side (no server round-trip). A newly generated private key is
 secret, so it is only produced over HTTPS with "Allow conversion" ticked, is
 held server-side and delivered through the same opaque token bundle as the other
-key downloads (traditional PEM, PKCS#8, or encrypted PKCS#8) — it never appears
+key downloads (traditional PEM, PKCS#8, or encrypted PKCS#8): it never appears
 in the page. A pasted key is handled server-side only, through 0600 temp files,
 and is never echoed back.
 
@@ -1162,16 +1175,16 @@ The server usually has no direct Internet route, so outbound fetches (CRL, OCSP
 and the online certificate check) go through a forward proxy. Two settings
 describe the network, and they work together:
 
-- PROXY (plus the ENABLE_PROXY master switch) — the proxy URL. The proxy is used
+- PROXY (plus the ENABLE_PROXY master switch), the proxy URL. The proxy is used
   iff ENABLE_PROXY is true and PROXY is non-empty. Leave PROXY empty for a
   direct-only deployment; flip ENABLE_PROXY = 0 to disable a configured proxy
   quickly without clearing it. Credentials, if any, go in PROXY_USER /
   PROXY_PASSWD.
 
-- LOCAL_NETWORK — your internal hosts and subnets. This is the key idea: it
-  names what is internal, and both behaviours follow from that, whether or not a
-  proxy is configured:
-1. a target in LOCAL_NETWORK is reached directly — never through the proxy;
+- LOCAL_NETWORK: your internal hosts and subnets. This is the key idea: it names
+  what is internal, and both behaviours follow from that, whether or not a proxy
+  is configured:
+1. a target in LOCAL_NETWORK is reached directly, never through the proxy;
 2. it is also the only private (RFC 1918 / CGNAT / ULA) address the tool will
    connect to directly. Any other private target is refused by the SSRF guard.
    Loopback, link-local, multicast and reserved addresses are always refused,
@@ -1192,12 +1205,12 @@ Target matches LOCAL_NETWORK               direct
 Otherwise                                  proxy
 
 So CRL/OCSP URLs on public distribution points go via the proxy, while an
-internal CRL mirror listed in LOCAL_NETWORK is fetched directly — automatic, no
+internal CRL mirror listed in LOCAL_NETWORK is fetched directly, automatic, no
 per-request checkbox.
 
 The one override, only on the online-check form, is "Disable proxy" (default
 off, shown whenever a proxy is active). It forces a direct connection for the
-target, bypassing the proxy even for a non-local host — for a host you can reach
+target, bypassing the proxy even for a non-local host, for a host you can reach
 directly from the tool's host and do not want routed through the proxy (for
 example, one the proxy cannot reach). The SSRF guard still applies, so a private
 target not covered by LOCAL_NETWORK is refused even with this ticked. Revocation
@@ -1218,21 +1231,21 @@ Internal certificates (validity-period warning)
 -----------------------------------------------
 
 The CA/Browser-Forum maximum-lifetime rules (VALIDITY_PERIODE) apply to
-publicly-trusted TLS certificates. An internal certificate — one issued by a
-private CA that does not chain to a public root — has no such fixed limit, so
+publicly-trusted TLS certificates. An internal certificate, one issued by a
+private CA that does not chain to a public root, has no such fixed limit, so
 flagging it as "too long" would be noise. When trust validation runs, each leaf
 is therefore classified:
 
-- publicly anchored (chains to a root in a public store — Mozilla, Chrome,
+- publicly anchored (chains to a root in a public store, Mozilla, Chrome,
   Microsoft, Apple, or the configured store): the validity cap applies;
 - anchored only in the customer store ($CUSTOMER_TRUSTED_CA_DIR): treated as
   internal, cap skipped, with a note;
 - not anchored anywhere: treated as internal, cap skipped, with the note "No CA
-  found in the public trust stores — considered internal."
+  found in the public trust stores, considered internal."
 
 This is a soft classification (a public certificate pasted without its
 intermediate, and not completable from the cache, can look internal), so it only
-ever suppresses the length warning — it never makes a hard "this is internal"
+ever suppresses the length warning: it never makes a hard "this is internal"
 claim. When no trust stores are primed at all, the cap is shown as a plain
 per-certificate warning (the classifier has nothing to go on).
 
@@ -1289,19 +1302,19 @@ In one run it writes, under $CA_CACHE (--dir):
 
   Store: Mozilla (CCADB Websites roots)
   Output: mozilla_trust.pem
-  Extra: —
+  Extra: ,
 
   Store: Chrome (Chromium root store)
   Output: chrome_trust.pem
-  Extra: chrome_distrust.tsv — fp ⇥ SCTNotAfter epoch ⇥ min_version
+  Extra: chrome_distrust.tsv, fp ⇥ SCTNotAfter epoch ⇥ min_version
 
   Store: Microsoft (CCADB TLS report)
   Output: microsoft_trust.pem
-  Extra: —
+  Extra: ,
 
   Store: Apple (CCADB TLS report)
   Output: apple_trust.pem
-  Extra: —
+  Extra: ,
 
 Each bundle has its PEM extracted (so a CCADB CSV with an embedded PEM column
 works as well as a plain PEM list), de-duplicated by SHA-256, and written
@@ -1313,7 +1326,7 @@ Chrome version shown in the DISTRUSTED label (its min_version column).
 Completion cache. Unless --no-cache, every store's roots are also written as
 per-cert <sha256>.pem entries in $CA_CACHE, de-duplicated by fingerprint across
 stores, so chain auto-completion can reach a root that only one program ships
-(e.g. a Microsoft- or Apple-only root). This cache is completion-only — it fills
+(e.g. a Microsoft- or Apple-only root). This cache is completion-only: it fills
 chain gaps for the diagram and is never used as a trust anchor; the
 TRUSTED/UNTRUSTED/DISTRUSTED verdict is decided separately against the
 <name>_trust.pem bundles.
@@ -1324,12 +1337,12 @@ Run it as the web user, nightly, through the proxy:
         --dir=/www/certcache --proxy=http://proxy.acme.com:3128 \
         --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com"'
 
-    AIX note. AIX su has no -s flag — its syntax is su [-] Name [args…], and the
+    AIX note. AIX su has no -s flag: its syntax is su [-] Name [args…], and the
     args are passed to the target user's login shell. Use su - nobody -c '…'
     (the leading - sets up nobody's login environment); do not write su -s
     /bin/sh nobody … as on Linux. If nobody has a nologin shell, put the job in
     nobody's own crontab instead (crontab -e nobody, add nobody to
-    /var/adm/cron/cron.allow if needed) — AIX cron runs it as that user via
+    /var/adm/cron/cron.allow if needed), AIX cron runs it as that user via
     /usr/bin/sh regardless of login shell, so no su is needed. On Linux, either
     the per-user crontab or su -s /bin/sh nobody -c '…' works.
 
@@ -1345,16 +1358,16 @@ short HTML table is sent after the run (styled like fetchconfig's mail: dark
 header, zebra rows, blue "changed", red "FAILED"), one row per store with its
 root count, whether the bundle changed since the last run, and any error. The
 lock logo is embedded in the script (base64 PNG) and sent inline as a
-multipart/related Content-ID image (cid:ctblogo) with a plain-text alternative —
+multipart/related Content-ID image (cid:ctblogo) with a plain-text alternative,
 so it renders in the mail header with no external asset, and the same structure
 that makes the inline image display reliably in fetchconfig's mailer (CRLF
 throughout, folded boundary, quoted-printable HTML). The script's exit status is
-non-zero if any store failed, so cron can alert on it too. It is entirely opt-in
-— without --email the script just prints the summary to stdout.
+non-zero if any store failed, so cron can alert on it too. It is entirely
+opt-in; without --email the script just prints the summary to stdout.
 
 Which stores do you need? Mozilla + Chrome cover the two public programs that
 carry the distrust / SCTNotAfter rules the tool highlights. Microsoft is worth
-adding if you serve Windows / schannel (IIS) clients — their trust store lags,
+adding if you serve Windows / schannel (IIS) clients: their trust store lags,
 which is how a brand-new cross-signed root (Let's Encrypt Root YR) can be
 trusted by Firefox/Chrome yet not by Windows. Apple is optional. Select a subset
 with --only.
@@ -1383,9 +1396,9 @@ ship with a cron job.
 
     imageconvert.pl <input-image> <output-file> <var-name>
 
-- input-image — the file to encode (e.g. decode_cer-100.png).
-- output-file — where to write the snippet; - writes to stdout.
-- var-name — the Perl scalar for the blob (a leading $ is accepted), e.g.
+- input-image, the file to encode (e.g. decode_cer-100.png).
+- output-file, where to write the snippet; - writes to stdout.
+- var-name, the Perl scalar for the blob (a leading $ is accepted), e.g.
   LOGO_PNG_BASE64. Must be a valid Perl identifier.
 
 It emits:
@@ -1400,7 +1413,7 @@ It emits:
     };
 
 $LOGO_PNG_BASE64 then holds the image as a single Base64 string (whitespace
-stripped) — ready to feed to a MIME Content-Transfer-Encoding: base64 part or a
+stripped), ready to feed to a MIME Content-Transfer-Encoding: base64 part or a
 data: URI. To refresh the mail logo after changing the icon:
 
     rsvg-convert -w 100 -h 100 decode_cer.svg -o decode_cer-100.png
@@ -1413,8 +1426,8 @@ data: URI. To refresh the mail logo after changing the icon:
 Usage
 =====
 
-The home page opens on a grid of tool tiles. Click a tile's Run tool button — or
-go straight to ?tool=<decode|csr|pfx|jks|online> — to open that tool. On any
+The home page opens on a grid of tool tiles. Click a tile's Run tool button, or
+go straight to ?tool=<decode|csr|pfx|jks|online>, to open that tool. On any
 page, New query reopens the current tool's blank form and Tools returns to the
 tile picker.
 
@@ -1432,7 +1445,7 @@ Security notes
 - Output escaping. Every value taken from a certificate (DN, SAN, CN, extension
   URLs/OIDs, CRL serials, error text, …) is HTML-escaped before it is written to
   the page, and Mermaid node labels are additionally stripped to a safe
-  character set — so a hostile certificate cannot inject script into the decoded
+  character set, so a hostile certificate cannot inject script into the decoded
   output.
 - Response headers. HTML pages are served with a Content-Security-Policy
   (default-src 'self'; scripts only from 'self' or a fresh per-request nonce;
@@ -1453,23 +1466,23 @@ Security notes
 - Revocation fetches (SSRF). When CRL or OCSP checking is enabled, the CRL/OCSP
   URLs come from the submitted certificate and are fetched server-side. Each URL
   is validated before use: http/https only, no embedded credentials, and the
-  target is rejected when it is — or resolves to — a loopback, private (RFC
-  1918), link-local, unique-local, CGNAT, multicast or reserved address.
-  Redirects are not auto-followed; each hop is re-validated. Fetches are
-  size-capped ($CRL_MAX), time-limited ($CRL_TIMEOUT) and routed per PROXY +
-  LOCAL_NETWORK — a private distribution point is reached directly only when
-  LOCAL_NETWORK covers it. Keep CRL/OCSP opt-in and the proxy restrictive on an
-  untrusted network.
+  target is rejected when it is, or resolves to, a loopback, private (RFC 1918),
+  link-local, unique-local, CGNAT, multicast or reserved address. Redirects are
+  not auto-followed; each hop is re-validated. Fetches are size-capped
+  ($CRL_MAX), time-limited ($CRL_TIMEOUT) and routed per PROXY + LOCAL_NETWORK,
+  a private distribution point is reached directly only when LOCAL_NETWORK
+  covers it. Keep CRL/OCSP opt-in and the proxy restrictive on an untrusted
+  network.
 - Online check target (SSRF). The opt-in online certificate check
   ($ENABLE_ONLINE_CHECK) connects to a user-supplied host:port, so the same
   address guard applies: loopback, link-local, multicast and reserved targets
   are always refused. A private (RFC 1918 / CGNAT / ULA) target is reached
-  directly only if LOCAL_NETWORK covers it — the admin's list is the single gate
+  directly only if LOCAL_NETWORK covers it: the admin's list is the single gate
   for internal access, so there is no per-request "allow internal" checkbox. For
   a direct connection the host name is resolved and every returned address is
   range-checked before connecting (a mixed result with any blocked address
   refuses the whole fetch); through the proxy the proxy enforces egress (the
-  forwarder only issues CONNECT host:port). The check is read-only — it never
+  forwarder only issues CONNECT host:port). The check is read-only : it never
   sends a private key and performs no conversion. Leave it off on an
   internet-facing or multi-tenant deployment.
 - File handling. No user-supplied string is ever used as a filesystem path:
@@ -1483,14 +1496,14 @@ Security notes
   $CRL_CACHE and $CONV_TMP on private, web-user-owned directories (0700) and run
   the CGI with least filesystem privilege.
 - Trust anchors vs. the completion cache. $CA_CACHE is web-writable by design
-  (the app auto-harvests every uploaded CA into it) and is completion only — its
+  (the app auto-harvests every uploaded CA into it) and is completion only: its
   entries never decide trust. $CUSTOMER_TRUSTED_CA_DIR is the opposite: its
   roots are trust anchors, so it must be admin-owned and read-only to the web
-  user — directory 0755 root, files 0644 root, and placed outside $CA_CACHE. If
+  user, directory 0755 root, files 0644 root, and placed outside $CA_CACHE. If
   it were web-writable, the web process (or anything running as the web user)
-  could drop in a root and have it trusted — a MITM foothold. The tool only
-  needs read access to it; it never writes there. Populate it by hand — cp the
-  root's PEM in to trust it, remove the file to untrust it.
+  could drop in a root and have it trusted, a MITM foothold. The tool only needs
+  read access to it; it never writes there. Populate it by hand, cp the root's
+  PEM in to trust it, remove the file to untrust it.
 
 --------------------------------------------------------------------------------
 
@@ -1523,7 +1536,7 @@ is required at request time; they are for setup, diagnostics and documentation.
   Script: jks_probe.pl
   Purpose: Diagnose Java KeyStore listing on the host, using the exact keytool
 	   capture decode_cer.mpl uses. Shows, per stream, how many certificates
-	   keytool emits and dumps the raw output — for when a .jks imports
+	   keytool emits and dumps the raw output, for when a .jks imports
 	   oddly.
 
   Script: crl_proxy_test.pl
@@ -1540,7 +1553,7 @@ Documentation
 
 render-doc.pl renders this README.md into a styled, self-contained HTML page
 plus a plain-text version. It is written in Perl and uses only core modules
-(Text::Wrap), so it runs anywhere the tool itself does — no Python required.
+(Text::Wrap), so it runs anywhere the tool itself does, no Python required.
 
     perl render-doc.pl --brand=decode_cer README.md     # also: CHANGELOG.md
 

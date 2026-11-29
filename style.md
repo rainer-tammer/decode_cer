@@ -8,14 +8,14 @@ everything inline.
 
 Everything is built from two kinds of line.
 
-**Rule line** — a `#`, then exactly **78** dashes, then a `#`. No spaces. This
+**Rule line**: a `#`, then exactly **78** dashes, then a `#`. No spaces. This
 makes an 80-column line, so the closing `#` lands in **column 80**:
 
 ```
 #-------------------------------------------------------------------------------#
 ```
 
-**Boxed text line** — a `#`, **one** space, the text, **at least one** space of
+**Boxed text line**: a `#`, **one** space, the text, **at least one** space of
 padding, then a `#` in **column 80**. Short lines are padded out so the right
 `#` always lines up:
 
@@ -23,7 +23,7 @@ padding, then a `#` in **column 80**. Short lines are padded out so the right
 # load perl modules                                                             #
 ```
 
-A blank line *inside* a box is a boxed text line with no text — just `#`, spaces
+A blank line *inside* a box is a boxed text line with no text, just `#`, spaces
 to column 80, `#`.
 
 Everything below is a combination of these two.
@@ -56,7 +56,7 @@ Details that keep it aligned:
   shorter ones get trailing spaces.)
 - `Purpose:` may carry a `-` bulleted list; continuation lines indent so each
   `-` lines up under the first value column.
-- The release history is **not** kept here — the header points at
+- The release history is **not** kept here: the header points at
   `CHANGELOG.md` instead.
 - The copyright and the license paragraphs are full-width sentences (no label),
   line-wrapped to fit inside the box, each with the trailing `#`.
@@ -98,7 +98,7 @@ boxed blank line; then the description, line-wrapped inside the box; rule line.
 
 ## 5. Plain comments above code (no box)
 
-For explaining the statement(s) that follow. Just `#`, a space, and the text —
+For explaining the statement(s) that follow. Just `#`, a space, and the text,
 **no** box, **no** trailing `#`. Wrap onto as many `#` lines as needed:
 
 ```
@@ -109,7 +109,7 @@ For explaining the statement(s) that follow. Just `#`, a space, and the text —
 
 ## 6. End-of-line comments
 
-A trailing comment on the same line as code: `#`, a space, the text — again no
+A trailing comment on the same line as code: `#`, a space, the text, again no
 trailing `#`.
 
 - Default position: the `#` starts in **column 50**, so a run of them lines up

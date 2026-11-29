@@ -10,8 +10,8 @@ use FindBin ();
 use File::Temp ();
 require "$FindBin::Bin/testlib.pl";
 
-my $openssl = '/usr/bin/openssl';
-plan skip_all => 'openssl not found' unless -x $openssl;
+my $openssl = find_openssl();
+plan skip_all => 'openssl not found' unless $openssl;
 
 main::load_decls( 'sub _tlv', 'sub _extensions_der', 'sub _bc_is_ca' );
 

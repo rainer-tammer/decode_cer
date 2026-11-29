@@ -1,4 +1,4 @@
-decode_cer version 1.0.3
+decode_cer version 1.0.4
 
 decode_cer in a container
 =========================
@@ -21,7 +21,7 @@ httpd with TLS, carrying:
 
 - the OpenSSL 3.5.9 CLI with the legacy provider (for old PFX/PKCS12), installed
   at /usr/local/openssl, separate from the system OpenSSL that httpd and the
-  Perl modules use — the same two-OpenSSL split you run on AIX;
+  Perl modules use, the same two-OpenSSL split you run on AIX;
 - all required Perl modules;
 - the trust-store downloader (prime_trust.pl) on an optional schedule.
 
@@ -29,8 +29,8 @@ The image is UBI9-based, so it runs on any host with Podman and a modern kernel.
 RHEL 9, Rocky 10 and SLES 15 SP7 are all fine. The build runs dnf/cpanm inside
 the UBI9 container, so the build host's distro is irrelevant.
 
-SELinux vs AppArmor: Rocky/RHEL enforce SELinux — bind mounts need a :Z relabel
-and host files need chcon. SLES uses AppArmor — no :Z, no chcon.
+SELinux vs AppArmor: Rocky/RHEL enforce SELinux: bind mounts need a :Z relabel
+and host files need chcon. SLES uses AppArmor, no :Z, no chcon.
 decode_cer-ctl.sh detects which and adjusts automatically; on SLES just skip the
 chcon commands shown below.
 
@@ -69,11 +69,11 @@ context) lands under container/build, which is safe to delete.
   From: registry.access.redhat.com (public, no subscription)
   Fetched by: podman
 
-  What: OS packages — gcc, perl-devel, httpd, mod_ssl, openssl-devel, …
+  What: OS packages, gcc, perl-devel, httpd, mod_ssl, openssl-devel, …
   From: public UBI repos in the base image
   Fetched by: dnf
 
-  What: Perl modules — Crypt::X509, Crypt::OpenSSL::X509/PKCS12, Crypt::PKCS10,
+  What: Perl modules, Crypt::X509, Crypt::OpenSSL::X509/PKCS12, Crypt::PKCS10,
 	CryptX, CGI, IO::Socket::SSL, LWP, …
   From: CPAN
   Fetched by: cpanm
@@ -82,7 +82,7 @@ context) lands under container/build, which is safe to delete.
   From: github.com / cpanmin.us
   Fetched by: build.sh
 
-No Red Hat subscription is needed — UBI repositories are public.
+No Red Hat subscription is needed, UBI repositories are public.
 
 Behind a proxy: if the build host has its proxy set in the shell, rootless
 podman build forwards it into the build automatically. One gotcha: cpanm fetches
@@ -110,13 +110,13 @@ size; it is left out of v1 for build reliability.
 4. Two configuration surfaces
 =============================
 
-Keep these straight — they are different things:
+Keep these straight: they are different things:
 
-1. decode_cer.cfg — the application's own config (OpenSSL paths, cache, proxy,
+1. decode_cer.cfg, the application's own config (OpenSSL paths, cache, proxy,
    trust dir, branding). Mounted read-only at /etc/decode_cer.cfg.
-2. Environment — container/runtime settings: SERVER_NAME, TZ, and the download
+2. Environment, container/runtime settings: SERVER_NAME, TZ, and the download
    schedule (PRIME_SCHEDULE). Set in decode_cer.env, the kube YAML, or the
-   Quadlet unit — not in decode_cer.cfg.
+   Quadlet unit, not in decode_cer.cfg.
 
 4.1 Editing decode_cer.cfg
 --------------------------
@@ -157,7 +157,7 @@ Start from the shipped template and edit:
 
   Key: CONTACT_EMAIL
   Edit?: optional
-  Notes: reserved — not shown as of 1.0.1 (the footer contact line was removed;
+  Notes: reserved, not shown as of 1.0.1 (the footer contact line was removed;
 	 see README)
 
   Key: HSTS
@@ -183,7 +183,7 @@ Environment= lines.)
 4.3 TLS certificate
 -------------------
 
-Provide a certificate from your internal CA (no self-signed — the tool is for an
+Provide a certificate from your internal CA (no self-signed: the tool is for an
 internal CA):
 
     mkdir -p /etc/decode_cer/tls
@@ -203,7 +203,7 @@ For throwaway local testing only, ALLOW_SELFSIGNED=1 makes the container mint a
   Store: CA completion cache + downloaded public bundles
   Where: persistent volume /www/certcache
   Writable by the app?: yes
-  Grants trust?: no — completion only
+  Grants trust?: no, completion only
 
   Store: Internal CA trust anchors
   Where: read-only mount /etc/decode_cer/customer-trusted-ca.d
@@ -237,8 +237,7 @@ Rules:
   who could write here could have their own root trusted. That's why it is a
   separate read-only mount, never the writable cache volume.
 - To untrust a root, remove its file.
-- No rebuild or container restart is needed — the directory is read each
-  request.
+- No rebuild or container restart is needed: the directory is read each request.
 
 6.2 To help chain completion with an internal intermediate
 ----------------------------------------------------------
@@ -249,7 +248,7 @@ volume:
 
     podman cp intermediate.pem decode_cer:/www/certcache/     # any name but *_trust.pem
 
-This grants no trust — it only lets the chain be drawn. Trust is always decided
+This grants no trust: it only lets the chain be drawn. Trust is always decided
 against the trust-anchor stores in section 5.
 
 --------------------------------------------------------------------------------
@@ -271,14 +270,14 @@ anchors.
 7.1 Enabling / changing the schedule
 ------------------------------------
 
-Two mechanisms — use one:
+Two mechanisms: use one:
 
 In-container schedule (simplest; the time lives wherever you set the env):
-- PRIME_SCHEDULE=HH:MM — run daily at that time, in the container's TZ. Set it
-  in decode_cer.env, the kube YAML, or the Quadlet unit.
-- PRIME_SCHEDULE= (empty) — disabled.
-- PRIME_ON_START=1 — also run once at container start.
-- PRIME_ARGS=... — extra prime_trust.pl flags, kept space-free, e.g.
+- PRIME_SCHEDULE=HH:MM: run daily at that time, in the container's TZ. Set it in
+  decode_cer.env, the kube YAML, or the Quadlet unit.
+- PRIME_SCHEDULE= (empty), disabled.
+- PRIME_ON_START=1, also run once at container start.
+- PRIME_ARGS=..., extra prime_trust.pl flags, kept space-free, e.g.
   PRIME_ARGS=--email from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com
 
 Example in decode_cer.env:
@@ -308,8 +307,8 @@ unset. Edit OnCalendar=--* 03:30:00 in the .timer, then:
 httpd listens on 8443; front it with 443 at your reverse proxy or firewall (see
 section 9).
 
-8.1 systemd — classic unit (any Podman; identical on SLES and Rocky)
---------------------------------------------------------------------
+8.1 systemd: classic unit (any Podman; identical on SLES and Rocky)
+-------------------------------------------------------------------
 
     install -m 0755 container/decode_cer-ctl.sh /usr/local/bin/decode_cer-ctl.sh
     install -m 0644 container/decode_cer.service /etc/systemd/system/decode_cer.service
@@ -320,8 +319,8 @@ section 9).
 systemctl reload decode_cer does a graceful httpd reload (re-reads config
 without dropping the container).
 
-8.2 systemd — Quadlet (Podman >= 4.4)
--------------------------------------
+8.2 systemd: Quadlet (Podman >= 4.4)
+------------------------------------
 
     cp container/decode_cer.container container/decode_cer-cache.volume \
        ~/.config/containers/systemd/
@@ -385,8 +384,8 @@ Quadlet: copy the .container / .volume files into the Quadlet dir for your scope
 (table above), then systemctl [--user] daemon-reload and systemctl [--user]
 start decode_cer. Quadlet generates the service name from the file name, so
 decode_cer.container becomes decode_cer.service. You don't enable a Quadlet
-service — its [Install] WantedBy= handles boot start (plus loginctl
-enable-linger for rootless).
+service: its [Install] WantedBy= handles boot start (plus loginctl enable-linger
+for rootless).
 
 Download timer: install decode_cer-prime.container into the Quadlet dir and
 decode_cer-prime.timer into the systemd unit dir (table above), then:
@@ -404,12 +403,12 @@ these: journalctl [--user] -u decode_cer (or -u decode_cer-prime).
 =====================
 
 The container listens on 8443 so httpd runs unprivileged. You do not need a port
-> 1024 — that choice is about how you publish on the host:
+> 1024; that choice is about how you publish on the host:
 
 - Rootful Podman: publish -p 443:8443 (or 443:443) directly; no extra config.
 - Rootless Podman (recommended): host ports < 1024 are blocked by default. To
   serve 443 you either lower net.ipv4.ip_unprivileged_port_start=443 (sysctl),
-  grant CAP_NET_BIND_SERVICE, or — cleanest — keep 8443 and redirect 443→8443 at
+  grant CAP_NET_BIND_SERVICE, or, cleanest, keep 8443 and redirect 443→8443 at
   your reverse proxy or firewall.
 
 To change the internal port, edit Listen 8443 and the <VirtualHost> line in
@@ -439,7 +438,7 @@ untouched by a rebuild.
 ===================
 
   Symptom: Container exits immediately
-  Check: podman logs decode_cer — most often the TLS cert/key are missing
+  Check: podman logs decode_cer, most often the TLS cert/key are missing
 	 (section 4.3)
 
   Symptom: "could not chown cache" warning

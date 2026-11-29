@@ -38,6 +38,15 @@ nav.menu{display:flex;align-items:center;gap:1.1em;margin-left:auto;}
 nav.menu a{color:var(--color-accent);text-decoration:none;font-weight:500;font-size:0.95em;}
 nav.menu a:hover{text-decoration:underline;}
 nav.menu .menu-sep{color:var(--color-border);user-select:none;}
+/* Centered download-TTL countdown in the title bar. No `display` is set in the
+   base rule so the [hidden] attribute keeps it hidden until JS reveals it. */
+.app-ttl{position:absolute;left:50%;transform:translateX(-50%);font-size:0.92em;
+     font-weight:600;color:var(--color-heading);white-space:nowrap;pointer-events:none;}
+.app-ttl .app-ttl-clock{font-family:var(--font-mono);font-variant-numeric:tabular-nums;}
+.app-ttl.ttl-expired{color:var(--color-danger);}
+/* On narrow screens the absolutely-centered clock would collide with the brand
+   or menu, so drop it there (the on-page panel still shows the download form). */
+@media (max-width:720px){ .app-ttl{display:none;} }
 main{max-width:1400px;box-sizing:border-box;margin:2em auto;padding:0 2%;width:100%;}
 h1{font-size:1.4em;color:var(--color-heading);}
 main h2{font-size:1.1em;margin-top:1.8em;}

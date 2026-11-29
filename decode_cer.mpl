@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.0.3';
+our $VERSION = '1.0.4';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -1588,9 +1588,46 @@ SPINJS
     </svg>
     <span class="app-name">Certificate Toolbox</span>
   </div>
+  <div class="app-ttl" id="dl-ttl" hidden aria-live="off">Download&nbsp;TTL:&nbsp;<span class="app-ttl-clock" id="dl-ttl-clock">--:--</span></div>
 $nav</header>
 $about$spinner<main>
 HDR
+}
+
+# Reveal and run the centered "Download TTL: hh:mm:ss" countdown in the title
+# bar. Emitted only by the panels that hold a server-side conversion bundle (a
+# cached private key that the reaper really deletes after $CONV_BUNDLE_TTL), so
+# the clock reflects how long the download links stay valid. The page is
+# rendered in the same request that stored the bundle, so the remaining time is
+# the full TTL. At zero it switches to "expired" (the links then land on the
+# styled "Download session expired" page).
+sub ttl_countdown_html
+{
+  my $sec = int($CONV_BUNDLE_TTL);
+  return <<"TTLJS";
+<script nonce="$CSP_NONCE">
+(function(){
+  var box = document.getElementById('dl-ttl');
+  var clk = document.getElementById('dl-ttl-clock');
+  if (!box || !clk) return;
+  var sec = $sec;
+  box.hidden = false;
+  function p(n){ return (n < 10 ? '0' : '') + n; }
+  function fmt(s){ if (s < 0) s = 0;
+    var h = Math.floor(s/3600), m = Math.floor((s%3600)/60), x = s%60;
+    return (h > 0 ? p(h) + ':' : '') + p(m) + ':' + p(x); }
+  var iv;
+  function tick(){
+    clk.textContent = fmt(sec);
+    if (sec <= 0){ box.classList.add('ttl-expired'); clk.textContent = 'expired';
+                   clearInterval(iv); return; }
+    sec--;
+  }
+  tick();
+  iv = setInterval(tick, 1000);
+})();
+</script>
+TTLJS
 }
 
 # The page footer:
@@ -1865,7 +1902,29 @@ NAVJS
      only as long as the button is held (mouse or keyboard), then re-masked. */
   var EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
   var pws = document.querySelectorAll('input[type="password"]');
-  for (var pi = 0; pi < pws.length; pi++){ addReveal(pws[pi]); }
+  for (var pi = 0; pi < pws.length; pi++){ deAutofill(pws[pi]); addReveal(pws[pi]); }
+  /* Safety net for a browser that autofills asynchronously after this script:
+     once everything has loaded, blank any field the user has not yet touched
+     (still read-only). A field the user focused is no longer read-only and is
+     left alone. Covers Firefox, Chrome and Edge. */
+  window.addEventListener('load', function(){
+    for (var j = 0; j < pws.length; j++){
+      if (pws[j].hasAttribute('readonly')){ try { pws[j].value = ''; } catch(e){} }
+    }
+  });
+  /* Stop the browser's own password autofill, which ignores autocomplete="off"
+     and the manager-ignore hints (that yellow pre-filled box). Discard anything
+     already filled and keep the field read-only until the user focuses it:
+     browsers skip autofill on a read-only field, so the box stays empty until
+     the user types. */
+  function deAutofill(inp){
+    try { inp.value = ''; } catch(e){}
+    inp.setAttribute('readonly', '');
+    var unlock = function(){ inp.removeAttribute('readonly'); };
+    inp.addEventListener('focus', unlock);
+    inp.addEventListener('pointerdown', unlock);
+    inp.addEventListener('touchstart', unlock, { passive: true });
+  }
   function addReveal(inp){
     if (inp.getAttribute('data-pw-reveal') || !inp.parentNode) return;
     inp.setAttribute('data-pw-reveal', '1');
@@ -2011,9 +2070,9 @@ sub _form_decode { my $query = shift;
       print qq{<div class="pw-field"><label for="p_pass">Passphrase }
           . qq{<span class="rev-detail">(only for encrypted private keys)</span>: }
           . qq{</label><input type="password" name="p_pass" id="p_pass" maxlength="256" }
-          . qq{class="pw-input" autocomplete="new-password" autocapitalize="off" }
+          . qq{class="pw-input" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" autocapitalize="off" }
           . qq{autocorrect="off" spellcheck="false" }
-          . qq{data-lpignore="true" data-1p-ignore data-bwignore></div>\n};
+          . qq{></div>\n};
     }
   }
   else
@@ -2056,8 +2115,8 @@ sub _form_pfx { my $query = shift;
         . qq{<input type="file" name="p_pfx" id="p_pfx" accept=".pfx,.p12"></div>\n};
     print qq{<div class="pw-field"><label for="p_pfx_pass">Password: </label>}
         . qq{<input type="password" name="p_pfx_pass" id="p_pfx_pass" class="pw-input" maxlength="256" }
-        . qq{autocomplete="new-password" autocapitalize="off" autocorrect="off" }
-        . qq{spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore></div>\n};
+        . qq{autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" }
+        . qq{spellcheck="false"></div>\n};
     print validate_trust_checkbox();
     print crl_options_html();
     print allowconv_checkbox($query);
@@ -2082,13 +2141,13 @@ sub _form_jks { my $query = shift;
         . qq{<input type="file" name="p_jks" id="p_jks" accept=".jks,.jceks,.keystore,.ks"></div>\n};
     print qq{<div class="pw-field"><label for="p_jks_storepass">Store password: </label>}
         . qq{<input type="password" name="p_jks_storepass" id="p_jks_storepass" class="pw-input" maxlength="256" }
-        . qq{autocomplete="new-password" autocapitalize="off" autocorrect="off" }
-        . qq{spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore></div>\n};
+        . qq{autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" }
+        . qq{spellcheck="false"></div>\n};
     print qq{<div class="pw-field"><label for="p_jks_keypass">Key password }
         . qq{<span class="rev-detail">(if different from the store password)</span>: </label>}
         . qq{<input type="password" name="p_jks_keypass" id="p_jks_keypass" class="pw-input" maxlength="256" }
-        . qq{autocomplete="new-password" autocapitalize="off" autocorrect="off" }
-        . qq{spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore></div>\n};
+        . qq{autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" }
+        . qq{spellcheck="false"></div>\n};
     print qq{<div class="pw-field"><label for="p_jks_alias">Key alias }
         . qq{<span class="rev-detail">(only when extracting one of several keys)</span>: </label>}
         . qq{<input type="text" name="p_jks_alias" id="p_jks_alias" class="pw-input" maxlength="255" }
@@ -6398,8 +6457,8 @@ sub csr_form_page
   print qq{<div class="pw-field"><label for="p_csr_keypass">Key password }
       . qq{<span class="rev-detail">(only if the pasted key is encrypted)</span>: </label>}
       . qq{<input type="password" name="p_csr_keypass" id="p_csr_keypass" class="pw-input" maxlength="256" }
-      . qq{autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" }
-      . qq{data-lpignore="true" data-1p-ignore data-bwignore></div>\n};
+      . qq{autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" autocapitalize="off" autocorrect="off" spellcheck="false" }
+      . qq{></div>\n};
   print qq{<label class="checkbox-label"><input type="checkbox" name="p_allowconv" value="1"$conv_ck> }
       . qq{Allow download of a newly generated private key (over HTTPS)</label>\n};
   print qq{<div class="note-tip">The CSR is public and downloadable. A newly generated }
@@ -6596,9 +6655,12 @@ sub csr_generate_page
       $item->( 'key_pkcs8', 'Private key &ndash; PKCS#8',      'Unencrypted PKCS#8 (<code>PRIVATE KEY</code>).' );
       $item->( 'key_enc',   'Private key &ndash; encrypted',   'AES-256 PKCS#8; set the password at right.' );
       print qq{<div class="pw-field"><label>Password for the encrypted key }
-          . qq{<input type="password" name="out_keypass" maxlength="256" autocomplete="off"></label></div>\n};
+          . qq{<input type="password" name="out_keypass" maxlength="256" }
+          . qq{autocomplete="off" data-lpignore="true" data-1p-ignore="true" }
+          . qq{data-bwignore="true" data-form-type="other"></label></div>\n};
       print $query->end_form;
       print qq{</div>\n};
+      print ttl_countdown_html();        # server-side key bundle: show its TTL
     }
   }
 
@@ -6635,10 +6697,19 @@ sub handle_download
 
   if ( !is_https($query) || !$query->param('p_allowconv') )
   {
-    print $query->header( -type => 'text/plain', -status => '403 Forbidden',
-                          -X_Content_Type_Options => 'nosniff',
-                          -'Cache-Control' => 'no-store' );
-    print "Conversion is only available over HTTPS with 'Allow conversion' enabled.\n";
+    # Styled page (HTTP 200, see below) rather than a text/plain 403 that Apache
+    # would wrap in its own raw ErrorDocument.
+    page_head( $query, no_store => 1 );
+    print "<h1>Conversion unavailable</h1>\n";
+    print qq{<div class="tool-section conv-section">\n}
+        . qq{<div class="conv-caution">}
+        . esc( 'Conversion and download are only available over HTTPS with '
+             . '"Allow conversion" enabled on the input form.' )
+        . qq{</div>\n}
+        . qq{<p class="rev-detail">Decode the certificate again over HTTPS with }
+        . qq{&ldquo;Allow conversion&rdquo; ticked to enable downloads.</p>\n}
+        . qq{</div>\n};
+    page_foot( $query, new_query => 1 );
     return 1;
   }
 
@@ -6647,11 +6718,22 @@ sub handle_download
   my $bundle = conv_bundle_load( scalar $query->param('cv_token') );
   unless ($bundle)
   {
-    print $query->header( -type => 'text/plain', -status => '400 Bad Request',
-                          -X_Content_Type_Options => 'nosniff',
-                          -'Cache-Control' => 'no-store' );
-    print "Conversion session expired or invalid. Please decode the "
-        . "certificate again to start a new download session.\n";
+    # Render a proper, styled page (HTTP 200 so Apache does not replace it with
+    # its own raw ErrorDocument) instead of a bare text/plain 400. The key is
+    # held server-side only briefly (TTL), so an old download link lands here.
+    page_head( $query, no_store => 1 );
+    print "<h1>Download session expired</h1>\n";
+    print qq{<div class="tool-section conv-section">\n}
+        . qq{<div class="conv-caution">}
+        . esc( 'This download link has expired or is no longer valid. For '
+             . 'security, a decoded private key is kept on the server only for '
+             . 'a short time, after which the download session ends.' )
+        . qq{</div>\n}
+        . qq{<p class="rev-detail">Please decode the certificate again (with }
+        . qq{&ldquo;Allow conversion&rdquo; enabled) to start a new download }
+        . qq{session.</p>\n}
+        . qq{</div>\n};
+    page_foot( $query, new_query => 1 );
     return 1;
   }
   my $key   = defined $bundle->{key}   ? $bundle->{key}   : '';
@@ -6660,6 +6742,33 @@ sub handle_download
   my $root  = defined $bundle->{root}  ? $bundle->{root}  : '';
   my $cn    = defined $bundle->{cn}    ? $bundle->{cn}    : '';
   my $base  = safe_name($cn);
+
+  # An encrypted private-key download needs a password (the field is empty by
+  # default). Rather than emit an unusable or unencrypted file, show a styled
+  # banner and let the user enter one, then download again.
+  if ( $act eq 'key_enc' || $act eq 'key_der_enc' )
+  {
+    my $pw = ( $act eq 'key_enc' )
+           ? $query->param('out_keypass')
+           : $query->param('out_derpass');
+    unless ( defined $pw && length $pw )
+    {
+      page_head( $query, no_store => 1 );
+      print "<h1>Password required</h1>\n";
+      print qq{<div class="tool-section conv-section">\n}
+          . qq{<div class="conv-caution">}
+          . esc( 'Enter a password for the encrypted private key before '
+               . 'downloading it. The key is encrypted with AES-256, so a '
+               . 'password is required.' )
+          . qq{</div>\n}
+          . qq{<p class="rev-detail">Use your browser&rsquo;s Back button, type a }
+          . qq{password in &ldquo;Password for the encrypted key&rdquo;, then }
+          . qq{download again.</p>\n}
+          . qq{</div>\n};
+      page_foot( $query, new_query => 1 );
+      return 1;
+    }
+  }
 
   my $pem_mime = 'application/x-pem-file';
   my ( $bytes, $err, $fname, $mime );
@@ -6831,7 +6940,7 @@ sub conversion_panel
     print qq{<div class="conv-item">}
         . qq{<button type="submit" name="dl" value="key_enc" class="btn conv-btn">Encrypted key</button>}
         . qq{<span class="conv-desc">Passphrase-protected PKCS#8, AES-256. Passphrase: }
-        . qq{<input type="password" name="out_keypass" maxlength="256" autocomplete="new-password" class="pw-input pw-sm"></span></div>\n};
+        . qq{<input type="password" name="out_keypass" maxlength="256" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" class="pw-input pw-sm"></span></div>\n};
   }
   print qq{</div>\n};
 
@@ -6851,7 +6960,7 @@ sub conversion_panel
     print qq{<div class="conv-item">}
         . qq{<button type="submit" name="dl" value="key_der_enc" class="btn conv-btn">Encrypted key</button>}
         . qq{<span class="conv-desc">Passphrase-protected PKCS#8 DER, AES-256. Passphrase: }
-        . qq{<input type="password" name="out_derpass" maxlength="256" autocomplete="new-password" class="pw-input pw-sm"></span></div>\n};
+        . qq{<input type="password" name="out_derpass" maxlength="256" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" class="pw-input pw-sm"></span></div>\n};
   }
   print qq{</div>\n};
 
@@ -6862,7 +6971,7 @@ sub conversion_panel
   {
     print qq{<div class="conv-block"><span class="conv-label">PKCS#12 / PFX</span>\n};
     print qq{<div class="conv-row"><label class="checkbox-label" style="margin:0">PFX password: }
-        . qq{<input type="password" name="out_pfxpass" maxlength="256" autocomplete="new-password" class="pw-input pw-sm"></label>}
+        . qq{<input type="password" name="out_pfxpass" maxlength="256" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" class="pw-input pw-sm"></label>}
         . qq{ <label class="checkbox-label" style="margin:0">Alias: }
         . qq{<input type="text" name="out_pfxalias" maxlength="255" value="$alias_def" class="pw-input pw-sm conv-alias"></label></div>\n};
     $item->( 'pfx', 'Build PFX (no root)', 'PKCS#12 with key + leaf + intermediates, without the root.' );
@@ -6877,7 +6986,7 @@ sub conversion_panel
   {
     print qq{<div class="conv-block"><span class="conv-label">Java KeyStore</span>\n};
     print qq{<div class="conv-row"><label class="checkbox-label" style="margin:0">Keystore password: }
-        . qq{<input type="password" name="out_jkspass" maxlength="256" autocomplete="new-password" class="pw-input pw-sm"></label>}
+        . qq{<input type="password" name="out_jkspass" maxlength="256" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" class="pw-input pw-sm"></label>}
         . qq{ <label class="checkbox-label" style="margin:0">Alias: }
         . qq{<input type="text" name="out_jksalias" maxlength="255" value="$alias_def" class="pw-input pw-sm conv-alias"></label></div>\n};
     $item->( 'jks', 'Build JKS (no root)', 'Legacy Java KeyStore (<code>.jks</code>) with key + leaf + intermediates. Password min. 6 chars.' );
@@ -6890,6 +6999,7 @@ sub conversion_panel
 
   print $query->end_form;
   print qq{</div>\n};
+  print ttl_countdown_html();            # server-side key bundle: show its TTL
 }
 
 # gather normalised components from a decoded PFX

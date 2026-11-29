@@ -82,7 +82,30 @@ WriteMakefile(
     test      => { TESTS => 't/*.t' },
     dist      => { COMPRESS => 'gzip -9f', SUFFIX => 'gz' },
     clean     => { FILES => 'Makefile.old decode_cer-*.tar.gz' },
+
+    # Empty-by-default macros so the openssl-backed tests can be pointed at a
+    # specific binary (e.g. the AIX /usr/local/openssl 3.5.x build):
+    #     make test DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl
+    # MY::test (below) forwards them into the test-harness environment.
+    macro     => { DECODE_CER_OPENSSL => '', DECODE_CER_KEYTOOL => '' },
 );
+
+# Forward the DECODE_CER_OPENSSL / DECODE_CER_KEYTOOL make-macros into the
+# environment of the test harness, so `make test DECODE_CER_OPENSSL=/path` runs
+# the openssl-backed tests against that binary. Empty values are harmless (the
+# resolver in t/testlib.pl treats '' as "not set" and falls back to the usual
+# locations / $PATH). The env-prefix form works without this override too:
+#     DECODE_CER_OPENSSL=/path prove -I. t/
+{
+    package MY;        # so SUPER:: resolves against MakeMaker's MM class
+    sub test
+    {
+        my $self = shift;
+        my $out  = $self->SUPER::test(@_);
+        $out =~ s/(PERL_DL_NONLAZY=1 )/${1}DECODE_CER_OPENSSL="\$(DECODE_CER_OPENSSL)" DECODE_CER_KEYTOOL="\$(DECODE_CER_KEYTOOL)" /g;
+        return $out;
+    }
+}
 
 # --- extra target: make doc ------------------------------------------------
 sub MY::postamble

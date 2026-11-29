@@ -51,6 +51,39 @@ sub grab
     die "testlib: don't know how to grab '$name'";
 }
 
+# Resolve the openssl binary for tests that shell out to it. Honours an explicit
+# override first, so the suite can be pointed at a specific build (e.g. the AIX
+# /usr/local/openssl 3.5.x rather than a system openssl):
+#     make test DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl
+#     DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl prove -I. t/
+# Order: $DECODE_CER_OPENSSL, $OPENSSL, common locations, then $PATH. Returns ''
+# when none is usable so callers can `plan skip_all`.
+sub find_openssl
+{
+    for my $c ( $ENV{DECODE_CER_OPENSSL}, $ENV{OPENSSL},
+                '/usr/bin/openssl', '/usr/local/openssl/bin/openssl',
+                '/opt/freeware/bin/openssl', '/usr/local/bin/openssl' )
+    {
+        return $c if defined $c && length $c && -x $c;
+    }
+    my $w = `which openssl 2>/dev/null`;
+    return $1 if defined $w && $w =~ /(\S+)/ && -x $1;
+    return '';
+}
+
+# Same idea for keytool (the JKS import test). Override with
+# DECODE_CER_KEYTOOL=/path or $KEYTOOL.
+sub find_keytool
+{
+    for my $c ( $ENV{DECODE_CER_KEYTOOL}, $ENV{KEYTOOL}, '/usr/bin/keytool' )
+    {
+        return $c if defined $c && length $c && -x $c;
+    }
+    my $w = `which keytool 2>/dev/null`;
+    return $1 if defined $w && $w =~ /(\S+)/ && -x $1;
+    return '';
+}
+
 # Eval a list of declarations (by name) into the caller's package.
 sub load_decls
 {

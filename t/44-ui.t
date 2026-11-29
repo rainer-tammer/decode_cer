@@ -32,10 +32,12 @@ like( $src, qr/info-tip[\s\S]{0,160}preventDefault\(\)/,
 
 #--- CSR key password resists autofill -----------------------------------------
 my ($form) = $src =~ /(sub csr_form_page\b.*?\n\}\n)/s;
-like( $form, qr/name="p_csr_keypass"[^>]*autocomplete="new-password"/,
-      'CSR key password uses autocomplete="new-password" (not just off)' );
+like( $form, qr/name="p_csr_keypass"[^>]*autocomplete="off"/,
+      'CSR key password sets autocomplete="off" (no browser autofill/generation)' );
 like( $form, qr/name="p_csr_keypass"[^>]*data-lpignore="true"/,
       'CSR key password carries the password-manager ignore hints' );
+unlike( $form, qr/name="p_csr_keypass"[^>]*autocomplete="new-password"/,
+      'CSR key password no longer invites the browser password generator' );
 
 #--- checkbox label text is the default ink colour -----------------------------
 like( $css, qr/\.checkbox-label\{[^}]*color:var\(--color-ink\)/,
@@ -131,5 +133,60 @@ like( $css, qr/\.pill-served\{background:#e7f1ff;color:#0b63c4;/,
 # only three positional args, so $served is undef there and no pill shows
 like( $src, qr/decode_one\( \$body, \+\+\$cert_n, \$do_crl \);/,
       'the paste path does not pass a served flag (no pill outside the online check)' );
+
+#--- no password field is browser-autofillable ---------------------------------
+unlike( $src, qr/autocomplete="new-password"/,
+      'no password field uses autocomplete="new-password" (which invites generation)' );
+{
+    # every type="password" input must carry autocomplete="off" and the
+    # password-manager ignore hints (data-bwignore) so nothing is pre-filled
+    my $n_pw = 0;
+    my $n_guarded = 0;
+    for my $name (qw(p_pass p_pfx_pass p_jks_storepass p_jks_keypass
+                     p_csr_keypass out_keypass out_derpass out_pfxpass out_jkspass)) {
+        $n_pw++;
+        # the field's attributes may span concatenated fragments; check that the
+        # same field carries both autocomplete="off" and data-bwignore nearby
+        $n_guarded++ if $src =~ /name="\Q$name\E"[\s\S]{0,260}?autocomplete="off"/
+                     && $src =~ /name="\Q$name\E"[\s\S]{0,260}?data-bwignore="true"/;
+    }
+    is( $n_guarded, $n_pw, "all $n_pw named password fields are autofill-suppressed" );
+}
+# the browser's own autofill ignores autocomplete="off", so JS also clears the
+# field and keeps it read-only until focus
+like( $src, qr/function deAutofill\(inp\)[\s\S]{0,260}?inp\.setAttribute\('readonly', ''\)/,
+      'password fields are kept read-only until focus to defeat browser autofill' );
+like( $src, qr/for \(var pi = 0; pi < pws\.length; pi\+\+\)\{ deAutofill\(pws\[pi\]\); addReveal/,
+      'every password field passes through deAutofill' );
+
+#--- conversion download: styled pages instead of raw text/4xx ------------------
+# an expired/invalid download session renders a proper page (HTTP 200 via
+# page_head), not a text/plain 400 that Apache wraps in its raw ErrorDocument
+unlike( $src, qr/-type => 'text\/plain', -status => '400 Bad Request'/,
+      'the expired-session branch no longer emits a bare text/plain 400' );
+like( $src, qr/Download session expired[\s\S]{0,800}?page_foot\( \$query, new_query => 1 \)/,
+      'an expired download session renders a styled page with a New query action' );
+like( $src, qr/Conversion unavailable[\s\S]{0,800}?page_foot\( \$query, new_query => 1 \)/,
+      'the HTTPS/allow-conversion refusal renders a styled page too' );
+
+#--- encrypted-key download requires a password --------------------------------
+like( $src, qr/\$act eq 'key_enc' \|\| \$act eq 'key_der_enc'[\s\S]{0,400}?Password required/,
+      'an encrypted-key download with no password shows a styled "Password required" banner' );
+
+#--- download-TTL countdown in the title bar -----------------------------------
+like( $src, qr/<div class="app-ttl" id="dl-ttl" hidden[^>]*>Download&nbsp;TTL:/,
+      'the title bar carries a hidden, centered Download-TTL element' );
+like( $src, qr/sub ttl_countdown_html\b[\s\S]{0,400}?my \$sec = int\(\$CONV_BUNDLE_TTL\)/,
+      'the countdown helper starts from the bundle TTL' );
+like( $src, qr/sub ttl_countdown_html\b[\s\S]*?script nonce="\$CSP_NONCE"/,
+      'the countdown script carries the CSP nonce' );
+# both bundle-bearing panels (CSR new key, conversion panel) activate it
+my $n_ttl = () = $src =~ /print ttl_countdown_html\(\);/g;
+is( $n_ttl, 2, 'both server-side-bundle panels show the TTL countdown' );
+like( $css, qr/\.app-ttl\{position:absolute;left:50%/,
+      'the TTL clock is centered in the title bar' );
+# base rule must not set display, or it would defeat the [hidden] attribute
+unlike( $css, qr/\.app-ttl\{position:absolute[^}]*display:/,
+      'the .app-ttl base rule leaves display unset so [hidden] still hides it' );
 
 done_testing();

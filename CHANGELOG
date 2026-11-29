@@ -1,4 +1,4 @@
-decode_cer version 1.0.3
+decode_cer version 1.0.4
 
 Changelog
 =========
@@ -10,15 +10,82 @@ project aims to follow Semantic Versioning (https://semver.org/).
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
 
+[1.0.4] - 2026-11-29
+====================
+
+Added
+-----
+
+- "Delivered by server" pill. In the online check, every certificate the host
+  actually sent in its TLS handshake now carries a blue Delivered by server
+  pill, the complement of the grey Cached pill shown on certificates that had to
+  be completed from the local CA cache. This makes the provenance of each chain
+  certificate explicit (served vs. cache-completed). The pill appears only in
+  the online check; pasted/uploaded chains are unaffected.
+- Download-TTL countdown. On the pages that hold a server-side private-key
+  bundle (the generated-CSR key panel and the decoded-certificate conversion
+  panel), a centered Download TTL: hh:mm:ss clock in the title bar counts down
+  how long the download links stay valid before the bundle is reaped
+  ($CONV_BUNDLE_TTL). It is shown only where the TTL really deletes something.
+- Test suite can be pointed at a specific openssl (and keytool). The
+  openssl-backed tests resolve the binary via t/testlib.pl (find_openssl /
+  find_keytool): $DECODE_CER_OPENSSL → $OPENSSL → common locations (/usr/bin,
+  /usr/local/openssl/bin, /opt/freeware/bin, /usr/local/bin) → $PATH. Previously
+  four of them hard-coded /usr/bin/openssl and silently skipped on hosts (such
+  as AIX) where the real build lives elsewhere. Run the suite against a specific
+  build with either form: make test
+  DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl or
+  DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl prove -I. t/.
+
+Changed
+-------
+
+- No password field is browser-autofillable. Every password input (decode
+  password, PFX/JKS store and key passwords, CSR key password, and all the
+  conversion/download passwords) now sets autocomplete="off" plus the
+  password-manager ignore hints (data-lpignore / data-1p-ignore / data-bwignore
+  / data-form-type="other"). Because the browsers' own autofill ignores those, a
+  small script also clears any pre-filled value and keeps each field read-only
+  until the user focuses it, which suppresses autofill in Firefox, Chrome and
+  Edge. The fields start empty.
+- Documentation wording. The em-dash-heavy prose in the docs was rewritten with
+  ordinary punctuation (commas, colons, semicolons), keeping em-dashes only in
+  each document's hero line, for a more natural read.
+
+Fixed
+-----
+
+- Conversion downloads showed a raw error page. When a download session had
+  expired (the server-side key bundle was already reaped), or when conversion
+  was requested without HTTPS + "Allow conversion", the handler returned a
+  text/plain 4xx, which Apache wrapped in its own raw ErrorDocument, dumping
+  HTML source into the browser. Both cases now render a proper, styled page
+  (HTTP 200) with a New query action, matching the rest of the tool.
+- Encrypted-key download with no password. Requesting an AES-256 encrypted
+  private key (key_enc / key_der_enc) without entering a password now shows a
+  styled Password required banner and lets the user enter one, instead of
+  producing an unusable file.
+- Documentation tables rendered a phantom column. A table cell containing a
+  literal | inside an inline code span (e.g. the footer example decode_cer
+  vX.Y.Z | openssl vX.Y.Z ) was split on that pipe by the Markdown renderer,
+  adding a stray column that shifted the whole table (the $CONTACT_EMAIL row in
+  the configuration table). render-doc.pl now splits table rows only on pipes
+  outside code spans and honours \|, and normalises every row to the header's
+  column count.
+- Wide configuration tables overflowed the page. Long inline-code values (e.g.
+  the $VALIDITY_PERIODE schedule) were set white-space:nowrap, forcing
+  horizontal scrolling. Such values now wrap; the identifier (first) column
+  still stays on one line.
+
 [1.0.3] - 2026-11-29
 ====================
 
 Security release addressing an external audit. Delivered in stages. Upgrading
-from 1.0.1 requires a one-time directory/config migration — see "Upgrading from
+from 1.0.1 requires a one-time directory/config migration: see "Upgrading from
 1.0.1 to 1.0.3" in the README.
 
-Security — trust-anchor directory model (L1)
---------------------------------------------
+Security: trust-anchor directory model (L1)
+-------------------------------------------
 
 - Trust anchors are no longer web-writable. Previously the primed trust bundles
   lived in the web-user-writable CA_CACHE, so a web-user write primitive could
@@ -35,12 +102,12 @@ Security — trust-anchor directory model (L1)
 - The container entrypoint lays this out automatically and runs the primer as
   root; just pull the new image.
 
-Security — stage 1
-------------------
+Security: stage 1
+-----------------
 
 - Keystore alias injection (critical). An alias read from an uploaded Java
   keystore was passed to keytool unchecked; an alias beginning with - (e.g.
-  -J-showversion) was treated as a JVM option — code execution as the web user.
+  -J-showversion) was treated as a JVM option, code execution as the web user.
   Aliases are now validated (_alias_safe) before reaching keytool on every path,
   the PKCS#12 friendlyName can no longer start with -, and raw keytool stderr
   (temp paths, JVM internals) is no longer echoed to the page.
@@ -59,8 +126,8 @@ Security — stage 1
   (cvcsr/cvcsrk, cvcnf, cvsc, ktout, kterr), so a killed request can no longer
   strand an unencrypted key or password file.
 
-Security — stage 2
-------------------
+Security: stage 2
+-----------------
 
 - Issuer selection ignored non-CA certificates (false trust). Chain building
   could pick a leaf or other non-CA as the "issuer" of the next certificate; a
@@ -68,7 +135,7 @@ Security — stage 2
   certificates that are not CAs. Candidate issuers must now be CAs (cert_is_ca)
   before a signature is even checked, the self-signed test additionally requires
   the certificate to sign itself, and a leaf counts as trusted only on an exact
-  fingerprint match — never via a same-key shortcut.
+  fingerprint match, never via a same-key shortcut.
 - CRLs are now authenticated before use. A downloaded CRL is accepted only when
   OpenSSL verifies it against its issuer (crl -CAfile … verify OK); an
   unverified CRL is cached as UNVERIFIED and never used to assert revocation
@@ -76,8 +143,8 @@ Security — stage 2
   re-checked at least weekly. Revocation can no longer be forged or suppressed
   with an unsigned CRL.
 
-Security — stage 3
-------------------
+Security: stage 3
+-----------------
 
 - PEM scanning is now linear (DoS). The certificate/key/CRL block extractors
   used a lazy .*? regex that backtracks pathologically on crafted input; they
@@ -95,25 +162,25 @@ Security — stage 3
   resolves to an address we cannot clear is refused rather than fetched. Both
   the direct and proxied paths vet the resolved address.
 
-Security — stage 4
-------------------
+Security: stage 4
+-----------------
 
 - CA-cache writes require a same-origin POST (CSRF / cache poisoning). The
   shared CA-completion cache is written only when the request is a same-origin
   POST (_same_origin_post, via Sec-Fetch-Site/Origin); a cross-origin page or a
   GET link can no longer poison or flood it. Decoding and rendering are
-  unaffected — only the persistent write is gated.
+  unaffected, only the persistent write is gated.
 - Conversion temp dir and bundle are used only when we own them. The temp
   directory is rejected (and a private per-uid fallback used) if it is not owned
   by the web user or is group/world-writable, and an encrypted conversion bundle
-  is read back only when the on-disk file is ours and not world-writable — so a
+  is read back only when the on-disk file is ours and not world-writable, so a
   file planted by another local user is never Storable::thaw-ed.
 - Keystores are HTTPS-only (L5). The Java KeyStore tool is offered and its
   uploads processed only over HTTPS, matching the existing PKCS#12 rule, so a
   keystore and its store password are never accepted over plaintext HTTP.
 
-Security — configuration & hardening (L6–L8)
---------------------------------------------
+Security: configuration & hardening (L6–L8)
+-------------------------------------------
 
 - Legacy PKCS#12 export is off by default (L6). The container config ships
   PFX_EXPORT_LEGACY = 0, so exported PFX files use modern AES-256 rather than
@@ -229,8 +296,8 @@ Added
   completion from a local CA cache (clearly marked, never a trust anchor), and a
   note when a live server fails to serve a required intermediate.
 - Trust verification (pure Perl, no openssl verify): membership against every
-  available store — the configured/Mozilla, Chrome, Microsoft and Apple root
-  stores plus a drop-in customer/enterprise directory — with a per-store TRUSTED
+  available store, the configured/Mozilla, Chrome, Microsoft and Apple root
+  stores plus a drop-in customer/enterprise directory, with a per-store TRUSTED
   / UNTRUSTED / DISTRUSTED verdict and browser-distrust metadata (e.g. Chrome
   SCTNotAfter).
 - CSR generator ("New CSR" on each end-entity certificate): a separate screen
@@ -241,11 +308,11 @@ Added
   via openssl s_client, and reports the negotiated TLS version, cipher,
   key-exchange group (ephemeral key / curve; Peer Temp Key and Server Temp Key
   labels both recognised), the handshake signature type, ALPN protocol, TLS
-  compression (flagged if not NONE), secure-renegotiation support, and — on TLS
-  1.2 — extended-master-secret status, plus the OCSP-stapling status. An
-  optional "Show offered groups & signature algorithms" box (shown only when the
-  local openssl was built with enable-ssl-trace) additionally lists, via
-  s_client -trace, the groups, signature algorithms and TLS versions the client
+  compression (flagged if not NONE), secure-renegotiation support, and, on TLS
+  1.2, extended-master-secret status, plus the OCSP-stapling status. An optional
+  "Show offered groups & signature algorithms" box (shown only when the local
+  openssl was built with enable-ssl-trace) additionally lists, via s_client
+  -trace, the groups, signature algorithms and TLS versions the client
   advertised, and the negotiated cipher suite's IANA name and wire code. For KEM
   / PQC-hybrid key exchange (e.g. X25519MLKEM768), which openssl prints no Temp
   Key line for, the key-exchange group is recovered from the ServerHello in that

@@ -17,7 +17,7 @@ httpd with TLS, carrying:
 
 - the OpenSSL **3.5.9** CLI with the **legacy provider** (for old PFX/PKCS12),
   installed at `/usr/local/openssl`, separate from the system OpenSSL that httpd
-  and the Perl modules use — the same two-OpenSSL split you run on AIX;
+  and the Perl modules use, the same two-OpenSSL split you run on AIX;
 - all required Perl modules;
 - the trust-store downloader (`prime_trust.pl`) on an optional schedule.
 
@@ -26,8 +26,8 @@ kernel. RHEL 9, Rocky 10 and SLES 15 SP7 are all fine. The build runs
 `dnf`/`cpanm` *inside* the UBI9 container, so the build host's distro is
 irrelevant.
 
-**SELinux vs AppArmor:** Rocky/RHEL enforce SELinux — bind mounts need a `:Z`
-relabel and host files need `chcon`. SLES uses AppArmor — no `:Z`, no `chcon`.
+**SELinux vs AppArmor:** Rocky/RHEL enforce SELinux: bind mounts need a `:Z`
+relabel and host files need `chcon`. SLES uses AppArmor, no `:Z`, no `chcon`.
 `decode_cer-ctl.sh` detects which and adjusts automatically; on SLES just skip
 the `chcon` commands shown below.
 
@@ -63,11 +63,11 @@ context) lands under `container/build`, which is safe to delete.
 | What | From | Fetched by |
 |------|------|-----------|
 | Base image `ubi9/ubi` | registry.access.redhat.com (public, no subscription) | podman |
-| OS packages — gcc, perl-devel, httpd, mod_ssl, openssl-devel, … | public UBI repos in the base image | `dnf` |
-| Perl modules — Crypt::X509, Crypt::OpenSSL::X509/PKCS12, Crypt::PKCS10, CryptX, CGI, IO::Socket::SSL, LWP, … | CPAN | `cpanm` |
+| OS packages, gcc, perl-devel, httpd, mod_ssl, openssl-devel, … | public UBI repos in the base image | `dnf` |
+| Perl modules, Crypt::X509, Crypt::OpenSSL::X509/PKCS12, Crypt::PKCS10, CryptX, CGI, IO::Socket::SSL, LWP, … | CPAN | `cpanm` |
 | OpenSSL 3.5.9 source + cpanm | github.com / cpanmin.us | `build.sh` |
 
-No Red Hat subscription is needed — UBI repositories are public.
+No Red Hat subscription is needed, UBI repositories are public.
 
 **Behind a proxy:** if the build host has its proxy set in the shell, rootless
 `podman build` forwards it into the build automatically. One gotcha: `cpanm`
@@ -96,13 +96,13 @@ size; it is left out of v1 for build reliability.
 
 ## 4. Two configuration surfaces
 
-Keep these straight — they are different things:
+Keep these straight: they are different things:
 
-1. **`decode_cer.cfg`** — the application's own config (OpenSSL paths, cache,
+1. **`decode_cer.cfg`**, the application's own config (OpenSSL paths, cache,
    proxy, trust dir, branding). Mounted read-only at `/etc/decode_cer.cfg`.
-2. **Environment** — container/runtime settings: `SERVER_NAME`, `TZ`, and the
+2. **Environment**, container/runtime settings: `SERVER_NAME`, `TZ`, and the
    download schedule (`PRIME_SCHEDULE`). Set in `decode_cer.env`, the kube YAML,
-   or the Quadlet unit — **not** in `decode_cer.cfg`.
+   or the Quadlet unit, **not** in `decode_cer.cfg`.
 
 ### 4.1 Editing `decode_cer.cfg`
 
@@ -122,7 +122,7 @@ cp container/decode_cer.cfg.container /etc/decode_cer/decode_cer.cfg
 | `CUSTOMER_TRUSTED_CA_DIR` | **leave as-is** | where internal CA roots are mounted (section 6) |
 | `ENABLE_PROXY`, `PROXY` | **edit** | your egress proxy, or `ENABLE_PROXY = 0` for a direct route |
 | `PROXY_USER`, `PROXY_PASSWD` | if needed | uncomment for an authenticating proxy |
-| `CONTACT_EMAIL` | optional | reserved — not shown as of 1.0.1 (the footer contact line was removed; see README) |
+| `CONTACT_EMAIL` | optional | reserved, not shown as of 1.0.1 (the footer contact line was removed; see README) |
 | `HSTS` | optional | leave default unless you have a reason to change it |
 
 See `decode_cer.cfg.sample` in the package root for every available key.
@@ -144,7 +144,7 @@ the `Environment=` lines.)
 
 ### 4.3 TLS certificate
 
-Provide a certificate from your internal CA (no self-signed — the tool is for an
+Provide a certificate from your internal CA (no self-signed: the tool is for an
 internal CA):
 
 ```
@@ -164,7 +164,7 @@ For throwaway local testing only, `ALLOW_SELFSIGNED=1` makes the container mint 
 
 | Store | Where | Writable by the app? | Grants trust? |
 |-------|-------|----------------------|---------------|
-| CA completion cache + downloaded public bundles | persistent **volume** `/www/certcache` | yes | no — completion only |
+| CA completion cache + downloaded public bundles | persistent **volume** `/www/certcache` | yes | no, completion only |
 | **Internal CA trust anchors** | read-only mount `/etc/decode_cer/customer-trusted-ca.d` | no (admin only) | **yes** |
 | Config, TLS cert/key | read-only mounts | no | n/a |
 
@@ -190,7 +190,7 @@ Rules:
   anyone who could write here could have their own root trusted. That's why it is
   a separate read-only mount, never the writable cache volume.
 - To **untrust** a root, remove its file.
-- No rebuild or container restart is needed — the directory is read each request.
+- No rebuild or container restart is needed: the directory is read each request.
 
 ### 6.2 To help chain completion with an internal intermediate
 
@@ -201,7 +201,7 @@ harvested into the cache. To seed one manually into the writable cache volume:
 podman cp intermediate.pem decode_cer:/www/certcache/     # any name but *_trust.pem
 ```
 
-This grants **no trust** — it only lets the chain be drawn. Trust is always
+This grants **no trust**: it only lets the chain be drawn. Trust is always
 decided against the trust-anchor stores in section 5.
 
 ---
@@ -221,14 +221,14 @@ internal (customer) trust anchors.
 
 ### 7.1 Enabling / changing the schedule
 
-Two mechanisms — use one:
+Two mechanisms: use one:
 
 **In-container schedule** (simplest; the time lives wherever you set the env):
-- `PRIME_SCHEDULE=HH:MM` — run daily at that time, in the container's `TZ`.
+- `PRIME_SCHEDULE=HH:MM`: run daily at that time, in the container's `TZ`.
   Set it in `decode_cer.env`, the kube YAML, or the Quadlet unit.
-- `PRIME_SCHEDULE=` (empty) — disabled.
-- `PRIME_ON_START=1` — also run once at container start.
-- `PRIME_ARGS=...` — extra `prime_trust.pl` flags, kept space-free, e.g.
+- `PRIME_SCHEDULE=` (empty), disabled.
+- `PRIME_ON_START=1`, also run once at container start.
+- `PRIME_ARGS=...`, extra `prime_trust.pl` flags, kept space-free, e.g.
   `PRIME_ARGS=--email from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com`
 
 Example in `decode_cer.env`:
@@ -259,7 +259,7 @@ systemctl --user enable --now decode_cer-prime.timer
 httpd listens on **8443**; front it with 443 at your reverse proxy or firewall
 (see section 9).
 
-### 8.1 systemd — classic unit (any Podman; identical on SLES and Rocky)
+### 8.1 systemd: classic unit (any Podman; identical on SLES and Rocky)
 
 ```
 install -m 0755 container/decode_cer-ctl.sh /usr/local/bin/decode_cer-ctl.sh
@@ -272,7 +272,7 @@ systemctl status decode_cer         # start | stop | restart | reload likewise
 `systemctl reload decode_cer` does a graceful httpd reload (re-reads config
 without dropping the container).
 
-### 8.2 systemd — Quadlet (Podman >= 4.4)
+### 8.2 systemd: Quadlet (Podman >= 4.4)
 
 ```
 cp container/decode_cer.container container/decode_cer-cache.volume \
@@ -332,7 +332,7 @@ loginctl enable-linger "$USER"     # so it starts at boot without you logged in
 scope (table above), then `systemctl [--user] daemon-reload` and
 `systemctl [--user] start decode_cer`. Quadlet generates the service name from the
 file name, so `decode_cer.container` becomes `decode_cer.service`. You don't
-`enable` a Quadlet service — its `[Install] WantedBy=` handles boot start (plus
+`enable` a Quadlet service: its `[Install] WantedBy=` handles boot start (plus
 `loginctl enable-linger` for rootless).
 
 **Download timer:** install `decode_cer-prime.container` into the Quadlet dir and
@@ -351,13 +351,13 @@ these: `journalctl [--user] -u decode_cer` (or `-u decode_cer-prime`).
 ## 9. Ports and exposure
 
 The container listens on **8443** so httpd runs unprivileged. You do **not** need
-a port > 1024 — that choice is about how you publish on the host:
+a port > 1024; that choice is about how you publish on the host:
 
 - **Rootful Podman:** publish `-p 443:8443` (or `443:443`) directly; no extra
   config.
 - **Rootless Podman (recommended):** host ports < 1024 are blocked by default. To
   serve 443 you either lower `net.ipv4.ip_unprivileged_port_start=443` (sysctl),
-  grant `CAP_NET_BIND_SERVICE`, or — cleanest — keep 8443 and redirect 443→8443 at
+  grant `CAP_NET_BIND_SERVICE`, or, cleanest, keep 8443 and redirect 443→8443 at
   your reverse proxy or firewall.
 
 To change the internal port, edit `Listen 8443` and the `<VirtualHost>` line in
@@ -388,7 +388,7 @@ untouched by a rebuild.
 
 | Symptom | Check |
 |---------|-------|
-| Container exits immediately | `podman logs decode_cer` — most often the TLS cert/key are missing (section 4.3) |
+| Container exits immediately | `podman logs decode_cer`, most often the TLS cert/key are missing (section 4.3) |
 | "could not chown cache" warning | the cache volume is fine; only matters if downloads fail to write |
 | Internal certs not trusted | root PEM present in `customer-trusted-ca.d`, readable, and (SELinux) relabelled |
 | Download never runs | `PRIME_SCHEDULE` set? timezone? check `podman logs` for the schedule line |
