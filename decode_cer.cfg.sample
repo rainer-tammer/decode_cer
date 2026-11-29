@@ -122,37 +122,47 @@
 # separated; quotes optional.
 #INTERCEPT_CA = "ACME Proxy CA"; "ACME SSL Inspection CA"
 
-# --- CA cache (chain auto-completion) + trust store -----------------------
-#CA_CACHE     = /www/certcache # dir (0700, web-user owned); '' = off
-#CA_CACHE_MAX = 500            # cap on cached CA .pem files (0 = no cap)
-#TRUST_CA     =                # trust bundle; '' uses $CA_CACHE/mozilla_trust.pem if present
-#CHROME_CA    =                # Chrome Root Store bundle; '' uses $CA_CACHE/chrome_trust.pem
-                               #   (prime_trust.pl). Each primed store = a row in the
-                               #   "Validate trust" results table.
-#MICROSOFT_CA =                # Microsoft root store; '' uses $CA_CACHE/microsoft_trust.pem
-                               #   (prime_trust.pl)
-#APPLE_CA     =                # Apple root store; '' uses $CA_CACHE/apple_trust.pem
-                               #   (prime_trust.pl)
-#CHROME_DISTRUST =             # Chrome SCTNotAfter dates (fp->epoch); '' uses
-                               #   $CA_CACHE/chrome_distrust.tsv (prime_trust.pl).
-                               #   Overrides the hard-coded %CT_DISTRUST dates when present.
-#CUSTOMER_TRUSTED_CA_DIR =     # drop-in DIR of *.pem enterprise roots to trust
-                               #   (e.g. /etc/decode_cer/customer-trusted-ca.d). Its own
-                               #   column in the "Validate trust" table; a chain reaching
-                               #   one of these roots is TRUSTED. This is a TRUST ANCHOR set,
-                               #   NOT the completion cache: it MUST be admin-owned and
-                               #   read-only to the web user (dir 0755 root:root, *.pem
-                               #   0644 root:root). Never make it web-writable. '' = off.
-                               #   Trust a root: copy its PEM in. Untrust: remove it.
+# --- CA cache (chain auto-completion) + trust stores ----------------------
+# SECURITY (audit L1): the trust anchors must NOT be web-writable, and neither
+# may their PARENT dir be (write on the parent lets the web user replace a
+# root-owned subdir). Recommended layout, with /www/certcache ROOT-owned:
+#   /www/certcache            root:root     0755   <- parent MUST be root-owned
+#     cache/                  nobody:nobody 0700   CA_CACHE                (+ .osslcap-*)
+#     crl/                    nobody:nobody 0700   CRL_CACHE
+#     tmp/                    nobody:nobody 0700   CONV_TMP
+#     trusted-ca.d/           root:root     0755   TRUSTED_CA_DIR          (primed bundles)
+#     customer-trusted-ca.d/  root:root     0755   CUSTOMER_TRUSTED_CA_DIR
+# Pre-create the web-writable dirs as root then chown to the web user; the app
+# does not mkdir them under a root-owned parent.
+#CA_CACHE       = /www/certcache/cache   # completion cache, web-user owned (0700); '' = off
+#CA_CACHE_MAX   = 500                     # cap on cached CA .pem files (0 = no cap)
+#
+# TRUSTED_CA_DIR holds the primed vendor bundles (written by prime_trust.pl).
+# The five per-store keys default to $TRUSTED_CA_DIR/<name> when blank, so you
+# normally set ONLY TRUSTED_CA_DIR. It MUST be root-owned, read-only to the web
+# user. Each primed store = a row in the "Validate trust" results table.
+#TRUSTED_CA_DIR = /www/certcache/trusted-ca.d
+#MOZILLA_CA     =               # Mozilla CCADB;        '' uses $TRUSTED_CA_DIR/mozilla_trust.pem
+#CHROME_CA      =               # Chrome Root Store;    '' uses $TRUSTED_CA_DIR/chrome_trust.pem
+#MICROSOFT_CA   =               # Microsoft root store; '' uses $TRUSTED_CA_DIR/microsoft_trust.pem
+#APPLE_CA       =               # Apple root store;     '' uses $TRUSTED_CA_DIR/apple_trust.pem
+#CHROME_DISTRUST=               # Chrome SCTNotAfter tsv;'' uses $TRUSTED_CA_DIR/chrome_distrust.tsv
+#TRUST_CA       =               # OPTIONAL extra admin bundle ("Configured store"), shown as its
+                               #   own column IN ADDITION to the vendor stores, e.g.
+                               #   /var/ssl/ca-bundle.crt. This is NOT the Mozilla store.
+#CUSTOMER_TRUSTED_CA_DIR = /www/certcache/customer-trusted-ca.d
+                               #   drop-in DIR of *.pem enterprise roots to trust; its own
+                               #   column in the "Validate trust" table; a chain reaching one
+                               #   of these roots is TRUSTED. TRUST ANCHOR set: admin-owned,
+                               #   read-only to the web user (dir 0755 root:root, *.pem 0644
+                               #   root:root). Never web-writable. '' = off.
 
 # --- conversion / download temp files -------------------------------------
-#CONV_TMP        =             # dir for the brief 0600 temp files (key/PFX/pw and
-                               #   the encrypted key-download bundle). '' = system
-                               #   temp (/tmp). PREFER a dedicated 0700 dir owned
-                               #   by the web user, so these never sit in a
-                               #   world-listable /tmp - a good choice is a subdir
-                               #   of the cache dir, e.g. /www/certcache/spool (NOT
-                               #   the cache root). Created automatically (0700).
+#CONV_TMP        = /www/certcache/tmp   # 0700 web-user dir for the brief 0600 key/PFX/pw temps
+                               #   and the encrypted key-download bundle. '' = system temp
+                               #   (/tmp). Keep it a dedicated 0700 dir owned by the web user
+                               #   so these never sit in a world-listable /tmp. Pre-create it
+                               #   (see the layout above).
 #CONV_TMP_TTL    = 300         # seconds before a stranded temp file is reaped
 #CONV_BUNDLE_TTL = 600         # seconds a conversion token bundle stays valid
 

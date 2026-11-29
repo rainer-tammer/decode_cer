@@ -9,16 +9,19 @@
 #
 # For each selected store it fetches the source, extracts every PEM certificate
 # (so a CCADB CSV that carries PEM in a quoted column works as well as a plain
-# PEM bundle), de-duplicates by SHA-256 and writes <dir>/<name>_trust.pem (0644):
+# PEM bundle), de-duplicates by SHA-256 and writes the trust-anchor bundles to
+# <trust-dir>/<name>_trust.pem (0644):
 #   mozilla    -> mozilla_trust.pem
 #   chrome     -> chrome_trust.pem   (+ chrome_distrust.tsv: fp<TAB>epoch<TAB>minver)
 #   microsoft  -> microsoft_trust.pem
 #   apple      -> apple_trust.pem
 #
-# Every store's roots ALSO feed the per-cert <sha256>.pem CA cache (unless
-# --no-cache), de-duplicated by fingerprint, so chain auto-completion covers a
-# root that only one program ships. The cache is completion-only - trust is
-# checked separately against the <name>_trust.pem bundles.
+# Every store's roots ALSO feed the per-cert <sha256>.pem CA cache in <dir>
+# (unless --no-cache), de-duplicated by fingerprint, so chain auto-completion
+# covers a root that only one program ships. The cache is completion-only -
+# trust is checked separately against the <name>_trust.pem bundles. The bundle
+# dir (<trust-dir>) is root-owned and read-only to the web user; the cache dir
+# (<dir>) is web-user owned. Run prime_trust as root to write both.
 #
 # The target host usually has no direct Internet route, so the download goes
 # through the forward proxy. Pass --proxy or set http_proxy / https_proxy; or
@@ -27,9 +30,13 @@
 # Run it AS THE WEB USER so the files are owned by the serving process, e.g.
 # nightly from cron:
 #
-#   37 2 * * *  su -s /bin/sh nobody -c '/usr/bin/perl /path/prime_trust.pl \
+#   37 2 * * *  su -s /bin/sh nobody -c 'CERTCACHE_SMTP_PASSWORD=... \
+#       /usr/bin/perl /path/prime_trust.pl \
 #       --dir=/www/certcache --proxy=http://proxy.acme.com:3128 \
-#       --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com"'
+#       --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com[,user=..]"'
+# With user=, pass the password via $CERTCACHE_SMTP_PASSWORD or passwordfile=
+# (never inline on the command line, where 'ps' would expose it); STARTTLS is
+# used automatically when the server offers it.
 #
 # Copyright (C) 2026  Rainer Tammer.  GPL v3; no warranty.
 
@@ -136,7 +143,8 @@ my %STORE = (
 my @ORDER = qw(mozilla chrome microsoft apple);
 
 # ---- options ---------------------------------------------------------------
-my $dir      = '/www/certcache';
+my $dir       = '/www/certcache/cache';         # CA completion cache (web-user owned)
+my $trust_dir = '/www/certcache/trusted-ca.d';  # trust-anchor bundles (root-owned)
 my $proxy    = $ENV{https_proxy} || $ENV{HTTPS_PROXY}
              || $ENV{http_proxy}  || $ENV{HTTP_PROXY} || '';
 my $only     = '';
@@ -165,7 +173,8 @@ for ( my $i = 0 ; $i < @ARGV ; $i++ )
 if ( length $config )
 {
     my %c = _read_cfg($config);
-    $dir = $c{CA_CACHE} if defined $c{CA_CACHE} && length $c{CA_CACHE};
+    $dir       = $c{CA_CACHE}       if defined $c{CA_CACHE}       && length $c{CA_CACHE};
+    $trust_dir = $c{TRUSTED_CA_DIR} if defined $c{TRUSTED_CA_DIR} && length $c{TRUSTED_CA_DIR};
     if ( defined $c{ENABLE_PROXY} && $c{ENABLE_PROXY} =~ /^(?:0|off|false|no)$/i )
     {
         $proxy = '';                                   # proxy disabled in cfg
@@ -185,8 +194,9 @@ if ( length $config )
 my $argc = scalar @ARGV;               # remember if we were started bare
 
 GetOptions(
-    'dir=s'      => \$dir,
-    'proxy=s'    => \$proxy,
+    'dir=s'       => \$dir,
+    'trust-dir=s' => \$trust_dir,
+    'proxy=s'     => \$proxy,
     'config=s'   => \$config,
     'only=s'     => \$only,
     'url=s%'     => \%url_override,     # --url chrome=URL      (per store)
@@ -213,23 +223,44 @@ if ( $help || $argc == 0 )
 prime_trust.pl $VERSION - prime decode_cer.mpl trust stores + CA cache
 
 Usage: perl $0 [options]
-  --dir=PATH        cache directory (default: $dir)
+  --dir=PATH        CA completion-cache dir, web-user owned (default: $dir)
+  --trust-dir=PATH  trust-anchor bundle dir, root-owned (default: $trust_dir).
+                    The <name>_trust.pem bundles + chrome_distrust.tsv go here;
+                    only the per-cert completion cache goes in --dir. Run this
+                    tool as root so it can write the root-owned --trust-dir.
   --proxy=URL       forward proxy, e.g. http://proxy.acme.com:3128
-  --config=FILE     read CA_CACHE (-> --dir) and the proxy from decode_cer.cfg
-                    so the downloader shares them with the web app; explicit
-                    --dir / --proxy still override
+  --config=FILE     read CA_CACHE (-> --dir), TRUSTED_CA_DIR (-> --trust-dir)
+                    and the proxy from decode_cer.cfg so the downloader shares
+                    them with the web app; explicit flags still override
   --only=LIST       comma-separated subset of: @ORDER (default: all)
   --url name=URL    override a store's source URL (repeatable)
   --file name=PATH  prime a store from a local file instead of fetching
                     (name 'chrome-distrust' feeds the Chrome textproto)
   --no-cache        skip the per-cert CA-cache entries (all stores)
   --no-distrust     skip chrome_distrust.tsv
-  --email "from=..,to=..,smtp=..[,user=..,password=..]"
+  --email "from=..,to=..,smtp=..[,user=..,tls=auto|require|off]"
                     e-mail a summary table (fetchconfig style); omit to print only
+                    With user=, supply the password via \$CERTCACHE_SMTP_PASSWORD
+                    or passwordfile=PATH (keeps it out of 'ps'); inline
+                    password= still works but is discouraged. STARTTLS is used
+                    automatically when offered; tls=require forces it.
   --timeout=SEC     HTTP timeout (default: $timeout)
   --dry-run         report only, write nothing (with --email, print the HTML)
   --version, -V     print the version and exit
   --help, -h        this text
+
+Example - override the source URL of every list in one run (any store you do
+not name keeps its built-in default; 'chrome-distrust' is the Chrome textproto
+feed that drives chrome_distrust.tsv):
+
+  perl $0 --dir=/www/certcache --proxy=http://proxy.acme.com:3128 \\
+      --url mozilla=https://mirror.example/mozilla_roots.pem \\
+      --url chrome=https://mirror.example/chrome_root_store.certs \\
+      --url chrome-distrust=https://mirror.example/chrome_root_store.textproto \\
+      --url microsoft=https://mirror.example/microsoft_roots.csv \\
+      --url apple=https://mirror.example/apple_roots.csv
+
+(--file name=PATH takes the same per-list names, for offline priming.)
 USAGE
     exit 0;
 }
@@ -257,7 +288,12 @@ sub _read_cfg
 
 my @sel = $only ? ( grep { $STORE{$_} } split /\s*,\s*/, lc $only ) : @ORDER;
 die "no valid store selected (want: @ORDER)\n" unless @sel;
-unless ( -d $dir ) { File::Path::make_path( $dir, { mode => 0700 } ) unless $dry; }
+# The CA completion cache ($dir) is web-user-writable (0700); the trust-anchor
+# bundle dir ($trust_dir) is root-owned and world-readable (0755). prime_trust
+# runs as root, so a dir it must create here gets the right mode; pre-creating
+# them at install time (correct owners) is still recommended.
+unless ( -d $dir )       { File::Path::make_path( $dir,       { mode => 0700 } ) unless $dry; }
+unless ( -d $trust_dir ) { File::Path::make_path( $trust_dir, { mode => 0755 } ) unless $dry; }
 
 # ---- shared helpers --------------------------------------------------------
 sub fetch
@@ -335,11 +371,14 @@ sub write_file
     my $changed = ( $old ne $content ) ? 1 : 0;
     if ( !$dry )
     {
+        # L8: check print/close so a full disk cannot leave a truncated bundle -
+        # write to a temp, verify every step, then rename atomically into place.
         my $tmp = "$path.$$.tmp";
         open my $fh, '>', $tmp or die "cannot write $tmp: $!\n";
-        print {$fh} $content; close $fh;
+        print {$fh} $content   or do { my $e = $!; close $fh; unlink $tmp; die "write $tmp failed: $e\n"; };
+        close $fh              or do { my $e = $!; unlink $tmp; die "close $tmp failed: $e\n"; };
         chmod $mode, $tmp;
-        rename $tmp, $path or unlink $tmp;
+        rename $tmp, $path     or do { my $e = $!; unlink $tmp; die "rename to $path failed: $e\n"; };
     }
     return $changed;
 }
@@ -390,7 +429,7 @@ for my $name (@sel)
 
         # combined trust bundle (this is what Trust verification checks against)
         my $bundle = join '', map { norm_pem($_) } @$ders;
-        $rec->{changed} = write_file( "$dir/$s->{out}", $bundle, 0644 );
+        $rec->{changed} = write_file( "$trust_dir/$s->{out}", $bundle, 0644 );
 
         # Completion cache: EVERY store's roots feed the <sha256>.pem cache, so
         # chain auto-completion can reach a root that only one program ships.
@@ -422,7 +461,7 @@ for my $name (@sel)
             {
                 my $tsv = "# sha256_hex\\tsct_not_after_epoch\\tmin_version  (Chrome Root Store)\n"
                         . join( '', map { "$_\n" } sort @rows );
-                write_file( "$dir/chrome_distrust.tsv", $tsv, 0644 );
+                write_file( "$trust_dir/chrome_distrust.tsv", $tsv, 0644 );
             }
             push @extra, scalar(@rows) . ' distrust';
         }
@@ -452,6 +491,22 @@ if ( length $email )
     for ( split /\s*,\s*/, $email )
     {
         $cfg{$1} = $2 if /^([^=]+)=(.*)$/;
+    }
+    # L8: keep the SMTP password out of argv (where `ps` would expose it).
+    # If a user is given but no inline password=, take it from a file named by
+    # passwordfile= or from $CERTCACHE_SMTP_PASSWORD. An inline password= still
+    # works for compatibility but is discouraged.
+    if ( defined $cfg{user} && length $cfg{user} && !length( $cfg{password} // '' ) )
+    {
+        if ( length( $cfg{passwordfile} // '' ) && open my $pf, '<', $cfg{passwordfile} )
+        {
+            my $p = do { local $/; <$pf> }; close $pf;
+            $p =~ s/\s+\z//; $cfg{password} = $p;
+        }
+        elsif ( length( $ENV{CERTCACHE_SMTP_PASSWORD} // '' ) )
+        {
+            $cfg{password} = $ENV{CERTCACHE_SMTP_PASSWORD};
+        }
     }
     my $html = email_html( \@report );
     my $subj = sprintf( 'decode_cer trust stores: %s (%d store%s%s)',
@@ -554,6 +609,23 @@ sub send_mail
     require Net::SMTP;
     my $smtp = Net::SMTP->new( $cfg->{smtp}, Timeout => 30 )
         or die "SMTP connect to $cfg->{smtp} failed\n";
+    # L8: upgrade to TLS before authenticating so the credentials never cross
+    # the wire in clear. Opportunistic: used when the server advertises
+    # STARTTLS and Net::SMTP supports it; tls=require forces it (fail if the
+    # server will not, or IO::Socket::SSL is missing), tls=off disables it.
+    my $tls = lc( $cfg->{tls} // 'auto' );
+    if ( $tls ne 'off' && $smtp->can('starttls') && ( $smtp->supports('STARTTLS') || $tls eq 'require' ) )
+    {
+        unless ( $smtp->starttls )
+        {
+            die "STARTTLS failed (tls=require)\n" if $tls eq 'require';
+            warn "STARTTLS not established; continuing without TLS\n";
+        }
+    }
+    elsif ( $tls eq 'require' )
+    {
+        die "tls=require but this Net::SMTP has no STARTTLS support\n";
+    }
     if ( defined $cfg->{user} && length $cfg->{user} )
     {
         $smtp->auth( $cfg->{user}, $cfg->{password} )

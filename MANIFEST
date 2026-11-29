@@ -45,6 +45,7 @@ SECURITY.md
 stubs/CGI.pm
 stubs/Crypt/OpenSSL/X509.pm
 stubs/Crypt/X509.pm
+style.md
 t/00-compile.t
 t/01-dn-host.t
 t/02-asn1.t
@@ -90,6 +91,11 @@ t/41-openssl-cap-cache.t
 t/42-about.t
 t/43-tiles.t
 t/44-ui.t
+t/45-security-stage1.t
+t/46-trusted-ca-dir.t
+t/47-security-stage2.t
+t/48-security-stage3.t
+t/49-security-stage4.t
 t/testlib.pl
 META.yml                                 Module YAML meta-data (added by MakeMaker)
 META.json                                Module JSON meta-data (added by MakeMaker)

@@ -638,6 +638,87 @@ warnings::register      yes      v5.6.0   perl
 
 ---
 
+## Upgrading from 1.0.1 to 1.0.3
+
+1.0.3 is a **security release** (external audit). Most fixes need no action, but
+**the trust-store directory layout changed** and requires a one-time migration.
+If you run a stock install with the trust bundles under `/www/certcache`, do the
+following (the container image does all of this automatically — just pull the
+new image).
+
+**Why:** previously the primed trust bundles lived in the web-user-writable
+`$CA_CACHE` dir, so a web-user write primitive could replace your trust anchors.
+In 1.0.3 the anchors live in a **root-owned** dir whose **parent is also
+root-owned**; only the caches stay web-writable.
+
+**1. Create the new layout** (parent root-owned; caches web-user owned). With
+the web user `nobody`:
+
+```sh
+cd /www/certcache
+# web-writable caches
+mkdir -p cache crl tmp
+chown nobody:nobody cache crl tmp
+chmod 700 cache crl tmp
+# root-owned trust anchors
+mkdir -p trusted-ca.d customer-trusted-ca.d
+chown root:root . trusted-ca.d customer-trusted-ca.d
+chmod 755 . trusted-ca.d customer-trusted-ca.d
+```
+
+**2. Move existing files into place:**
+
+```sh
+# primed bundles -> trusted-ca.d (now root-owned)
+mv *_trust.pem chrome_distrust.tsv trusted-ca.d/ 2>/dev/null
+chown root:root trusted-ca.d/*
+# completion cache (<sha256>.pem) + CRL index -> the web-writable subdirs
+mv [0-9a-f]*.pem cache/ 2>/dev/null; chown nobody:nobody cache/*
+mv crl/*.idx crl/*.toobig . 2>/dev/null   # if your CRL files sat in the root
+```
+
+(Your `customer-trusted-ca.d` roots, if any, move under the new
+`customer-trusted-ca.d/`; they were already root-owned.)
+
+**3. Update `decode_cer.cfg`** — the keys that must change:
+
+| Key | Old | New |
+| --- | --- | --- |
+| `CA_CACHE` | `/www/certcache` | `/www/certcache/cache` |
+| `TRUSTED_CA_DIR` | *(did not exist)* | `/www/certcache/trusted-ca.d` |
+| `CONV_TMP` | *(empty / /tmp)* | `/www/certcache/tmp` |
+| `CUSTOMER_TRUSTED_CA_DIR` | your path | `/www/certcache/customer-trusted-ca.d` |
+
+The vendor bundles (`MOZILLA_CA`/`CHROME_CA`/`MICROSOFT_CA`/`APPLE_CA`/`CHROME_DISTRUST`)
+now default to `$TRUSTED_CA_DIR/<name>`, so you normally leave them blank — set
+`TRUSTED_CA_DIR` and they all resolve. `TRUST_CA` is now **only** an optional
+*extra* admin bundle (the "Configured store"); it is no longer the Mozilla
+fallback, so leave it empty unless you point it at a separate bundle.
+
+**4. Re-run the primer as root** (it now writes bundles to the root-owned
+`trusted-ca.d` and the completion cache to `cache/`):
+
+```sh
+sudo perl prime_trust.pl --config /etc/decode_cer.cfg
+# or override paths explicitly:
+#   --trust-dir=/www/certcache/trusted-ca.d --dir=/www/certcache/cache
+sudo chown -R nobody:nobody /www/certcache/cache
+```
+
+**Behavioural changes to be aware of (no config needed):**
+
+- **OCSP** now reports **unknown** (not "good") when the responder's signature
+  can't be verified or the response is stale/replayed.
+- A Java keystore whose key **alias starts with `-`** is refused for extraction
+  (it was an option-injection vector); normal aliases are unaffected.
+- The per-request trust cache is cleared each request under mod_perl, so a
+  replaced anchor takes effect immediately.
+
+The remaining audit fixes (CRL authentication, trust-chain CA checks, SSRF, CSRF
+and temp-file hardening) ship in the same 1.0.3 line and need no configuration.
+
+---
+
 ## Installation
 
 This is a web tool, not a CPAN module, so there is nothing to compile. A

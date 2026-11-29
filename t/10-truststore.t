@@ -13,14 +13,15 @@ require "$FindBin::Bin/testlib.pl";
 main::load_decls( 'sub trust_stores' );
 
 # package globals the sub reads (resolved in main:: under no strict 'vars')
-our ( $TRUST_CA, $CHROME_CA, $MICROSOFT_CA, $APPLE_CA, $CA_CACHE );
+our ( $TRUST_CA, $MOZILLA_CA, $CHROME_CA, $MICROSOFT_CA, $APPLE_CA, $CA_CACHE, $TRUSTED_CA_DIR );
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 sub touch { my $f = shift; open my $fh, '>', $f or die; print {$fh} "x\n"; close $fh; $f }
 sub keys_of { join ',', map { $_->{key} } trust_stores() }
 
-# only the Mozilla bundle present
-$CA_CACHE = $dir; $TRUST_CA = ''; $CHROME_CA = ''; $MICROSOFT_CA = ''; $APPLE_CA = '';
+# the primed bundles live in $TRUSTED_CA_DIR; only the Mozilla bundle present
+$TRUSTED_CA_DIR = $dir; $CA_CACHE = $dir;
+$TRUST_CA = ''; $MOZILLA_CA = ''; $CHROME_CA = ''; $MICROSOFT_CA = ''; $APPLE_CA = '';
 my $moz = touch("$dir/mozilla_trust.pem");
 is( keys_of(), 'mozilla', 'only Mozilla present' );
 my ($m) = trust_stores();
@@ -48,7 +49,7 @@ is( $ce->{path}, $alt, '$CHROME_CA overrides the default chrome bundle path' );
 $CHROME_CA = '';
 
 # nothing primed -> empty registry (trust section hidden)
-$CA_CACHE = File::Temp::tempdir( CLEANUP => 1 );
+$TRUSTED_CA_DIR = File::Temp::tempdir( CLEANUP => 1 );
 is( keys_of(), '', 'no bundles -> no stores' );
 
 done_testing();

@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.0.1';
+our $VERSION = '1.0.3';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -243,21 +243,32 @@ our $CRL_TOOBIG_TTL = 6 * 3600;        # 6 hours
 # Every decoded CA (intermediate/root) certificate is stored here; when a      #
 # chain is missing an issuer it is filled from this cache, but only when       #
 # the cached CA cryptographically signed the child. Set '' to disable.         #
-our $CA_CACHE = '/www/certcache';      # dir (0700, owned by the web user); '' = off
+our $CA_CACHE = '/www/certcache/cache'; # CA completion cache dir (web-user owned, 0700); '' = off
 our $CA_CACHE_MAX = 500;               # cap on cached CA .pem files (0 = no cap); caps disk
-                                       # growth only - trust is always bounded to $TRUST_CA
+                                       # growth only - trust is always bounded to the trust stores
 
 # --- trust verification --------------------------------------------------    #
-# CA bundle (PEM) used as the trust anchors for "Trust verification" (openssl  #
-# verify). When left '', it falls back to $CA_CACHE/mozilla_trust.pem if that  #
-# file is present (the Mozilla bundle written by prime_trust.pl) - so          #
-# priming the cache also enables trust verification. If neither is available,  #
-# trust verification is skipped and its section is hidden.                     #
+# Directory of primed trust-anchor bundles (mozilla/chrome/microsoft/apple     #
+# _trust.pem + chrome_distrust.tsv), written by prime_trust.pl. The per-store   #
+# keys below default to $TRUSTED_CA_DIR/<name> when left ''. SECURITY: this is  #
+# a TRUST ANCHOR dir - it must be owned by root/admin and read-only to the web  #
+# user (never web-writable), with a root-owned parent, so neither it nor its    #
+# files can be replaced by the web process.                                    #
+our $TRUSTED_CA_DIR = '/www/certcache/trusted-ca.d';
+
+# Optional EXTRA "Configured store": an admin-supplied CA bundle (PEM) shown as #
+# its own column IN ADDITION to the vendor stores. Leave '' if you do not need  #
+# a separate publicly-trusted bundle. This is NOT the Mozilla store - that is   #
+# $MOZILLA_CA / $TRUSTED_CA_DIR/mozilla_trust.pem.                              #
 our $TRUST_CA = '';                    # e.g. '/var/ssl/ca-bundle.crt'
 
+# Mozilla CCADB root store. '' falls back to $TRUSTED_CA_DIR/mozilla_trust.pem  #
+# (written by prime_trust.pl); parallel to $CHROME_CA/$MICROSOFT_CA/$APPLE_CA.  #
+our $MOZILLA_CA = '';
+
 # Optional second trust store: the Chrome Root Store. When left '', it falls   #
-# back to $CA_CACHE/chrome_trust.pem if that file is present (the Chrome bundle#
-# written by prime_trust.pl). When a Chrome store AND at least one other store #
+# back to $TRUSTED_CA_DIR/chrome_trust.pem if present (written by              #
+# prime_trust.pl). When a Chrome store AND at least one other store            #
 # (configured/Mozilla) are available, the input form shows a "Validate trust   #
 # against" selector; otherwise the single available store is used silently.    #
 # Note: an openssl/membership check against the Chrome anchors is NOT full     #
@@ -266,7 +277,7 @@ our $TRUST_CA = '';                    # e.g. '/var/ssl/ca-bundle.crt'
 our $CHROME_CA = '';                   # e.g. '/www/certcache/chrome_trust.pem'
 
 # Further optional trust stores, same pattern as $CHROME_CA: '' falls back to  #
-# $CA_CACHE/<name>_trust.pem when present (written by prime_trust.pl). Each    #
+# $TRUSTED_CA_DIR/<name>_trust.pem when present (written by prime_trust.pl).   #
 # available store becomes an option in the "Validate trust against" selector.  #
 our $MICROSOFT_CA = '';                # Microsoft root store (prime_trust.pl)
 our $APPLE_CA     = '';                # Apple root store     (prime_trust.pl)
@@ -286,11 +297,12 @@ our $CUSTOMER_TRUSTED_CA_DIR = '';     # e.g. '/etc/decode_cer/customer-trusted-
 # Authoritative Chrome SCTNotAfter dates (sha256_hex -> epoch), written by     #
 # prime_trust.pl. When present, these override the hard-coded dates in         #
 # %CT_DISTRUST for the roots we flag, so the SCTNotAfter dates stay current    #
-# without editing the script. '' falls back to $CA_CACHE/chrome_distrust.tsv.  #
-our $CHROME_DISTRUST = '';             # e.g. '/www/certcache/chrome_distrust.tsv'
+# without editing the script. '' falls back to $TRUSTED_CA_DIR/chrome_distrust.tsv.
+our $CHROME_DISTRUST = '';             # e.g. '/www/certcache/trusted-ca.d/chrome_distrust.tsv'
 our $CHECK_HOST     = '';              # request-scoped: hostname to match vs SAN/CN
 our $VALIDATE_TRUST = 1;               # request-scoped: "Validate trust" checkbox (default on)
 our $REQ_TOOL       = '';              # request-scoped: the tool this request belongs to
+our $REQ_WRITE_OK   = 0;               # request-scoped: same-origin POST (F6 state-write gate)
 
 # --- asset base URLs -----------------------------------------------------    #
 # $URL_BASE is the common base path under which this tool's static assets are
@@ -407,7 +419,7 @@ our $OPENSSL_VER = '';                 # '' = auto-detect
 # ignored on 1.0.2 which already uses the legacy scheme). Reading old PFX is
 # unaffected - that is handled by the legacy provider.
 our $PFX_EXPORT_LEGACY = 0;            # 1 = build download PFX with legacy encryption
-our $CONV_TMP = '';                    # dir for the brief PFX temp file ('' = system temp)
+our $CONV_TMP = '/www/certcache/tmp';  # 0700 web-user dir for brief key/PFX/pw temps ('' = system temp)
 our $CONV_TMP_TTL = 300;               # seconds: stale conv temp files are reaped after this
 our $CONV_BUNDLE_TTL = 600;            # seconds: a conversion token bundle stays valid this long
 
@@ -485,7 +497,9 @@ our %CFG_TYPE = (
   CRL_TOOBIG_TTL          => 'i',
   CA_CACHE                => 's',
   CA_CACHE_MAX            => 'i',
+  TRUSTED_CA_DIR          => 's',
   TRUST_CA                => 's',
+  MOZILLA_CA              => 's',
   CHROME_CA               => 's',
   MICROSOFT_CA            => 's',
   APPLE_CA                => 's',
@@ -826,6 +840,7 @@ sub _openssl_child_env
 #------------------------------------------------------------------------------#
 my $query = CGI->new;
 $REQ_TOOL = _current_tool($query);   # which tool's result/form this is (for New query / Tools)
+$REQ_WRITE_OK = _same_origin_post($query);   # F6: gate state-writing actions
 
 
 #------------------------------------------------------------------------------#
@@ -925,6 +940,32 @@ sub is_https
     return 1 if defined $xfp && $xfp =~ /^https$/i;
   }
   return 0;
+}
+
+# F6: true only for a same-origin POST. Actions that write state (the CA cache)
+# or make outbound connections are gated on this, so a cross-origin page cannot
+# drive an intranet user's browser into poisoning the cache or triggering
+# fetches (CSRF). Sec-Fetch-Site is honoured when the browser sends it;
+# otherwise the Origin host must match the request Host. A request without
+# either header (non-browser client, older browser) is allowed only for POST.
+sub _same_origin_post
+{
+  my $query = shift;
+  my $method = uc( eval { $query->request_method } || $ENV{REQUEST_METHOD} || '' );
+  return 0 unless $method eq 'POST';
+  my $sfs = eval { $query->http('Sec-Fetch-Site') } // $ENV{HTTP_SEC_FETCH_SITE};
+  if ( defined $sfs && length $sfs )
+  {
+    return ( $sfs =~ /^(?:same-origin|same-site|none)$/i ) ? 1 : 0;
+  }
+  my $origin = eval { $query->http('Origin') } // $ENV{HTTP_ORIGIN};
+  if ( defined $origin && length $origin )
+  {
+    my $host = eval { $query->http('Host') } // $ENV{HTTP_HOST} // '';
+    my ($ohost) = $origin =~ m{^https?://([^/]+)}i;
+    return ( defined $ohost && lc $ohost eq lc $host ) ? 1 : 0;
+  }
+  return 1;           # no Origin/Sec-Fetch-Site: a plain POST (e.g. a script)
 }
 
 #------------------------------------------------------------------------------#
@@ -1315,7 +1356,17 @@ sub extract_crl_blocks
   my $text = shift;
   return () unless defined $text;
   my @b;
-  while ( $text =~ /(-----BEGIN X509 CRL-----.*?-----END X509 CRL-----)/gs ) { push @b, $1; }
+  # F4: linear scan (see extract_blocks) - no lazy /.*?/ backtracking.
+  my $end = '-----END X509 CRL-----';
+  while ( $text =~ /-----BEGIN X509 CRL-----/g )
+  {
+    my $begin_at = $-[0];
+    my $ei = index( $text, $end, pos($text) );
+    last if $ei < 0;
+    my $full_end = $ei + length($end);
+    push @b, substr( $text, $begin_at, $full_end - $begin_at );
+    pos($text) = $full_end;
+  }
   return @b;
 }
 
@@ -2137,7 +2188,7 @@ sub _tool_defs
       avail => ( is_https($query) && $HAVE_PKCS12 ), render => \&_form_pfx },
     { id => 'jks', title => 'Java KeyStore', icon => 'jks',
       desc  => 'List every certificate in a .jks/.jceks keystore, or extract a private key to PEM/PFX.',
-      avail => $HAVE_KEYTOOL, render => \&_form_jks },
+      avail => ( is_https($query) && $HAVE_KEYTOOL ), render => \&_form_jks },   # L5: HTTPS only
     { id => 'online', title => 'Check a live server', icon => 'online',
       desc  => 'Connect to a host:port and inspect the live TLS chain, cipher and key exchange.',
       avail => ( $ENABLE_ONLINE_CHECK && $HAVE_OPENSSL ), render => \&_form_online },
@@ -2312,10 +2363,19 @@ sub extract_blocks
   my $text = shift;
   return () unless defined $text;
   my @blocks;
-  while ( $text =~
-      /-----BEGIN ((?:NEW )?CERTIFICATE(?: REQUEST)?)-----(.*?)-----END \1-----/gs )
+  # F4: linear scan - find each BEGIN, then index() forward for its exact END.
+  # The old lazy /.*?/ backtracked across the whole remaining text for every
+  # unmatched BEGIN (O(n^2): a BEGIN-flood with no END took minutes). index() is
+  # a forward search; a missing END means none follows, so we stop.
+  while ( $text =~ /-----BEGIN ((?:NEW )?CERTIFICATE(?: REQUEST)?)-----/g )
   {
-    push @blocks, [ $1, $2 ];
+    my $label = $1;
+    my $body_start = pos($text);
+    my $end = "-----END $label-----";
+    my $ei = index( $text, $end, $body_start );
+    last if $ei < 0;
+    push @blocks, [ $label, substr( $text, $body_start, $ei - $body_start ) ];
+    pos($text) = $ei + length($end);
   }
   return @blocks;
 }
@@ -2330,10 +2390,18 @@ sub extract_key_blocks
   my $text = shift;
   return () unless defined $text;
   my @blocks;
-  while ( $text =~
-      /(-----BEGIN ((?:RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY)-----.*?-----END \2-----)/gs )
+  # F4: linear scan (see extract_blocks). Returns [ label, full verbatim PEM ].
+  while ( $text =~ /-----BEGIN ((?:RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY)-----/g )
   {
-    push @blocks, [ $2, $1 ];    # [ label, full verbatim PEM ]
+    my $label      = $1;
+    my $begin_at   = $-[0];                         # start of the BEGIN marker
+    my $body_start = pos($text);
+    my $end        = "-----END $label-----";
+    my $ei = index( $text, $end, $body_start );
+    last if $ei < 0;
+    my $full_end = $ei + length($end);
+    push @blocks, [ $label, substr( $text, $begin_at, $full_end - $begin_at ) ];
+    pos($text) = $full_end;
   }
   return @blocks;
 }
@@ -2343,7 +2411,7 @@ sub extract_key_blocks
 #------------------------------------------------------------------------------#
 sub decode_one
 {
-  my ( $b64raw, $n, $do_crl, $cached ) = @_;
+  my ( $b64raw, $n, $do_crl, $cached, $served ) = @_;
   my $rev_state;    # revocation status for chain colouring
 
   # keep only the base64 payload
@@ -2407,6 +2475,7 @@ sub decode_one
           . ( $is_root ? qq{<span class="cert-index pill-root">Root-CA</span>} : '' )
           . ( $is_intermediate ? qq{<span class="cert-index pill-intermediate">Intermediate-CA</span>} : '' )
           . ( $cached ? qq{<span class="cert-index pill-cached">Cached</span>} : '' )
+          . ( $served ? qq{<span class="cert-index pill-served">Delivered by server</span>} : '' )
           . qq{<span class="cn">} . esc($cn) . qq{</span>} . $csr_btn . qq{</h2>\n}
           . qq{<table class="kv">\n};
 
@@ -2541,7 +2610,10 @@ sub decode_one
   {
     my @urls = crl_urls_of($decoded);
     my $t0 = _now();
-    my ( $rstate, $rdetail ) = crl_status( $decoded->serial, @urls );
+    # F3: locate the issuer (from the chain + CA cache) so the CRL signature can
+    # be verified before its contents are trusted.
+    my $crl_issuer = find_issuer_der( $der, [] );
+    my ( $rstate, $rdetail ) = crl_status( $crl_issuer, $decoded->serial, @urls );
     $CRL_TIME += _now() - $t0;
     $CRL_COUNT++ if @urls;
     $rev_state = $rstate;
@@ -2651,8 +2723,11 @@ sub decode_one
     $out .= row_text( 'Authorised by (authorityCertIssuer)',
         join( ', ', @{ $decoded->authorityCertIssuer } ) );
   }
-  $out .= row_text( 'Authority serial', $decoded->authority_serial )
-      if defined $decoded->authority_serial;
+  # L3: authority_serial dies on a certificate without an Authority Key
+  # Identifier under Crypt::X509 0.55, which would truncate the whole page.
+  my $auth_serial = eval { $decoded->authority_serial };
+  $out .= row_text( 'Authority serial', $auth_serial )
+      if defined $auth_serial;
   $out .= row_text( 'Authority key identifier', hex_id( $decoded->key_identifier ) )
       if defined $decoded->key_identifier;
   for my $f (
@@ -3340,6 +3415,8 @@ sub _ip_is_blocked
         return 1 if ( $n & 0xFFFF0000 ) == 0xA9FE0000;   # 169.254.0.0/16 link-local
         return 1 if ( $n & 0xF0000000 ) == 0xE0000000;   # 224.0.0.0/4 multicast
         return 1 if ( $n & 0xF0000000 ) == 0xF0000000;   # 240.0.0.0/4 reserved
+        return 1 if ( $n & 0xFFFFFF00 ) == 0xC0000000;   # 192.0.0.0/24 IETF protocol (F5)
+        return 1 if ( $n & 0xFFFE0000 ) == 0xC6120000;   # 198.18.0.0/15 benchmarking (F5)
         unless ($allow_internal)
         {
             return 1 if ( $n & 0xFF000000 ) == 0x0A000000;   # 10.0.0.0/8
@@ -3360,9 +3437,16 @@ sub _ip_is_blocked
         return 1 if $b[0] == 0xFE && ( $b[1] & 0xC0 ) == 0x80;   # fe80::/10
         return 1 if $b[0] == 0xFF;                       # ff00::/8 multicast
         return 1 if ( ( $b[0] & 0xFE ) == 0xFC ) && !$allow_internal;   # fc00::/7 ULA
+        return 1 if $b[0] == 0x20 && $b[1] == 0x02;                     # 2002::/16 6to4 (F5)
+        return 1 if $b[0] == 0xFE && ( $b[1] & 0xC0 ) == 0xC0;          # fec0::/10 site-local (F5)
+        return 1 if $b[0] == 0x00 && $b[1] == 0x64 && $b[2] == 0xFF && $b[3] == 0x9B
+                    && !grep { $_ } @b[ 4 .. 11 ];                      # 64:ff9b::/96 NAT64 (F5)
         # IPv4-mapped ::ffff:a.b.c.d -> check the embedded v4
         my $v4mapped = ( !grep { $_ } @b[ 0 .. 9 ] ) && $b[10] == 0xFF && $b[11] == 0xFF;
-        return _ip_is_blocked( join '.', @b[ 12 .. 15 ] ) if $v4mapped;
+        return _ip_is_blocked( join( '.', @b[ 12 .. 15 ] ), $allow_internal ) if $v4mapped;
+        # ::a.b.c.d IPv4-compatible (deprecated, e.g. ::127.0.0.1) -> embedded v4 (F5)
+        my $v4compat = ( !grep { $_ } @b[ 0 .. 11 ] ) && grep { $_ } @b[ 12 .. 15 ];
+        return _ip_is_blocked( join( '.', @b[ 12 .. 15 ] ), $allow_internal ) if $v4compat;
         return 0;
     }
     return 0;    # not an IP literal
@@ -3661,6 +3745,7 @@ sub url_is_safe
     my $host = $u->can('host') ? $u->host : '';
     return ( 0, 'no host' ) unless defined $host && length $host;
     $host =~ s/^\[//; $host =~ s/\]$//;     # strip IPv6 brackets
+    $host =~ s/\.+$//;                       # F5: strip trailing dot(s) before the name checks
     my $lc = lc $host;
     my $local = _host_glob_match($host);            # named in LOCAL_NETWORK?
     return ( 0, 'internal host name' )
@@ -3688,7 +3773,12 @@ sub url_is_safe
         # (DNS-rebinding) window - the fetch must not re-resolve the name.
         return ( 1, 'ok', \@ips );
     }
-    # not locally resolvable -> fail open (see header comment); nothing to pin
+    # Not locally resolvable. On the DIRECT route (no proxy) we cannot vet an
+    # address, and a resolver that answers NXDOMAIN-then-loopback would slip past
+    # a later re-resolve, so fail CLOSED (F5). Only when a proxy is configured do
+    # we fail open - the proxy resolves the name and enforces its own egress.
+    return ( 0, 'host does not resolve (direct egress cannot be vetted)', [] )
+        unless proxy_active();
     return ( 1, 'ok (not locally resolvable; proxy resolves)', [] );
 }
 
@@ -3960,6 +4050,30 @@ sub online_fetch_chain
   $info{via_proxy} = $via_proxy ? "$phost:$pport" : '';
   $info{route}     = $via_proxy ? 'proxy' : 'direct';
 
+  # F5: vet the target address on BOTH routes. The proxy path previously sent
+  # CONNECT to the raw host:port with no check, so a literal internal/metadata
+  # address (127.0.0.1, 169.254.169.254, 10.x) could be reached through the
+  # proxy. A literal is checked directly; a resolvable name by its addresses
+  # (unless LOCAL_NETWORK covers it). A name we cannot resolve on the direct
+  # route is refused below; on the proxy route the proxy enforces its own egress.
+  {
+    my $local = host_is_local( $host, \@ips );
+    if ( _looks_like_ip($host) )
+    {
+      return ( undef, "target address not allowed: $host", \%info )
+          if _ip_is_blocked( $host, $local || _ip_in_local($host) );
+    }
+    else
+    {
+      for my $ip (@ips)
+      {
+        return ( undef, "target address not allowed: $ip"
+                   . ( $local ? '' : ' (not in LOCAL_NETWORK)' ), \%info )
+            if _ip_is_blocked( $ip, $local );
+      }
+    }
+  }
+
   if ($via_proxy)
   {
     return ( undef, 'no proxy configured', \%info ) unless defined $phost;
@@ -3970,19 +4084,11 @@ sub online_fetch_chain
   }
   else
   {
-    # Direct connection: enforce the SSRF guard. A private target is allowed
-    # only if LOCAL_NETWORK covers it; loopback/link-local/multicast never.
+    # Direct connection: require a resolved address, then pin to a vetted IP (F1)
+    # - connect by address, not name, so s_client cannot re-resolve to a
+    # different (blocked) host between the check above and the TLS connection.
+    # SNI/hostname-match still use the original name.
     return ( undef, "cannot resolve host: $host", \%info ) unless @ips;
-    my $local = host_is_local( $host, \@ips );
-    for my $ip (@ips)
-    {
-      return ( undef, "target address not allowed: $ip"
-                 . ( $local ? '' : ' (not in LOCAL_NETWORK)' ), \%info )
-          if _ip_is_blocked( $ip, $local );
-    }
-    # Pin the connection to a vetted IP (F1): connect by address, not name, so
-    # s_client cannot re-resolve to a different (blocked) host between this check
-    # and the TLS connection. SNI/hostname-match still use the original name.
     $connect_host = $ips[0];
   }
 
@@ -4254,7 +4360,10 @@ sub decode_chain_section
   my ( $html, $n ) = ( '', 0 );
   for my $cp (@$ordered)
   {
-    my ( $h, $m ) = decode_one( MIME::Base64::encode_base64( $cp->[0] ), ++$n, $do_crl, $cp->[1] );
+    # $cp->[1] is the cached flag (1 = completed from the local CA cache). In
+    # this online-check path, every other certificate was sent by the host, so
+    # mark it "Delivered by server" - the complement of "Cached".
+    my ( $h, $m ) = decode_one( MIME::Base64::encode_base64( $cp->[0] ), ++$n, $do_crl, $cp->[1], !$cp->[1] );
     $html .= $h;
     push @meta, $m if $m;
   }
@@ -4401,9 +4510,34 @@ sub _crl_index_via_openssl
 # stale index). Returns the index hashref, the string 'TOOBIG', or undef. The
 # expensive pure-Perl ASN.1 parse happens only on the first fetch; afterwards the
 # cached index is reloaded (fast) until the CRL's nextUpdate.
+# F3: verify a downloaded CRL is signed by the expected issuer before trusting
+# it. CRLs travel over plain HTTP, so without this an on-path party or a spoofed
+# DNS answer could forge a CRL (turning revoked into good, or poisoning the
+# cache with a far-future nextUpdate). Returns 1 only on a cryptographically
+# verified signature from $issuer_der.
+sub _crl_verify
+{
+    my ( $crl_der, $issuer_der ) = @_;
+    return 0 unless $HAVE_OPENSSL && defined $issuer_der && length $issuer_der
+                 && defined $crl_der && length $crl_der;
+    my $dir = conv_tmp_dir();
+    require File::Temp;
+    my $inform = ( $crl_der =~ /-----BEGIN/ ) ? 'PEM' : 'DER';
+    my ( $cfh, $cf )  = eval { File::Temp::tempfile( 'cvcrlXXXXXX', DIR => $dir, SUFFIX => '.crl', UNLINK => 0 ) };
+    my ( $ifh, $iff ) = eval { File::Temp::tempfile( 'cvcrlXXXXXX', DIR => $dir, SUFFIX => '.pem', UNLINK => 0 ) };
+    return 0 unless $cfh && $ifh;
+    binmode $cfh; print $cfh $crl_der; close $cfh;
+    print $ifh cert_pem_from_der($issuer_der); close $ifh;
+    my ( undef, $err, $rc ) =
+        openssl_exec( [ 'crl', '-in', $cf, '-inform', $inform, '-CAfile', $iff, '-noout' ] );
+    unlink $cf, $iff;
+    my $text = defined $err ? $err : '';
+    return ( defined $rc && $rc == 0 && $text =~ /verify OK/i ) ? 1 : 0;
+}
+
 sub _crl_load
 {
-    my $url = shift;
+    my ( $url, $issuer_der ) = @_;
     eval { File::Path::make_path( $CRL_CACHE, { mode => 0700 } ) } unless -d $CRL_CACHE;
     my $base = "$CRL_CACHE/" . Digest::MD5::md5_hex($url);
     my $if   = "$base.idx";                                   # parsed serial index (Storable)
@@ -4425,7 +4559,9 @@ sub _crl_load
         my $idx = eval { require Storable; Storable::retrieve($if) };
         if ( ref $idx eq 'HASH' && defined $idx->{nu} )
         {
-            return $idx if time <= $idx->{nu};                # still fresh
+            # Fast path only for a verified index (older caches lack {v}) that is
+            # still within its (TTL-capped) freshness window.
+            return $idx if $idx->{v} && time <= ( $idx->{exp} // $idx->{nu} );
             $stale = $idx;                                    # keep as a fallback
         }
     }
@@ -4456,6 +4592,9 @@ sub _crl_load
             if ( $CRL_TOOBIG_TTL > 0 && open my $m, '>', $bf ) { close $m; }
             return 'TOOBIG';
         }
+        # F3: trust the CRL's contents only if it is signed by the expected
+        # issuer. An unverifiable CRL is reported as 'unknown', never cached.
+        return 'UNVERIFIED' unless _crl_verify( $der, $issuer_der );
         # Parse: the fast pure-Perl path first, then the openssl binary as a
         # fallback for the big leaf CRLs Crypt::X509::CRL cannot handle (or if it
         # is not installed at all).
@@ -4465,6 +4604,11 @@ sub _crl_load
         else                        { $idx = _crl_index_via_openssl($der); }
         if ($idx)
         {
+            $idx->{v} = 1;                                     # signature verified
+            # F3: cap cache lifetime (min(nextUpdate, now + 7 days)) so a forged
+            # far-future nextUpdate cannot pin a bad CRL for everyone.
+            my $cap = time + 7 * 86400;
+            $idx->{exp} = ( defined $idx->{nu} && $idx->{nu} < $cap ) ? $idx->{nu} : $cap;
             # Serialise to a fresh 0600 temp (O_EXCL, no symlink following) and
             # rename into place, so a reader never sees a half-written index.
             eval {
@@ -4487,23 +4631,28 @@ sub _crl_load
 
 sub crl_get
 {
-    my $url = shift;
+    my ( $url, $issuer_der ) = @_;
     return $CRL_MEM{$url} if exists $CRL_MEM{$url};
-    my $crl = eval { _crl_load($url) };
+    my $crl = eval { _crl_load( $url, $issuer_der ) };
     return $CRL_MEM{$url} = $crl;    # may be undef
 }
 
 # ( state, detail ) where state is good | revoked | unknown
 sub crl_status
 {
-    my ( $serial, @urls ) = @_;
+    my ( $issuer_der, $serial, @urls ) = @_;
     $serial = "$serial";    # force decimal string (matches CRL list keys)
     return ( 'unknown', 'no CRL distribution point' ) unless @urls;
+    # F3: without the issuer we cannot verify the CRL signature, so we must not
+    # trust its contents.
+    return ( 'unknown', 'CRL not checked - issuer certificate not available to verify the CRL' )
+        unless defined $issuer_der && length $issuer_der;
+    @urls = @urls[ 0 .. 2 ] if @urls > 3;   # F4: cap distribution points per certificate
 
     for my $url (@urls)
     {
         next unless $url =~ m{^https?://};
-        my $crl = crl_get($url);
+        my $crl = crl_get( $url, $issuer_der );
         next unless $crl;
         if ( !ref $crl && $crl eq 'TOOBIG' )
         {
@@ -4514,6 +4663,11 @@ sub crl_status
         {
             return ( 'unknown', 'CRL not checked - distribution point blocked by '
                 . 'the SSRF guard (' . crl_host($url) . ')' );
+        }
+        if ( !ref $crl && $crl eq 'UNVERIFIED' )
+        {
+            return ( 'unknown', 'CRL not checked - its signature could not be verified '
+                . 'against the issuer (' . crl_host($url) . ')' );
         }
 
         my $nu      = $crl->{nu};
@@ -4964,6 +5118,22 @@ sub conv_tmp_dir
     require File::Path;
     eval { File::Path::make_path( $CONV_TMP, { mode => 0700 } ); };
   }
+  # F7: refuse to use a temp dir that is not owned by us or is group/world-
+  # writable - otherwise another local user could plant a file for us to read
+  # (e.g. a forged conversion bundle). Fall back to a private per-uid subdir of
+  # the system temp if the configured dir is unsafe.
+  my @st = stat $CONV_TMP;
+  if ( @st && ( $st[4] != $> || ( $st[2] & 0022 ) ) )
+  {
+    require File::Spec;
+    my $alt = File::Spec->catdir( File::Spec->tmpdir, "decode_cer-$>" );
+    unless ( -d $alt )
+    {
+      require File::Path;
+      eval { File::Path::make_path( $alt, { mode => 0700 } ); };
+    }
+    return $alt;
+  }
   return $CONV_TMP;
 }
 
@@ -5002,7 +5172,10 @@ sub conv_tmp_reap
   my $now = time;
   while ( defined( my $e = readdir $dh ) )
   {
-    next unless $e =~ /^(cvpw|cvpfx|cvp12|cvjks|cvp7b|cvcnv|cvx|decsig_|cvb_|ocsp_)/;
+    # L4: include every temp prefix actually created, so a killed request never
+    # strands an unencrypted key or password file (cvcsr covers cvcsrk; cvcnf
+    # openssl.cnf; cvsc s_client out/err; ktout/kterr keytool out/err).
+    next unless $e =~ /^(cvpw|cvpfx|cvp12|cvjks|cvp7b|cvcnv|cvcnf|cvcsr|cvsc|cvx|ktout|kterr|decsig_|cvb_|ocsp_)/;
     my $kind = $1;
     my $p    = "$dir/$e";
     next unless -f $p;
@@ -5092,6 +5265,10 @@ sub conv_bundle_load
   my $dir = conv_tmp_dir();
   my $p   = "$dir/cvb_" . Digest::SHA::sha256_hex($tok) . '.dat';
   return unless -f $p;
+  # F7: only read a bundle we own, so a file planted by another local user is
+  # never thawed (Storable::thaw of attacker data allows object injection).
+  my @st = stat $p;
+  return unless @st && $st[4] == $> && !( $st[2] & 0022 );
   my $age = time - ( ( stat $p )[9] || 0 );
   if ( $age > $CONV_BUNDLE_TTL ) { unlink $p; return; }
   open my $fh, '<:raw', $p or return;
@@ -5223,6 +5400,19 @@ sub keytool_capture
 # ( $bytes, undef ) or ( undef, $error ).
 # keystore alias: user value, else the leaf CN, else a constant; reduced to a
 # safe character set (keytool aliases are case-insensitive; keep it portable).
+# True when an alias is safe to hand keytool as an argv value (F1). The JDK
+# launcher treats ANY argument beginning with '-' as a flag, wherever it stands
+# (e.g. -J-showversion in an option-value position), so an alias read from an
+# untrusted keystore that starts with '-' could inject JVM options - code
+# execution as the web user. Require a leading alphanumeric and a conservative
+# character set that still covers real-world aliases.
+sub _alias_safe
+{
+  my $a = shift;
+  return 0 unless defined $a && length $a;
+  return ( $a =~ /\A[A-Za-z0-9][A-Za-z0-9._ \@-]*\z/ ) ? 1 : 0;
+}
+
 sub _jks_alias
 {
   my ( $alias, $cn ) = @_;
@@ -5230,7 +5420,8 @@ sub _jks_alias
   $cn    = '' unless defined $cn;
   $alias = length $alias ? $alias : ( length $cn ? $cn : 'certificate' );
   $alias =~ s/[^A-Za-z0-9._-]+/_/g;
-  $alias =~ s/^_+|_+$//g;
+  $alias =~ s/^[-_.]+//;                          # never start with '-' (keytool flag), '_' or '.'
+  $alias =~ s/[-_]+$//;
   $alias = 'certificate' unless length $alias;
   return $alias;
 }
@@ -5468,6 +5659,13 @@ sub _jks_keytool_err
   return 'Wrong key password for this alias.'
       if $flat =~ /Cannot recover key|Get Key failed|UnrecoverableKey|recover.*key/i;
   $flat =~ s/\bWarning:.*$//;                 # drop keytool's "proprietary format" note
+  # Never echo temp paths or launcher internals to the browser (F1): strip our
+  # temp-file paths, common filesystem roots and any "Illegal option" / JVM
+  # property echo before returning an unmatched message.
+  $flat =~ s{\S*/(?:cv\w+|ocsp_\w+|ktout|kterr)\S*}{<temp file>}gi;
+  $flat =~ s{/(?:tmp|var|www|home|opt|usr|etc)/\S+}{<path>}gi;
+  $flat =~ s{\bIllegal option:.*$}{invalid keytool argument}i;
+  $flat =~ s{\b(?:java\.home|user\.(?:name|dir)|os\.version)\s*=\s*\S+}{}gi;
   $flat =~ s/^\s+|\s+$//g;
   return length $flat ? $flat : ( $default || 'keytool failed' );
 }
@@ -5518,6 +5716,9 @@ sub jks_extract_key
 {
   my ( $jks_path, $type, $store_pass, $key_pass, $alias ) = @_;
   return ( undef, undef, 'keytool not available (set $KEYTOOL)' ) unless $HAVE_KEYTOOL;
+  # F1: never pass an option-looking alias to keytool as -srcalias.
+  return ( undef, undef, 'alias contains characters that cannot be safely passed to keytool' )
+      unless _alias_safe($alias);
   $key_pass = ( defined $key_pass && length $key_pass ) ? $key_pass : $store_pass;
   my $dir  = conv_tmp_dir();
   my $dpw  = conv_rand_token(16);           # ephemeral PKCS#12 password (>=6 for keytool)
@@ -5701,6 +5902,14 @@ sub decode_jks
             $conv = { error => "This keystore holds $nkey private keys ("
                              . join( ', ', @$key_aliases )
                              . '). keytool applies one key password per run, so enter one of these in the "Key alias" field (with its key password) to extract it.' };
+          }
+
+          # F1: refuse an option-looking alias before it reaches keytool argv.
+          if ( defined $target && !_alias_safe($target) )
+          {
+            $conv   = { error => "Alias '" . esc($target) . "' contains characters that "
+                      . 'cannot be safely passed to keytool and is not supported for extraction.' };
+            $target = undef;
           }
 
           if ( defined $target )
@@ -6853,13 +7062,20 @@ sub cert_pubkey
 # verified: did $issuer_der sign $child_der?
 # Try the pure-Perl CryptX path first; if it cannot confirm, fall back to an
 # openssl signature check (robust across CryptX versions / key encodings).
+our %CERT_SIGNED_MEMO;      # (child_fp:issuer_fp) -> 0|1, reset per request (L2/F4)
 sub cert_signed_by
 {
   my ( $child_der, $issuer_der ) = @_;
+  # F4: memoise per (child, issuer) fingerprint. The trust walk and issuer
+  # search re-check the same pairs repeatedly, and each miss used to fork
+  # openssl twice - the audit timed one case at ~6 minutes.
+  my $mk = _fp($child_der) . ':' . _fp($issuer_der);
+  return $CERT_SIGNED_MEMO{$mk} if exists $CERT_SIGNED_MEMO{$mk};
+
   my ( $tbs, $oid, $sig ) = cert_sig_parts($child_der);
-  return 0 unless defined $sig;
+  return $CERT_SIGNED_MEMO{$mk} = 0 unless defined $sig;
   my $alg = $SIGALG{$oid};
-  return 0 unless $alg;                            # unknown algorithm -> do not trust
+  return $CERT_SIGNED_MEMO{$mk} = 0 unless $alg;     # unknown algorithm -> do not trust
   my ( $type, $hash ) = @$alg;
 
   if ($HAVE_PK)
@@ -6876,12 +7092,16 @@ sub cert_signed_by
               ? $pk->verify_message( $sig, $tbs, $hash, 'v1.5' )
               : $pk->verify_message( $sig, $tbs, $hash );
       };
-      return 1 if $ok;
+      # F4: if CryptX ran without throwing, its answer is definitive - cache it
+      # and do NOT fall through to the openssl fork. Only an exception (version
+      # quirk) warrants the fallback.
+      return $CERT_SIGNED_MEMO{$mk} = ( $ok ? 1 : 0 ) unless $@;
     }
   }
 
   # fallback: openssl dgst -verify against the issuer's public key
-  return cert_signed_by_openssl( $child_der, $issuer_der, $tbs, $sig, $hash );
+  return $CERT_SIGNED_MEMO{$mk} =
+      cert_signed_by_openssl( $child_der, $issuer_der, $tbs, $sig, $hash );
 }
 
 # openssl signature-verification fallback.  Writes the issuer public key (PEM),
@@ -6995,6 +7215,10 @@ sub ca_bundle_fps
 sub ca_cache_harvest
 {
   my $der = shift;
+  # F6: only a same-origin POST may write the shared CA cache. This stops a
+  # cross-origin page (CSRF) or a GET link from poisoning or flooding it; the
+  # certificate still decodes and renders, only the persistent write is skipped.
+  return unless $REQ_WRITE_OK;
   return unless ca_enabled() && defined $der && length $der;
   return unless cert_is_ca($der);
   eval {
@@ -7116,6 +7340,7 @@ sub find_issuer_candidates
     my $match = ( length $akihex && length $cski && $akihex eq $cski )
              || ( length $idn && length $csub && $idn eq $csub );
     next unless $match;
+    next unless cert_is_ca( $cand->{der} );                   # F2: issuer must be a CA
     next unless cert_signed_by( $child_der, $cand->{der} );   # cryptographic proof
     push @matched, $cand->{der};
   }
@@ -7341,6 +7566,7 @@ sub proxied_ua
   require LWP::UserAgent;
   my $host = shift;
   my $ua = LWP::UserAgent->new( timeout => $CRL_TIMEOUT, agent => 'decode_cer-ocsp/1.0' );
+  $ua->max_size($CRL_MAX);       # F4: bound the OCSP response size
   $ua->max_redirect(0);          # do not auto-follow responder redirects (F-02)
   my $route = apply_proxy_to_ua( $ua, ( defined $host ? $host : '' ), 0 );
   return wantarray ? ( $ua, $route ) : $ua;
@@ -7399,11 +7625,26 @@ sub ocsp_check
     my $respder = $resp->decoded_content( charset => 'none' );
 
     my $respp = $mk->($respder);
-    my ( $out, $e2 ) =
+    my ( $out, $e2, $rc ) =
         openssl_capture( [ 'ocsp', '-respin', $respp, '-issuer', $ip, '-cert', $cp,
                            '-CAfile', $ip, '-resp_text', '-no_nonce' ] );
     my $text = ( defined $out ? $out : '' ) . ( defined $e2 ? $e2 : '' );
-    if ( $text =~ /Cert Status:\s*(\w+)/i )
+
+    # F3: the response is only trustworthy if openssl both exits 0 AND reports a
+    # verified signature within a valid time window. Without this check a
+    # response signed by an unrelated key (exit 1, "Response Verify Failure") or
+    # a stale one still yields 'good' from the Cert-Status text.
+    if ( ( defined $rc && $rc != 0 )
+         || $text !~ /Response verify OK/i
+         || $text =~ /Status times invalid/i )
+    {
+      $status = 'unknown';
+      $detail = 'responder signature or validity could not be verified';
+    }
+    # Read the status OpenSSL bound to THIS certificate - the "<certfile>:
+    # good|revoked|unknown" summary line - not the first "Cert Status:" in the
+    # dump, which can belong to another certificate ID in a replayed response.
+    elsif ( $text =~ /\Q$cp\E:\s*(good|revoked|unknown)/i )
     {
       my $s = lc $1;
       if    ( $s eq 'good' )    { $status = 'good';    $detail = 'not revoked'; }
@@ -7412,7 +7653,7 @@ sub ocsp_check
           $detail = 'REVOKED' . ( $rt ? " ($rt)" : '' ); }
       else                      { $status = 'unknown'; $detail = 'responder returned unknown'; }
     }
-    else { $status = 'error'; $detail = 'could not parse the OCSP response'; }
+    else { $status = 'unknown'; $detail = 'verified response did not state this certificate status'; }
   };
   my $ex = $@;
   unlink @tmp;
@@ -7487,30 +7728,28 @@ sub _fmt_secs
 # trust-verify a leaf against ($TRUST_CA + cache roots), chain as -untrusted
 # The trust stores available for "Trust verification", in preference order.
 # Each is { key, label, path } and only listed when its PEM file is readable:
-#   configured  $TRUST_CA                              (explicit admin store)
-#   mozilla     $CA_CACHE/mozilla_trust.pem            (prime_trust.pl)
-#   chrome      $CHROME_CA or $CA_CACHE/chrome_trust.pem (prime_trust.pl)
-# The first entry is the default (preserves the historical $TRUST_CA-else-
-# Mozilla behaviour). When two or more exist the form offers a selector.
+#   configured  $TRUST_CA                              (optional extra admin store)
+#   mozilla     $MOZILLA_CA or $TRUSTED_CA_DIR/mozilla_trust.pem   (prime_trust.pl)
+#   chrome      $CHROME_CA  or $TRUSTED_CA_DIR/chrome_trust.pem    (prime_trust.pl)
+#   (microsoft / apple follow the same pattern under $TRUSTED_CA_DIR)
+# The first readable entry is the default. When two or more exist the form
+# offers a "Validate trust against" selector.
 sub trust_stores
 {
   my @s;
+  # Optional extra admin bundle (not the Mozilla store).
   push @s, { key => 'configured', label => 'Configured store', path => $TRUST_CA }
       if defined $TRUST_CA && length $TRUST_CA && -r $TRUST_CA;
-  if ( defined $CA_CACHE && length $CA_CACHE )
-  {
-    my $m = "$CA_CACHE/mozilla_trust.pem";
-    push @s, { key => 'mozilla', label => 'Mozilla (CCADB)', path => $m } if -r $m;
-  }
-  # Chrome / Microsoft / Apple: $<X>_CA, else $CA_CACHE/<name>_trust.pem
-  for my $st ( [ 'chrome',    $CHROME_CA,    'chrome',    'Chrome Root Store' ],
+  # Vendor stores: $<X>_CA if set, else $TRUSTED_CA_DIR/<name>_trust.pem (primed).
+  for my $st ( [ 'mozilla',   $MOZILLA_CA,   'mozilla',   'Mozilla (CCADB)'   ],
+               [ 'chrome',    $CHROME_CA,    'chrome',    'Chrome Root Store' ],
                [ 'microsoft', $MICROSOFT_CA, 'microsoft', 'Microsoft (CCADB)' ],
                [ 'apple',     $APPLE_CA,     'apple',     'Apple (CCADB)'     ] )
   {
     my ( $key, $cfg, $file, $label ) = @$st;
     my $path = ( defined $cfg && length $cfg )
              ? $cfg
-             : ( defined $CA_CACHE && length $CA_CACHE ? "$CA_CACHE/${file}_trust.pem" : '' );
+             : ( length $TRUSTED_CA_DIR ? "$TRUSTED_CA_DIR/${file}_trust.pem" : '' );
     push @s, { key => $key, label => $label, path => $path }
         if length $path && -r $path;
   }
@@ -7613,7 +7852,7 @@ our $CHROME_SCT_LOADED = 0;
 sub _chrome_distrust_file
 {
   return $CHROME_DISTRUST if defined $CHROME_DISTRUST && length $CHROME_DISTRUST;
-  return "$CA_CACHE/chrome_distrust.tsv" if defined $CA_CACHE && length $CA_CACHE;
+  return "$TRUSTED_CA_DIR/chrome_distrust.tsv" if length $TRUSTED_CA_DIR;
   return '';
 }
 sub load_chrome_distrust
@@ -7760,21 +7999,30 @@ sub verify_trust_store
     my $s = _spki_fp($der);
     return ( length $s && $trusted_spki{$s} ) ? 1 : 0;
   };
+  # F2 gap 3: a root is one whose Subject==Issuer AND whose self-signature
+  # verifies - not DN equality alone, which an attacker can forge to stop the
+  # walk early.
   my $self_signed_der = sub {
-    my $cd = eval { Crypt::X509->new( cert => $_[0] ) };
-    ( $cd && !$cd->error && _self_signed($cd) ) ? 1 : 0;
+    my $der = shift;
+    my $cd = eval { Crypt::X509->new( cert => $der ) };
+    ( $cd && !$cd->error && _self_signed($cd) && cert_signed_by( $der, $der ) ) ? 1 : 0;
   };
   my @pool = ( @$others, ( map { $_->{der} } @{ ca_cache_list() } ), @$trusted_der );
   my @chain = ($leaf_der);
   my %seen  = ( _fp($leaf_der) => 1 );
-  my $reached = $is_trusted->($leaf_der);
+  # F2 gap 2: the LEAF is trusted only by an exact fingerprint match against an
+  # anchor (i.e. the pasted cert IS a trusted root). The SPKI shortcut must NOT
+  # apply to the leaf - a certificate merely CARRYING a root's public key, issued
+  # by an unrelated key, would otherwise read as TRUSTED. The shortcut still
+  # applies to issuers below, which are reached only via a verified signature.
+  my $reached = $trusted_fp{ _fp($leaf_der) } ? 1 : 0;
   my $cur  = $leaf_der;
   my $hops = 0;
   while ( !$reached && $hops++ < 20 )
   {
     my $d = eval { Crypt::X509->new( cert => $cur ) };
     last if !$d || $d->error;
-    last if _self_signed($d);                       # a root: trust = membership
+    last if $self_signed_der->($cur);               # a verified root: trust = membership
     my @cand = find_issuer_candidates( $cur, \@pool );
     last unless @cand;
     my $iss = _pick_issuer( \@cand, $is_trusted, $self_signed_der );
@@ -7958,6 +8206,12 @@ sub trust_section
 # main                                                                         #
 #------------------------------------------------------------------------------#
 
+# L2: clear the per-request trust-anchor DER cache at the start of every request.
+# Under mod_perl the interpreter persists between requests, so without this a
+# replaced or removed anchor would stay "trusted" until Apache reloaded.
+%TRUST_DER_CACHE = ();
+%CERT_SIGNED_MEMO = ();   # F4 signature-verification memo (bounded per request)
+
 # A POST larger than $MAX_POST makes CGI.pm abort parsing and set cgi_error (a
 # "413 Request Entity Too Large" string); the request then carries no params.
 # Surface that as a proper error page instead of silently falling through to the
@@ -8108,6 +8362,16 @@ elsif ( length( $query->param('p_jks') // '' ) )
   {
     print qq{<div class="cert-error">Java KeyStore import is unavailable &ndash; }
         . qq{<code>keytool</code> was not found (set <code>\$KEYTOOL</code>).</div>\n};
+    print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
+        . esc($ProgName) . qq{">New query</a></p>\n};
+  }
+  elsif ( !is_https($query) )
+  {
+    # L5: a keystore and its store password must not be processed over plain
+    # HTTP (the PFX path already refuses this).
+    print qq{<div class="cert-error">A keystore and its store password must be }
+        . qq{sent over HTTPS. This connection is not secure, so the keystore was }
+        . qq{not processed.</div>\n};
     print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
         . esc($ProgName) . qq{">New query</a></p>\n};
   }

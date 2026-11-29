@@ -118,7 +118,7 @@ cp container/decode_cer.cfg.container /etc/decode_cer/decode_cer.cfg
 | `OPENSSL_BIN`, `OPENSSL_CONF`, `OPENSSL_MODULES`, `OPENSSL_VER` | **leave as-is** | in-image paths for the 3.5.9 CLI |
 | `PFX_EXPORT_LEGACY` | optional | `1` allows legacy-encrypted PFX export |
 | `ASSET_DIR` | **leave as-is** | asset dir for per-file CSS/JS cache-busting (`/opt/decode_cer/htdocs`) |
-| `CA_CACHE`, `CRL_CACHE` | **leave as-is** | the persistent volume mount path |
+| `CA_CACHE`, `CRL_CACHE`, `CONV_TMP`, `TRUSTED_CA_DIR` | **leave as-is** | subdirs of the persistent volume; the entrypoint lays them out (web-writable caches vs root-owned anchors) |
 | `CUSTOMER_TRUSTED_CA_DIR` | **leave as-is** | where internal CA roots are mounted (section 6) |
 | `ENABLE_PROXY`, `PROXY` | **edit** | your egress proxy, or `ENABLE_PROXY = 0` for a direct route |
 | `PROXY_USER`, `PROXY_PASSWD` | if needed | uncomment for an authenticating proxy |
@@ -209,11 +209,15 @@ decided against the trust-anchor stores in section 5.
 ## 7. The trust-store downloader / cache primer
 
 `prime_trust.pl` refreshes the public trust stores (Mozilla, Chrome, Microsoft,
-Apple) into the cache volume. It runs as the web user and reads `CA_CACHE` and the
-proxy straight from the mounted `decode_cer.cfg` (via `prime_trust.pl --config`),
-so the downloader and the web app can never drift onto a different cache dir or
-proxy. It writes only into the persistent cache volume and **never** touches your
-internal trust anchors.
+Apple) into the cache volume. It runs **as root** inside the container (so it can
+write the root-owned `trusted-ca.d/` bundle dir) and reads `CA_CACHE`,
+`TRUSTED_CA_DIR` and the proxy straight from the mounted `decode_cer.cfg` (via
+`prime_trust.pl --config`), so the downloader and the web app can never drift
+onto different paths or proxy. The primed **bundles** land in the root-owned
+`/www/certcache/trusted-ca.d` (read-only to the web user); the per-cert
+**completion cache** lands in the web-writable `/www/certcache/cache` (the
+entrypoint chowns it to the web user afterwards). It **never** touches your
+internal (customer) trust anchors.
 
 ### 7.1 Enabling / changing the schedule
 

@@ -22,7 +22,7 @@ plan skip_all => 'keytool not found' unless $KEYTOOL && -x $KEYTOOL;
 plan skip_all => 'openssl not found' unless $OPENSSL && -x $OPENSSL;
 
 main::load_decls(
-    'sub jks_detect_type', 'sub jks_list', 'sub jks_extract_key',
+    'sub jks_detect_type', 'sub jks_list', 'sub jks_extract_key', 'sub _alias_safe',
     'sub keytool_capture', 'sub keytool_capture_out', 'sub _keytool_en', 'sub _jks_keytool_err',
     'sub _jks_extract_certs', 'sub _jks_inventory', 'sub _jks_entries',
     'sub _find_keytool', 'sub _have_exe',

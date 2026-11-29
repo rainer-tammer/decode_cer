@@ -120,4 +120,16 @@ like( $src, qr/removeAttribute\('title'\)/,
       'the slow native title is suppressed once adopted' );
 like( $css, qr/\.app-tip\{/, 'the custom tooltip bubble is styled' );
 
+#--- "Delivered by server" pill (online check) ---------------------------------
+like( $src, qr/\$served \? qq\{<span class="cert-index pill-served">Delivered by server<\/span>\}/,
+      'a server-delivered certificate gets the "Delivered by server" pill' );
+like( $src, qr/decode_one\( MIME::Base64::encode_base64\( \$cp->\[0\] \), \+\+\$n, \$do_crl, \$cp->\[1\], !\$cp->\[1\] \)/,
+      'the online-check path marks served certs as delivered (complement of cached)' );
+like( $css, qr/\.pill-served\{background:#e7f1ff;color:#0b63c4;/,
+      'the served pill has its own (blue) colour, distinct from the grey cached pill' );
+# the pill is scoped to the online path: the paste handlers call decode_one with
+# only three positional args, so $served is undef there and no pill shows
+like( $src, qr/decode_one\( \$body, \+\+\$cert_n, \$do_crl \);/,
+      'the paste path does not pass a served flag (no pill outside the online check)' );
+
 done_testing();

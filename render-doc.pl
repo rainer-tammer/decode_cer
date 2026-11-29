@@ -476,7 +476,12 @@ my $STYLE = <<'CSS';
   }
   tbody tr:last-child td{border-bottom:none;}
   tbody tr:hover{background:var(--surface);}
-  td code, th code{white-space:nowrap;}
+  /* Let long inline-code values (e.g. the $VALIDITY_PERIODE schedule or a long
+     default) wrap instead of forcing the whole table wider than the page. The
+     first column holds the identifier/key and stays on one line so names like
+     $TRUST_FORWARDED_PROTO are never broken mid-token. */
+  td code, th code{white-space:normal;overflow-wrap:anywhere;}
+  th:first-child code, td:first-child code{white-space:nowrap;}
   .req-yes{color:var(--danger);font-weight:600;font-size:0.82rem;}
   .req-opt{color:var(--text-faint);font-size:0.82rem;}
   .req-dash{color:var(--border);}
@@ -765,12 +770,12 @@ sub md_to_text {
             && $src[$i+1] =~ /^\s*\|?[\s:|-]+\|[\s:|-]+/
             && index($src[$i+1],'-') >= 0) {
             my @header = map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; ascii_inline($c) }
-                         split /\|/, _strip_pipes($ln), -1;
+                         _split_row(_strip_pipes($ln));
             $i += 2;
             my @rows;
             while ($i < $n && index($src[$i],'|') >= 0 && $src[$i] =~ /\S/) {
                 push @rows, [ map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; ascii_inline($c) }
-                              split /\|/, _strip_pipes($src[$i]), -1 ];
+                              _split_row(_strip_pipes($src[$i])) ];
                 $i++;
             }
             my $ncol = scalar @header;
@@ -908,6 +913,27 @@ sub md_to_text {
 }
 
 sub _strip_pipes { my $s = shift; $s =~ s/^\s+//; $s =~ s/\s+$//; $s =~ s/^\|//; $s =~ s/\|$//; return $s; }
+
+# Split one markdown table row (already _strip_pipes'd) into cells. A '|' only
+# separates columns when it is NOT inside an inline `code span` and NOT
+# backslash-escaped (\|), so a cell may legitimately contain a literal pipe -
+# e.g. the footer example "decode_cer vX.Y.Z | openssl vX.Y.Z" - without
+# spilling into a phantom extra column. A naive split /\|/ cannot do this.
+sub _split_row {
+    my $s = shift;
+    my @cells;
+    my $buf  = '';
+    my $code = 0;
+    for ( my $j = 0; $j < length $s; $j++ ) {
+        my $c = substr $s, $j, 1;
+        if ( $c eq '\\' && substr( $s, $j + 1, 1 ) eq '|' ) { $buf .= '|'; $j++; next; }
+        if ( $c eq '`' ) { $code = !$code; $buf .= $c; next; }
+        if ( $c eq '|' && !$code ) { push @cells, $buf; $buf = ''; next; }
+        $buf .= $c;
+    }
+    push @cells, $buf;
+    return @cells;
+}
 sub _ljust { my ($s,$w) = @_; $s = '' unless defined $s; return $s . (' ' x ($w - length($s) > 0 ? $w - length($s) : 0)); }
 
 # ---- split README into top-level (##) sections ---------------------------
@@ -1028,16 +1054,21 @@ sub render_body {
         if (index($ln,'|') >= 0 && $i+1 < $n
             && $body->[$i+1] =~ /^\s*\|?[\s:|-]+\|[\s:|-]+/
             && index($body->[$i+1],'-') >= 0) {
-            my @header = map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; $c } split /\|/, _strip_pipes($ln), -1;
+            my @header = map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; $c } _split_row(_strip_pipes($ln));
             $i += 2;
             my @rows;
             while ($i < $n && index($body->[$i],'|') >= 0 && $body->[$i] =~ /\S/) {
-                push @rows, [ map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; $c } split /\|/, _strip_pipes($body->[$i]), -1 ];
+                push @rows, [ map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; $c } _split_row(_strip_pipes($body->[$i])) ];
                 $i++;
             }
+            my $ncol = scalar @header;
             my $th = join('', map { '<th>' . inline($_) . '</th>' } @header);
             my $trs = '';
             for my $r (@rows) {
+                # normalise every row to the header's column count so a stray or
+                # missing pipe can never add or drop a column in the rendering
+                push @$r, '' while @$r < $ncol;
+                @$r = @{$r}[ 0 .. $ncol - 1 ] if @$r > $ncol;
                 my $tds = join('', map { '<td>' . inline($_) . '</td>' } @$r);
                 $trs .= '<tr>' . $tds . '</tr>';
             }

@@ -3,8 +3,8 @@
 # decode_cer container entrypoint                                              #
 #                                                                              #
 # Runs as the container's (rootless-mapped) root so it can:                    #
-#   - make the mounted cache volume writable by the web user                   #
-#   - optionally run the trust-store downloader on a schedule, as the web user #
+#   - lay out the cache volume: web-writable caches + root-owned trust anchors  #
+#   - optionally run the trust-store downloader on a schedule, as root          #
 # then hands off to httpd, which drops its workers to 'apache'.                #
 #                                                                              #
 # Modes:                                                                       #
@@ -20,27 +20,39 @@ TLS_KEY="${TLS_KEY:-/etc/decode_cer/tls/server.key}"
 WEB_USER="${WEB_USER:-apache}"
 export SERVER_NAME="${SERVER_NAME:-localhost}"
 
+#--- directory layout (audit L1): root-owned anchors, web-writable caches -----#
+# The parent ($CACHE_DIR) stays ROOT-owned so the web user cannot replace the  #
+# trust-anchor dirs; only the cache subdirs are web-writable.                  #
+CA_CACHE_DIR="$CACHE_DIR/cache"               # completion cache (web user)
+CRL_DIR="$CACHE_DIR/crl"                      # CRL index        (web user)
+TMP_DIR="$CACHE_DIR/tmp"                      # conversion temp  (web user)
+TRUST_DIR="$CACHE_DIR/trusted-ca.d"           # primed bundles   (root)
+CUSTOMER_DIR="$CACHE_DIR/customer-trusted-ca.d" # admin roots    (root)
+
 #--- trust-store downloader ---------------------------------------------------#
-# Runs as the web user, shares CA_CACHE + proxy with the app via --config, so  #
-# it writes only public trust bundles + completion cache into the volume. It   #
-# never touches the read-only internal-CA trust directory. PRIME_ARGS holds any#
-# extra flags; keep them space-free (e.g. --email from=a@x,to=b@y,smtp=mail).  #
+# Runs as ROOT so it can write the root-owned trust-anchor dir (bundles); the  #
+# web app only ever READS those. The per-cert completion cache it also writes  #
+# is chowned back to the web user afterwards so the app can manage it. It never #
+# makes the bundle dir web-writable. PRIME_ARGS holds any extra flags; keep    #
+# them space-free (e.g. --email from=a@x,to=b@y,smtp=mail).                     #
 run_prime() {
     echo "$(date '+%F %T') prime_trust: start" >&2
     # shellcheck disable=SC2086
-    runuser -u "$WEB_USER" -- /usr/bin/perl /opt/decode_cer/bin/prime_trust.pl \
-        --config "$CFG" ${PRIME_ARGS:-}
+    /usr/bin/perl /opt/decode_cer/bin/prime_trust.pl --config "$CFG" ${PRIME_ARGS:-}
     rc=$?
+    chown -R "$WEB_USER:$WEB_USER" "$CA_CACHE_DIR" 2>/dev/null || true
     [ "$rc" -eq 0 ] && echo "$(date '+%F %T') prime_trust: done" >&2 \
                     || echo "$(date '+%F %T') prime_trust: FAILED rc=$rc" >&2
     return "$rc"
 }
 
-#--- cache volume: writable by the web user (a fresh volume mounts root-owned) #
-mkdir -p "$CACHE_DIR/crl"
-chown -R "$WEB_USER:$WEB_USER" "$CACHE_DIR" 2>/dev/null || \
-    echo "WARN: could not chown $CACHE_DIR to $WEB_USER (continuing)" >&2
-chmod 700 "$CACHE_DIR"
+#--- create the layout; anchors root-owned 0755, caches web-owned 0700 --------#
+mkdir -p "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR" "$TRUST_DIR" "$CUSTOMER_DIR"
+chown root:root "$CACHE_DIR" "$TRUST_DIR" "$CUSTOMER_DIR" 2>/dev/null || true
+chmod 755 "$CACHE_DIR" "$TRUST_DIR" "$CUSTOMER_DIR"
+chown "$WEB_USER:$WEB_USER" "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR" 2>/dev/null || \
+    echo "WARN: could not chown cache dirs to $WEB_USER (continuing)" >&2
+chmod 700 "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR"
 
 #--- oneshot mode: download and exit (invoked by a host-side timer) -----------#
 if [ "${1:-}" = "prime" ]; then

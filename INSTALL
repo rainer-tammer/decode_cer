@@ -44,23 +44,34 @@ Documentation
 
 Trust stores + CA cache (one script: prime_trust.pl)
 ----------------------------------------------------
-  mkdir -p /www/certcache
-  chmod 0700 /www/certcache
-  chown nobody /www/certcache          # the web server runs as 'nobody'
+  # SECURITY (1.0.3): the trust anchors must be root-owned and read-only to the
+  # web user, and their PARENT dir must be root-owned too (write on the parent
+  # lets the web user replace a root-owned subdir). So /www/certcache is
+  # root-owned; only the cache subdirs are web-writable.
+  cd /www/certcache
+  mkdir -p cache crl tmp trusted-ca.d customer-trusted-ca.d
+  chown root:root . trusted-ca.d customer-trusted-ca.d     # anchors: root
+  chmod 0755 . trusted-ca.d customer-trusted-ca.d
+  chown nobody:nobody cache crl tmp                        # caches: web user
+  chmod 0700 cache crl tmp
   # Prime every store at once (Mozilla + CA cache, Chrome + distrust table,
-  # Microsoft, Apple). Writes <name>_trust.pem bundles, the <sha256>.pem
-  # chain-completion cache, and chrome_distrust.tsv (SCTNotAfter dates + the
-  # Chrome min_version shown in the DISTRUSTED label). Run as the web user.
-  perl prime_trust.pl --dir=/www/certcache \
+  # Microsoft, Apple). Bundles (<name>_trust.pem, chrome_distrust.tsv) go to the
+  # root-owned --trust-dir; the <sha256>.pem chain-completion cache goes to the
+  # web-writable --dir. Run as ROOT so it can write the root-owned trust dir.
+  sudo perl prime_trust.pl --dir=/www/certcache/cache \
+       --trust-dir=/www/certcache/trusted-ca.d \
        --proxy=http://proxy.acme.com:3128
+  sudo chown -R nobody:nobody /www/certcache/cache
   # Subset with --only=mozilla,chrome ; skip pieces with --no-cache / --no-distrust.
-  # $TRUST_CA / $CHROME_CA / $MICROSOFT_CA / $APPLE_CA fall back to these paths,
-  # so priming turns on the per-store "Validate trust" table automatically.
+  # MOZILLA_CA/CHROME_CA/MICROSOFT_CA/APPLE_CA/CHROME_DISTRUST fall back to
+  # $TRUSTED_CA_DIR/<name>, so priming turns on the "Validate trust" table.
 
-  # Nightly cron, with an e-mail summary (fetchconfig-style HTML table):
-  37 2 * * *  su -s /bin/sh nobody -c '/usr/bin/perl /path/prime_trust.pl \
-      --dir=/www/certcache --proxy=http://proxy.acme.com:3128 \
-      --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com"'
+  # Nightly cron, as root, with an e-mail summary (fetchconfig-style HTML table):
+  37 2 * * *  /usr/bin/perl /path/prime_trust.pl \
+      --dir=/www/certcache/cache --trust-dir=/www/certcache/trusted-ca.d \
+      --proxy=http://proxy.acme.com:3128 \
+      --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com" \
+      && chown -R nobody:nobody /www/certcache/cache
   # Exit status is non-zero if any store failed, so cron can alert on it too.
 
 Configuration
@@ -71,15 +82,19 @@ keys match the variables below. Alternatively, edit the config block at the top
 of decode_cer.mpl directly:
   $URL_BASE                   common base path for the CSS / JS / help assets
   $CSS_BASE, $JS_BASE, $HELP_BASE  sub-paths under $URL_BASE
-  $CA_CACHE                   CA-cert cache directory (0700, web-user owned)
-  $TRUST_CA                   trust store for Trust verification; when '' it
-                              falls back to $CA_CACHE/mozilla_trust.pem
-  $CHROME_CA                  Chrome Root Store bundle (prime_trust.pl); ''
-                              falls back to $CA_CACHE/chrome_trust.pem
-  $MICROSOFT_CA, $APPLE_CA    Microsoft / Apple stores (prime_trust.pl); ''
-                              fall back to $CA_CACHE/<name>_trust.pem
+  $CA_CACHE                   CA-cert completion cache (web-user owned, 0700;
+                              default /www/certcache/cache)
+  $TRUSTED_CA_DIR             root-owned dir of primed bundles (default
+                              /www/certcache/trusted-ca.d); read-only to the web
+                              user. The five keys below default to
+                              $TRUSTED_CA_DIR/<name>, so normally set only this.
+  $MOZILLA_CA                 Mozilla CCADB bundle; '' -> $TRUSTED_CA_DIR/mozilla_trust.pem
+  $CHROME_CA                  Chrome Root Store; '' -> $TRUSTED_CA_DIR/chrome_trust.pem
+  $MICROSOFT_CA, $APPLE_CA    Microsoft / Apple; '' -> $TRUSTED_CA_DIR/<name>_trust.pem
   $CHROME_DISTRUST            Chrome SCTNotAfter dates + min_version
-                              (prime_trust.pl); '' -> $CA_CACHE/chrome_distrust.tsv
+                              (prime_trust.pl); '' -> $TRUSTED_CA_DIR/chrome_distrust.tsv
+  $TRUST_CA                   OPTIONAL extra admin bundle ("Configured store");
+                              NOT the Mozilla store. '' = unused.
   $CRL_CACHE                  CRL serial-index cache (default /www/certcache/crl)
   $CRL_PROXY, $enable_proxy   forward proxy for CRL / OCSP fetches
   $OPENSSL                    openssl binary (conversions, OCSP, trust)

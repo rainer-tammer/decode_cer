@@ -58,22 +58,36 @@ sub pubkey { my $der=shift; my $s=spki($der); return unless defined $s;
   my $pem="-----BEGIN PUBLIC KEY-----\n".MIME::Base64::encode_base64($s)."-----END PUBLIC KEY-----\n";
   for my $c (qw(Crypt::PK::RSA Crypt::PK::ECC)){ my $pk=eval{$c->new(\$pem)}; return($pk,$c=~/RSA/?'RSA':'ECC') if $pk } return }
 
+# Run a command (list form, no shell) with stderr merged into stdout, and
+# return its output. L8: avoids building a shell string from $ENV{OPENSSL} or
+# any data, so there is no shell-injection surface.
+sub _run_capture {
+  my $cmd = shift;
+  my $pid = open( my $fh, '-|' );
+  return '' unless defined $pid;
+  if ( $pid == 0 ) { open STDERR, '>&', \*STDOUT; exec { $cmd->[0] } @$cmd; exit 127; }
+  my $out = do { local $/; <$fh> };
+  close $fh;
+  return defined $out ? $out : '';
+}
+
 # openssl cross-check: write issuer pubkey / tbs / sig and run openssl dgst -verify
 sub signed_by_openssl {
   my($child,$issuer)=@_;
   my($tbs,$oid,$sig)=sig_parts($child); return(0,"no sig parts") unless defined $sig;
   my $a=$SIGALG{$oid}; return(0,"unknown sigalg $oid") unless $a; my($type,$hash)=@$a;
   my $ossl = $ENV{OPENSSL} || 'openssl';
+  require File::Temp;
+  my $dir = File::Temp->newdir;                 # L8: private 0700 dir, auto-removed
   my $ipem = "-----BEGIN CERTIFICATE-----\n".MIME::Base64::encode_base64($issuer)."-----END CERTIFICATE-----\n";
-  my $pub = `echo '$ipem' | $ossl x509 -pubkey -noout 2>/dev/null`;
+  open my $ic,'>',"$dir/iss.pem" or return(0,"tmp"); print $ic $ipem; close $ic;
+  my $pub = _run_capture([ $ossl, 'x509', '-in', "$dir/iss.pem", '-pubkey', '-noout' ]);
   return(0,"openssl: no issuer pubkey") unless $pub =~ /PUBLIC KEY/;
-  my $tmp = "/tmp/diagsig.$$"; my @f=("$tmp.pub","$tmp.tbs","$tmp.sig");
-  { open my $o,'>',"$tmp.pub"; print $o $pub; close $o;
-    open my $t,'>:raw',"$tmp.tbs"; print $t $tbs; close $t;
-    open my $s,'>:raw',"$tmp.sig"; print $s $sig; close $s; }
+  open my $o,'>',"$dir/pub" or return(0,"tmp"); print $o $pub; close $o;
+  open my $t,'>:raw',"$dir/tbs" or return(0,"tmp"); print $t $tbs; close $t;
+  open my $s,'>:raw',"$dir/sig" or return(0,"tmp"); print $s $sig; close $s;
   my $dg=lc $hash;
-  my $out=`$ossl dgst -$dg -verify "$tmp.pub" -signature "$tmp.sig" "$tmp.tbs" 2>&1`;
-  unlink @f;
+  my $out = _run_capture([ $ossl, 'dgst', "-$dg", '-verify', "$dir/pub", '-signature', "$dir/sig", "$dir/tbs" ]);
   return($out=~/Verified\s+OK/i ? 1:0, $out=~/Verified\s+OK/i ? "openssl verified ($type/$hash)" : "openssl did NOT verify ($dg): ".($out=~/(\S.*\S)/?$1:'?'));
 }
 

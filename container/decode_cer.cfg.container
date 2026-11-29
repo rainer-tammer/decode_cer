@@ -9,14 +9,34 @@ OPENSSL_BIN       = /usr/local/openssl/bin/openssl
 OPENSSL_CONF      = /usr/local/openssl/ssl/openssl.cnf
 OPENSSL_MODULES   = /usr/local/openssl/lib/ossl-modules
 OPENSSL_VER       = 3
-PFX_EXPORT_LEGACY = 1
+
+# PFX_EXPORT_LEGACY controls the encryption of a PKCS#12/PFX that THIS tool
+# builds for download (the "Build PFX" conversion). It does NOT affect reading
+# or decoding an uploaded PFX.
+#   0 (default, recommended): modern encryption - AES-256-CBC for the content,
+#     PBKDF2 for key derivation and a SHA-256 MAC (openssl 3 default). Secure,
+#     and imported by current software (Windows 10+/Server 2016+, current Java,
+#     macOS, browsers).
+#   1 (legacy): the old PKCS#12 scheme - RC2-40 / 3DES with a SHA-1 MAC. ONLY
+#     set this if a downloaded PFX must be imported by very old software that
+#     cannot read AES-256 PKCS#12 (e.g. Windows 7 / Server 2008, Java 8 before
+#     8u301, some appliances). It uses weak, deprecated crypto, so the download
+#     is only as safe as the channel and the people handling it - leave it 0
+#     unless an old importer forces your hand.
+# Audit L6: changed from 1 to 0 so the container ships secure by default.
+PFX_EXPORT_LEGACY = 0
 
 # --- static assets (cache-busting keyed off each file's mtime) --------------
 ASSET_DIR = /opt/decode_cer/htdocs
 
-# --- cache (persistent volume mounted at /www/certcache) --------------------
-CA_CACHE  = /www/certcache
-CRL_CACHE = /www/certcache/crl
+# --- cache + trust anchors (persistent volume mounted at /www/certcache) -----
+# The entrypoint lays this out: /www/certcache is root-owned; cache/ crl/ tmp/
+# are web-writable (nobody); trusted-ca.d/ holds the primed bundles (root-owned,
+# read-only to the web user). prime_trust runs as root and writes bundles there.
+CA_CACHE       = /www/certcache/cache
+CRL_CACHE      = /www/certcache/crl
+CONV_TMP       = /www/certcache/tmp
+TRUSTED_CA_DIR = /www/certcache/trusted-ca.d
 
 # --- internal CA trust anchors (read-only admin mount) ----------------------
 # One PEM per internal root (e.g. acme-root-ca1.pem). This directory is where a

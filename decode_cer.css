@@ -65,6 +65,7 @@ code,.mono{font-family:var(--font-mono);}
 .pill-root{background:#e6ffec;color:#1a7f37;border-color:#9bd9a8;}         /* trust anchor: green */
 .pill-intermediate{background:#fff4e5;color:#9a6700;border-color:#e8c37e;} /* intermediate: amber */
 .pill-cached{background:#eceff2;color:#555;border-color:#c9ced4;}          /* from CA cache: grey */
+.pill-served{background:#e7f1ff;color:#0b63c4;border-color:#a9cdf5;}       /* delivered by the server: blue */
 /* ExtKeyUsage readable name; raw OID is shown in the title tooltip on hover */
 .eku-name{text-decoration:underline dotted;text-underline-offset:2px;cursor:help;}
 /* conversion / download panel */

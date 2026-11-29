@@ -375,7 +375,12 @@
   }
   tbody tr:last-child td{border-bottom:none;}
   tbody tr:hover{background:var(--surface);}
-  td code, th code{white-space:nowrap;}
+  /* Let long inline-code values (e.g. the $VALIDITY_PERIODE schedule or a long
+     default) wrap instead of forcing the whole table wider than the page. The
+     first column holds the identifier/key and stays on one line so names like
+     $TRUST_FORWARDED_PROTO are never broken mid-token. */
+  td code, th code{white-space:normal;overflow-wrap:anywhere;}
+  th:first-child code, td:first-child code{white-space:nowrap;}
   .req-yes{color:var(--danger);font-weight:600;font-size:0.82rem;}
   .req-opt{color:var(--text-faint);font-size:0.82rem;}
   .req-dash{color:var(--border);}
@@ -543,7 +548,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.0.1</span>
+      <span class="pill">v1.0.3</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -623,7 +628,7 @@ make container</code></pre>
 <span class="file-label">code</span>
 <pre><code>mkdir -p /etc/decode_cer
 cp container/decode_cer.cfg.container /etc/decode_cer/decode_cer.cfg</code></pre>
-<div class="table-wrap"><table><thead><tr><th>Key</th><th>Edit?</th><th>Notes</th></tr></thead><tbody><tr><td><code>OPENSSL_BIN</code>, <code>OPENSSL_CONF</code>, <code>OPENSSL_MODULES</code>, <code>OPENSSL_VER</code></td><td><strong>leave as-is</strong></td><td>in-image paths for the 3.5.9 CLI</td></tr><tr><td><code>PFX_EXPORT_LEGACY</code></td><td>optional</td><td><code>1</code> allows legacy-encrypted PFX export</td></tr><tr><td><code>ASSET_DIR</code></td><td><strong>leave as-is</strong></td><td>asset dir for per-file CSS/JS cache-busting (<code>/opt/decode_cer/htdocs</code>)</td></tr><tr><td><code>CA_CACHE</code>, <code>CRL_CACHE</code></td><td><strong>leave as-is</strong></td><td>the persistent volume mount path</td></tr><tr><td><code>CUSTOMER_TRUSTED_CA_DIR</code></td><td><strong>leave as-is</strong></td><td>where internal CA roots are mounted (section 6)</td></tr><tr><td><code>ENABLE_PROXY</code>, <code>PROXY</code></td><td><strong>edit</strong></td><td>your egress proxy, or <code>ENABLE_PROXY = 0</code> for a direct route</td></tr><tr><td><code>PROXY_USER</code>, <code>PROXY_PASSWD</code></td><td>if needed</td><td>uncomment for an authenticating proxy</td></tr><tr><td><code>CONTACT_EMAIL</code></td><td>optional</td><td>reserved — not shown as of 1.0.1 (the footer contact line was removed; see README)</td></tr><tr><td><code>HSTS</code></td><td>optional</td><td>leave default unless you have a reason to change it</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Key</th><th>Edit?</th><th>Notes</th></tr></thead><tbody><tr><td><code>OPENSSL_BIN</code>, <code>OPENSSL_CONF</code>, <code>OPENSSL_MODULES</code>, <code>OPENSSL_VER</code></td><td><strong>leave as-is</strong></td><td>in-image paths for the 3.5.9 CLI</td></tr><tr><td><code>PFX_EXPORT_LEGACY</code></td><td>optional</td><td><code>1</code> allows legacy-encrypted PFX export</td></tr><tr><td><code>ASSET_DIR</code></td><td><strong>leave as-is</strong></td><td>asset dir for per-file CSS/JS cache-busting (<code>/opt/decode_cer/htdocs</code>)</td></tr><tr><td><code>CA_CACHE</code>, <code>CRL_CACHE</code>, <code>CONV_TMP</code>, <code>TRUSTED_CA_DIR</code></td><td><strong>leave as-is</strong></td><td>subdirs of the persistent volume; the entrypoint lays them out (web-writable caches vs root-owned anchors)</td></tr><tr><td><code>CUSTOMER_TRUSTED_CA_DIR</code></td><td><strong>leave as-is</strong></td><td>where internal CA roots are mounted (section 6)</td></tr><tr><td><code>ENABLE_PROXY</code>, <code>PROXY</code></td><td><strong>edit</strong></td><td>your egress proxy, or <code>ENABLE_PROXY = 0</code> for a direct route</td></tr><tr><td><code>PROXY_USER</code>, <code>PROXY_PASSWD</code></td><td>if needed</td><td>uncomment for an authenticating proxy</td></tr><tr><td><code>CONTACT_EMAIL</code></td><td>optional</td><td>reserved — not shown as of 1.0.1 (the footer contact line was removed; see README)</td></tr><tr><td><code>HSTS</code></td><td>optional</td><td>leave default unless you have a reason to change it</td></tr></tbody></table></div>
 <p>See <code>decode_cer.cfg.sample</code> in the package root for every available key.</p>
 <h3 id="42-the-runtime-environment-file">4.2 The runtime environment file</h3>
 <p>For the systemd/ctl.sh path, put runtime settings in <code>/etc/decode_cer/decode_cer.env</code>:</p>
@@ -673,7 +678,7 @@ chcon -Rt container_file_t /etc/decode_cer/customer-trusted-ca.d  # SELinux host
 <section id="7-the-trust-store-downloader--cache-primer">
 <div class="section-kicker">07</div>
 <h2>7. The trust-store downloader / cache primer</h2>
-<p><code>prime_trust.pl</code> refreshes the public trust stores (Mozilla, Chrome, Microsoft, Apple) into the cache volume. It runs as the web user and reads <code>CA_CACHE</code> and the proxy straight from the mounted <code>decode_cer.cfg</code> (via <code>prime_trust.pl --config</code>), so the downloader and the web app can never drift onto a different cache dir or proxy. It writes only into the persistent cache volume and <strong>never</strong> touches your internal trust anchors.</p>
+<p><code>prime_trust.pl</code> refreshes the public trust stores (Mozilla, Chrome, Microsoft, Apple) into the cache volume. It runs <strong>as root</strong> inside the container (so it can write the root-owned <code>trusted-ca.d/</code> bundle dir) and reads <code>CA_CACHE</code>, <code>TRUSTED_CA_DIR</code> and the proxy straight from the mounted <code>decode_cer.cfg</code> (via <code>prime_trust.pl --config</code>), so the downloader and the web app can never drift onto different paths or proxy. The primed <strong>bundles</strong> land in the root-owned <code>/www/certcache/trusted-ca.d</code> (read-only to the web user); the per-cert <strong>completion cache</strong> lands in the web-writable <code>/www/certcache/cache</code> (the entrypoint chowns it to the web user afterwards). It <strong>never</strong> touches your internal (customer) trust anchors.</p>
 <h3 id="71-enabling--changing-the-schedule">7.1 Enabling / changing the schedule</h3>
 <p>Two mechanisms — use one:</p>
 <p><strong>In-container schedule</strong> (simplest; the time lives wherever you set the env):</p>

@@ -7,6 +7,125 @@ the project aims to follow [Semantic Versioning](https://semver.org/).
 The `$VERSION` string in `decode_cer.mpl` is the authoritative build number and
 is stamped into the rendered documentation.
 
+## [1.0.3] - 2026-11-29
+
+Security release addressing an external audit. Delivered in stages. **Upgrading
+from 1.0.1 requires a one-time directory/config migration — see "Upgrading from
+1.0.1 to 1.0.3" in the README.**
+
+### Security — trust-anchor directory model (L1)
+
+- **Trust anchors are no longer web-writable.** Previously the primed trust
+  bundles lived in the web-user-writable `CA_CACHE`, so a web-user write
+  primitive could replace the trust anchors. They now live in a **root-owned**
+  `TRUSTED_CA_DIR` (default `/www/certcache/trusted-ca.d`) under a **root-owned
+  parent**, with only the caches (`cache/`, `crl/`, `tmp/`) web-writable.
+- **New config keys** `TRUSTED_CA_DIR` and `MOZILLA_CA`. The five vendor keys
+  (`MOZILLA_CA`/`CHROME_CA`/`MICROSOFT_CA`/`APPLE_CA`/`CHROME_DISTRUST`) now
+  default to `$TRUSTED_CA_DIR/<name>`, so you normally set only `TRUSTED_CA_DIR`.
+  `TRUST_CA` is now purely an optional *extra* admin bundle, not the Mozilla
+  fallback. Defaults: `CA_CACHE=/www/certcache/cache`, `CONV_TMP=/www/certcache/tmp`.
+- **`prime_trust.pl`** gains `--trust-dir` and runs as root: bundles go to the
+  root-owned trust dir, the completion cache to the web-writable cache dir.
+- The **container entrypoint** lays this out automatically and runs the primer
+  as root; just pull the new image.
+
+### Security — stage 1
+
+- **Keystore alias injection (critical).** An alias read from an uploaded Java
+  keystore was passed to `keytool` unchecked; an alias beginning with `-`
+  (e.g. `-J-showversion`) was treated as a JVM option — code execution as the
+  web user. Aliases are now validated (`_alias_safe`) before reaching `keytool`
+  on every path, the PKCS#12 friendlyName can no longer start with `-`, and raw
+  `keytool` stderr (temp paths, JVM internals) is no longer echoed to the page.
+- **OCSP responses are now authenticated.** The responder's answer is accepted
+  only when OpenSSL both exits 0 and reports `Response verify OK` within a valid
+  time window, and the status is read from the per-certificate summary line
+  rather than the first `Cert Status:` in the dump. An unsigned, wrongly-signed,
+  stale or replayed response now reports **unknown** instead of a forgeable
+  "good".
+- **mod_perl trust-cache staleness.** The per-request trust-anchor cache is now
+  cleared at the start of every request, so a replaced or removed anchor is seen
+  immediately instead of after an Apache reload.
+- **Crash on certificates without an Authority Key Identifier.** Reading the
+  authority serial is now guarded, so such a certificate renders instead of
+  truncating the page.
+- **Temp-file reaper.** The stale-file reaper now covers every temp prefix
+  (`cvcsr`/`cvcsrk`, `cvcnf`, `cvsc`, `ktout`, `kterr`), so a killed request can
+  no longer strand an unencrypted key or password file.
+
+### Security — stage 2
+
+- **Issuer selection ignored non-CA certificates (false trust).** Chain building
+  could pick a leaf or other non-CA as the "issuer" of the next certificate; a
+  bundle could be arranged so a walk reached a trusted self-signed root through
+  certificates that are not CAs. Candidate issuers must now be CAs
+  (`cert_is_ca`) before a signature is even checked, the self-signed test
+  additionally requires the certificate to sign itself, and a **leaf** counts as
+  trusted only on an exact fingerprint match — never via a same-key shortcut.
+- **CRLs are now authenticated before use.** A downloaded CRL is accepted only
+  when OpenSSL verifies it against its issuer (`crl -CAfile … verify OK`);
+  an unverified CRL is cached as `UNVERIFIED` and never used to assert revocation
+  status, and the cached-validity window is capped so a verified CRL is
+  re-checked at least weekly. Revocation can no longer be forged or suppressed
+  with an unsigned CRL.
+
+### Security — stage 3
+
+- **PEM scanning is now linear (DoS).** The certificate/key/CRL block extractors
+  used a lazy `.*?` regex that backtracks pathologically on crafted input; they
+  now scan forward with `index()`. A multi-megabyte "BEGIN"-flood returns at
+  once instead of pinning a CPU.
+- **Signature-check results are memoised** and a definite CryptX answer skips the
+  OpenSSL fork, bounding the work one request can trigger during chain building.
+- **Response-size and distribution-point caps.** OCSP/CRL fetches cap the
+  response body (`max_size`) and at most three CRL distribution points are tried,
+  so a hostile responder cannot stream an unbounded body or fan the server out.
+- **SSRF range coverage widened and failed closed.** The blocked-address set now
+  also covers `192.0.0.0/24`, `198.18.0.0/15`, IPv6 `2002::/16`, `fec0::/10`,
+  NAT64 `64:ff9b::/96` and IPv4-compatible `::a.b.c.d`; a trailing dot is
+  stripped from the host; and when there is no outbound proxy to vet egress, a
+  host that resolves to an address we cannot clear is refused rather than fetched.
+  Both the direct and proxied paths vet the resolved address.
+
+### Security — stage 4
+
+- **CA-cache writes require a same-origin POST (CSRF / cache poisoning).** The
+  shared CA-completion cache is written only when the request is a same-origin
+  POST (`_same_origin_post`, via `Sec-Fetch-Site`/`Origin`); a cross-origin page
+  or a GET link can no longer poison or flood it. Decoding and rendering are
+  unaffected — only the persistent write is gated.
+- **Conversion temp dir and bundle are used only when we own them.** The temp
+  directory is rejected (and a private per-uid fallback used) if it is not
+  owned by the web user or is group/world-writable, and an encrypted conversion
+  bundle is read back only when the on-disk file is ours and not world-writable —
+  so a file planted by another local user is never `Storable::thaw`-ed.
+- **Keystores are HTTPS-only (L5).** The Java KeyStore tool is offered and its
+  uploads processed only over HTTPS, matching the existing PKCS#12 rule, so a
+  keystore and its store password are never accepted over plaintext HTTP.
+
+### Security — configuration & hardening (L6–L8)
+
+- **Legacy PKCS#12 export is off by default (L6).** The container config ships
+  `PFX_EXPORT_LEGACY = 0`, so exported PFX files use modern AES-256 rather than
+  RC2-40/3DES unless an operator deliberately opts in for an ancient consumer.
+- **Apache resource limits (L7).** The bundled vhost sets `TimeOut`,
+  `LimitRequestBody`, `RLimitCPU` and `RLimitMEM`, bounding a single request's
+  body size, CPU and memory.
+- **Helper-script hardening (L8).** `prime_trust.pl` now checks every
+  write/rename for errors, takes the SMTP password from `$CERTCACHE_SMTP_PASSWORD`
+  or `passwordfile=` instead of the command line (where `ps` would expose it),
+  and uses STARTTLS before authenticating when the server offers it.
+  `diag_cache.pl` no longer builds shell commands from `$ENV{OPENSSL}` or a PEM
+  and uses a private `File::Temp` directory instead of a predictable `/tmp` name.
+
+## [1.0.2] - 2026-11-29
+
+### Changed
+- `prime_trust.pl --help` now carries an example showing how to override every
+  trust-store source URL (and the Chrome distrust feed) in a single run, with a
+  note that the same per-list names work for `--file` offline priming.
+
 ## [1.0.1] - 2026-11-29
 
 ### Added
