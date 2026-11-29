@@ -12,6 +12,17 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
 
 ## Features
 
+- **Tile-based landing screen.** The home page opens on a responsive grid of
+  tool tiles — Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore and
+  Check a live server (only the ones the deployment supports are shown) — each
+  with a short description and a *Run tool* button. Picking a tile opens just
+  that tool's form, selected server-side via `?tool=<id>` (no extra client-side
+  script, and each tool is bookmarkable). A **Tools** button sits beside every
+  **New query** button: *Tools* returns to the picker, *New query* reopens the
+  current tool's blank form.
+- **About dialog** (click the title-bar logo): shows the tool version, the
+  OpenSSL version, the server **run mode** (plain CGI / mod_perl / FastCGI,
+  auto-detected), the copyright and the GPLv3+ licence.
 - Decodes **one or many** PEM blocks pasted together; text outside the
   `-----BEGIN/END-----` markers is ignored.
 - Input by **paste and/or file**, in **PEM, binary DER, or PKCS#7**: paste PEM
@@ -231,7 +242,14 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
   `$ENABLE_ONLINE_CHECK = 1`). A **Check a live server** form opens a TLS
   connection to a `host:port` and decodes the certificate **chain the server
   actually serves**, running it through the same chain analysis, trust table and
-  optional CRL/OCSP checks as pasted input. **StartTLS** is supported for
+  optional CRL/OCSP checks as pasted input. A **Server** panel reports the
+  negotiated TLS version, cipher (with its IANA code), key-exchange group,
+  handshake signature, ALPN protocol, TLS compression, secure-renegotiation and
+  (TLS 1.2) extended-master-secret status, plus OCSP-stapling. An optional
+  **"Show offered groups & signature algorithms"** box — shown only when the
+  local openssl was built with `enable-ssl-trace` — adds, via `s_client -trace`,
+  the groups, signature algorithms and TLS versions the client offered and the
+  cipher's full IANA name. **StartTLS** is supported for
   `smtp` / `imap` / `pop3` / `ftp` (implicit TLS otherwise, e.g. 443/465/636/993).
   The fetch uses the system `openssl s_client`; when `PROXY` is set, non-local
   targets are tunnelled through it by a **built-in Perl `CONNECT` forwarder**
@@ -239,10 +257,11 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
   1.0.2u**, which has no `s_client -proxy`. **Routing follows `PROXY` +
   `LOCAL_NETWORK`** (see *Forward proxy and the local network* below): targets in
   the local network are reached directly, everything else via the proxy. The
-  only form toggle, **"Ignore local network (fetch via proxy)"**, forces an
-  otherwise-local target through the proxy (for a domain that exists both
-  internally and externally); it is shown only when a proxy is active *and*
-  `LOCAL_NETWORK` is set. **SSRF-guarded:** on the direct path, loopback,
+  only form toggle, **"Disable proxy"**, forces a **direct** connection for the
+  target, bypassing the proxy even for a non-local host (for a host you can reach
+  directly and do not want routed through the proxy); it is shown whenever a
+  proxy is active. Revocation lookups ignore it and always follow `PROXY` +
+  `LOCAL_NETWORK`. **SSRF-guarded:** on the direct path, loopback,
   link-local and multicast are **always** refused, and a private
   (RFC1918/CGNAT/ULA) target is refused unless `LOCAL_NETWORK` covers it. The
   direct path also **pins the vetted IP** — the connection is made to the address
@@ -779,7 +798,7 @@ not):
 | `$CSS_BASE`      | `/css`                          | Stylesheet sub-path, under `$URL_BASE` (`decode_cer.css`) |
 | `$JS_BASE`       | `/js`                           | Mermaid sub-path, under `$URL_BASE` (`mermaid.min.js`) |
 | `$HELP_BASE`     | `/help`                         | `README.html` sub-path, under `$URL_BASE` → `/decode_cer/help/README.html` (`''` = directly under `$URL_BASE`) |
-| `$CONTACT_EMAIL` | `change.me@acme.com`            | Contact address in the page footer (*"Questions? Contact …"*). The footer also prepends **`openssl vX.Y.Z`** when the `$OPENSSL_BIN` binary is available and its version detected. Key name is `CONTACT_EMAIL` (underscore — the parser accepts only `\w+` key names) |
+| `$CONTACT_EMAIL` | `change.me@acme.com`            | **Reserved — not shown as of 1.0.1.** The footer contact line was removed; the footer now reads **`decode_cer vX.Y.Z | openssl vX.Y.Z`** (the `openssl` segment appears when the `$OPENSSL_BIN` binary is present and its version detected). Version, OpenSSL, run mode, copyright and licence moved to the **About dialog** (click the title-bar logo). The key is still parsed. Key name is `CONTACT_EMAIL` (underscore — the parser accepts only `\w+` key names) |
 | `@menu` (`MENU`) | New query                       | Top-right menu; up to 5 entries. Default is just the **New query** self-link. Config key **`MENU`** is one line of `label => url` (or `->`) entries separated by `;` (quotes optional); `@self` expands to this script's own URL. Omit `MENU` to keep the default; `MENU =` (empty) removes the menu. e.g. `MENU = Home => https://www.acme.com ; RZ-Tools => /rz.html ; New query => @self` |
 
 Notes:
@@ -874,6 +893,13 @@ renewal starts from the values already in use:
 Issuer, validity, serial, AKI/SKI, CRL and OCSP are **not** carried over — a CSR
 only requests a subject, a public key and SANs; the CA sets the rest.
 
+The screen's actions are **Generate CSR**, **Cancel** and **Tools**. *Cancel*
+returns to the decoded certificate by re-decoding it (the decoded page is a
+`no-store` POST result, so a plain browser *Back* would hit "Document Expired").
+Only the certificate — which is public — is resubmitted; a private key or
+password-protected source (a PFX bag, a keystore) is never carried back, and the
+returned page says so in an info banner.
+
 **Security model.** The CSR itself is public: it is shown in a text box and
 downloaded client-side (no server round-trip). A **newly generated private key**
 is secret, so it is only produced over **HTTPS** with **"Allow conversion"**
@@ -932,18 +958,20 @@ So CRL/OCSP URLs on public distribution points go via the proxy, while an
 internal CRL mirror listed in `LOCAL_NETWORK` is fetched directly — automatic,
 no per-request checkbox.
 
-**The one override**, only on the online-check form, is **"Ignore local network
-(fetch via proxy)"** (default off, shown only when a proxy is active *and*
-`LOCAL_NETWORK` is set). It forces an otherwise-local target through the proxy —
-for the case where a domain exists **both internally and externally** (the
-internal box may even serve a public certificate), and you want to inspect the
-external instance.
+**The one override**, only on the online-check form, is **"Disable proxy"**
+(default off, shown whenever a proxy is active). It forces a **direct**
+connection for the target, bypassing the proxy even for a non-local host — for a
+host you can reach directly from the tool's host and do not want routed through
+the proxy (for example, one the proxy cannot reach). The SSRF guard still
+applies, so a private target not covered by `LOCAL_NETWORK` is refused even with
+this ticked. Revocation (CRL/OCSP) lookups ignore the override and always follow
+`PROXY` + `LOCAL_NETWORK`.
 
-> **Example.** `proxy.acme.com` is internal (in `LOCAL_NETWORK`) but also has a
-> public endpoint. By default the online check reaches the internal box
-> directly. Tick *Ignore local network* to fetch the external one via the proxy
-> instead. Its public certificate's CRL/OCSP hosts are not in `LOCAL_NETWORK`,
-> so revocation checks still go through the proxy either way.
+> **Example.** `ext.acme.com` is a public host normally reached via the proxy,
+> but it is also directly reachable from the tool's host and you want to test
+> that path. Tick *Disable proxy* to connect directly instead of through the
+> proxy. Revocation lookups for its certificate still follow the proxy
+> configuration either way.
 
 ```
 # example
@@ -1151,11 +1179,16 @@ imageconvert.pl decode_cer-100.png - LOGO_PNG_BASE64   # paste the block into pr
 
 ## Usage
 
-Paste one or more PEM certificates and/or CSRs into the text box and press
-**Decode**. To include revocation status, tick **Check revocation via CRL**
-before decoding (requires the optional CRL modules and network/proxy access).
-With more than one certificate decoded, press **Analyze chain** to render the
-chain diagram.
+The home page opens on a grid of **tool tiles**. Click a tile's *Run tool*
+button — or go straight to `?tool=<decode|csr|pfx|jks|online>` — to open that
+tool. On any page, **New query** reopens the current tool's blank form and
+**Tools** returns to the tile picker.
+
+In the **Decode PEM / DER** tool, paste one or more PEM certificates and/or CSRs
+into the text box and press **Decode**. To include revocation status, tick
+**Check revocation via CRL** before decoding (requires the optional CRL modules
+and network/proxy access). With more than one certificate decoded, press
+**Analyze chain** to render the chain diagram.
 
 ---
 

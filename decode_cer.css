@@ -51,6 +51,13 @@ code,.mono{font-family:var(--font-mono);}
 .tool-section-title{margin:0 -1.1em 0.8em;font-size:1.15em;background:#b7e6cd;
      border-bottom:1px solid #a9dcc2;padding:0.45em 1.1em;border-radius:5px 5px 0 0;color:var(--color-heading);}
 .tool-section-title .cn{font-family:var(--font-mono);color:var(--color-accent-dark);}
+/* Light-blue sub-section panels, inset inside a green .tool-section (CSR form).
+   Slightly smaller than the surrounding green box; keep their own headings. */
+.sub-section{background:#eaf3fc;border:1px solid #cfe0f3;border-radius:6px;
+     padding:0 1.1em 1.1em;margin:0 0.9em 1em;box-sizing:border-box;}
+.sub-section:last-of-type{margin-bottom:0.2em;}
+.sub-section-title{margin:0 -1.1em 1em;font-size:1.02em;background:#cfe3f7;
+     border-bottom:1px solid #b6d4f0;padding:0.42em 1.1em;border-radius:5px 5px 0 0;color:#154a8f;}
 .cert-index{font-family:var(--font-mono);font-size:0.7em;background:var(--color-accent-bg);
      color:var(--color-accent);border:1px solid var(--color-accent-border);border-radius:999px;
      padding:1px 9px;margin-right:0.5em;vertical-align:middle;}
@@ -98,6 +105,7 @@ table.kv td .v-mono{font-family:var(--font-mono);font-size:0.92em;}
 pre.block{margin:0;font-family:var(--font-mono);font-size:0.9em;white-space:pre-wrap;word-break:break-word;}
 .st-success{color:var(--color-success);font-weight:600;}
 .st-failed{color:var(--color-danger);font-weight:700;}
+.v-warn{color:var(--color-warn);font-weight:600;}
 .rev-unknown{color:var(--color-warn);font-weight:600;}
 .rev-detail{color:var(--color-muted);font-size:0.9em;}
 /* JKS slot label: which alias (and entry type) the following certificate(s) belong to */
@@ -118,9 +126,16 @@ textarea.cer-input{width:100%;box-sizing:border-box;min-height:16em;font-family:
      border-radius:4px;background:#1e1e1e;color:#d4d4d4;white-space:pre;}
 textarea.cer-input:focus{outline:none;border-color:var(--color-focus);box-shadow:0 0 0 2px rgba(45,143,239,0.25);}
 textarea.cer-input::placeholder{color:#7d7d7d;opacity:1;}
-.checkbox-label{display:block;margin:0.8em 0 0.2em;font-size:0.9em;font-weight:normal;color:var(--color-label);}
+.checkbox-label{display:block;margin:0.8em 0 0.2em;font-size:0.9em;font-weight:normal;color:var(--color-ink);}
 .checkbox-label input[type=checkbox]{margin-right:0.4em;}
 .pw-field{margin:0.8em 0 0.2em;font-size:0.95em;color:var(--color-label);}
+/* Inside a tool-section form, all labels, hints and notes read in the default
+   ink colour (like the checkbox labels) so the panel is not a black/grey mix. */
+.tool-section .pw-field,
+.tool-section .cer-form label,
+.tool-section .csr-f label,
+.tool-section .form-intro,
+.tool-section .rev-detail{color:var(--color-ink);}
 .pw-input{margin-left:0.4em;height:2.2rem;padding:0 0.55em;border:1px solid var(--color-border);border-radius:4px;font-family:var(--font-mono);font-size:0.95rem;line-height:normal;min-width:18em;max-width:100%;box-sizing:border-box;vertical-align:middle;}
 /* hostname field: twice the standard input width */
 .file-row .pw-input{width:36em;min-width:0;max-width:100%;box-sizing:border-box;}
@@ -176,6 +191,11 @@ textarea.csr-key{min-height:7em;margin-top:0.4em;}
 .chain-warn li{margin:0.2em 0;}
 .chain-warn .v-mono{font-family:var(--font-mono);font-size:0.9em;}
 .info-tip{display:inline-block;margin-left:0.35em;color:var(--color-muted);cursor:help;font-size:0.95em;}
+.app-tip{position:absolute;z-index:1000;max-width:22em;padding:0.4em 0.6em;border-radius:4px;
+  background:#16232e;color:#fff;font-size:0.82em;line-height:1.35;box-shadow:0 2px 8px rgba(0,0,0,0.25);
+  pointer-events:none;white-space:normal;}
+ul.proxy-notes{margin:0.3em 0 0.6em;padding-left:1.3em;}
+ul.proxy-notes li{margin:0.1em 0;}
 .intercept-banner{background:var(--color-danger-bg);color:var(--color-danger-text);
      border:1px solid var(--color-danger-border);border-left:5px solid var(--color-danger-text);
      border-radius:4px;padding:0.7em 1em;margin:0 0 1.1em;font-weight:bold;font-size:1.02em;}
@@ -249,3 +269,48 @@ footer.app-footer a:focus-visible,
   table.kv th{border-bottom:none;}
   table.kv td{border-top:none;}
 }
+
+/* About dialog (opened from the title-bar logo) */
+.app-titlebar-brand{cursor:pointer;}
+.app-titlebar-brand:focus-visible{outline:2px solid var(--color-focus);outline-offset:3px;border-radius:6px;}
+.app-modal{position:fixed;inset:0;background:rgba(20,30,40,0.6);display:none;
+     align-items:center;justify-content:center;z-index:300;padding:1em;}
+.app-modal.on{display:flex;}
+.app-modal-box{background:#fff;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,0.3);
+     padding:1.8em 2em 1.4em;max-width:min(92vw,34em);text-align:left;position:relative;}
+.app-about-close{position:absolute;top:0.35em;right:0.55em;background:none;border:none;
+     font-size:1.5em;line-height:1;cursor:pointer;color:var(--color-muted);padding:0.1em 0.25em;}
+.app-about-close:hover{color:var(--color-ink);}
+.app-about-title{margin:0 0 0.3em;font-size:1.25em;color:var(--color-heading);}
+.app-about-lead{margin:0 0 1em;color:var(--color-muted);}
+.app-about-table{border-collapse:collapse;margin:0 0 1em;width:100%;}
+.app-about-table th{text-align:left;font-weight:600;color:var(--color-label);
+     padding:0.2em 1.2em 0.2em 0;white-space:nowrap;vertical-align:top;}
+.app-about-table td{padding:0.2em 0;color:var(--color-heading);
+     font-family:var(--font-mono);overflow-wrap:anywhere;}
+.app-about-license{margin:0 0 1.2em;font-size:0.9em;color:var(--color-muted);}
+.app-about-actions{display:flex;justify-content:flex-end;}
+
+/* Landing tiles + tool navigation (1.0.1) */
+.tiles-intro{color:var(--color-muted);margin:0 0 1.1rem;}
+.tool-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;}
+.tool-tile{display:flex;flex-direction:column;background:#e8faf1;border:1px solid #cdeede;
+     border-radius:6px;overflow:hidden;}
+.tool-tile-head{background:#b7e6cd;color:#0f5c33;font-weight:600;font-size:1.05em;
+     padding:0.5em 0.7em;display:flex;align-items:center;gap:8px;}
+.tool-tile-head .tile-ic{width:20px;height:20px;flex:0 0 auto;}
+.tool-tile-body{padding:0.7em 0.75em;color:#3a4a42;font-size:0.9em;line-height:1.5;flex:1;}
+.tool-tile-foot{padding:0 0.75em 0.8em;}
+.tool-topnav{margin:0 0 1rem;}
+.btn-tools{background:#fff;color:var(--color-accent);border:1px solid var(--color-accent-border);}
+.btn-tools:hover{background:var(--color-accent-bg);color:var(--color-accent-dark);}
+
+/* Password reveal-while-pressed button (1.0.1) */
+.pw-wrap{position:relative;display:inline-flex;align-items:center;margin-left:0.4em;
+     max-width:100%;vertical-align:middle;}
+.pw-wrap .pw-input{margin-left:0;padding-right:2em;}
+.pw-reveal{position:absolute;right:0.15em;top:0;bottom:0;display:flex;align-items:center;
+     padding:0 0.3em;background:none;border:none;cursor:pointer;color:var(--color-muted);}
+.pw-reveal:hover{color:var(--color-ink);}
+.pw-reveal svg{width:1.1em;height:1.1em;display:block;}
+@media(max-width:480px){.pw-wrap{margin-left:0;width:100%;}}

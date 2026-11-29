@@ -1,0 +1,96 @@
+#
+# t/43-tiles.t - the landing-tiles helpers: tool-id normalisation, the ?tool=
+# URL builder, inferring which tool a results page belongs to, the availability
+# gating of _tool_defs, and the tile grid rendered by _render_tiles.
+#
+use strict;
+use warnings;
+use Test::More;
+use FindBin ();
+
+BEGIN {
+    *CGI::escapeHTML = sub {
+        my $s = $_[0]; return '' unless defined $s;
+        $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s =~ s/"/&quot;/g; $s;
+    } unless defined &CGI::escapeHTML;
+}
+
+require "$FindBin::Bin/testlib.pl";
+
+our ( $ProgName, $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK );
+$ProgName = 'decode_cer.mpl';
+
+no warnings 'redefine', 'once';
+*main::esc      = sub { my $s = $_[0]; defined $s ? $s : '' };
+*main::is_https = sub { $_[0] && $_[0]->{https} ? 1 : 0 };
+use warnings 'redefine', 'once';
+
+main::load_decls(
+    'sub _norm_tool', 'sub _tool_url', 'sub _current_tool',
+    'sub _tool_defs', 'sub _tile_icon', 'sub _render_tiles',
+);
+
+# a minimal CGI-ish object with a param() reader
+{ package MockQ;
+  sub new   { bless { p => $_[1] || {} }, $_[0] }
+  sub param { my ( $s, $k ) = @_; exists $s->{p}{$k} ? $s->{p}{$k} : undef }
+}
+
+#--- _norm_tool ---------------------------------------------------------------
+is( _norm_tool('online'),  'online', 'known tool id passes' );
+is( _norm_tool(' decode '),'decode', 'surrounding space trimmed' );
+is( _norm_tool('bogus'),   '',       'unknown id -> empty' );
+is( _norm_tool(undef),     '',       'undef -> empty' );
+
+#--- _tool_url ----------------------------------------------------------------
+is( _tool_url('online'), '/cgi-bin/decode_cer.mpl?tool=online', 'url with a tool' );
+is( _tool_url(''),       '/cgi-bin/decode_cer.mpl',             'bare url (tile picker)' );
+is( _tool_url(undef),    '/cgi-bin/decode_cer.mpl',             'undef -> bare url' );
+
+#--- _current_tool (which tool a results page belongs to) ---------------------
+is( _current_tool( MockQ->new({ p_onlinebtn => 1 }) ), 'online', 'online inferred from action' );
+is( _current_tool( MockQ->new({ p_pfxbtn => 1 }) ),    'pfx',    'pfx inferred' );
+is( _current_tool( MockQ->new({ p_jksbtn => 1 }) ),    'jks',    'jks inferred' );
+is( _current_tool( MockQ->new({ p_csr_new => 1 }) ),   'csr',    'csr inferred' );
+is( _current_tool( MockQ->new({ p_query => 1 }) ),     'decode', 'decode inferred' );
+is( _current_tool( MockQ->new({ tool => 'online' }) ), 'online', 'tool param used on a form page' );
+is( _current_tool( MockQ->new({}) ),                   '',       'nothing selected -> empty' );
+
+#--- _tool_defs availability gating -------------------------------------------
+{
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 0, 0, 0, 0 );
+    my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );
+    is_deeply( [ map { $_->{id} } @a ], ['decode'],
+               'only Decode when nothing else is available' );
+}
+{
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
+    my $q = MockQ->new({}); $q->{https} = 1;
+    my @a = grep { $_->{avail} } _tool_defs($q);
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online/],
+               'all tools when everything is available and HTTPS' );
+}
+{
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
+    my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );   # not HTTPS
+    ok( !( grep { $_->{id} eq 'pfx' } @a ), 'PFX tile hidden without HTTPS' );
+}
+
+#--- _render_tiles output -----------------------------------------------------
+{
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 0, 0, 1 );
+    my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );
+    my $out = '';
+    open my $fh, '>', \$out or die;
+    my $old = select $fh;
+    _render_tiles( MockQ->new({}), \@a );
+    select $old; close $fh;
+    like( $out, qr/class="tool-tiles"/,       'tiles grid rendered' );
+    like( $out, qr/Run tool/,                 '"Run tool" button present' );
+    like( $out, qr/\?tool=online/,            'a tile links to its tool via ?tool=' );
+    like( $out, qr/<svg class="tile-ic"/,     'tile carries an inline icon' );
+    is( scalar( () = $out =~ /class="tool-tile"/g ), 3,
+        'one tile per available tool (decode + csr + online here)' );
+}
+
+done_testing();

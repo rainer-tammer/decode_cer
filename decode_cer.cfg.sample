@@ -167,8 +167,10 @@
 #ASSET_DIR = /var/www/html/decode_cer   # e.g. /opt/decode_cer/htdocs in the container
 
 # --- footer ---------------------------------------------------------------
-# Contact address in the page footer ("Questions? Contact ..."). The footer
-# also shows "openssl vX.Y.Z" when the openssl binary is available.
+# The footer shows "decode_cer vX.Y.Z | openssl vX.Y.Z" (the openssl segment
+# when the binary is available). Version, OpenSSL, run mode, copyright and the
+# licence are in the About dialog (click the title-bar logo).
+# CONTACT_EMAIL is reserved and not shown as of 1.0.1, but is still parsed.
 #CONTACT_EMAIL = change.me@acme.com
 
 # --- CSR generator defaults ----------------------------------------------

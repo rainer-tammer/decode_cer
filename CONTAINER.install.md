@@ -122,7 +122,7 @@ cp container/decode_cer.cfg.container /etc/decode_cer/decode_cer.cfg
 | `CUSTOMER_TRUSTED_CA_DIR` | **leave as-is** | where internal CA roots are mounted (section 6) |
 | `ENABLE_PROXY`, `PROXY` | **edit** | your egress proxy, or `ENABLE_PROXY = 0` for a direct route |
 | `PROXY_USER`, `PROXY_PASSWD` | if needed | uncomment for an authenticating proxy |
-| `CONTACT_EMAIL` | **edit** | shown in the page footer |
+| `CONTACT_EMAIL` | optional | reserved — not shown as of 1.0.1 (the footer contact line was removed; see README) |
 | `HSTS` | optional | leave default unless you have a reason to change it |
 
 See `decode_cer.cfg.sample` in the package root for every available key.

@@ -1,3 +1,4 @@
+.gitattributes
 .gitignore
 CHANGELOG
 CHANGELOG.html
@@ -84,6 +85,11 @@ t/36-ssrf-pin.t
 t/37-asset-ver.t
 t/38-crl-openssl.t
 t/39-dup-banner.t
+t/40-sclient-trace.t
+t/41-openssl-cap-cache.t
+t/42-about.t
+t/43-tiles.t
+t/44-ui.t
 t/testlib.pl
 META.yml                                 Module YAML meta-data (added by MakeMaker)
 META.json                                Module JSON meta-data (added by MakeMaker)

@@ -102,7 +102,8 @@ ok( !_ip_is_blocked( '8.8.8.8', 0 ), 'public allowed' );
     ok( proxy_active(), 'proxy active when ENABLE_PROXY and PROXY set' );
     is( ( route_for_host( 'www.example.com', 0 ) )[0], 'proxy',  'public -> proxy' );
     is( ( route_for_host( 'host.acme.com', 0 ) )[0], 'direct', 'local -> direct' );
-    is( ( route_for_host( 'host.acme.com', 1 ) )[0], 'proxy',  'force_proxy overrides local' );
+    is( ( route_for_host( 'www.example.com', 1 ) )[0], 'direct', 'no_proxy forces direct (public)' );
+    is( ( route_for_host( 'host.acme.com', 1 ) )[0],   'direct', 'no_proxy forces direct (local)' );
 
     # master switch off
     $ENABLE_PROXY = 0;

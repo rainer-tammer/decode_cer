@@ -16,7 +16,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=localhost/decode_cer:1.0.0
+Image=localhost/decode_cer:1.0.1
 Exec=prime
 Environment=TZ=Europe/Berlin
 # Extra prime_trust.pl flags (keep them space-free):

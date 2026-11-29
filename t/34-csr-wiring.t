@@ -13,6 +13,7 @@ use FindBin ();
 
 my $dir = "$FindBin::Bin/..";
 my $src = do { local $/; open my $f, '<', "$dir/decode_cer.mpl" or die $!; <$f> };
+my $css = do { local $/; open my $f, '<', "$dir/decode_cer.css" or die $!; <$f> };
 
 #--- the per-cert "New CSR" button ---------------------------------------------
 like( $src, qr/\$csr_btn\s*=\s*\(\s*!\$is_ca\s*&&\s*\$HAVE_OPENSSL\s*\)/,
@@ -42,5 +43,46 @@ unlike( $gen, qr/esc\(\s*\$key_pem\s*\)/, 'private key is never printed into the
 #--- the CSR itself is public: shown in a textarea, downloaded client-side ------
 like( $gen, qr/id="csr-pem"/,                 'CSR shown in a textarea (public)' );
 like( $gen, qr/application\/pkcs10/,          'client-side blob download for the CSR' );
+
+#--- ?tool=csr opens the real entry mask directly (not the launcher) -----------
+like( $src, qr/_norm_tool\(\s*scalar \$query->param\('tool'\)\s*\)\s*eq\s*'csr'/,
+      '?tool=csr is routed in the dispatch' );
+like( $src, qr/p_csr_new'\)\s*\n?\s*\|\|\s*_norm_tool[^\n]*\n?[^\n]*csr_form_page/s,
+      '?tool=csr goes straight to csr_form_page (skips the launcher)' );
+
+#--- the CSR form's single logical button row ----------------------------------
+my ($form) = $src =~ /(sub csr_form_page\b.*?\n\}\n)/s;
+ok( $form, 'csr_form_page located' );
+like( $form, qr/\$mid\s*=\s*length \$pem/,
+      'the middle button depends on whether the form was primed from a cert' );
+like( $form, qr/form="csr-cancel-form" class="btn">Cancel/,
+      'primed-from-cert: a Cancel button bound to the re-decode form' );
+like( $form, qr/type="reset" class="btn">Clear/,
+      'blank (tile) form: a Clear button that resets the fields' );
+# Cancel re-POSTs the primed certificate to the decoder instead of history.back()
+# (the decoded page is a no-store POST result -> Back shows "Document Expired").
+unlike( $form, qr/history\.back\(\)/,
+      'Cancel does not rely on history.back()' );
+like( $form, qr/<form id="csr-cancel-form" method="POST"[\s\S]{0,200}name="p_cert"[\s\S]{0,120}name="p_query"[\s\S]{0,120}name="p_cancel_return"/,
+      'the Cancel form re-decodes the primed certificate and marks the return' );
+like( $src, qr/if \( \$query->param\('p_cancel_return'\) \)[\s\S]{0,200}page_banner\( 'info'/,
+      'the re-decode page shows an info banner about key/password-protected content' );
+like( $form, qr/>Tools<\/a>/,                  'a Tools button in the action row' );
+like( $form, qr/\n  page_foot\(\$query\);/,
+      'no separate New query / Tools footer row on the CSR form' );
+
+#--- layout: one green tool-section wraps three light-blue sub-sections --------
+unlike( $form, qr/<h1>New Certificate Request/,
+      'no separate black heading above the box' );
+like( $form, qr/class="tool-section">[\s\S]{0,20}<h2 class="tool-section-title">New Certificate Request \(CSR\)/,
+      'one outer green box titled "New Certificate Request (CSR)"' );
+my @subs = $form =~ /class="sub-section"><h2 class="sub-section-title">([^<]+)</g;
+is( scalar(@subs), 3, 'three sub-sections inside the green box' );
+is_deeply( \@subs, [ 'Subject', 'Subject alternative names', 'Key &amp; signature' ],
+      'the sub-section headings are kept, in order' );
+like( $css, qr/\.sub-section\{background:#eaf3fc/,
+      'the light-blue sub-section panel is styled' );
+like( $css, qr/\.sub-section-title\{[^}]*background:#cfe3f7/,
+      'the sub-section heading uses the light-blue bar' );
 
 done_testing();

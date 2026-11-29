@@ -1,4 +1,4 @@
-decode_cer version 1.0.0
+decode_cer version 1.0.1
 
 Changelog
 =========
@@ -9,6 +9,71 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.0.1] - 2026-11-29
+====================
+
+Added
+-----
+
+- Tile-based landing screen. The home page now opens on a responsive grid of
+  tool tiles (Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore, Check a
+  live server), each with a short description and a "Run tool" button, instead
+  of one long stacked page. Picking a tile opens just that tool's form
+  (server-side, via a ?tool= selector - no new client-side script, and each tool
+  is bookmarkable). Only the tools the deployment actually has are shown, and
+  the grid reflows from several columns to one with the viewport width.
+- A Tools button is shown alongside every New query button: Tools returns to the
+  tile picker, New query reopens the current tool's blank form.
+- Live-server routing is now automatic. Non-local targets are routed through the
+  proxy without any checkbox. The former "Ignore local network (fetch via
+  proxy)" option is replaced by a Disable proxy override that forces a direct
+  connection for the target. Revocation (CRL/OCSP) lookups ignore this override
+  and always follow the configured proxy and local-network excludes.
+- The Check a live server intro now lists the revocation-proxy note and the
+  configured proxy excludes (local network) verbatim as a bullet list, so the
+  routing is visible before a query is run.
+
+Changed
+-------
+
+- Faster tooltips. Info-icon tooltips now use a lightweight custom bubble that
+  appears about 30% sooner than the browser's native title delay; the accessible
+  name stays on aria-label.
+- Consistent panel text. Inside a tool panel, all labels, field hints and notes
+  now read in the default ink colour (like the checkbox labels) instead of a
+  black/grey mix. Result and output areas keep their lighter hierarchy.
+- New CSR page layout. The whole form now sits in one green tool box titled New
+  Certificate Request (CSR) (the separate black heading is gone, and the intro
+  moved inside the box). The Subject, Subject alternative names and Key &
+  signature sections became inset light-blue sub-panels, matching the single-box
+  look of the other tools while keeping their headings.
+
+Fixed
+-----
+
+- "Cancel" on the New CSR screen no longer dead-ends. When the CSR form was
+  primed from a decoded certificate, Cancel used the browser's history, but the
+  decoded page is a no-store POST result, so Firefox showed "Document Expired".
+  This affected every source whose decode is a POST - a live-server check, a
+  PKCS#12/PFX or a Java keystore (both uploaded with a password), and a paste.
+  Cancel now re-decodes the certificate it was primed from via a fresh request,
+  returning to the decoded view. Only the certificate itself (public) is
+  resubmitted - never the private key, the store password, the uploaded file, or
+  a live re-fetch. The returned page carries a styled info banner noting that
+  any private-key or password-protected material from the original source was
+  not carried back.
+- Oversized requests now report an error. A POST larger than MAX_POST (4 MiB)
+  made CGI abort parsing and arrive with no parameters, silently dropping the
+  user back to the landing page. It now shows a clear "Request too large" error
+  page.
+- A failed live-server check keeps your input. A bad host:port or a fetch error
+  now re-renders the online form prefilled (host, StartTLS, Disable-proxy and
+  trace options) so you can correct and resubmit instead of retyping.
+- Input length caps. Every text and password field now carries a maxlength (host
+  255, keystore/PFX aliases 255, passwords 256, and the CSR subject fields at
+  their RFC 5280 upper bounds), giving immediate feedback on over-long input.
+- The New CSR page now shows the Tools top-nav like every other tool.
 
 [1.0.0] - 2026-11-28
 ====================
@@ -45,8 +110,18 @@ Added
   for a new key (RSA 2048/3072/4096 or EC P-256/384/521) and signature digest,
   or an existing pasted key for a same-key renewal.
 - Online check ("Check a live server"): fetches the chain a host actually serves
-  via openssl s_client, and reports the negotiated TLS version and cipher and
-  the OCSP-stapling status.
+  via openssl s_client, and reports the negotiated TLS version, cipher,
+  key-exchange group (ephemeral key / curve; Peer Temp Key and Server Temp Key
+  labels both recognised), the handshake signature type, ALPN protocol, TLS
+  compression (flagged if not NONE), secure-renegotiation support, and — on TLS
+  1.2 — extended-master-secret status, plus the OCSP-stapling status. An
+  optional "Show offered groups & signature algorithms" box (shown only when the
+  local openssl was built with enable-ssl-trace) additionally lists, via
+  s_client -trace, the groups, signature algorithms and TLS versions the client
+  advertised, and the negotiated cipher suite's IANA name and wire code. For KEM
+  / PQC-hybrid key exchange (e.g. X25519MLKEM768), which openssl prints no Temp
+  Key line for, the key-exchange group is recovered from the ServerHello in that
+  trace.
 - Revocation checks via CRL (fetched and cached as a parsed serial index) and
   OCSP, routed through the forward proxy where configured.
 - Conversions / downloads. PEM/DER, PKCS#8 (plain and encrypted), PKCS#12 and
@@ -55,7 +130,14 @@ Added
 - OpenSSL 3.x support (OPENSSL_BIN/OPENSSL_CONF/OPENSSL_MODULES): an
   auto-detected capability model drives the legacy provider, -legacy export and
   provider-env injection, kept apart from the system 1.0.2 that Apache and the
-  Perl XS modules link.
+  Perl XS modules link. The version and -trace probes are cached in $CA_CACHE,
+  keyed on the binary's path, mtime and size, so under plain CGI a fresh process
+  re-execs openssl only when the binary actually changes.
+- About dialog. Clicking the title-bar logo opens an About box showing the tool
+  version, the OpenSSL version, the server run mode (plain CGI, mod_perl or
+  FastCGI, auto-detected), the copyright and the GPLv3+ licence. Closes on OK,
+  the x, Esc/Enter or a backdrop click. The footer is now just decode_cer vX.Y.Z
+  | openssl vX.Y.Z (contact details moved into the dialog).
 - Configuration. Validity-period warning schedule (VALIDITY_PERIODE),
   intercepting-CA banner (INTERCEPT_CA), forward proxy with a LOCAL_NETWORK
   direct-route list, configurable footer contact (CONTACT_EMAIL), top-right menu

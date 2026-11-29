@@ -8,7 +8,7 @@
 # generated lives under ./container/build, which is safe to delete.            #
 #                                                                              #
 # Usually invoked as `make container`. Direct use:                             #
-#   ./build.sh                      # build :1.0.0 (and :latest)               #
+#   ./build.sh                      # build :<version> (and :latest)           #
 #   WITH_JAVA=1 ./build.sh          # include a JRE to read JKS keystores      #
 #   OPENSSL_SHA256=<hex> ./build.sh # verify the OpenSSL tarball checksum      #
 #                                                                              #
@@ -22,7 +22,10 @@ PKG="$(cd "$HERE/.." && pwd)"
 BUILD="$HERE/build"
 
 IMAGE="${IMAGE:-decode_cer}"
-TAG="${TAG:-1.0.0}"
+# Default the tag to the application version ($VERSION in decode_cer.mpl) so the
+# image tag tracks the source and cannot drift. Override with TAG=... if needed.
+TAG="${TAG:-$(awk -F"'" '/^our \$VERSION/{print $2; exit}' "$PKG/decode_cer.mpl")}"
+: "${TAG:=1.0.1}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.9}"
 WITH_JAVA="${WITH_JAVA:-0}"
 BASE_IMAGE="${BASE_IMAGE:-registry.access.redhat.com/ubi9/ubi:latest}"

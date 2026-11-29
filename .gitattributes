@@ -1,0 +1,11 @@
+# Line-ending policy for decode_cer.
+#
+# This tool deploys to AIX/Linux: Perl CGI, shell scripts, systemd units and the
+# Containerfile. A stray CR there breaks a shebang, a here-doc or a unit file, so
+# we never store or check out CRLF. Normalize every text file to LF in the repo
+# AND in the working copy on every platform (Windows included) - set once here
+# instead of relying on each contributor's core.autocrlf.
+* text=auto eol=lf
+
+# Binary assets - never normalized, never diffed as text.
+*.png binary

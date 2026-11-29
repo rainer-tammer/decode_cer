@@ -1,4 +1,4 @@
-decode_cer version 1.0.0
+decode_cer version 1.0.1
 
 decode_cer in a container
 =========================
@@ -155,8 +155,9 @@ Start from the shipped template and edit:
   Notes: uncomment for an authenticating proxy
 
   Key: CONTACT_EMAIL
-  Edit?: edit
-  Notes: shown in the page footer
+  Edit?: optional
+  Notes: reserved — not shown as of 1.0.1 (the footer contact line was removed;
+	 see README)
 
   Key: HSTS
   Edit?: optional

@@ -12,8 +12,9 @@ use warnings;
 use Test::More;
 use FindBin ();
 
-our ( $ProgName, $CONTROLS_SHOWN, $POST_CONTROLS_CONTENT );
+our ( $ProgName, $CONTROLS_SHOWN, $POST_CONTROLS_CONTENT, $REQ_TOOL );
 $ProgName = 'decode_cer.mpl';
+$REQ_TOOL = '';
 our ( $RC, $TS );    # controllable render_chain / trust_section output
 
 require "$FindBin::Bin/testlib.pl";
@@ -24,7 +25,7 @@ no warnings 'redefine', 'once';
 *main::trust_section = sub { $main::TS };
 use warnings 'redefine', 'once';
 
-main::load_decls('sub chain_controls');
+main::load_decls('sub chain_controls', 'sub _tool_url');
 
 # The decision page_foot makes (kept in lock-step with the code under review).
 sub foot_shown {
@@ -38,6 +39,13 @@ sub foot_shown {
     $CONTROLS_SHOWN = 0; $POST_CONTROLS_CONTENT = 0;
     my $html = chain_controls( [] );
     like( $html, qr/New query/,    'controls still show their own New query' );
+    like( $html, qr/>Tools</,      'controls show a Tools button' );
+    # order: New query, then Analyze chain, then Tools (Tools is rightmost)
+    my $pos_nq = index( $html, 'New query' );
+    my $pos_an = index( $html, 'Analyze chain' );
+    my $pos_to = index( $html, '>Tools<' );
+    ok( $pos_nq >= 0 && $pos_an > $pos_nq && $pos_to > $pos_an,
+        'button order is New query -> Analyze chain -> Tools (Tools rightmost)' );
     is( $CONTROLS_SHOWN, 1,        'CONTROLS_SHOWN set' );
     is( $POST_CONTROLS_CONTENT, 0, 'nothing after the buttons -> POST flag 0' );
 }

@@ -8,7 +8,7 @@
 # is rendered verbatim inside a <pre>.
 #
 #   Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [input.md] [output.html]
-#     e.g.  perl render-doc.pl --version=1.0.0 README.md
+#     e.g.  perl render-doc.pl --version=1.0.1 README.md
 #
 # --version sets the sidebar/hero version (otherwise read from $VERSION in a
 # sibling decode_cer.mpl). --brand sets the name shown
