@@ -6969,22 +6969,22 @@ sub conversion_panel
 
   #--- PEM block ------------------------------------------------------------
   print qq{<div class="conv-block"><span class="conv-label">PEM</span>\n};
-  $item->( 'cert', 'Certificate', 'End-entity certificate (<code>-----BEGIN CERTIFICATE-----</code>).' )
+  $item->( 'cert', 'Certificate', 'End-entity certificate (<code>-----BEGIN CERTIFICATE-----</code>, <code>.crt</code>).' )
       if defined $c->{cert} && length $c->{cert};
-  $item->( 'key_trad', 'Private key &ndash; traditional', 'Unencrypted PKCS#1 / SEC1 key (<code>RSA/EC/DSA PRIVATE KEY</code>).' );
-  $item->( 'key_pkcs8', 'Private key &ndash; PKCS#8', 'Unencrypted PKCS#8 key (<code>PRIVATE KEY</code>).' )
+  $item->( 'key_trad', 'Private key &ndash; traditional', 'Unencrypted PKCS#1 / SEC1 key (<code>-----BEGIN RSA/EC/DSA PRIVATE KEY-----</code>, <code>.key</code>).' );
+  $item->( 'key_pkcs8', 'Private key &ndash; PKCS#8', 'Unencrypted PKCS#8 key (<code>-----BEGIN PRIVATE KEY-----</code>, <code>.key</code>).' )
       if $HAVE_OPENSSL;
-  $item->( 'fullchain', 'Full chain', 'Leaf + intermediates (+ root), leaf first &ndash; for web servers.' );
-  $item->( 'inter', 'Intermediates', 'CA certificates only, without the root.' )
+  $item->( 'fullchain', 'Full chain', 'Leaf + intermediates (+ root), leaf first &ndash; for web servers (<code>.pem</code>).' );
+  $item->( 'inter', 'Intermediates', 'CA certificates only, without the root (<code>.pem</code>).' )
       if length $inter_pem;
-  $item->( 'inter_root', 'Intermediates + root', 'CA certificates including the root.' )
+  $item->( 'inter_root', 'Intermediates + root', 'CA certificates including the root (<code>.pem</code>).' )
       if $has_root;
-  $item->( 'bundle', 'Everything bundle', 'Private key + leaf + chain in one file.' );
+  $item->( 'bundle', 'Everything bundle', 'Private key + leaf + chain in one file (<code>.pem</code>).' );
   if ($HAVE_OPENSSL)
   {
     print qq{<div class="conv-item">}
         . qq{<button type="submit" name="dl" value="key_enc" class="btn conv-btn">Encrypted key</button>}
-        . qq{<span class="conv-desc">Passphrase-protected PKCS#8, AES-256. Passphrase: }
+        . qq{<span class="conv-desc">Passphrase-protected PKCS#8 (<code>-----BEGIN ENCRYPTED PRIVATE KEY-----</code>, <code>.key</code>), AES-256. Passphrase: }
         . qq{<input type="password" name="out_keypass" maxlength="256" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" class="pw-input pw-sm"></span></div>\n};
   }
   print qq{</div>\n};
@@ -6993,8 +6993,8 @@ sub conversion_panel
   print qq{<div class="conv-block"><span class="conv-label">DER</span>\n};
   $item->( 'cert_der', 'Certificate', 'Binary X.509 certificate (<code>.der</code>).' )
       if defined $c->{cert} && length $c->{cert};
-  $item->( 'key_der_trad', 'Private key &ndash; traditional', 'Binary PKCS#1 / SEC1 key.' );
-  $item->( 'key_der_pkcs8', 'Private key &ndash; PKCS#8', 'Binary PKCS#8 key.' )
+  $item->( 'key_der_trad', 'Private key &ndash; traditional', 'Binary PKCS#1 / SEC1 key (<code>.der</code>).' );
+  $item->( 'key_der_pkcs8', 'Private key &ndash; PKCS#8', 'Binary PKCS#8 key (<code>.der</code>).' )
       if $HAVE_OPENSSL;
   $item->( 'chain_p7b', 'Full chain (PKCS#7, no root)', 'Leaf + intermediates as a binary PKCS#7 bundle (<code>.p7b</code>).' )
       if $HAVE_OPENSSL && defined $c->{cert} && length $c->{cert};
@@ -7019,8 +7019,8 @@ sub conversion_panel
         . qq{<input type="password" name="out_pfxpass" maxlength="256" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" class="pw-input pw-sm"></label>}
         . qq{ <label class="checkbox-label" style="margin:0">Alias: }
         . qq{<input type="text" name="out_pfxalias" maxlength="255" value="$alias_def" class="pw-input pw-sm conv-alias"></label></div>\n};
-    $item->( 'pfx', 'Build PFX (no root)', 'PKCS#12 with key + leaf + intermediates, without the root.' );
-    $item->( 'pfx_root', 'Build PFX (with root)', 'PKCS#12 including the root certificate.' )
+    $item->( 'pfx', 'Build PFX (no root)', 'PKCS#12 with key + leaf + intermediates, without the root (<code>.pfx</code>).' );
+    $item->( 'pfx_root', 'Build PFX (with root)', 'PKCS#12 including the root certificate (<code>.pfx</code>).' )
         if $has_root;
     print qq{</div>\n};
   }
@@ -7035,7 +7035,7 @@ sub conversion_panel
         . qq{ <label class="checkbox-label" style="margin:0">Alias: }
         . qq{<input type="text" name="out_jksalias" maxlength="255" value="$alias_def" class="pw-input pw-sm conv-alias"></label></div>\n};
     $item->( 'jks', 'Build JKS (no root)', 'Legacy Java KeyStore (<code>.jks</code>) with key + leaf + intermediates. Password min. 6 chars.' );
-    $item->( 'jks_root', 'Build JKS (with root)', 'Java KeyStore including the root certificate.' )
+    $item->( 'jks_root', 'Build JKS (with root)', 'Java KeyStore including the root certificate (<code>.jks</code>).' )
         if $has_root;
     print qq{<div class="conv-row conv-note">Note: <code>.jks</code> is the legacy format. On Java 8+ the }
         . qq{<code>.p12</code> above also loads directly as a keystore of type <code>PKCS12</code>.</div>\n};

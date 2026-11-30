@@ -14,16 +14,16 @@ regressions introduced in 1.0.3/1.0.4 and hardens several residuals. Optional
 one-time cleanup on upgrade: `rm -f /www/certcache/crl/*.idx` (see the README).
 
 ### Fixed (regressions)
-- **N2: the shipped Apache config did not parse.** `httpd-decode_cer.conf` carried
-  trailing comments on the `LimitRequestBody` / `RLimitCPU` / `RLimitMEM`
-  directive lines, which Apache rejects, so a container built from 1.0.4 would
-  not start (and the L7 limits were never in effect). The comments are now on
-  their own lines.
+- **N2: the shipped Apache config did not parse.** `httpd-decode_cer.conf` 
+  carried trailing comments on the `LimitRequestBody` / `RLimitCPU` / 
+  `RLimitMEM` directive lines, which Apache rejects, so a container built 
+  from 1.0.4 would not start (and the L7 limits were never in effect). The 
+  comments are now on their own lines.
 - **N1: the root-run trust primer could be redirected by a symlink.**
-  `prime_trust.pl` runs as root but writes the per-certificate completion files
-  into the web-writable cache. It opened a predictable `"$path.$$.tmp"` with `>`,
-  so a symlink planted there by the web user could make root overwrite an
-  arbitrary file. `write_file` now creates the temp with `O_CREAT|O_EXCL|
+  `prime_trust.pl` runs as root but writes the per-certificate completion 
+  files into the web-writable cache. It opened a predictable `"$path.$$.tmp"` 
+  with `>`, so a symlink planted there by the web user could make root overwrite 
+  an arbitrary file. `write_file` now creates the temp with `O_CREAT|O_EXCL|
   O_NOFOLLOW` under an unpredictable name, hands the file to the cache dir's
   owner with an fd-based `chown` (so no root-owned file is left behind and no
   recursive chown is needed), and the remaining `chown -R` is now `-h`
@@ -36,8 +36,9 @@ one-time cleanup on upgrade: `rm -f /www/certcache/crl/*.idx` (see the README).
   TRUSTED verdict to UNTRUSTED. The walk now does a depth-first climb with
   backtracking (`_trust_climb`): it explores every signing candidate and returns
   TRUSTED if any path reaches an anchor, so a look-alike cannot hide the genuine
-  path. The search is bounded by depth and an overall node-expansion budget, so a
-  crafted dense signing graph cannot make it blow up. The same-origin write gate now accepts only `Sec-Fetch-Site: same-origin`
+  path. The search is bounded by depth and an overall node-expansion budget, so 
+  a crafted dense signing graph cannot make it blow up. The same-origin write 
+  gate now accepts only `Sec-Fetch-Site: same-origin`
   (not `same-site`/`none`), and the online check runs only for a same-origin
   POST, so a cross-origin or GET request can no longer make the server connect
   out.
@@ -60,8 +61,8 @@ one-time cleanup on upgrade: `rm -f /www/certcache/crl/*.idx` (see the README).
   when the directory is owned-and-writable by the web user (the wrong-migration
   symptom).
 - **F5: trailing-dot host normalisation.** The online check stripped a trailing
-  dot only in one code path, so `localhost.:5432` could be forwarded to the proxy
-  verbatim. The dot is now stripped at the single host parse point.
+  dot only in one code path, so `localhost.:5432` could be forwarded to the 
+  proxy verbatim. The dot is now stripped at the single host parse point.
 - **L4:** the temp-file reaper now also removes stranded `cvcrl*` CRL-verify
   temp files.
 - **N3:** the Kubernetes manifest (`decode_cer-kube.yaml`) is migrated to the
@@ -116,8 +117,8 @@ constraint checks, and HTTPS CRL/OCSP connection pinning.
   HTML source into the browser. Both cases now render a proper, styled page
   (HTTP 200) with a *New query* action, matching the rest of the tool.
 - **Encrypted-key download with no password.** Requesting an AES-256 encrypted
-  private key (`key_enc` / `key_der_enc`) without entering a password now shows a
-  styled *Password required* banner and lets the user enter one, instead of
+  private key (`key_enc` / `key_der_enc`) without entering a password now shows 
+  a styled *Password required* banner and lets the user enter one, instead of
   producing an unusable file.
 - **Proxy mentioned only when one is configured.** The decoding spinner's
   revocation note and the OCSP result note now append "through the proxy" /
@@ -132,8 +133,8 @@ constraint checks, and HTTPS CRL/OCSP connection pinning.
   every row to the header's column count.
 - **Wide configuration tables overflowed the page.** Long inline-code values
   (e.g. the `$VALIDITY_PERIODE` schedule) were set `white-space:nowrap`, forcing
-  horizontal scrolling. Such values now wrap; the identifier (first) column still
-  stays on one line.
+  horizontal scrolling. Such values now wrap; the identifier (first) column 
+  still stays on one line.
 
 ## [1.0.3] - 2026-11-29
 
@@ -152,7 +153,8 @@ from 1.0.1 requires a one-time directory/config migration: see "Upgrading from
   (`MOZILLA_CA`/`CHROME_CA`/`MICROSOFT_CA`/`APPLE_CA`/`CHROME_DISTRUST`) now
   default to `$TRUSTED_CA_DIR/<name>`, so you normally set only `TRUSTED_CA_DIR`.
   `TRUST_CA` is now purely an optional *extra* admin bundle, not the Mozilla
-  fallback. Defaults: `CA_CACHE=/www/certcache/cache`, `CONV_TMP=/www/certcache/tmp`.
+  fallback. 
+  Defaults: `CA_CACHE=/www/certcache/cache`, `CONV_TMP=/www/certcache/tmp`.
 - **`prime_trust.pl`** gains `--trust-dir` and runs as root: bundles go to the
   root-owned trust dir, the completion cache to the web-writable cache dir.
 - The **container entrypoint** lays this out automatically and runs the primer
@@ -213,8 +215,8 @@ from 1.0.1 requires a one-time directory/config migration: see "Upgrading from
   also covers `192.0.0.0/24`, `198.18.0.0/15`, IPv6 `2002::/16`, `fec0::/10`,
   NAT64 `64:ff9b::/96` and IPv4-compatible `::a.b.c.d`; a trailing dot is
   stripped from the host; and when there is no outbound proxy to vet egress, a
-  host that resolves to an address we cannot clear is refused rather than fetched.
-  Both the direct and proxied paths vet the resolved address.
+  host that resolves to an address we cannot clear is refused rather than 
+  fetched. Both the direct and proxied paths vet the resolved address.
 
 ### Security: stage 4
 
