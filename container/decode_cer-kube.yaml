@@ -29,10 +29,14 @@ data:
     OPENSSL_CONF      = /usr/local/openssl/ssl/openssl.cnf
     OPENSSL_MODULES   = /usr/local/openssl/lib/ossl-modules
     OPENSSL_VER       = 3
-    PFX_EXPORT_LEGACY = 1
+    PFX_EXPORT_LEGACY = 0
     ASSET_DIR = /opt/decode_cer/htdocs
-    CA_CACHE  = /www/certcache
-    CRL_CACHE = /www/certcache/crl
+    # L1 layout: trust anchors live in a root-owned directory; only the caches
+    # and temp dir below are web-writable. /www/certcache itself is root-owned.
+    CA_CACHE       = /www/certcache/cache
+    CRL_CACHE      = /www/certcache/crl
+    CONV_TMP       = /www/certcache/tmp
+    TRUSTED_CA_DIR = /www/certcache/trusted-ca.d
     CUSTOMER_TRUSTED_CA_DIR = /etc/decode_cer/customer-trusted-ca.d
     ENABLE_PROXY = 1
     PROXY        = http://proxy.acme.com:3128
@@ -58,7 +62,7 @@ metadata:
 spec:
   containers:
     - name: decode-cer
-      image: localhost/decode_cer:1.0.3
+      image: localhost/decode_cer:1.0.5
       imagePullPolicy: IfNotPresent
       env:
         - name: SERVER_NAME

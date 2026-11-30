@@ -22,7 +22,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=localhost/decode_cer:1.0.3
+Image=localhost/decode_cer:1.0.5
 PublishPort=8443:8443
 Environment=SERVER_NAME=cert.acme.com
 Environment=TZ=Europe/Berlin

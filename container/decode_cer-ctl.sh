@@ -20,7 +20,7 @@
 set -eu
 
 # --- settings (override via /etc/decode_cer/decode_cer.env) -------------------
-IMAGE="${IMAGE:-localhost/decode_cer:1.0.4}"
+IMAGE="${IMAGE:-localhost/decode_cer:1.0.5}"
 NAME="${NAME:-decode_cer}"
 HOST_PORT="${HOST_PORT:-8443}"
 SERVER_NAME="${SERVER_NAME:-cert.acme.com}"

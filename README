@@ -1,4 +1,4 @@
-decode_cer version 1.0.4
+decode_cer version 1.0.5
 
 decode_cer
 ==========
@@ -668,6 +668,23 @@ Behavioural changes to be aware of (no config needed):
 
 The remaining audit fixes (CRL authentication, trust-chain CA checks, SSRF, CSRF
 and temp-file hardening) ship in the same 1.0.3 line and need no configuration.
+
+Upgrading from 1.0.3 / 1.0.4 to 1.0.5
+=====================================
+
+1.0.5 is a follow-up security release (re-audit). The code fixes need no action,
+but there is one optional one-time cleanup:
+
+    # Drop any CRL serial indexes written before 1.0.3 (they carry no signature
+    # verification). 1.0.5 ignores an unverified index, so this just reclaims space;
+    # fresh indexes are re-fetched and re-verified on demand.
+    rm -f /www/certcache/crl/*.idx
+
+Everything else (the trust-chain backtracking fix, the primer symlink hardening,
+the Apache config fix, the key-type fast-path, and the config-file corrections)
+is in the code and the shipped container files, so just pull the new image or
+replace the scripts. If you deploy the container, note that the 1.0.4 Apache
+config would not start at all (a syntax error); 1.0.5 fixes it.
 
 --------------------------------------------------------------------------------
 

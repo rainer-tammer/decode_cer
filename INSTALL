@@ -61,7 +61,7 @@ Trust stores + CA cache (one script: prime_trust.pl)
   sudo perl prime_trust.pl --dir=/www/certcache/cache \
        --trust-dir=/www/certcache/trusted-ca.d \
        --proxy=http://proxy.acme.com:3128
-  sudo chown -R nobody:nobody /www/certcache/cache
+  sudo chown -Rh nobody:nobody /www/certcache/cache
   # Subset with --only=mozilla,chrome ; skip pieces with --no-cache / --no-distrust.
   # MOZILLA_CA/CHROME_CA/MICROSOFT_CA/APPLE_CA/CHROME_DISTRUST fall back to
   # $TRUSTED_CA_DIR/<name>, so priming turns on the "Validate trust" table.
@@ -71,7 +71,7 @@ Trust stores + CA cache (one script: prime_trust.pl)
       --dir=/www/certcache/cache --trust-dir=/www/certcache/trusted-ca.d \
       --proxy=http://proxy.acme.com:3128 \
       --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com" \
-      && chown -R nobody:nobody /www/certcache/cache
+      && chown -Rh nobody:nobody /www/certcache/cache
   # Exit status is non-zero if any store failed, so cron can alert on it too.
 
 Configuration

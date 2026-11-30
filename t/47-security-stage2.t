@@ -11,10 +11,13 @@ my $src = do { local $/; open my $f, '<', "$dir/decode_cer.mpl" or die $!; <$f> 
 #--- F2: issuers must be CAs; leaf trusted only by exact fp; self-sign verified -
 like( $src, qr/next unless cert_is_ca\( \$cand->\{der\} \);\s*#\s*F2/,
       'find_issuer_candidates requires every issuer to be a CA' );
-like( $src, qr/my \$reached = \$trusted_fp\{ _fp\(\$leaf_der\) \} \? 1 : 0;/,
-      'the leaf is trusted only by an exact fingerprint (no SPKI shortcut)' );
-unlike( $src, qr/my \$reached = \$is_trusted->\(\$leaf_der\)/,
-      'the old leaf SPKI shortcut is gone' );
+# the leaf is climbed with allow_spki = 0 (last arg), and _trust_climb only
+# consults the SPKI index when allow_spki is true, so a cert merely carrying an
+# anchor's key is never trusted as the leaf
+like( $src, qr/_trust_climb\(\s*\n?\s*\$leaf_der,.*\\%seen, 20, 0, \\\$budget \);/s,
+      'the leaf is climbed with the SPKI shortcut disabled' );
+like( $src, qr/\$allow_spki && do \{ my \$s = _spki_fp\(\$cur\); length \$s && \$trusted_spki->\{\$s\} \}/,
+      'the SPKI shortcut applies only to issuers (allow_spki), never the leaf' );
 like( $src, qr/_self_signed\(\$cd\) && cert_signed_by\( \$der, \$der \)/,
       'a root is accepted only with a verified self-signature' );
 

@@ -57,7 +57,6 @@ t/07-spki.t
 t/08-distrust.t
 t/09-sct.t
 t/10-truststore.t
-t/11-crosssign.t
 t/12-ca-identity.t
 t/13-chrome-distrust.t
 t/14-trust-table.t
@@ -96,6 +95,10 @@ t/46-trusted-ca-dir.t
 t/47-security-stage2.t
 t/48-security-stage3.t
 t/49-security-stage4.t
+t/53-security-reaudit.t
+t/52-trust-backtrack.t
+t/51-prime-hardening.t
+t/50-container-config.t
 t/testlib.pl
 META.yml                                 Module YAML meta-data (added by MakeMaker)
 META.json                                Module JSON meta-data (added by MakeMaker)

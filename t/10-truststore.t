@@ -10,7 +10,7 @@ use FindBin ();
 use File::Temp ();
 require "$FindBin::Bin/testlib.pl";
 
-main::load_decls( 'sub trust_stores' );
+main::load_decls( 'sub trust_stores', 'sub _trust_path_safe' );
 
 # package globals the sub reads (resolved in main:: under no strict 'vars')
 our ( $TRUST_CA, $MOZILLA_CA, $CHROME_CA, $MICROSOFT_CA, $APPLE_CA, $CA_CACHE, $TRUSTED_CA_DIR );

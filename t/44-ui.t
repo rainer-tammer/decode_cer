@@ -172,6 +172,8 @@ like( $src, qr/Conversion unavailable[\s\S]{0,800}?page_foot\( \$query, new_quer
 #--- encrypted-key download requires a password --------------------------------
 like( $src, qr/\$act eq 'key_enc' \|\| \$act eq 'key_der_enc'[\s\S]{0,400}?Password required/,
       'an encrypted-key download with no password shows a styled "Password required" banner' );
+like( $src, qr/act === 'key_enc' \|\| act === 'key_der_enc'[\s\S]{0,200}?Enter a password for the encrypted private key/,
+      'the encrypted-key download is also validated inline, matching the JKS field' );
 
 #--- download-TTL countdown in the title bar -----------------------------------
 like( $src, qr/<div class="app-ttl" id="dl-ttl" hidden[^>]*>Download&nbsp;TTL:/,
@@ -188,5 +190,16 @@ like( $css, qr/\.app-ttl\{position:absolute;left:50%/,
 # base rule must not set display, or it would defeat the [hidden] attribute
 unlike( $css, qr/\.app-ttl\{position:absolute[^}]*display:/,
       'the .app-ttl base rule leaves display unset so [hidden] still hides it' );
+
+#--- proxy is named only when one is active ------------------------------------
+# the spinner's revocation note and the OCSP result note append " through the
+# proxy" / " (via the proxy)" only when proxy_active(), so a direct deployment
+# never mentions a proxy that is not there
+like( $src, qr/query the network\}\s*\n\s*\. \( proxy_active\(\) \? ' through the proxy' : '' \)/,
+      'the spinner mentions the proxy only when one is active' );
+like( $src, qr/OCSP responder\}\s*\n\s*\. \( proxy_active\(\) \? ' \(via the proxy\)' : '' \)/,
+      'the OCSP note mentions the proxy only when one is active' );
+unlike( $src, qr/query the network through the proxy and may take a moment/,
+      'no unconditional "through the proxy" remains in the spinner' );
 
 done_testing();

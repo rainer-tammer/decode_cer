@@ -363,23 +363,63 @@ sub norm_pem
 }
 
 # atomic write; returns 1 if the new content differs from what's on disk
+# Random hex for an unpredictable temp-file name (collision/DoS avoidance only;
+# the real protection is O_EXCL|O_NOFOLLOW below). Prefers /dev/urandom.
+sub _rand_hex
+{
+    my $n = shift || 16;
+    my $b;
+    if ( open my $u, '<:raw', '/dev/urandom' ) { read $u, $b, $n; close $u; }
+    $b = pack( 'C*', map { int rand 256 } 1 .. $n ) if !defined $b || length $b < $n;
+    return unpack 'H*', $b;
+}
+
 sub write_file
 {
     my ( $path, $content, $mode ) = @_;
     my $old = '';
     if ( open my $f, '<', $path ) { local $/; $old = <$f>; close $f; }
     my $changed = ( $old ne $content ) ? 1 : 0;
-    if ( !$dry )
+    return $changed if $dry;
+
+    require Fcntl;
+    require File::Basename;
+    my $d = File::Basename::dirname($path);
+
+    # N1: this primer runs as root but writes the per-certificate completion
+    # files into CA_CACHE, which the web user owns. A previous version opened a
+    # predictable "$path.$$.tmp" with '>' - a symlink planted there by the web
+    # user would redirect the root write onto an arbitrary file. Create the temp
+    # with O_EXCL|O_NOFOLLOW under an unpredictable name so a planted symlink or
+    # file can neither redirect nor pre-empt the write; the atomic rename below
+    # does not follow a symlink at the destination either.
+    my $NOFOLLOW = eval { Fcntl::O_NOFOLLOW() } || 0;
+    my $flags    = Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL() | $NOFOLLOW;
+    my ( $tmp, $fh );
+    for ( 1 .. 8 )
     {
-        # L8: check print/close so a full disk cannot leave a truncated bundle -
-        # write to a temp, verify every step, then rename atomically into place.
-        my $tmp = "$path.$$.tmp";
-        open my $fh, '>', $tmp or die "cannot write $tmp: $!\n";
-        print {$fh} $content   or do { my $e = $!; close $fh; unlink $tmp; die "write $tmp failed: $e\n"; };
-        close $fh              or do { my $e = $!; unlink $tmp; die "close $tmp failed: $e\n"; };
-        chmod $mode, $tmp;
-        rename $tmp, $path     or do { my $e = $!; unlink $tmp; die "rename to $path failed: $e\n"; };
+        $tmp = sprintf '%s/.pt-%s.tmp', $d, _rand_hex(16);
+        last if sysopen( $fh, $tmp, $flags, $mode );
+        undef $fh;
     }
+    die "cannot create a temp file in $d: $!\n" unless $fh;
+    binmode $fh;
+
+    print {$fh} $content or do { my $e = $!; close $fh; unlink $tmp; die "write $tmp failed: $e\n"; };
+    # fchmod/fchown act on the descriptor we just created, never on a path that
+    # could be a symlink.
+    chmod $mode, $fh;
+    # Running as root into a directory owned by another user (the web-writable
+    # cache): hand the new file to that owner so it is born correctly owned - the
+    # web app can later update it, and no root-owned file is left behind, so no
+    # recursive chown (which could follow a symlink) is needed.
+    if ( $> == 0 )
+    {
+        my @ds = stat $d;
+        chown $ds[4], $ds[5], $fh if @ds && ( $ds[4] != 0 || $ds[5] != 0 );
+    }
+    close $fh          or do { my $e = $!; unlink $tmp; die "close $tmp failed: $e\n"; };
+    rename $tmp, $path or do { my $e = $!; unlink $tmp; die "rename to $path failed: $e\n"; };
     return $changed;
 }
 

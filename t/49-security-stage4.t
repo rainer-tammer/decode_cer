@@ -33,6 +33,9 @@ main::load_decls('sub _same_origin_post');
   is( _same_origin_post(
         FakeQ->new( method => 'POST', 'Sec-Fetch-Site' => 'cross-site' ) ), 0,
       'a cross-site POST is rejected' );
+  is( _same_origin_post(
+        FakeQ->new( method => 'POST', 'Sec-Fetch-Site' => 'same-site' ) ), 0,
+      'a same-site POST (sibling subdomain) is now rejected (F6)' );
   is( _same_origin_post( FakeQ->new(
         method => 'POST', Origin => 'https://evil.example', Host => 'tools.local' ) ), 0,
       'a POST whose Origin host != Host is rejected' );

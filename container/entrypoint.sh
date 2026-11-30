@@ -40,7 +40,7 @@ run_prime() {
     # shellcheck disable=SC2086
     /usr/bin/perl /opt/decode_cer/bin/prime_trust.pl --config "$CFG" ${PRIME_ARGS:-}
     rc=$?
-    chown -R "$WEB_USER:$WEB_USER" "$CA_CACHE_DIR" 2>/dev/null || true
+    chown -Rh "$WEB_USER:$WEB_USER" "$CA_CACHE_DIR" 2>/dev/null || true
     [ "$rc" -eq 0 ] && echo "$(date '+%F %T') prime_trust: done" >&2 \
                     || echo "$(date '+%F %T') prime_trust: FAILED rc=$rc" >&2
     return "$rc"

@@ -17,7 +17,7 @@ plan skip_all => 'openssl not found' unless $openssl;
 
 main::load_decls(
     'sub trust_stores', 'sub trust_store_ders', 'sub customer_trust_ders',
-    'sub split_pem', 'sub cert_der_from_pem',
+    'sub split_pem', 'sub cert_der_from_pem', 'sub _trust_path_safe',
 );
 
 # package globals the subs read

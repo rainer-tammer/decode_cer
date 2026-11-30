@@ -548,7 +548,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.0.4</span>
+      <span class="pill">v1.0.5</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -557,6 +557,7 @@
 <div class="nav-group"><a href="#validation--check-flows">Validation &amp; check flows</a></div>
 <div class="nav-group"><div class="nav-group-label">Requirements</div><a href="#cpan-distributions">CPAN distributions</a><a href="#full-loaded-module-list-perl-528">Full loaded-module list (Perl 5.28)</a></div>
 <div class="nav-group"><a href="#upgrading-from-101-to-103">Upgrading from 1.0.1 to 1.0.3</a></div>
+<div class="nav-group"><a href="#upgrading-from-103--104-to-105">Upgrading from 1.0.3 / 1.0.4 to 1.0.5</a></div>
 <div class="nav-group"><a href="#installation">Installation</a></div>
 <div class="nav-group"><a href="#configuration">Configuration</a></div>
 <div class="nav-group"><a href="#openssl-10x-and-3x-providers-legacy-pkcs12">OpenSSL 1.0.x and 3.x (providers, legacy PKCS#12)</a></div>
@@ -828,10 +829,21 @@ sudo chown -R nobody:nobody /www/certcache/cache</code></pre>
 <p><strong>Behavioural changes to be aware of (no config needed):</strong></p>
 <ul><li><strong>OCSP</strong> now reports <strong>unknown</strong> (not &quot;good&quot;) when the responder&#x27;s signature can&#x27;t be verified or the response is stale/replayed.</li><li>A Java keystore whose key <strong>alias starts with <code>-</code></strong> is refused for extraction (it was an option-injection vector); normal aliases are unaffected.</li><li>The per-request trust cache is cleared each request under mod_perl, so a replaced anchor takes effect immediately.</li></ul>
 <p>The remaining audit fixes (CRL authentication, trust-chain CA checks, SSRF, CSRF and temp-file hardening) ship in the same 1.0.3 line and need no configuration.</p>
+</section>
+<section id="upgrading-from-103--104-to-105">
+<div class="section-kicker">05</div>
+<h2>Upgrading from 1.0.3 / 1.0.4 to 1.0.5</h2>
+<p>1.0.5 is a follow-up <strong>security release</strong> (re-audit). The code fixes need no action, but there is one optional one-time cleanup:</p>
+<span class="file-label">shell</span>
+<pre><code><span class="c"># Drop any CRL serial indexes written before 1.0.3 (they carry no signature</span>
+<span class="c"># verification). 1.0.5 ignores an unverified index, so this just reclaims space;</span>
+<span class="c"># fresh indexes are re-fetched and re-verified on demand.</span>
+rm -f /www/certcache/crl/*.idx</code></pre>
+<p>Everything else (the trust-chain backtracking fix, the primer symlink hardening, the Apache config fix, the key-type fast-path, and the config-file corrections) is in the code and the shipped container files, so just pull the new image or replace the scripts. If you deploy the container, note that the 1.0.4 Apache config would not start at all (a syntax error); 1.0.5 fixes it.</p>
 <hr>
 </section>
 <section id="installation">
-<div class="section-kicker">05</div>
+<div class="section-kicker">06</div>
 <h2>Installation</h2>
 <p>This is a web tool, not a CPAN module, so there is nothing to compile. A <code>Makefile.PL</code> is provided only for convenience:</p>
 <span class="file-label">shell</span>
@@ -874,7 +886,7 @@ chmod 755 /path/to/cgi-bin/decode_cer.mpl</code></pre>
 <hr>
 </section>
 <section id="configuration">
-<div class="section-kicker">06</div>
+<div class="section-kicker">07</div>
 <h2>Configuration</h2>
 <p>Every setting has a built-in default at the top of <code>decode_cer.mpl</code> and may be overridden, <strong>without editing the script</strong>, from an external file at <code>/etc/decode_cer.cfg</code> (the path is <code>$CONFIG_FILE</code>). The file is a simple <code>KEY = VALUE</code> list:</p>
 <span class="file-label">code</span>
@@ -892,7 +904,7 @@ CRL_MAX     = 6_000_000</code></pre>
 <hr>
 </section>
 <section id="openssl-10x-and-3x-providers-legacy-pkcs12">
-<div class="section-kicker">07</div>
+<div class="section-kicker">08</div>
 <h2>OpenSSL 1.0.x and 3.x (providers, legacy PKCS#12)</h2>
 <p>The tool shells out to one openssl binary (<code>OPENSSL_BIN</code>) for PKCS#12/PFX reads, key conversion, the online check, OCSP and the PFX/JKS download build. All the <em>parsing</em> of certificates is pure Perl or the XS modules, which link the <strong>system</strong> libcrypto; <strong>only</strong> the command-line binary is swapped by this setting. That separation matters on a host like AIX where Apache and the Perl XS modules are built against the system OpenSSL 1.0.2: do <strong>not</strong> rebuild those against a newer library. Instead install a private OpenSSL 3.x build apart from the system one (e.g. under <code>/usr/local/openssl</code>) and point <code>OPENSSL_BIN</code> at it.</p>
 <p>Why 3.x: reading <strong>modern</strong> PKCS#12 (AES-256-CBC / PBKDF2 / SHA-256 MAC) needs 3.x, and reading <strong>old</strong> PKCS#12 (RC2-40 / single-DES, IBM keytool, legacy Windows) on 3.x needs its <strong>legacy provider</strong>. In OpenSSL 3.x the <code>default</code> and <code>base</code> providers are compiled into <code>libcrypto</code>, but <code>legacy</code> is a separate loadable module (<code>ossl-modules/legacy.so</code>) that must be activated.</p>
@@ -917,7 +929,7 @@ activate = 1</code></pre>
 <hr>
 </section>
 <section id="generating-a-csr">
-<div class="section-kicker">08</div>
+<div class="section-kicker">09</div>
 <h2>Generating a CSR</h2>
 <p>Every end-entity certificate&#x27;s box carries a <strong><code>New CSR</code></strong> button (top-right of the header). It opens a separate screen primed from that certificate, so a renewal starts from the values already in use:</p>
 <ul><li><strong>Subject</strong>, CN, O, OU, C, ST, L and emailAddress are copied from the certificate&#x27;s subject and are all editable (only the CN is required).</li><li><strong>SAN</strong>, the Subject Alternative Names are copied as an editable list (DNS / IP / email / URI), with add and remove controls.</li><li><strong>Key &amp; signature</strong>, either <em>generate a new private key</em> (algorithm RSA or EC, size/curve and signature digest chosen from select boxes whose defaults come from the <code>CSR_DEFAULT_<em></code> config keys), or </em>use an existing private key* by pasting it (with an optional password if it is encrypted) for a same-key renewal.</li></ul>
@@ -928,7 +940,7 @@ activate = 1</code></pre>
 <hr>
 </section>
 <section id="forward-proxy-and-the-local-network">
-<div class="section-kicker">09</div>
+<div class="section-kicker">10</div>
 <h2>Forward proxy and the local network</h2>
 <p>The server usually has no direct Internet route, so outbound fetches (CRL, OCSP and the online certificate check) go through a <strong>forward proxy</strong>. Two settings describe the network, and they work together:</p>
 <ul><li><strong><code>PROXY</code></strong> (plus the <strong><code>ENABLE_PROXY</code></strong> master switch), the proxy URL. The proxy is used <strong>iff</strong> <code>ENABLE_PROXY</code> is true <em>and</em> <code>PROXY</code> is non-empty. Leave <code>PROXY</code> empty for a direct-only deployment; flip <code>ENABLE_PROXY = 0</code> to disable a configured proxy quickly without clearing it. Credentials, if any, go in <code>PROXY_USER</code> / <code>PROXY_PASSWD</code>.</li></ul>
@@ -952,7 +964,7 @@ LOCAL_NETWORK = *.acme.com, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16</code></pr
 <hr>
 </section>
 <section id="running-under-mod_perl">
-<div class="section-kicker">10</div>
+<div class="section-kicker">11</div>
 <h2>Running under mod_perl</h2>
 <p>The script is written to be mod_perl-clean: script-wide values are <code>our</code> (not <code>my</code>), request-scoped values are passed into the subs, and the CRL memo is emptied at the end of every request, so no XS object survives the request. This removes the &quot;variable will not stay shared&quot; warnings.</p>
 <p>However, the OpenSSL-based XS modules (<code>Crypt::OpenSSL::X509</code>, <code>Crypt::X509::CRL</code>) can still segfault an Apache worker when reused inside a long-lived interpreter. If you see <code>exit signal Segmentation fault (11)</code> in the Apache log and intermittent &quot;Secure Connection Failed&quot; in the browser, run <strong>this one file as plain CGI</strong> (mod_perl stays active for everything else):</p>
@@ -965,7 +977,7 @@ LOCAL_NETWORK = *.acme.com, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16</code></pr
 <hr>
 </section>
 <section id="testing-the-proxy--crl-path">
-<div class="section-kicker">11</div>
+<div class="section-kicker">12</div>
 <h2>Testing the proxy / CRL path</h2>
 <p><code>crl_proxy_test.pl</code> fetches a CRL through the proxy and (if <code>Crypt::X509::CRL</code> is installed) parses it:</p>
 <span class="file-label">shell</span>
@@ -976,7 +988,7 @@ perl crl_proxy_test.pl http://crl.usertrust.com/USERTrustRSACertificationAuthori
 <hr>
 </section>
 <section id="priming-the-trust-stores-and-ca-cache-prime_trustpl">
-<div class="section-kicker">12</div>
+<div class="section-kicker">13</div>
 <h2>Priming the trust stores and CA cache (<code>prime_trust.pl</code>)</h2>
 <p><code>prime_trust.pl</code> is the single helper that primes everything the tool&#x27;s trust verification needs. It merges the former <code>prime_cacache.pl</code>, <code>prime_chrome.pl</code> and <code>prime_store.pl</code> into one nightly job, with a shared proxy fetch (retry/backoff on transient 429/5xx) and an optional e-mail summary.</p>
 <p>In one run it writes, under <code>$CA_CACHE</code> (<code>--dir</code>):</p>
@@ -997,7 +1009,7 @@ perl crl_proxy_test.pl http://crl.usertrust.com/USERTrustRSACertificationAuthori
 <hr>
 </section>
 <section id="embedding-an-image-imageconvertpl">
-<div class="section-kicker">13</div>
+<div class="section-kicker">14</div>
 <h2>Embedding an image (<code>imageconvert.pl</code>)</h2>
 <p><code>imageconvert.pl</code> encodes any image (or binary file) as a Base64 blob wrapped in a ready-to-paste Perl snippet, so it can be embedded directly in a script with no external asset. It is how the lock logo is baked into <code>prime_trust.pl</code> for the e-mail header (<code>cid:ctblogo</code>), where a separate image file would be awkward to ship with a cron job.</p>
 <span class="file-label">code</span>
@@ -1021,20 +1033,20 @@ imageconvert.pl decode_cer-100.png - LOGO_PNG_BASE64   # paste the block into pr
 <hr>
 </section>
 <section id="usage">
-<div class="section-kicker">14</div>
+<div class="section-kicker">15</div>
 <h2>Usage</h2>
 <p>The home page opens on a grid of <strong>tool tiles</strong>. Click a tile&#x27;s <em>Run tool</em> button, or go straight to <code>?tool=&lt;decode|csr|pfx|jks|online&gt;</code>, to open that tool. On any page, <strong>New query</strong> reopens the current tool&#x27;s blank form and <strong>Tools</strong> returns to the tile picker.</p>
 <p>In the <strong>Decode PEM / DER</strong> tool, paste one or more PEM certificates and/or CSRs into the text box and press <strong>Decode</strong>. To include revocation status, tick <strong>Check revocation via CRL</strong> before decoding (requires the optional CRL modules and network/proxy access). With more than one certificate decoded, press <strong>Analyze chain</strong> to render the chain diagram.</p>
 <hr>
 </section>
 <section id="security-notes">
-<div class="section-kicker">15</div>
+<div class="section-kicker">16</div>
 <h2>Security notes</h2>
 <ul><li><strong>Output escaping.</strong> Every value taken from a certificate (DN, SAN, CN, extension URLs/OIDs, CRL serials, error text, …) is HTML-escaped before it is written to the page, and Mermaid node labels are additionally stripped to a safe character set, so a hostile certificate cannot inject script into the decoded output.</li><li><strong>Response headers.</strong> HTML pages are served with a <code>Content-Security-Policy</code> (<code>default-src &#x27;self&#x27;</code>; scripts only from <code>&#x27;self&#x27;</code> or a fresh per-request nonce; <code>object-src &#x27;none&#x27;</code>; <code>frame-ancestors &#x27;self&#x27;</code>), plus <code>X-Content-Type-Options: nosniff</code>, <code>X-Frame-Options: SAMEORIGIN</code> and <code>Referrer-Policy: no-referrer</code>; downloads and error pages are served <code>nosniff</code> with <code>Content-Disposition: attachment</code> and a non-HTML content type, so uploaded bytes are never rendered inline. Mermaid runs with <code>securityLevel: &#x27;strict&#x27;</code> and <code>htmlLabels: false</code>.</li><li><strong>No shell / no secrets on the command line.</strong> <code>openssl</code> is always run via <code>IPC::Open3</code> with an argument list (never a shell), and passphrases are passed through short-lived <code>0600</code> files (<code>-pass* file:…</code>), never via the environment or <code>argv</code>. Private keys are processed only over HTTPS and only their public parameters are shown. Conversion key material is never placed in the page: when &quot;Allow conversion&quot; is on, the key/cert/chain are stored in a <code>0600</code> server-side bundle under <code>$CONV_TMP</code>, keyed by an unguessable token, and the download form carries only that token (the bundle expires after <code>$CONV_BUNDLE_TTL</code>).</li><li><strong>Revocation fetches (SSRF).</strong> When CRL or OCSP checking is enabled, the CRL/OCSP URLs come from the submitted certificate and are fetched server-side. Each URL is validated before use: <code>http</code>/<code>https</code> only, no embedded credentials, and the target is rejected when it is, or resolves to, a loopback, private (RFC 1918), link-local, unique-local, CGNAT, multicast or reserved address. Redirects are not auto-followed; each hop is re-validated. Fetches are size-capped (<code>$CRL_MAX</code>), time-limited (<code>$CRL_TIMEOUT</code>) and routed per <code>PROXY</code> + <code>LOCAL_NETWORK</code>, a private distribution point is reached directly only when <code>LOCAL_NETWORK</code> covers it. Keep CRL/OCSP opt-in and the proxy restrictive on an untrusted network.</li><li><strong>Online check target (SSRF).</strong> The opt-in online certificate check (<code>$ENABLE_ONLINE_CHECK</code>) connects to a user-supplied <code>host:port</code>, so the same address guard applies: loopback, link-local, multicast and reserved targets are <strong>always</strong> refused. A private (RFC 1918 / CGNAT / ULA) target is reached directly only if <code>LOCAL_NETWORK</code> covers it: the admin&#x27;s list is the single gate for internal access, so there is no per-request &quot;allow internal&quot; checkbox. For a direct connection the host name is resolved and <strong>every</strong> returned address is range-checked before connecting (a mixed result with any blocked address refuses the whole fetch); through the proxy the proxy enforces egress (the forwarder only issues <code>CONNECT host:port</code>). The check is read-only : it never sends a private key and performs no conversion. Leave it <strong>off</strong> on an internet-facing or multi-tenant deployment.</li><li><strong>File handling.</strong> No user-supplied string is ever used as a filesystem path: cache files are content-addressed (<code>&lt;sha256&gt;.pem</code>, <code>&lt;md5-of-URL&gt;.idx</code>) and download names are sanitised (<code>safe_name</code>) and used only in the <code>Content-Disposition</code> header. Cache and temp files are created with <code>O_EXCL</code>/<code>File::Temp</code> (fresh file, no symlink following) at mode <code>0600</code> and renamed into place; stray conversion temp files are reaped on a TTL. Input size is bounded by <code>$MAX_POST</code>, the number of PEM blocks per request by <code>$MAX_BLOCKS</code>, CRLs by <code>$CRL_MAX</code>, and the CA cache by <code>$CA_CACHE_MAX</code>. Keep <code>$CA_CACHE</code>, <code>$CRL_CACHE</code> and <code>$CONV_TMP</code> on private, web-user-owned directories (<code>0700</code>) and run the CGI with least filesystem privilege.</li><li><strong>Trust anchors vs. the completion cache.</strong> <code>$CA_CACHE</code> is web-writable by design (the app auto-harvests every uploaded CA into it) and is <strong>completion only</strong>: its entries never decide trust. <code>$CUSTOMER_TRUSTED_CA_DIR</code> is the opposite: its roots <strong>are</strong> trust anchors, so it must be <strong>admin-owned and read-only to the web user</strong>, directory <code>0755 root</code>, files <code>0644 root</code>, and placed <strong>outside</strong> <code>$CA_CACHE</code>. If it were web-writable, the web process (or anything running as the web user) could drop in a root and have it trusted, a MITM foothold. The tool only needs <strong>read</strong> access to it; it never writes there. Populate it by hand, <code>cp</code> the root&#x27;s PEM in to trust it, remove the file to untrust it.</li></ul>
 <hr>
 </section>
 <section id="helper-scripts">
-<div class="section-kicker">16</div>
+<div class="section-kicker">17</div>
 <h2>Helper scripts</h2>
 <p>The package ships a few standalone Perl scripts alongside <code>decode_cer.mpl</code>. None is required at request time; they are for setup, diagnostics and documentation.</p>
 <div class="table-wrap"><table><thead><tr><th>Script</th><th>Purpose</th></tr></thead><tbody><tr><td><code>prime_trust.pl</code></td><td>Prime every trust store and the chain-completion CA cache (Mozilla, Chrome + <code>SCTNotAfter</code>, Microsoft, Apple). Run from cron. See <em>Priming the trust stores and CA cache</em>.</td></tr><tr><td><code>render-doc.pl</code></td><td>Render a Markdown file (<code>README.md</code>, <code>CHANGELOG.md</code>) to a self-contained HTML page <strong>and</strong> a plain-text version. Core modules only. See <em>Documentation</em>.</td></tr><tr><td><code>imageconvert.pl</code></td><td>Encode an image as a base64 blob for embedding in Perl source (used to inline the mail logo in <code>prime_trust.pl</code>). See <em>Embedding an image</em>.</td></tr><tr><td><code>diag_cache.pl</code></td><td>Diagnose why a cached issuer is <strong>not</strong> completing a chain: runs the same lookup/verify logic as <code>decode_cer.mpl</code> against the CA cache and a child certificate, and prints each step. Run on the server as the web user.</td></tr><tr><td><code>jks_probe.pl</code></td><td>Diagnose Java KeyStore listing on the host, using the exact <code>keytool</code> capture <code>decode_cer.mpl</code> uses. Shows, per stream, how many certificates <code>keytool</code> emits and dumps the raw output, for when a <code>.jks</code> imports oddly.</td></tr><tr><td><code>crl_proxy_test.pl</code></td><td>Fetch a CRL through the forward proxy and optionally parse it / check one serial, independently of the web app. See <em>Testing the proxy / CRL path</em>.</td></tr></tbody></table></div>
@@ -1042,7 +1054,7 @@ imageconvert.pl decode_cer-100.png - LOGO_PNG_BASE64   # paste the block into pr
 <hr>
 </section>
 <section id="documentation">
-<div class="section-kicker">17</div>
+<div class="section-kicker">18</div>
 <h2>Documentation</h2>
 <p><code>render-doc.pl</code> renders this <code>README.md</code> into a styled, self-contained HTML page plus a plain-text version. It is written in Perl and uses only core modules (<code>Text::Wrap</code>), so it runs anywhere the tool itself does, no Python required.</p>
 <span class="file-label">shell</span>
@@ -1051,7 +1063,7 @@ imageconvert.pl decode_cer-100.png - LOGO_PNG_BASE64   # paste the block into pr
 <hr>
 </section>
 <section id="licensing">
-<div class="section-kicker">18</div>
+<div class="section-kicker">19</div>
 <h2>Licensing</h2>
 <ul><li><code>decode_cer.mpl</code>, <code>prime_trust.pl</code>, <code>crl_proxy_test.pl</code>, <code>imageconvert.pl</code> and <code>render-doc.pl</code>: GNU General Public License v3 (<code>LICENSE</code>).</li><li><code>js/mermaid.min.js</code>: Mermaid, MIT license, and its bundled dependencies under their own permissive licenses (<code>COPYING</code>).</li></ul>
 </section>

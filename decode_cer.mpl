@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.0.4';
+our $VERSION = '1.0.5';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -956,7 +956,10 @@ sub _same_origin_post
   my $sfs = eval { $query->http('Sec-Fetch-Site') } // $ENV{HTTP_SEC_FETCH_SITE};
   if ( defined $sfs && length $sfs )
   {
-    return ( $sfs =~ /^(?:same-origin|same-site|none)$/i ) ? 1 : 0;
+    # F6: accept only same-origin. 'same-site' would let any host in the same
+    # registrable domain (e.g. an attacker-controlled sibling subdomain) write
+    # the shared cache; 'none' is a non-navigational / directly-opened request.
+    return ( $sfs =~ /^same-origin$/i ) ? 1 : 0;
   }
   my $origin = eval { $query->http('Origin') } // $ENV{HTTP_ORIGIN};
   if ( defined $origin && length $origin )
@@ -1557,7 +1560,9 @@ sub page_head
       qq{<div class="$spin_cls" id="decode-spinner" role="status" aria-live="polite" aria-hidden="$spin_hidden">\n}
     . qq{  <div class="spinner-box"><div class="spinner"></div>\n}
     . qq{    <div class="spinner-text">Decoding&hellip;</div>\n}
-    . qq{    <div class="spinner-sub">Revocation checks (CRL / OCSP) query the network through the proxy and may take a moment.</div>\n}
+    . qq{    <div class="spinner-sub">Revocation checks (CRL / OCSP) query the network}
+    . ( proxy_active() ? ' through the proxy' : '' )
+    . qq{ and may take a moment.</div>\n}
     . qq{    <div class="spinner-sub">The first download of a large CRL (e.g. Sectigo) can take several minutes; it is then cached, so later checks are fast.</div>\n}
     . qq{  </div>\n}
     . qq{</div>\n};
@@ -1821,6 +1826,17 @@ NAVJS
         var jp = form.querySelector('[name="out_jkspass"]');
         if (!jp || jp.value.length < 6){
           fail('The Java KeyStore password must be at least 6 characters.');
+          return;
+        }
+      }
+      /* an encrypted private key needs a password: catch it inline (the server
+         enforces it too) so the user stays on the page instead of navigating to
+         a "Password required" result. */
+      if (act === 'key_enc' || act === 'key_der_enc'){
+        var kp = form.querySelector(act === 'key_enc'
+                   ? '[name="out_keypass"]' : '[name="out_derpass"]');
+        if (!kp || kp.value.length < 1){
+          fail('Enter a password for the encrypted private key.');
           return;
         }
       }
@@ -3925,6 +3941,11 @@ sub _split_host_port
   {
     $host = $in;
   }
+  # F5: strip a trailing dot ("localhost." / "foo.") so a fully-qualified form
+  # cannot bypass the local-name checks here, and is not forwarded to the proxy
+  # verbatim as CONNECT. Done at the single parse point so every downstream user
+  # (safety gate and the proxy CONNECT) sees the normalised host.
+  $host =~ s/\.+$// if defined $host;
   $port = $default_port unless defined $port && length $port;
   return ( undef, undef, 'invalid host' ) unless defined $host && length $host && $host !~ /\s/;
   return ( undef, undef, 'invalid port' ) unless $port =~ /^\d+$/ && $port >= 1 && $port <= 65535;
@@ -4621,7 +4642,11 @@ sub _crl_load
             # Fast path only for a verified index (older caches lack {v}) that is
             # still within its (TTL-capped) freshness window.
             return $idx if $idx->{v} && time <= ( $idx->{exp} // $idx->{nu} );
-            $stale = $idx;                                    # keep as a fallback
+            # F3: fall back to a cached index on a failed fetch ONLY if it was
+            # signature-verified. A pre-1.0.3 index has no {v}; honouring it could
+            # report a revoked certificate as "good" (nothing revoked in the old
+            # index) when the distribution point is unreachable.
+            $stale = $idx if $idx->{v};
         }
     }
 
@@ -4672,9 +4697,10 @@ sub _crl_load
             # rename into place, so a reader never sees a half-written index.
             eval {
                 require Storable; require Fcntl;
+                my $nofollow = eval { Fcntl::O_NOFOLLOW() } || 0;
                 my $itmp = "$if.$$.tmp";
                 if ( sysopen my $sfh, $itmp,
-                     Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0600 )
+                     Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL() | $nofollow, 0600 )
                 {
                     Storable::store_fd( $idx, $sfh );
                     if ( close $sfh ) { rename $itmp, $if or unlink $itmp; }
@@ -5164,6 +5190,7 @@ sub chain_to_p7b_der
 # the exec'd openssl child (getenv returns NULL -> "Can't read environment
 # variable ..."), whereas a file is always readable by the child.
 # Directory for all short-lived conversion temp files. '' -> system temp.
+our $CONV_TMP_RANDOM;          # cached last-resort fallback dir (F7), per process
 sub conv_tmp_dir
 {
   require File::Spec;
@@ -5186,12 +5213,30 @@ sub conv_tmp_dir
   {
     require File::Spec;
     my $alt = File::Spec->catdir( File::Spec->tmpdir, "decode_cer-$>" );
-    unless ( -d $alt )
+    # F7: own the fallback. mkdir(0700) creates it when absent and fails if it
+    # already exists; a pre-existing dir is used ONLY when it is ours and not
+    # group/world-writable - never one another local user may have planted
+    # (e.g. mode 0777) to read our short-lived key/password temps. If neither is
+    # safe, fall back to a fresh private random dir (persistence across requests
+    # is then lost, so a download may need re-decoding, but no secret is ever
+    # written into a directory we do not exclusively own).
+    return $alt if mkdir $alt, 0700;
+    my @as = stat $alt;
+    return $alt if @as && -d _ && $as[4] == $> && !( $as[2] & 0022 );
+    # Last resort: ONE fresh private random dir, cached for the life of the
+    # process. conv_tmp_dir is called separately by the reaper, the bundle
+    # store/load and each converter, so it must return the SAME dir every time -
+    # a new random dir per call would strand temps where another call cannot
+    # find them.
+    unless ( defined $CONV_TMP_RANDOM
+             && -d $CONV_TMP_RANDOM
+             && ( ( stat $CONV_TMP_RANDOM )[4] // -1 ) == $> )
     {
-      require File::Path;
-      eval { File::Path::make_path( $alt, { mode => 0700 } ); };
+      require File::Temp;
+      $CONV_TMP_RANDOM = File::Temp::tempdir( 'decode_cer-XXXXXX',
+                                              DIR => File::Spec->tmpdir, CLEANUP => 0 );
     }
-    return $alt;
+    return $CONV_TMP_RANDOM;
   }
   return $CONV_TMP;
 }
@@ -5234,7 +5279,7 @@ sub conv_tmp_reap
     # L4: include every temp prefix actually created, so a killed request never
     # strands an unencrypted key or password file (cvcsr covers cvcsrk; cvcnf
     # openssl.cnf; cvsc s_client out/err; ktout/kterr keytool out/err).
-    next unless $e =~ /^(cvpw|cvpfx|cvp12|cvjks|cvp7b|cvcnv|cvcnf|cvcsr|cvsc|cvx|ktout|kterr|decsig_|cvb_|ocsp_)/;
+    next unless $e =~ /^(cvpw|cvpfx|cvp12|cvjks|cvp7b|cvcnv|cvcnf|cvcsr|cvsc|cvx|cvcrl|ktout|kterr|decsig_|cvb_|ocsp_)/;
     my $kind = $1;
     my $p    = "$dir/$e";
     next unless -f $p;
@@ -7191,8 +7236,16 @@ sub cert_signed_by
   if ($HAVE_PK)
   {
     my ( $pk, $pktype ) = cert_pubkey($issuer_der);
-    if ( $pk && $pktype eq $type )
+    if ($pk)
     {
+      # F4: the signature's key type ($type is RSA or ECC, from the signature
+      # OID) must match the issuer key we loaded (cert_pubkey returns RSA or ECC
+      # from the same vocabulary). A mismatch means the issuer's key cannot have
+      # produced this signature, so it is DEFINITIVELY not the signer - return 0
+      # without forking openssl. (The audit timed a 64-cert RSA-key/ECDSA-sig
+      # input at 2m30s spent entirely in openssl forks on this path.)
+      return $CERT_SIGNED_MEMO{$mk} = 0 unless $pktype eq $type;
+
       # X.509 RSA signatures are PKCS#1 v1.5; pass the padding EXPLICITLY.
       # CryptX's verify_message default is not reliably v1.5 across versions
       # (CryptX 0.091 rejects a valid signature unless 'v1.5' is given), so a
@@ -7202,14 +7255,17 @@ sub cert_signed_by
               ? $pk->verify_message( $sig, $tbs, $hash, 'v1.5' )
               : $pk->verify_message( $sig, $tbs, $hash );
       };
-      # F4: if CryptX ran without throwing, its answer is definitive - cache it
-      # and do NOT fall through to the openssl fork. Only an exception (version
+      # If CryptX ran without throwing, its answer is definitive - cache it and
+      # do NOT fall through to the openssl fork. Only an exception (version
       # quirk) warrants the fallback.
       return $CERT_SIGNED_MEMO{$mk} = ( $ok ? 1 : 0 ) unless $@;
     }
+    # $pk could not be loaded, or CryptX threw: fall through to openssl below.
   }
 
-  # fallback: openssl dgst -verify against the issuer's public key
+  # fallback: openssl dgst -verify against the issuer's public key. Reached only
+  # when CryptX is absent, the issuer key would not load, or CryptX threw on a
+  # type-matched pair - never merely because the key type differed.
   return $CERT_SIGNED_MEMO{$mk} =
       cert_signed_by_openssl( $child_der, $issuer_der, $tbs, $sig, $hash );
 }
@@ -7455,26 +7511,6 @@ sub find_issuer_candidates
     push @matched, $cand->{der};
   }
   return @matched;
-}
-
-# Choose one issuer from the candidates that all sign a child, by how well it
-# advances toward a trust anchor. $trusted / $selfsigned are coderefs (der ->
-# bool). Order of preference:
-#   1. a candidate that is itself trusted  -> stop at the anchor (covers the
-#      USERTrust case: the self-signed root IS in the store);
-#   2. else a NON-self-signed candidate    -> a cross-sign that keeps climbing
-#      toward a trusted root, in preference to a self-signed dead-end (covers
-#      Let's Encrypt "Root YR" cross-signed by ISRG Root X1: the self-signed
-#      Root YR is not yet in any store, but the cross-sign reaches X1);
-#   3. else the first candidate.
-# This is pure (no crypto) so it is unit-tested directly.
-sub _pick_issuer
-{
-  my ( $cand, $trusted, $selfsigned ) = @_;
-  return undef unless $cand && @$cand;
-  for my $c (@$cand) { return $c if $trusted->($c); }
-  for my $c (@$cand) { return $c unless $selfsigned->($c); }
-  return $cand->[0];
 }
 
 # Single best issuer for chain/diagram building (no trust store in play): prefer
@@ -7804,8 +7840,9 @@ sub ocsp_section
   return qq{<div class="tool-section">\n}
        . qq{<h2 class="tool-section-title">OCSP revocation</h2>\n}
        . qq{<table class="kv">\n$rows</table>\n}
-       . qq{<p class="rev-detail">Queried live from each certificate's OCSP responder }
-       . qq{(via the proxy). The responder signature is checked against the issuer.</p>\n}
+       . qq{<p class="rev-detail">Queried live from each certificate's OCSP responder}
+       . ( proxy_active() ? ' (via the proxy)' : '' )
+       . qq{. The responder signature is checked against the issuer.</p>\n}
        . qq{</div>\n};
 }
 
@@ -7844,12 +7881,50 @@ sub _fmt_secs
 #   (microsoft / apple follow the same pattern under $TRUSTED_CA_DIR)
 # The first readable entry is the default. When two or more exist the form
 # offers a "Validate trust against" selector.
+# L1: a trust anchor must live where the web user cannot write it, or an
+# attacker with a web-user write primitive could plant a root and defeat the
+# whole trust model. Refuse (and warn once per worker) to load anchors from a
+# directory that is owned-and-writable by us or group/world-writable - which is
+# exactly the symptom of a wrong migration (trust dir left web-owned).
+our %TRUST_DIR_WARNED;
+sub _trust_path_safe
+{
+  my $path = shift;
+  return 0 unless defined $path && length $path;
+  require File::Basename;
+  my $d = ( -d $path ) ? $path : File::Basename::dirname($path);
+  my @s = stat $d;
+  return 1 unless @s;                              # cannot stat: -r checks decide
+  # Group- or world-writable: ANY local user can plant a trust anchor. This is
+  # unambiguously unsafe, so fail closed (the store is simply not loaded).
+  if ( $s[2] & 0022 )
+  {
+    warn "decode_cer: trust-anchor directory $d is group/world-writable; "
+       . "refusing to trust its contents (L1). Make it 0755 root:root.\n"
+        unless $TRUST_DIR_WARNED{$d}++;
+    return 0;
+  }
+  # Owned-and-writable by the user we run as: the classic wrong-migration symptom
+  # (trust dir left owned by the web user instead of root). A write primitive in
+  # the app could then plant an anchor. Warn loudly so it gets fixed, but do not
+  # fail closed - a legitimate single-user/dev deployment runs the app as the
+  # directory's owner, and refusing would break trust verification entirely.
+  if ( $s[4] == $> && ( $s[2] & 0200 ) )
+  {
+    warn "decode_cer: trust-anchor directory $d is writable by the web user "
+       . "($>). For the L1 guarantee make it root-owned and read-only to the web "
+       . "user, and run prime_trust.pl as root.\n"
+        unless $TRUST_DIR_WARNED{"w:$d"}++;
+  }
+  return 1;
+}
+
 sub trust_stores
 {
   my @s;
   # Optional extra admin bundle (not the Mozilla store).
   push @s, { key => 'configured', label => 'Configured store', path => $TRUST_CA }
-      if defined $TRUST_CA && length $TRUST_CA && -r $TRUST_CA;
+      if defined $TRUST_CA && length $TRUST_CA && -r $TRUST_CA && _trust_path_safe($TRUST_CA);
   # Vendor stores: $<X>_CA if set, else $TRUSTED_CA_DIR/<name>_trust.pem (primed).
   for my $st ( [ 'mozilla',   $MOZILLA_CA,   'mozilla',   'Mozilla (CCADB)'   ],
                [ 'chrome',    $CHROME_CA,    'chrome',    'Chrome Root Store' ],
@@ -7861,13 +7936,13 @@ sub trust_stores
              ? $cfg
              : ( length $TRUSTED_CA_DIR ? "$TRUSTED_CA_DIR/${file}_trust.pem" : '' );
     push @s, { key => $key, label => $label, path => $path }
-        if length $path && -r $path;
+        if length $path && -r $path && _trust_path_safe($path);
   }
   # Customer / enterprise trust anchors: a drop-in directory of *.pem roots.
   # Listed last; included only when the dir exists, is readable, and holds at
   # least one *.pem (an empty dir is not a store).
   if ( defined $CUSTOMER_TRUSTED_CA_DIR && length $CUSTOMER_TRUSTED_CA_DIR
-       && -d $CUSTOMER_TRUSTED_CA_DIR && -r _ )
+       && -d $CUSTOMER_TRUSTED_CA_DIR && -r _ && _trust_path_safe($CUSTOMER_TRUSTED_CA_DIR) )
   {
     push @s, { key => 'customer', label => 'Customer / Enterprise',
                path => $CUSTOMER_TRUSTED_CA_DIR, dir => 1 }
@@ -8095,6 +8170,47 @@ sub chain_distrust_info
 # Returns ( reached_bool, \@chain ). Issuer selection prefers a trusted candidate,
 # then a cross-sign that keeps climbing, over a self-signed dead-end (the
 # USERTrust and Let's Encrypt "Root YR" cases). Pure Perl - no "openssl verify".
+# F6: depth-first climb from $cur toward a trust anchor, trying EVERY signing
+# candidate and backtracking when a path dead-ends. This is what makes a planted
+# look-alike issuer harmless: a CA with the real intermediate's subject+key but
+# issued by an unrelated root signs the same child, so it is a candidate, but its
+# path ends at an untrusted root; the genuine candidate's path still reaches the
+# real anchor, so the walk returns reached=1. $seen prevents loops within a path.
+# $allow_spki is false for the leaf (a cert merely carrying an anchor's key is not
+# trusted) and true for issuers, which are only reached through a verified sig.
+# Returns (reached_bool, \@chain_from_cur_up).
+sub _trust_climb
+{
+  my ( $cur, $pool, $trusted_fp, $trusted_spki, $self_signed_der, $seen, $depth, $allow_spki, $budget ) = @_;
+  my $here = $trusted_fp->{ _fp($cur) }
+      || ( $allow_spki && do { my $s = _spki_fp($cur); length $s && $trusted_spki->{$s} } );
+  return ( 1, [$cur] ) if $here;
+  return ( 0, [$cur] ) if $depth <= 0 || $self_signed_der->($cur);
+  # Overall node-expansion budget: with backtracking, a crafted input of up to
+  # MAX_BLOCKS mutually-signing CAs could otherwise fan out into an exponential
+  # number of paths. A legitimate chain expands only a handful of nodes; when the
+  # budget runs out we stop exploring and report not-reached (fail closed).
+  return ( 0, [$cur] ) if ref $budget && --$$budget < 0;
+  my @cand = find_issuer_candidates( $cur, $pool );
+  return ( 0, [$cur] ) unless @cand;
+  # try anchors/anchor-reaching paths first for a quick exit, but correctness
+  # does not depend on the order - every candidate is explored until one reaches.
+  my @ordered = ( ( grep {   $trusted_fp->{ _fp($_) } } @cand ),
+                  ( grep { ! $trusted_fp->{ _fp($_) } } @cand ) );
+  my $fallback;
+  for my $iss (@ordered)
+  {
+    my $fp = _fp($iss);
+    next if $seen->{$fp};
+    local $seen->{$fp} = 1;
+    my ( $ok, $sub ) =
+        _trust_climb( $iss, $pool, $trusted_fp, $trusted_spki, $self_signed_der, $seen, $depth - 1, 1, $budget );
+    $fallback //= [ $cur, @$sub ];
+    return ( 1, [ $cur, @$sub ] ) if $ok;
+  }
+  return ( 0, $fallback // [$cur] );
+}
+
 sub verify_trust_store
 {
   my ( $leaf_der, $others, $trusted_der ) = @_;
@@ -8103,12 +8219,6 @@ sub verify_trust_store
   # the self-signed root in the store, so the chain can stop at that CA as
   # trusted instead of being dragged up a legacy cross-sign to a missing anchor.
   my %trusted_spki = map { my $s = _spki_fp($_); length $s ? ( $s => 1 ) : () } @$trusted_der;
-  my $is_trusted = sub {
-    my $der = shift;
-    return 1 if $trusted_fp{ _fp($der) };
-    my $s = _spki_fp($der);
-    return ( length $s && $trusted_spki{$s} ) ? 1 : 0;
-  };
   # F2 gap 3: a root is one whose Subject==Issuer AND whose self-signature
   # verifies - not DN equality alone, which an attacker can forge to stop the
   # walk early.
@@ -8118,31 +8228,16 @@ sub verify_trust_store
     ( $cd && !$cd->error && _self_signed($cd) && cert_signed_by( $der, $der ) ) ? 1 : 0;
   };
   my @pool = ( @$others, ( map { $_->{der} } @{ ca_cache_list() } ), @$trusted_der );
-  my @chain = ($leaf_der);
-  my %seen  = ( _fp($leaf_der) => 1 );
-  # F2 gap 2: the LEAF is trusted only by an exact fingerprint match against an
-  # anchor (i.e. the pasted cert IS a trusted root). The SPKI shortcut must NOT
-  # apply to the leaf - a certificate merely CARRYING a root's public key, issued
-  # by an unrelated key, would otherwise read as TRUSTED. The shortcut still
-  # applies to issuers below, which are reached only via a verified signature.
-  my $reached = $trusted_fp{ _fp($leaf_der) } ? 1 : 0;
-  my $cur  = $leaf_der;
-  my $hops = 0;
-  while ( !$reached && $hops++ < 20 )
-  {
-    my $d = eval { Crypt::X509->new( cert => $cur ) };
-    last if !$d || $d->error;
-    last if $self_signed_der->($cur);               # a verified root: trust = membership
-    my @cand = find_issuer_candidates( $cur, \@pool );
-    last unless @cand;
-    my $iss = _pick_issuer( \@cand, $is_trusted, $self_signed_der );
-    last unless defined $iss;
-    last if $seen{ _fp($iss) }++;
-    push @chain, $iss;
-    $reached = 1 if $is_trusted->($iss);
-    $cur = $iss;
-  }
-  return ( $reached, \@chain );
+  # F2 gap 2 + F6: the LEAF is trusted only by an exact fingerprint match against
+  # an anchor (the pasted cert IS a trusted root); the SPKI shortcut must NOT
+  # apply to the leaf, only to issuers reached through a verified signature. From
+  # the leaf, climb with full backtracking so a planted look-alike issuer cannot
+  # hide a genuine path to an anchor (see _trust_climb).
+  my %seen = ( _fp($leaf_der) => 1 );
+  my $budget = 400;               # total node expansions across all branches
+  my ( $reached, $chain ) = _trust_climb(
+      $leaf_der, \@pool, \%trusted_fp, \%trusted_spki, $self_signed_der, \%seen, 20, 0, \$budget );
+  return ( $reached, $chain );
 }
 
 # Validity over a set of chain DERs: '', 'expired' or 'not yet valid' (store-
@@ -8584,6 +8679,14 @@ elsif ( length( $query->param('p_host') // '' ) )
   {
     print qq{<div class="cert-error">The online check needs the <code>openssl</code> }
         . qq{binary, which was not found.</div>\n};
+  }
+  elsif ( !_same_origin_post($query) )
+  {
+    # F6: the online check makes the server open an outbound connection, so it
+    # runs only for a same-origin POST (the form submits POST). A cross-origin
+    # request, or a GET carrying ?p_host=..., just re-shows the form - the server
+    # never connects out on someone else's behalf.
+    _form_online($query);
   }
   else
   {
