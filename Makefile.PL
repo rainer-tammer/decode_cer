@@ -110,19 +110,62 @@ WriteMakefile(
 # --- extra target: make doc ------------------------------------------------
 sub MY::postamble
 {
-    return <<'MAKE';
+    my $doc = <<'MAKE';
 # Render the documentation with the bundled Perl renderer (core modules only):
 # README.md -> README.html + README, and CHANGELOG.md -> CHANGELOG.html + CHANGELOG.
 doc ::
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer README.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CHANGELOG.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CONTAINER.install.md
+MAKE
+
+    # The container build/deploy targets are Linux + podman only (preflight.sh
+    # enforces that at run time). They also use GNU make's `?=` operator, which
+    # AIX make cannot parse - emitting them on AIX would break `make`, `make test`
+    # and `make install` for the native build. So add them only on Linux; every
+    # other platform (AIX included) gets a Makefile with just the `doc` target.
+    return $doc if $^O ne 'linux';
+
+    return $doc . <<'MAKE';
 
 # Optional: build the Podman container image. Purely additive - it does not
 # affect the normal AIX/Linux install of the tool. Assembles its build context
 # and output under ./container/build (safe to delete). Needs podman + curl.
+#
+# Pass-through knobs, so `make container` mirrors calling ./build.sh directly.
+# Override on the command line or via the environment:
+#     make container WITH_JAVA=0           # omit the JRE (no JKS tab, smaller image)
+#     make container OPENSSL_SHA256=<hex>  # verify the OpenSSL source checksum
+#     make container BUILD_FORMAT=oci      # OCI image (drops the HEALTHCHECK)
+WITH_JAVA      ?= 1
+OPENSSL_SHA256 ?=
+BUILD_FORMAT   ?= docker
+SCOPE          ?=
+PURGE          ?=
+
 container ::
-	cd container && TAG=$(VERSION) ./build.sh
+	cd container && TAG=$(VERSION) WITH_JAVA=$(WITH_JAVA) OPENSSL_SHA256='$(OPENSSL_SHA256)' BUILD_FORMAT=$(BUILD_FORMAT) ./build.sh
+
+# Deploy the container service: create /etc/decode_cer (config + env, kept if
+# already present), install the Quadlet units + the control script, daemon-reload.
+# SCOPE=system (/etc/containers/systemd + systemctl) or SCOPE=user (~/.config +
+# systemctl --user); default is system when root, user otherwise. It does NOT
+# build the image (run `make container` first) or start the service (provide the
+# TLS cert and edit the config first - the installer prints the next steps).
+container_install ::
+	cd container && SCOPE='$(SCOPE)' ./install.sh install
+
+# Interactively set the important values in /etc/decode_cer/decode_cer.env and
+# decode_cer.cfg (shows the current/default for each; Enter keeps it). Seeds the
+# files from the templates first if missing. Run it after container_install.
+container_configure ::
+	cd container && ./configure.sh
+
+# Undo container_install: stop the service, remove the units + control script.
+# Your config, certs and the cache volume are KEPT unless PURGE=1.
+#     make container_uninstall PURGE=1    # also delete /etc/decode_cer + the volume
+container_uninstall ::
+	cd container && SCOPE='$(SCOPE)' PURGE='$(PURGE)' ./install.sh uninstall
 
 MAKE
 }

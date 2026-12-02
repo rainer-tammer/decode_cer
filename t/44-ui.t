@@ -202,4 +202,14 @@ like( $src, qr/OCSP responder\}\s*\n\s*\. \( proxy_active\(\) \? ' \(via the pro
 unlike( $src, qr/query the network through the proxy and may take a moment/,
       'no unconditional "through the proxy" remains in the spinner' );
 
+#--- the online check (p_host) shows the spinner on submit, like the decode tools
+# The TLS fetch takes a few seconds; without this the "Fetch certificate" button
+# has no feedback until the result page arrives.
+like( $src, qr/form\.querySelector\('\[name="p_host"\]'\)/,
+      'the submit handler recognises the online-check form' );
+like( $src, qr/sto\.textContent = 'Fetching certificate/,
+      'the online check shows the spinner with its own "Fetching certificate" text' );
+like( $src, qr/std\.textContent = 'Decoding/,
+      'the decode tools set their own spinner text (no stale text bleed)' );
+
 done_testing();

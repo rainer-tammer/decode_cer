@@ -1,4 +1,4 @@
-decode_cer version 1.0.5
+perlmods version 1.0.6
 
 Changelog
 =========
@@ -9,6 +9,134 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.0.6] - 2026-12-01
+====================
+
+Feature and packaging release focused on the container deployment path and on
+removing several deploy-time footguns. No security regressions; the 1.0.5
+hardening is carried forward unchanged.
+
+Fixed
+-----
+
+- make failed to parse on AIX. The container postamble used GNU make's ?=
+  operator, which AIX make rejects ("Dependency line needs colon…"), breaking
+  make, make test and make install for the native AIX build even though the
+  container targets are Linux-only. Makefile.PL now emits the whole container
+  block only on Linux; AIX (and every other non-Linux platform) gets a Makefile
+  with just the normal build/test/install/doc targets.
+- No spinner on the online certificate check. Pressing Fetch certificate left
+  the page with no feedback for the 3-5 s the TLS fetch and trust/revocation
+  checks take, until the result page (which has its own spinner) arrived. The
+  submit handler now recognises the online-check form (p_host) and shows the
+  overlay immediately, labelled "Fetching certificate…"; the decode tools set
+  their own "Decoding…" text so the two never bleed together on a back-button
+  restore.
+- Prime e-mail never sent under Quadlet, and not on manual prime. The
+  decode_cer.env file (where PRIME_ARGS=--email=… lives) was never loaded by the
+  Quadlet units — decode_cer.container carried only inline Environment= lines
+  with PRIME_ARGS commented out — so prime_trust.pl always ran without --email.
+  The units now load the env file via EnvironmentFile=, making it the single
+  config surface for both the Quadlet and the ctl/podman-run paths. Separately,
+  decode_cer-ctl.sh prime uses podman exec, which does not inherit the
+  container's start-up environment, so it now forwards PRIME_ARGS (and
+  CERTCACHE_SMTP_PASSWORD) explicitly, and the entrypoint recovers PRIME_ARGS
+  from PID 1 as a fallback — so the on-demand prime mails exactly like the
+  scheduled one.
+- Quadlet unit and kube/ctl image tags were stuck at 1.0.5. Bumped the Image= /
+  image: / ctl IMAGE defaults to 1.0.6 so a fresh deploy runs the built image.
+- make test failed on hosts without CGI.pm (e.g. SLES 15, Perl 5.26, where CGI
+  is no longer core). t/19-spki-match.t carried a vestigial use CGI () even
+  though it defines its own esc(); the import is removed, so the whole suite now
+  runs with no CGI installed (the application still needs CGI at run time — only
+  the tests no longer do).
+- **Internal-CA trust directory only read *.pem.** A root dropped into
+  customer-trusted-ca.d as .crt, .cer, .cert or .der (or in binary DER form) was
+  silently ignored, so a local certificate chaining to it verified as untrusted.
+  The loader now accepts those extensions and falls back to raw DER when a file
+  holds no PEM block. Downstream validation is unchanged, so this only widens
+  which anchor files are seen, never which chains verify.
+- ENABLE_PROXY is deprecated; use ENABLE_PROXY self-referential warning. The
+  config loader matched the deprecated-alias table before the canonical table
+  and compared keys case-insensitively, so a canonical key that also appeared as
+  its own alias warned about itself. Canonical names now win and the alias table
+  holds only genuine renames.
+- CSS/font 404s under a vhost root. Assets were requested under a hard-coded
+  /decode_cer/ prefix and @font-face pointed at a fixed /fonts. URL_BASE now
+  defaults to '' (vhost root) and a new FONTS_BASE (default /fonts) drives the
+  emitted @font-face. The IBM Plex faces are shipped with the package; their
+  OFL-1.1 notice is in COPYING.
+- Help-page sidebar was neither sticky nor flush to the window edge (.layout was
+  centered with margin: 0 auto); it is now left-anchored.
+- build.sh / entrypoint.sh / decode_cer-ctl.sh lost their execute bits in the
+  tarball, so make container failed with Permission denied (exit 126). Execute
+  bits are restored and guarded by t/56-file-modes.t.
+- HEALTHCHECK dropped when buildah defaulted to the OCI format; the build now
+  pins --format docker.
+- OpenSSL recompiled on every make container. OpenSSL 3.5.9 is now built once
+  into a dedicated base image (decode_cer-openssl:<ver>, via
+  Containerfile.openssl) and COPY --from'd into the app image; subsequent builds
+  print >> reusing OpenSSL base image.
+- Quadlet install glitches. ContainerName=decode_cer is set so the unit's
+  container resolves by name; decode_cer-ctl.sh resolves systemd-%N as a
+  fallback; prime runs as root inside the container so it can write the
+  persistent volume; the docs' cp ... ~/.config/containers/systemd/ gains the
+  missing mkdir -p.
+- prime --email did not send. The argument carried a space (--email from=...)
+  that systemd/shell split; it is now --email=from=... everywhere.
+
+Changed
+-------
+
+- The container now includes a JRE by default (WITH_JAVA=1). The JKS/JCEKS
+  keystore tab works out of the box; the image is correspondingly larger. Build
+  with make container WITH_JAVA=0 to drop the JRE for a smaller image. (The
+  build still prints a note when it omits Java.)
+
+Added
+-----
+
+- Configurable container subnet. Podman's default bridge is 10.88.0.0/16; on a
+  site that routes that range the container became unreachable. A new
+  decode_cer.network Quadlet unit puts the container on its own network with an
+  editable Subnet= (default 10.89.0.0/24), wired into both .container units via
+  Network=. The ctl/podman run path honours SUBNET= / NETWORK= from
+  decode_cer.env (auto-creating the network). container_uninstall lists the
+  leftover podman network rm decode_cer. Documented in §9.1.
+- Directory / mount / permission map (CONTAINER.install.md §4.4): every host and
+  in-volume directory the deployment uses, with owner, mode and read-only vs
+  read-write status - the read-only /etc/decode_cer config tree and the single
+  writable decode_cer-cache volume (cache/, crl/, tmp/, trusted-ca.d/).
+- make container_uninstall now reports what it did NOT remove. It prints
+  concrete removal commands for the built images (localhost/decode_cer and the
+  decode_cer-openssl base), any stray container, the optional host-scheduled
+  prime units, and — with PURGE=1 — the volume or config dir if they could not
+  be removed, plus a reminder to uninstall the other scope if used.
+- The build warns when it omits Java. make container without WITH_JAVA=1 now
+  prints a note that the JKS keystore tab will be absent and how to enable it,
+  so the missing tile is no longer a surprise (JKS needs a JRE in the image; it
+  is a build option, not runtime config, so make container_configure cannot add
+  it).
+- make container forwards WITH_JAVA / OPENSSL_SHA256 / BUILD_FORMAT so it
+  matches the manual build steps.
+- make container_install / container_uninstall / container_configure.
+  container_install creates /etc/decode_cer{,/tls,/customer-trusted-ca.d},
+  installs the Quadlet units and decode_cer-ctl.sh, and prompts before
+  overwriting existing config (backing up to .bak; FORCE=1 to overwrite, non-TTY
+  keeps). container_configure runs an interactive editor that writes
+  decode_cer.env + decode_cer.cfg from the templates. All container_* targets
+  refuse to run on non-Linux (e.g. AIX) or without a suitable podman
+  (preflight.sh).
+- decode_cer.env.container template (commented, ### MUST CHANGE ### on required
+  keys).
+- ENABLE_ONLINE_CHECK and LOCAL_NETWORK added to the container config template
+  and documented (online-check availability; proxy-exclude list).
+- About dialog shows the deployment environment (Native / Container
+  (Podman|Docker)) via a new _deploy_env().
+- Apache 2.2 and 2.4 certtool.conf samples (mod_perl, replacing the old fcgid
+  config).
+- Container runtime install notes for SLES 15 SP7 and Rocky/RHEL 10.
 
 [1.0.5] - 2026-11-29
 ====================

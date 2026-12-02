@@ -26,8 +26,22 @@ OPENSSL_VER       = 3
 # Audit L6: changed from 1 to 0 so the container ships secure by default.
 PFX_EXPORT_LEGACY = 0
 
+# --- optional features ------------------------------------------------------
+# Online TLS inspector - the "Check a live server" tab. Connects to a host:port
+# and shows the live chain, cipher and key exchange. Change 0 -> 1 to show the
+# tab. OFF by default because it makes the container open outbound TLS
+# connections; egress uses the proxy below when ENABLE_PROXY = 1, and internal
+# (RFC1918) targets are allowed. After changing this, RESTART the container (the
+# cfg is a single-file bind mount; an in-place edit is re-read per request, but
+# an editor that saves via rename needs a restart to re-point the mount).
+ENABLE_ONLINE_CHECK = 0
+
 # --- static assets (cache-busting keyed off each file's mtime) --------------
 ASSET_DIR = /opt/decode_cer/htdocs
+# FONTS_BASE defaults to /fonts when unset; the image ships the IBM Plex fonts
+# at /opt/decode_cer/htdocs/fonts, which the httpd DocumentRoot serves at /fonts.
+# Set FONTS_BASE = to disable local web fonts (system stack only, no requests).
+#FONTS_BASE = /fonts
 
 # --- cache + trust anchors (persistent volume mounted at /www/certcache) -----
 # The entrypoint lays this out: /www/certcache is root-owned; cache/ crl/ tmp/
@@ -51,6 +65,16 @@ ENABLE_PROXY = 1
 PROXY        = http://proxy.acme.com:3128
 #PROXY_USER   =
 #PROXY_PASSWD =
+
+# LOCAL_NETWORK = the proxy EXCLUDE list: internal hosts/subnets reached DIRECTLY,
+# never through PROXY - for BOTH the online check AND revocation (CRL/OCSP)
+# lookups to internal distribution points. (The online-check "Disable proxy"
+# checkbox is only a per-request override for the connection itself and does not
+# affect revocation lookups - LOCAL_NETWORK is the persistent, both-paths answer.)
+# It also whitelists which private addresses may be reached at all (any other
+# RFC1918/ULA/CGNAT target is refused as SSRF). Comma/semicolon separated;
+# hostname globs, single IPs or CIDRs. Set this to your internal domain/subnets:
+#LOCAL_NETWORK = *.acme.com, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
 
 # --- branding ---------------------------------------------------------------
 CONTACT_EMAIL = change.me@acme.com

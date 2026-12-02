@@ -1,4 +1,4 @@
-decode_cer version 1.0.5
+perlmods version 1.0.6
 
 decode_cer
 ==========
@@ -741,19 +741,26 @@ Make sure the directory executes CGI, e.g.:
         Require all granted
     </Directory>
 
-1. Mermaid: copy js/mermaid.min.js to a location served by your web server,
-   under $URL_BASE/$JS_BASE (default /decode_cer/js/):
+By default $URL_BASE is '': the tool is assumed to own its vhost, so the asset
+directories below sit directly at the docroot root (css/, js/, help/, fonts/)
+and no /decode_cer/ prefix is used. If the tool instead shares a docroot with
+other content, set $URL_BASE = /decode_cer (and $FONTS_BASE = /decode_cer/fonts)
+and nest the directories under <docroot>/decode_cer/ so its assets stay
+namespaced. The commands below assume the default root layout.
 
-    cp js/mermaid.min.js /path/to/docroot/decode_cer/js/
+1. Mermaid: copy js/mermaid.min.js to a location served by your web server,
+   under $URL_BASE/$JS_BASE (default /js/):
+
+    cp js/mermaid.min.js /path/to/docroot/js/
 
 Adjust $URL_BASE / $JS_BASE in the script to match your layout.
 
 1. Stylesheet + icon: copy decode_cer.css and the logo decode_cer.svg to a
    location served by your web server, under $URL_BASE/$CSS_BASE (default
-   /decode_cer/css/). decode_cer.svg is the browser favicon (the title-bar logo
-   is inlined in the page, so it always renders):
+   /css/). decode_cer.svg is the browser favicon (the title-bar logo is inlined
+   in the page, so it always renders):
 
-    cp decode_cer.css decode_cer.svg /path/to/docroot/decode_cer/css/
+    cp decode_cer.css decode_cer.svg /path/to/docroot/css/
 
 Adjust $URL_BASE / $CSS_BASE in the script to match your layout. The package
 also ships decode_cer-50.png / decode_cer-100.png (the same lock icon as PNG, 50
@@ -762,10 +769,21 @@ prime_trust.pl already carries the 100 px PNG embedded as base64 for its mail
 header; imageconvert.pl (included) is the helper that re-encodes a PNG into that
 pasteable Perl block if the icon changes.
 
-1. Help page: copy README.html under $URL_BASE/$HELP_BASE (default
-   /decode_cer/help/) so the Help menu link resolves:
+1. Fonts (optional): copy the IBM Plex web fonts to the directory named by
+   $FONTS_BASE (default /fonts/), so the app's @font-face rules resolve:
 
-    cp README.html /path/to/docroot/decode_cer/help/
+    cp fonts/*.woff2 fonts/*.woff /path/to/docroot/fonts/
+
+The app emits the @font-face rules from $FONTS_BASE; the static stylesheet
+carries none. The font stacks fall back to system fonts, so this step is
+cosmetic — set $FONTS_BASE = (empty) to skip local fonts entirely (no /fonts
+requests, no 404s). The fonts are OFL-1.1 licensed; see COPYING and
+fonts/OFL.txt.
+
+1. Help page: copy README.html under $URL_BASE/$HELP_BASE (default /help/) so
+   the Help menu link resolves:
+
+    cp README.html /path/to/docroot/help/
 
 1. Open http://<host>/cgi-bin/decode_cer.mpl in a browser.
 
@@ -1033,12 +1051,13 @@ not):
 	   falls back to $CA_CACHE/chrome_distrust.tsv
 
   Variable: $URL_BASE
-  Default: /decode_cer
+  Default: '' (vhost root)
   Meaning: Common base path for this tool's assets. The asset URLs are built as
 	   $URL_BASE/$CSS_BASE/decode_cer.css, $URL_BASE/$JS_BASE/mermaid.min.js
-	   and $URL_BASE/$HELP_BASE/README.html (redundant slashes collapsed). A
-	   Help menu link is shown when $URL_BASE is non-empty; set $URL_BASE=''
-	   to omit Help (assets then resolve under /$CSS_BASE and /$JS_BASE)
+	   and $URL_BASE/$HELP_BASE/README.html (redundant slashes collapsed).
+	   Default '' assumes the tool owns its vhost, so assets resolve at the
+	   server root (/css, /js, /help). Set it to a prefix (e.g. /decode_cer)
+	   only when sharing a docroot with other content
 
   Variable: $CSS_BASE
   Default: /css
@@ -1050,8 +1069,25 @@ not):
 
   Variable: $HELP_BASE
   Default: /help
-  Meaning: README.html sub-path, under $URL_BASE → /decode_cer/help/README.html
-	   ('' = directly under $URL_BASE)
+  Meaning: README.html sub-path, under $URL_BASE → /help/README.html by default.
+	   The Help menu link is shown whenever a help location exists
+	   ($HELP_BASE or $URL_BASE non-empty); set both to '' to omit it
+
+  Variable: $FONTS_BASE
+  Default: /fonts
+  Meaning: Absolute URL path where the IBM Plex .woff2/.woff are served (not
+	   joined under $URL_BASE, since fonts may sit at the server root or
+	   beside the tool). The app emits the @font-face rules from it; the
+	   static CSS has none. '' disables local web fonts entirely (system
+	   stack, no /fonts requests). The package ships the fonts under fonts/
+	   (OFL-1.1); deploy them under this path to use them
+
+  Variable: $ASSET_DIR
+  Default: ''
+  Meaning: Filesystem dir holding the served assets (counterpart of $URL_BASE).
+	   When set, each asset's cache-busting ?v= token is that file's own
+	   mtime, so a CSS-only edit busts its cache even if the script is
+	   unchanged. '' = use the script mtime for every asset
 
   Variable: $CONTACT_EMAIL
   Default: change.me@acme.com

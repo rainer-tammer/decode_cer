@@ -1,0 +1,26 @@
+# decode_cer - dedicated container network (Podman Quadlet)
+#
+# Why this exists: without it the container lands on Podman's DEFAULT bridge,
+# whose subnet is 10.88.0.0/16. If your site actually routes 10.88.0.0/16 (or any
+# address in it), the container's own address collides with it and the service
+# becomes unreachable. Putting decode_cer on its own network lets you pick a
+# subnet that is free on your network.
+#
+# To change it: edit Subnet= (and Gateway= if you set one) below, then
+#   systemctl [--user] daemon-reload
+#   systemctl [--user] restart decode_cer
+# Quadlet (re)creates the podman network named "decode_cer" from this unit.
+
+[Unit]
+Description=decode_cer isolated container network
+
+[Network]
+NetworkName=decode_cer
+# Pick any free RFC1918 range that does NOT clash with a subnet you route to.
+# A /24 is plenty (254 addresses). Default avoids Podman's 10.88.0.0/16 default.
+Subnet=10.89.0.0/24
+# Optional - Podman derives .1 when omitted:
+#Gateway=10.89.0.1
+
+[Install]
+WantedBy=default.target

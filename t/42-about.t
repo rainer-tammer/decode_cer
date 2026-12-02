@@ -25,6 +25,7 @@ main::load_decls(
     'sub openssl_capabilities',
     'sub openssl_cap',
     'sub _run_mode',
+    'sub _deploy_env',
     'sub about_modal_html',
 );
 
@@ -49,6 +50,15 @@ our %OPENSSL_CAP;
     is( _run_mode(), 'FastCGI', 'fcgid server banner -> FastCGI' );
 }
 
+#--- container vs native detection ---------------------------------------------
+{
+    local %ENV = ( DECODE_CER_IN_CONTAINER => '0' );
+    is( _deploy_env(), 'Native', 'DECODE_CER_IN_CONTAINER=0 -> Native (overrides probe)' );
+
+    local %ENV = ( DECODE_CER_IN_CONTAINER => '1' );
+    like( _deploy_env(), qr/^Container/, 'DECODE_CER_IN_CONTAINER=1 -> Container' );
+}
+
 #--- About dialog content ------------------------------------------------------
 $VERSION   = '9.9.9';
 $CSP_NONCE = 'TESTNONCE';
@@ -65,6 +75,8 @@ $_OPENSSL_CAP_FOR = $OPENSSL;
     like( $h, qr/decode_cer v9\.9\.9/,         'tool version shown' );
     like( $h, qr/OpenSSL 3\.5\.9/,             'openssl version shown' );
     like( $h, qr/mod_perl 2\.0\.12/,           'run mode shown' );
+    like( $h, qr{<th>Environment</th><td>(?:Container[^<]*|Native)</td>},
+          'Environment row shows Container or Native' );
     like( $h, qr/Copyright \(C\) 2021-2026 by Rainer Tammer/, 'copyright shown' );
     like( $h, qr/GPLv3\+/,                     'GPLv3 licence note shown' );
     like( $h, qr/<script nonce="TESTNONCE">/,  'inline script carries the CSP nonce' );

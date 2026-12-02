@@ -797,22 +797,30 @@ also in the `INSTALL` file. Copy the files by hand:
    </Directory>
    ```
 
+   By default `$URL_BASE` is `''`: the tool is assumed to own its vhost, so the
+   asset directories below sit **directly at the docroot root** (`css/`, `js/`,
+   `help/`, `fonts/`) and no `/decode_cer/` prefix is used. If the tool instead
+   **shares** a docroot with other content, set `$URL_BASE = /decode_cer` (and
+   `$FONTS_BASE = /decode_cer/fonts`) and nest the directories under
+   `<docroot>/decode_cer/` so its assets stay namespaced. The commands below
+   assume the default root layout.
+
 2. **Mermaid**: copy `js/mermaid.min.js` to a location served by your web
-   server, under `$URL_BASE/$JS_BASE` (default `/decode_cer/js/`):
+   server, under `$URL_BASE/$JS_BASE` (default `/js/`):
 
    ```sh
-   cp js/mermaid.min.js /path/to/docroot/decode_cer/js/
+   cp js/mermaid.min.js /path/to/docroot/js/
    ```
 
    Adjust `$URL_BASE` / `$JS_BASE` in the script to match your layout.
 
 3. **Stylesheet + icon**: copy `decode_cer.css` and the logo `decode_cer.svg`
    to a location served by your web server, under `$URL_BASE/$CSS_BASE`
-   (default `/decode_cer/css/`). `decode_cer.svg` is the browser favicon (the
-   title-bar logo is inlined in the page, so it always renders):
+   (default `/css/`). `decode_cer.svg` is the browser favicon (the title-bar
+   logo is inlined in the page, so it always renders):
 
    ```sh
-   cp decode_cer.css decode_cer.svg /path/to/docroot/decode_cer/css/
+   cp decode_cer.css decode_cer.svg /path/to/docroot/css/
    ```
 
    Adjust `$URL_BASE` / `$CSS_BASE` in the script to match your layout. The
@@ -823,14 +831,27 @@ also in the `INSTALL` file. Copy the files by hand:
    helper that re-encodes a PNG into that pasteable Perl block if the icon
    changes.
 
-4. **Help page**: copy `README.html` under `$URL_BASE/$HELP_BASE` (default
-   `/decode_cer/help/`) so the **Help** menu link resolves:
+4. **Fonts** (optional): copy the IBM Plex web fonts to the directory named by
+   `$FONTS_BASE` (default `/fonts/`), so the app's `@font-face` rules resolve:
 
    ```sh
-   cp README.html /path/to/docroot/decode_cer/help/
+   cp fonts/*.woff2 fonts/*.woff /path/to/docroot/fonts/
    ```
 
-5. Open `http://<host>/cgi-bin/decode_cer.mpl` in a browser.
+   The app emits the `@font-face` rules from `$FONTS_BASE`; the static
+   stylesheet carries none. The font stacks fall back to system fonts, so this
+   step is cosmetic — set `$FONTS_BASE =` (empty) to skip local fonts entirely
+   (no `/fonts` requests, no 404s). The fonts are OFL-1.1 licensed; see
+   `COPYING` and `fonts/OFL.txt`.
+
+5. **Help page**: copy `README.html` under `$URL_BASE/$HELP_BASE` (default
+   `/help/`) so the **Help** menu link resolves:
+
+   ```sh
+   cp README.html /path/to/docroot/help/
+   ```
+
+6. Open `http://<host>/cgi-bin/decode_cer.mpl` in a browser.
 
 ---
 
@@ -909,10 +930,12 @@ not):
 | `$APPLE_CA`      | `''`                            | PEM bundle of the **Apple** root store (`prime_trust.pl`). When `''`, falls back to `$CA_CACHE/apple_trust.pem`. Validated as its own row when present |
 | `$CUSTOMER_TRUSTED_CA_DIR` | `''`                  | Drop-in **directory** of `*.pem` enterprise roots to trust (e.g. `/etc/decode_cer/customer-trusted-ca.d`). Its own **Customer / Enterprise** column in the trust table, and an extra chain-completion source. A **trust anchor** set, so it must be **admin-owned and read-only to the web user** (dir `0755 root:root`, files `0644 root:root`), never web-writable. `''` = off |
 | `$CHROME_DISTRUST`| `''`                           | Chrome **SCTNotAfter** dates (`sha256_hex → epoch`) from `prime_trust.pl`. When present, these override the hard-coded `%CT_DISTRUST` dates for the flagged roots, so the dates stay current without a code edit. `''` falls back to `$CA_CACHE/chrome_distrust.tsv` |
-| `$URL_BASE`      | `/decode_cer`                   | Common base path for this tool's assets. The asset URLs are built as `$URL_BASE/$CSS_BASE/decode_cer.css`, `$URL_BASE/$JS_BASE/mermaid.min.js` and `$URL_BASE/$HELP_BASE/README.html` (redundant slashes collapsed). A **Help** menu link is shown when `$URL_BASE` is non-empty; set `$URL_BASE=''` to omit Help (assets then resolve under `/$CSS_BASE` and `/$JS_BASE`) |
+| `$URL_BASE`      | `''` (vhost root)               | Common base path for this tool's assets. The asset URLs are built as `$URL_BASE/$CSS_BASE/decode_cer.css`, `$URL_BASE/$JS_BASE/mermaid.min.js` and `$URL_BASE/$HELP_BASE/README.html` (redundant slashes collapsed). Default `''` assumes the tool owns its vhost, so assets resolve at the server root (`/css`, `/js`, `/help`). Set it to a prefix (e.g. `/decode_cer`) only when sharing a docroot with other content |
 | `$CSS_BASE`      | `/css`                          | Stylesheet sub-path, under `$URL_BASE` (`decode_cer.css`) |
 | `$JS_BASE`       | `/js`                           | Mermaid sub-path, under `$URL_BASE` (`mermaid.min.js`) |
-| `$HELP_BASE`     | `/help`                         | `README.html` sub-path, under `$URL_BASE` → `/decode_cer/help/README.html` (`''` = directly under `$URL_BASE`) |
+| `$HELP_BASE`     | `/help`                         | `README.html` sub-path, under `$URL_BASE` → `/help/README.html` by default. The **Help** menu link is shown whenever a help location exists (`$HELP_BASE` or `$URL_BASE` non-empty); set **both** to `''` to omit it |
+| `$FONTS_BASE`    | `/fonts`                        | Absolute URL path where the IBM Plex `.woff2`/`.woff` are served (not joined under `$URL_BASE`, since fonts may sit at the server root or beside the tool). The app emits the `@font-face` rules from it; the static CSS has none. `''` disables local web fonts entirely (system stack, no `/fonts` requests). The package ships the fonts under `fonts/` (OFL-1.1); deploy them under this path to use them |
+| `$ASSET_DIR`     | `''`                            | Filesystem dir holding the served assets (counterpart of `$URL_BASE`). When set, each asset's cache-busting `?v=` token is that file's own mtime, so a CSS-only edit busts its cache even if the script is unchanged. `''` = use the script mtime for every asset |
 | `$CONTACT_EMAIL` | `change.me@acme.com`            | **Reserved, not shown as of 1.0.1.** The footer contact line was removed; the footer now reads **`decode_cer vX.Y.Z | openssl vX.Y.Z`** (the `openssl` segment appears when the `$OPENSSL_BIN` binary is present and its version detected). Version, OpenSSL, run mode, copyright and licence moved to the **About dialog** (click the title-bar logo). The key is still parsed. Key name is `CONTACT_EMAIL` (underscore: the parser accepts only `\w+` key names) |
 | `@menu` (`MENU`) | New query                       | Top-right menu; up to 5 entries. Default is just the **New query** self-link. Config key **`MENU`** is one line of `label => url` (or `->`) entries separated by `;` (quotes optional); `@self` expands to this script's own URL. Omit `MENU` to keep the default; `MENU =` (empty) removes the menu. e.g. `MENU = Home => https://www.acme.com ; RZ-Tools => /rz.html ; New query => @self` |
 

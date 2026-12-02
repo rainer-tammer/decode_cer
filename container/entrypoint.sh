@@ -27,15 +27,27 @@ CA_CACHE_DIR="$CACHE_DIR/cache"               # completion cache (web user)
 CRL_DIR="$CACHE_DIR/crl"                      # CRL index        (web user)
 TMP_DIR="$CACHE_DIR/tmp"                      # conversion temp  (web user)
 TRUST_DIR="$CACHE_DIR/trusted-ca.d"           # primed bundles   (root)
-CUSTOMER_DIR="$CACHE_DIR/customer-trusted-ca.d" # admin roots    (root)
+# NB: the internal-CA trust anchors (CUSTOMER_TRUSTED_CA_DIR) are NOT under the
+# cache volume - they are a read-only admin bind-mount at
+# /etc/decode_cer/customer-trusted-ca.d, managed on the host and read directly
+# by the app. The entrypoint must not create or touch them here.
 
 #--- trust-store downloader ---------------------------------------------------#
 # Runs as ROOT so it can write the root-owned trust-anchor dir (bundles); the  #
 # web app only ever READS those. The per-cert completion cache it also writes  #
 # is chowned back to the web user afterwards so the app can manage it. It never #
-# makes the bundle dir web-writable. PRIME_ARGS holds any extra flags; keep    #
-# them space-free (e.g. --email from=a@x,to=b@y,smtp=mail).                     #
+# makes the bundle dir web-writable. PRIME_ARGS holds any extra flags; write     #
+# e-mail as --email= (equals, no space) so it survives systemd Environment= and  #
+# shell sourcing: e.g. --email=from=a@x,to=b@y,smtp=mail .                        #
 run_prime() {
+    # `podman exec` (e.g. decode_cer-ctl.sh prime) does NOT inherit PID 1's
+    # start-up environment, so PRIME_ARGS loaded from decode_cer.env is absent on
+    # that path. Recover it from PID 1 - started with it - so a manual prime mails
+    # exactly like the scheduled one. (When this process already carries
+    # PRIME_ARGS, e.g. the in-container scheduler, this is a no-op.)
+    if [ -z "${PRIME_ARGS:-}" ] && [ -r /proc/1/environ ]; then
+        PRIME_ARGS=$(tr '\0' '\n' < /proc/1/environ | sed -n 's/^PRIME_ARGS=//p' | head -n1)
+    fi
     echo "$(date '+%F %T') prime_trust: start" >&2
     # shellcheck disable=SC2086
     /usr/bin/perl /opt/decode_cer/bin/prime_trust.pl --config "$CFG" ${PRIME_ARGS:-}
@@ -47,9 +59,9 @@ run_prime() {
 }
 
 #--- create the layout; anchors root-owned 0755, caches web-owned 0700 --------#
-mkdir -p "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR" "$TRUST_DIR" "$CUSTOMER_DIR"
-chown root:root "$CACHE_DIR" "$TRUST_DIR" "$CUSTOMER_DIR" 2>/dev/null || true
-chmod 755 "$CACHE_DIR" "$TRUST_DIR" "$CUSTOMER_DIR"
+mkdir -p "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR" "$TRUST_DIR"
+chown root:root "$CACHE_DIR" "$TRUST_DIR" 2>/dev/null || true
+chmod 755 "$CACHE_DIR" "$TRUST_DIR"
 chown "$WEB_USER:$WEB_USER" "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR" 2>/dev/null || \
     echo "WARN: could not chown cache dirs to $WEB_USER (continuing)" >&2
 chmod 700 "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR"

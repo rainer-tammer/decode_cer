@@ -22,13 +22,27 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=localhost/decode_cer:1.0.5
+Image=localhost/decode_cer:1.0.6
+# Fixed name so `decode_cer-ctl.sh {prime,status,logs,reload}` and the docs find
+# the container. Without this, Quadlet names it "systemd-decode_cer" (its
+# systemd-%N default) and those exec/read commands report "no such container".
+ContainerName=decode_cer
 PublishPort=8443:8443
-Environment=SERVER_NAME=cert.acme.com
-Environment=TZ=Europe/Berlin
-# In-container downloader: daily HH:MM in TZ above. Comment out to disable here
-# and use decode_cer-prime.timer instead.
-Environment=PRIME_SCHEDULE=03:30
+# Single runtime config surface: SERVER_NAME, TZ, PRIME_SCHEDULE, PRIME_ARGS and
+# CERTCACHE_SMTP_PASSWORD are read from this file (the same one `make
+# container_configure` writes and decode_cer-ctl.sh sources), so you edit values
+# in ONE place for both the Quadlet and the ctl/podman-run paths. After editing
+# it: `systemctl [--user] daemon-reload && systemctl [--user] restart decode_cer`.
+# E-mail after each prime goes in PRIME_ARGS as --email= (equals, NO space), e.g.
+#   PRIME_ARGS=--email=from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com
+# (podman --env-file takes the whole line as the value, so no whitespace-splitting
+# as with systemd Environment=; add ",user=you@host" for an authenticating relay
+# and set CERTCACHE_SMTP_PASSWORD= in the same file).
+EnvironmentFile=/etc/decode_cer/decode_cer.env
+# Dedicated network (see decode_cer.network) so the container does NOT sit on
+# Podman's default 10.88.0.0/16 bridge, which breaks if your LAN routes that
+# range. Change the subnet in decode_cer.network, not here.
+Network=decode_cer.network
 Volume=decode_cer-cache.volume:/www/certcache:Z
 Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,Z
 Volume=/etc/decode_cer/tls:/etc/decode_cer/tls:ro,Z

@@ -167,10 +167,19 @@
 #CONV_BUNDLE_TTL = 600         # seconds a conversion token bundle stays valid
 
 # --- static asset base URLs -----------------------------------------------
-#URL_BASE  = /decode_cer       # '' omits the Help link; assets then under /CSS_BASE etc.
+# URL_BASE defaults to '' : the tool owns its vhost, so assets live at the
+# server root (/css, /js, /help, /fonts). Set it to a prefix only when the tool
+# SHARES a docroot with other content (lay the dirs out under that prefix too).
+#URL_BASE  =                   # '' = vhost root; e.g. /decode_cer under a shared docroot
 #CSS_BASE  = /css              # -> $URL_BASE/$CSS_BASE/decode_cer.css
 #JS_BASE   = /js               # -> $URL_BASE/$JS_BASE/mermaid.min.js
-#HELP_BASE = /help             # -> $URL_BASE/$HELP_BASE/README.html
+#HELP_BASE = /help             # -> $URL_BASE/$HELP_BASE/README.html ; set HELP_BASE= and URL_BASE= to omit Help
+# FONTS_BASE: absolute URL path where the local IBM Plex .woff2/.woff files are
+# served; the tool emits the @font-face rules from it (the static CSS has none).
+# Set it to match where you deploy the fonts; leave it EMPTY to disable local
+# web fonts entirely (system font stack, no /fonts requests, no 404s). The
+# package ships no font files - deploy them under this path to use them.
+#FONTS_BASE = /fonts           # server-root fonts; or /decode_cer/fonts under a sub-path vhost
 # ASSET_DIR: filesystem dir holding the served assets (counterpart of URL_BASE).
 # When set, each asset's cache-busting ?v= token is that file's own mtime, so a
 # CSS-only edit busts its cache even if the script is unchanged; unset = script mtime.

@@ -16,11 +16,14 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=localhost/decode_cer:1.0.5
+Image=localhost/decode_cer:1.0.6
 Exec=prime
-Environment=TZ=Europe/Berlin
-# Extra prime_trust.pl flags (keep them space-free):
-#Environment=PRIME_ARGS=--email from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com
+# Same single config surface as decode_cer.container: TZ and PRIME_ARGS (the
+# --email= summary flags) come from the shared env file, so the oneshot prime
+# mails exactly like the in-container scheduler.
+EnvironmentFile=/etc/decode_cer/decode_cer.env
+# Same dedicated network as the web container (see decode_cer.network).
+Network=decode_cer.network
 Volume=decode_cer-cache.volume:/www/certcache:Z
 Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,Z
 

@@ -203,7 +203,9 @@ my $STYLE = <<'CSS';
     display:flex;
     align-items:flex-start;
     max-width:1600px;
-    margin:0 auto;
+    margin:0;            /* left-anchored: the sticky sidebar hugs the left
+                            window edge instead of being centered (was 0 auto,
+                            which inset it on windows wider than max-width) */
   }
 
   .sidebar{

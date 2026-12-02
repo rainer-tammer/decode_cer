@@ -20,7 +20,7 @@
 set -eu
 
 # --- settings (override via /etc/decode_cer/decode_cer.env) -------------------
-IMAGE="${IMAGE:-localhost/decode_cer:1.0.5}"
+IMAGE="${IMAGE:-localhost/decode_cer:1.0.6}"
 NAME="${NAME:-decode_cer}"
 HOST_PORT="${HOST_PORT:-8443}"
 SERVER_NAME="${SERVER_NAME:-cert.acme.com}"
@@ -30,6 +30,13 @@ CACHE_VOL="${CACHE_VOL:-decode_cer-cache}"
 CFG="${CFG:-/etc/decode_cer/decode_cer.cfg}"
 TLS_DIR="${TLS_DIR:-/etc/decode_cer/tls}"
 TRUST_DIR="${TRUST_DIR:-/etc/decode_cer/customer-trusted-ca.d}"
+PRIME_ARGS="${PRIME_ARGS:-}"
+CERTCACHE_SMTP_PASSWORD="${CERTCACHE_SMTP_PASSWORD:-}"
+# Container network. Empty NETWORK + empty SUBNET = Podman's default bridge
+# (10.88.0.0/16). Set SUBNET to a free range to avoid a clash with a routed LAN
+# subnet; a network named $NETWORK (default "decode_cer") is then auto-created.
+NETWORK="${NETWORK:-}"
+SUBNET="${SUBNET:-}"
 ENV_FILE="${ENV_FILE:-/etc/decode_cer/decode_cer.env}"
 
 [ -f "$ENV_FILE" ] && . "$ENV_FILE"
@@ -44,10 +51,22 @@ fi
 run() {
     # $@ = extra flags (e.g. -d / --rm). Volume/env set is shared.
     podman volume inspect "$CACHE_VOL" >/dev/null 2>&1 || podman volume create "$CACHE_VOL" >/dev/null
-    exec podman run --name "$NAME" "$@" \
+    # Optional dedicated network so we avoid Podman's default 10.88.0.0/16 bridge
+    # colliding with a routed LAN subnet. SUBNET set -> ensure a named network.
+    net=""
+    if [ -n "$SUBNET" ]; then
+        NETWORK="${NETWORK:-decode_cer}"
+        podman network exists "$NETWORK" 2>/dev/null \
+            || podman network create --subnet "$SUBNET" "$NETWORK" >/dev/null
+    fi
+    [ -n "$NETWORK" ] && net="--network=$NETWORK"
+    # shellcheck disable=SC2086
+    exec podman run --name "$NAME" $net "$@" \
         -e SERVER_NAME="$SERVER_NAME" \
         -e TZ="$TZ" \
         -e PRIME_SCHEDULE="$PRIME_SCHEDULE" \
+        -e PRIME_ARGS="$PRIME_ARGS" \
+        -e CERTCACHE_SMTP_PASSWORD="$CERTCACHE_SMTP_PASSWORD" \
         -p "${HOST_PORT}:8443" \
         -v "${CACHE_VOL}:/www/certcache${Z}" \
         -v "${CFG}:/etc/decode_cer.cfg:ro${Z}" \
@@ -56,19 +75,40 @@ run() {
         "$IMAGE"
 }
 
+# Resolve the RUNNING container for exec/read actions. A Quadlet unit that does
+# not set ContainerName= names the container "systemd-<name>", so a plain
+# "$NAME" lookup fails with "no such container". Try $NAME first, then the
+# Quadlet default; fall back to $NAME so any error still names something sane.
+rname() {
+    if   podman container exists "$NAME"         2>/dev/null; then printf '%s\n' "$NAME"
+    elif podman container exists "systemd-$NAME" 2>/dev/null; then printf '%s\n' "systemd-$NAME"
+    else printf '%s\n' "$NAME"
+    fi
+}
+
 cmd="${1:-}"
 case "$cmd" in
     start)    run -d --replace --restart=unless-stopped ;;
     run-fg)   run --replace ;;
     stop)     podman stop "$NAME" ;;
     restart)  podman stop "$NAME" 2>/dev/null || true; "$0" start ;;
-    reload)   podman exec "$NAME" httpd -k graceful && echo "reloaded" ;;
-    status)   podman ps --filter "name=^${NAME}$" \
+    reload)   podman exec "$(rname)" httpd -k graceful && echo "reloaded" ;;
+    status)   podman ps --filter "name=^(${NAME}|systemd-${NAME})$" \
                   --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' ;;
-    logs)     podman logs -f "$NAME" ;;
-    prime)    podman exec -u apache "$NAME" \
-                  /usr/bin/perl /opt/decode_cer/bin/prime_trust.pl \
-                  --config /etc/decode_cer.cfg ;;
+    logs)     podman logs -f "$(rname)" ;;
+    # prime must run as ROOT: it writes the root-owned bundle dir
+    # (/www/certcache/trusted-ca.d). Delegate to the entrypoint's prime path,
+    # which primes as root and then hands the completion cache back to the web
+    # user - exactly like the scheduled in-container run. (Running it as the web
+    # user fails with "Permission denied" on the root-owned bundle dir.)
+    # Forward PRIME_ARGS/password (sourced from decode_cer.env above): `podman
+    # exec` does not inherit the container's start-up environment, so without
+    # this the e-mail flags would be lost on the manual prime. (The entrypoint
+    # also recovers PRIME_ARGS from PID 1 as a fallback.)
+    prime)    podman exec -u root \
+                  -e PRIME_ARGS="$PRIME_ARGS" \
+                  -e CERTCACHE_SMTP_PASSWORD="$CERTCACHE_SMTP_PASSWORD" \
+                  "$(rname)" /usr/local/bin/entrypoint.sh prime ;;
     *)
         echo "usage: $0 {start|run-fg|stop|restart|reload|status|logs|prime}" >&2
         exit 2 ;;

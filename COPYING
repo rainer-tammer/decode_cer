@@ -49,3 +49,31 @@ Mermaid bundled dependencies
       https://github.com/mermaid-js/mermaid
 
   No modifications were made to the Mermaid build shipped here.
+
+
+IBM Plex
+--------
+  Project : IBM Plex (Sans + Mono)
+  Homepage: https://github.com/IBM/plex
+  Files   : fonts/IBMPlexSans-Regular.woff2  fonts/IBMPlexSans-Regular.woff
+            fonts/IBMPlexSans-SemiBold.woff2 fonts/IBMPlexSans-SemiBold.woff
+            fonts/IBMPlexMono-Regular.woff2  fonts/IBMPlexMono-Regular.woff
+            fonts/IBMPlexMono-SemiBold.woff2 fonts/IBMPlexMono-SemiBold.woff
+  Version : IBM Plex Sans 2.0.0, IBM Plex Mono 2.5.0
+  License : SIL Open Font License, Version 1.1 (OFL-1.1)
+
+  Copyright (c) 2017 IBM Corp. with Reserved Font Name "Plex".
+
+  This Font Software is licensed under the SIL Open Font License, Version 1.1.
+  The full license text is distributed with the fonts in fonts/OFL.txt and is
+  also available, with a FAQ, at: https://scripts.sil.org/OFL
+
+  The OFL permits the fonts to be used, studied, modified and redistributed
+  freely as long as they are not sold by themselves. The fonts, including any
+  derivatives, may be bundled, embedded, redistributed and/or sold with any
+  software provided that any reserved names are not used by derivative works.
+  The fonts and derivatives, however, cannot be released under any other type
+  of license. The requirement for fonts to remain under this license does not
+  apply to any document created using the fonts or their derivatives.
+
+  The fonts shipped here are the unmodified upstream IBM Plex web-font builds.

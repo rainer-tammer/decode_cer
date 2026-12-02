@@ -19,9 +19,10 @@ ARG BASE_IMAGE=registry.access.redhat.com/ubi9/ubi:latest
 FROM ${BASE_IMAGE}
 
 ARG OPENSSL_VERSION=3.5.9
-# Install a JRE so JKS keystores can be read via keytool. Off by default to keep
-# the image small; JKS is the only feature that needs it.
-ARG WITH_JAVA=0
+# Install a JRE so JKS keystores can be read via keytool. On by default so the
+# JKS tab works out of the box; build with WITH_JAVA=0 to drop the JRE (JKS is
+# the only feature that needs it) and get a smaller image.
+ARG WITH_JAVA=1
 
 LABEL org.opencontainers.image.title="decode_cer" \
       org.opencontainers.image.description="X.509 Certificate Toolbox (Perl CGI)" \
@@ -39,22 +40,14 @@ RUN dnf -y --setopt=install_weak_deps=0 install \
  && dnf clean all
 
 #--- OpenSSL 3.5.9 (CLI + legacy provider) ------------------------------------#
-# The source tarball is provided by the build context (build.sh stages it).    #
-COPY openssl-${OPENSSL_VERSION}.tar.gz /tmp/openssl.tar.gz
-RUN cd /tmp \
- && tar xzf openssl.tar.gz \
- && cd openssl-${OPENSSL_VERSION} \
- && ./Configure \
-        --prefix=/usr/local/openssl \
-        --openssldir=/usr/local/openssl/ssl \
-        --libdir=lib \
-        shared zlib \
-        '-Wl,-rpath,/usr/local/openssl/lib' \
- && make -j"$(nproc)" \
- && make install_sw install_ssldirs \
- && cd / && rm -rf /tmp/openssl* \
- && /usr/local/openssl/bin/openssl version \
- && test -f /usr/local/openssl/lib/ossl-modules/legacy.so
+# PREBUILT: the OpenSSL tree is copied in from a separate base image that
+# build.sh compiles ONCE per version (localhost/decode_cer-openssl:<ver>), so
+# OpenSSL is NOT recompiled on every app rebuild. It lands at the same prefix it
+# was configured with, so its -rpath (/usr/local/openssl/lib) resolves. See
+# Containerfile.openssl and build.sh. (To compile inline instead, that older
+# recipe lived here; the base-image split is the default now.)
+ARG OPENSSL_IMAGE=localhost/decode_cer-openssl:3.5.9
+COPY --from=${OPENSSL_IMAGE} /usr/local/openssl /usr/local/openssl
 
 # openssl.cnf activates default + legacy providers for the 3.5.9 CLI.          #
 COPY openssl.cnf /usr/local/openssl/ssl/openssl.cnf
@@ -88,6 +81,7 @@ RUN install -d -m 0755 \
         /opt/decode_cer/htdocs/css \
         /opt/decode_cer/htdocs/js \
         /opt/decode_cer/htdocs/help \
+        /opt/decode_cer/htdocs/fonts \
         /opt/decode_cer/bin \
         /etc/decode_cer/tls
 
@@ -97,6 +91,9 @@ COPY app/decode_cer.svg        /opt/decode_cer/htdocs/css/decode_cer.svg
 COPY app/decode_cer-50.png     /opt/decode_cer/htdocs/css/decode_cer-50.png
 COPY app/decode_cer-100.png    /opt/decode_cer/htdocs/css/decode_cer-100.png
 COPY app/mermaid.min.js        /opt/decode_cer/htdocs/js/mermaid.min.js
+# IBM Plex web fonts (OFL-1.1); DocumentRoot serves this dir at /fonts (= the
+# default FONTS_BASE), so the app's @font-face rules resolve with no 404s.
+COPY app/fonts/                /opt/decode_cer/htdocs/fonts/
 COPY app/README.html           /opt/decode_cer/htdocs/help/README.html
 COPY app/CHANGELOG.html        /opt/decode_cer/htdocs/help/CHANGELOG.html
 COPY app/CONTAINER.install.html        /opt/decode_cer/htdocs/help/CONTAINER.install.html
@@ -125,6 +122,10 @@ RUN chmod 0755 /usr/local/bin/entrypoint.sh
 # httpd listens on 8443 (>1024). The container runs as its (rootless-mapped)   #
 # root so the entrypoint can chown the mounted cache volume to the web user;   #
 # httpd itself drops its workers to 'apache' via the User/Group directives.    #
+# Marker so the app's About dialog reports "Container" with certainty (it also
+# probes /run/.containerenv // /.dockerenv as a fallback).
+ENV DECODE_CER_IN_CONTAINER=1
+
 EXPOSE 8443
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

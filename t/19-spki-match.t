@@ -10,8 +10,7 @@ use FindBin ();
 use File::Temp ();
 use MIME::Base64 ();
 use Digest::SHA ();
-use CGI ();                    # esc() -> CGI::escapeHTML
-require "$FindBin::Bin/testlib.pl";
+require "$FindBin::Bin/testlib.pl";   # esc() is defined locally below (no CGI dep)
 
 my $OPENSSL = find_openssl();
 plan skip_all => 'openssl not found' unless $OPENSSL;

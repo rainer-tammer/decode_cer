@@ -12,6 +12,15 @@ require "$FindBin::Bin/testlib.pl";
 
 main::load_decls( 'sub trust_stores', 'sub _trust_path_safe' );
 
+# When `make test` runs as root, the File::Temp trust dir is owned and writable
+# by the test runner, so _trust_path_safe() emits its (correct) L1 "writable by
+# the web user" notice. That is expected here; swallow only that line so the
+# test output stays clean, and let every other warning through unchanged.
+$SIG{__WARN__} = sub {
+    my $m = shift;
+    warn $m unless $m =~ /writable by the web user/;
+};
+
 # package globals the sub reads (resolved in main:: under no strict 'vars')
 our ( $TRUST_CA, $MOZILLA_CA, $CHROME_CA, $MICROSOFT_CA, $APPLE_CA, $CA_CACHE, $TRUSTED_CA_DIR );
 

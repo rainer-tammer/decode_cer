@@ -10,12 +10,36 @@ Web-served files
   decode_cer.mpl      ->  <cgi-bin>/decode_cer.mpl          mode 0755
                           (ModPerl::Registry handler; reached as
                            /cgi-bin/decode_cer.mpl)
-  decode_cer.css      ->  <docroot>/decode_cer/css/decode_cer.css   mode 0644
-                          (matches  $URL_BASE/$CSS_BASE = /decode_cer/css)
-  js/mermaid.min.js   ->  <docroot>/decode_cer/js/mermaid.min.js    mode 0644
-                          (matches  $URL_BASE/$JS_BASE  = /decode_cer/js)
-  README.html         ->  <docroot>/decode_cer/help/README.html    mode 0644
-                          (matches  $URL_BASE/$HELP_BASE = /decode_cer/help)
+  decode_cer.css      ->  <docroot>/css/decode_cer.css             mode 0644
+                          (matches the default  $URL_BASE/$CSS_BASE = /css)
+  js/mermaid.min.js   ->  <docroot>/js/mermaid.min.js              mode 0644
+                          (matches the default  $URL_BASE/$JS_BASE  = /js)
+  README.html         ->  <docroot>/help/README.html              mode 0644
+                          (matches the default  $URL_BASE/$HELP_BASE = /help)
+  fonts/*.woff2 .woff ->  <docroot>/fonts/                        mode 0644
+                          (matches the default  $FONTS_BASE = /fonts; the app
+                           emits the IBM Plex @font-face rules from FONTS_BASE.
+                           OFL.txt is the font licence - it need not be
+                           web-served. See COPYING.)
+
+  The paths above assume the DEFAULT layout: the tool owns its vhost, so its
+  asset dirs sit at the docroot root (css/ js/ help/ fonts/) and $URL_BASE is ''
+  - no /decode_cer/ prefix is needed. If instead the tool SHARES a docroot with
+  other content, set $URL_BASE = /decode_cer (and FONTS_BASE = /decode_cer/fonts)
+  and move the dirs under <docroot>/decode_cer/ to keep its assets namespaced.
+  Set FONTS_BASE = (empty) to use the system font stack and serve no fonts.
+
+Apache vhost (mod_perl) - sample configs
+----------------------------------------
+  certtool.conf-sample-apache-2.2.x    name-based TLS vhost, HTTP->HTTPS, the
+  certtool.conf-sample-apache-2.4.x     bare host auto-loading the tool, and
+                                        decode_cer.mpl run under
+                                        ModPerl::RegistryPrefork.
+  Pick the file matching your httpd version (2.2 vs 2.4 differ mainly in the
+  access-control syntax: Order/Allow vs Require). Copy it into your vhost
+  include dir, replace the acme.com names / paths / cert files, then
+  `apachectl configtest && apachectl graceful`. The header of each file lists
+  the httpd.conf directives it depends on (LoadModule, PerlModule, TLS mutex).
 
 Configuration file (optional, not web-served)
 ----------------------------------------------

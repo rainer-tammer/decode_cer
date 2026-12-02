@@ -48,4 +48,10 @@ like( $cfg, qr/TRUSTED_CA_DIR = \/www\/certcache\/trusted-ca\.d/,
 like( $cfg, qr/parent MUST be root-owned/,
       'cfg.sample explains the root-owned-parent requirement' );
 
+#--- the customer/enterprise anchor loader accepts more than *.pem -------------
+like( $src, qr/grep \{ \/\\\.\(\?:pem\|crt\|cer\|cert\|der\)\$\/i \} readdir/,
+      'trust_store_ders reads .pem/.crt/.cer/.cert/.der, not only .pem' );
+like( $src, qr/\@ders = \(\$b\) if !\@ders && \$b =~ \/\\A\\x30\\x82\/;/,
+      'trust_store_ders falls back to raw DER when a file holds no PEM block' );
+
 done_testing();

@@ -1,0 +1,36 @@
+#------------------------------------------------------------------------------#
+# decode_cer - OpenSSL base image                                              #
+#                                                                              #
+# Compiles OpenSSL into /usr/local/openssl. build.sh builds this ONCE per       #
+# OPENSSL_VERSION and tags it localhost/decode_cer-openssl:<version>; the main   #
+# Containerfile then COPY --from this image instead of recompiling. So OpenSSL   #
+# is rebuilt only when this image is missing (first build or a version bump) or  #
+# when you force it with REBUILD_OPENSSL=1. Same prefix/flags as before, so the  #
+# -rpath baked into the binaries and libraries resolves in the main image.      #
+#------------------------------------------------------------------------------#
+ARG BASE_IMAGE=registry.access.redhat.com/ubi9/ubi:latest
+FROM ${BASE_IMAGE}
+
+ARG OPENSSL_VERSION=3.5.9
+
+# Just the toolchain needed to build OpenSSL (the main image keeps its own).
+RUN dnf -y --setopt=install_weak_deps=0 install \
+        gcc make tar gzip perl zlib-devel \
+ && dnf clean all
+
+# The source tarball is provided by the build context (build.sh stages it).
+COPY openssl-${OPENSSL_VERSION}.tar.gz /tmp/openssl.tar.gz
+RUN cd /tmp \
+ && tar xzf openssl.tar.gz \
+ && cd openssl-${OPENSSL_VERSION} \
+ && ./Configure \
+        --prefix=/usr/local/openssl \
+        --openssldir=/usr/local/openssl/ssl \
+        --libdir=lib \
+        shared zlib \
+        '-Wl,-rpath,/usr/local/openssl/lib' \
+ && make -j"$(nproc)" \
+ && make install_sw install_ssldirs \
+ && cd / && rm -rf /tmp/openssl* \
+ && /usr/local/openssl/bin/openssl version \
+ && test -f /usr/local/openssl/lib/ossl-modules/legacy.so

@@ -41,6 +41,33 @@ the `chcon` commands shown below.
   host needs only outbound access to your proxy for the trust-store download and
   online certificate checks.
 
+### 2.1 Installing a container runtime
+
+If Podman is not already on the host, install it from the OS vendor repositories.
+`podman-docker` adds the `docker` compatibility alias, so every `podman ...`
+command in this guide also works spelled `docker ...`; `buildah` and `skopeo`
+are optional image build/inspect helpers.
+
+**SUSE Linux Enterprise Server 15 SP7** - the container tools live in a separate
+Containers Module, so register it first:
+
+```
+sudo SUSEConnect -p sle-module-containers/15.7/$(uname -m)
+sudo zypper install -y podman buildah skopeo podman-docker
+podman --version          # e.g. podman version 4.9.5
+```
+
+**Rocky Linux / RHEL 10** - Podman is in the default AppStream repo, no extra
+module subscription needed (RHEL: a base subscription; Rocky: open repos):
+
+```
+sudo dnf install -y podman buildah skopeo podman-docker
+podman --version          # podman 5.x on EL10
+```
+
+Rootless is recommended on both. Quadlet (section 8.2) needs Podman >= 4.4,
+which both of the above satisfy.
+
 ---
 
 ## 3. Build
@@ -48,15 +75,36 @@ the `chcon` commands shown below.
 ### 3.1 Command
 
 ```
-make container                 # from the package root; builds decode_cer:<version>
-# or:
+make container                      # from the package root; builds decode_cer:<version>
+make container WITH_JAVA=0           # omit the JRE (no JKS tab, smaller image)
+make container OPENSSL_SHA256=<hex>  # verify the OpenSSL source checksum
+make container BUILD_FORMAT=oci      # OCI image (drops the HEALTHCHECK)
+
+# or call build.sh directly (same knobs, as environment variables):
 cd container && ./build.sh
-WITH_JAVA=1 ./build.sh          # include a JRE so JKS keystores can be read
-OPENSSL_SHA256=<hex> ./build.sh # verify the OpenSSL source checksum
+WITH_JAVA=0 ./build.sh
+OPENSSL_SHA256=<hex> ./build.sh
 ```
 
+`make container` forwards `WITH_JAVA`, `OPENSSL_SHA256` and `BUILD_FORMAT` to
+`build.sh`, so the two forms are equivalent (and the environment form,
+`WITH_JAVA=0 make container`, works too). **A JRE is included by default**
+(`WITH_JAVA=1`) so the JKS/JCEKS keystore tab works out of the box; pass
+`WITH_JAVA=0` to drop it for a smaller image.
+
+**OpenSSL is compiled once, not every build.** `build.sh` builds OpenSSL into a
+separate base image, `localhost/decode_cer-openssl:<version>` (from
+`Containerfile.openssl`), and the main image copies the finished tree from it.
+That base image is built only when it is missing - the first build, or after an
+`OPENSSL_VERSION` bump - so subsequent `make container` runs reuse it and skip
+the multi-minute compile. Force a recompile with `REBUILD_OPENSSL=1 make container`
+(e.g. to pick up a new OpenSSL patch release), or drop it with
+`podman rmi localhost/decode_cer-openssl:3.5.9`.
+
 Everything generated (staged app files, the OpenSSL source, cpanm, the build
-context) lands under `container/build`, which is safe to delete.
+context) lands under `container/build`, which is safe to delete. Deleting it does
+**not** trigger an OpenSSL recompile - that is keyed off the base image, not the
+build context.
 
 ### 3.2 Where the build gets its packages
 
@@ -101,8 +149,9 @@ Keep these straight: they are different things:
 1. **`decode_cer.cfg`**, the application's own config (OpenSSL paths, cache,
    proxy, trust dir, branding). Mounted read-only at `/etc/decode_cer.cfg`.
 2. **Environment**, container/runtime settings: `SERVER_NAME`, `TZ`, and the
-   download schedule (`PRIME_SCHEDULE`). Set in `decode_cer.env`, the kube YAML,
-   or the Quadlet unit, **not** in `decode_cer.cfg`.
+   download schedule (`PRIME_SCHEDULE`). Set in `decode_cer.env` (used by both
+   ctl and the Quadlet units) or, for `podman kube play`, inline in the kube
+   YAML - **not** in `decode_cer.cfg`.
 
 ### 4.1 Editing `decode_cer.cfg`
 
@@ -117,30 +166,62 @@ cp container/decode_cer.cfg.container /etc/decode_cer/decode_cer.cfg
 |-----|-------|-------|
 | `OPENSSL_BIN`, `OPENSSL_CONF`, `OPENSSL_MODULES`, `OPENSSL_VER` | **leave as-is** | in-image paths for the 3.5.9 CLI |
 | `PFX_EXPORT_LEGACY` | optional | `1` allows legacy-encrypted PFX export |
+| `ENABLE_ONLINE_CHECK` | optional | `1` shows the **"Check a live server"** tab (live TLS inspector). Off by default - it makes the container open outbound TLS connections; egress uses the proxy above. Commented in the template |
 | `ASSET_DIR` | **leave as-is** | asset dir for per-file CSS/JS cache-busting (`/opt/decode_cer/htdocs`) |
 | `CA_CACHE`, `CRL_CACHE`, `CONV_TMP`, `TRUSTED_CA_DIR` | **leave as-is** | subdirs of the persistent volume; the entrypoint lays them out (web-writable caches vs root-owned anchors) |
 | `CUSTOMER_TRUSTED_CA_DIR` | **leave as-is** | where internal CA roots are mounted (section 6) |
 | `ENABLE_PROXY`, `PROXY` | **edit** | your egress proxy, or `ENABLE_PROXY = 0` for a direct route |
 | `PROXY_USER`, `PROXY_PASSWD` | if needed | uncomment for an authenticating proxy |
+| `LOCAL_NETWORK` | **recommended** | proxy exclude: internal hosts/subnets reached **directly** (no proxy) for the online check *and* revocation (CRL/OCSP) lookups. Also whitelists which private targets may be reached at all. Set to your internal domain/subnets, e.g. `*.example.com, 10.0.0.0/8` |
 | `CONTACT_EMAIL` | optional | reserved, not shown as of 1.0.1 (the footer contact line was removed; see README) |
 | `HSTS` | optional | leave default unless you have a reason to change it |
 
 See `decode_cer.cfg.sample` in the package root for every available key.
 
+After editing `decode_cer.cfg`, **restart the container** so the change is picked
+up reliably (`systemctl --user restart decode_cer`, or the rootful/`ctl`
+equivalent). The app re-reads the config per request, but `decode_cer.cfg` is a
+single-file bind mount: an in-place edit is seen immediately, whereas an editor
+that saves by writing a new file and renaming it leaves the mount pointing at the
+old inode until the container restarts. Confirm with
+`podman exec decode_cer grep ENABLE_ONLINE_CHECK /etc/decode_cer.cfg`.
+
 ### 4.2 The runtime environment file
 
-For the systemd/ctl.sh path, put runtime settings in
-`/etc/decode_cer/decode_cer.env`:
+Runtime settings live in `/etc/decode_cer/decode_cer.env` - the **single config
+surface** for both the ctl/podman-run path *and* the systemd/Quadlet path. The
+Quadlet units (`decode_cer.container`, `decode_cer-prime.container`) load it via
+`EnvironmentFile=`, and `decode_cer-ctl.sh` sources it, so you edit container
+settings in **one** place. Start from the shipped template, which lists every
+variable (with its default) and flags the ones you **must** change:
+
+```
+cp container/decode_cer.env.container /etc/decode_cer/decode_cer.env
+# edit what you need; chmod 0600 if you put an SMTP password in it
+```
+
+At minimum set `SERVER_NAME` (your real FQDN). The container-runtime keys are
+`SERVER_NAME`, `TZ`, `PRIME_SCHEDULE` (daily refresh HH:MM, or empty to use
+`decode_cer-prime.timer`), `PRIME_ARGS` + `CERTCACHE_SMTP_PASSWORD` (the
+trust-store downloader's optional e-mail summary, `--email=from=,to=,smtp=[,user=]`).
+The remaining keys - `HOST_PORT`, `IMAGE`, `NAME`, `CACHE_VOL`, and the mount
+paths `CFG` / `TLS_DIR` / `TRUST_DIR` - apply only to the ctl/podman-run path;
+the Quadlet unit sets those itself (`Image=`, `PublishPort=`, `Volume=`).
 
 ```
 SERVER_NAME=cert.acme.com
 TZ=Europe/Berlin
 PRIME_SCHEDULE=03:30
-HOST_PORT=8443
+PRIME_ARGS=--email=from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com
 ```
 
-(For `podman kube play`, these are the Pod `env:` entries instead; for Quadlet,
-the `Environment=` lines.)
+> **Keep every value shell-safe** (no spaces, no quotes): the file is parsed both
+> as `/bin/sh` (ctl) and as a podman env-file (Quadlet). The `--email=` form
+> (equals, no space) exists for exactly this reason.
+>
+> `make container_configure` writes this file for you. `podman kube play` is the
+> one exception: it carries these settings inline as the Pod `env:` entries in
+> `decode_cer-kube.yaml`, not from this file.
 
 ### 4.3 TLS certificate
 
@@ -157,6 +238,46 @@ chcon -Rt container_file_t /etc/decode_cer        # SELinux hosts only
 
 For throwaway local testing only, `ALLOW_SELFSIGNED=1` makes the container mint a
 30-day self-signed cert.
+
+### 4.4 Directories, mounts and permissions
+
+Two trees on the host, with opposite roles: `/etc/decode_cer` is admin-owned
+**configuration** that the container sees **read-only**, and the
+`decode_cer-cache` volume is the **only writable** area.
+
+**Host config tree — `/etc/decode_cer`** (created by `make container_install`;
+owned by root; the container mounts it read-only):
+
+| Host path | Owner / mode | In container (mode) | Holds |
+|---|---|---|---|
+| `/etc/decode_cer/` | `root:root 0755` | — | config root |
+| `/etc/decode_cer/decode_cer.cfg` | `root:root 0644` | `/etc/decode_cer.cfg` (**ro**) | application config |
+| `/etc/decode_cer/decode_cer.env` | `root:root 0644`¹ | loaded via `EnvironmentFile=` (not mounted) | runtime env (SERVER_NAME, PRIME_ARGS, …) |
+| `/etc/decode_cer/tls/` | `root:root 0700` | `/etc/decode_cer/tls` (**ro**) | `server.crt` + `server.key` |
+| `/etc/decode_cer/customer-trusted-ca.d/` | `root:root 0755` | same path (**ro**) | your internal CA roots |
+
+¹ `chmod 0600` if you put an SMTP password (`CERTCACHE_SMTP_PASSWORD`) in it.
+
+**Cache volume — `decode_cer-cache`**, mounted **read-write** at `/www/certcache`
+(host path `/var/lib/containers/storage/volumes/decode_cer-cache/_data` for a
+rootful install; under `~/.local/share/containers/...` for rootless). The mount
+root and `trusted-ca.d` stay **root**-owned so the web user cannot swap them; the
+working dirs are owned by the in-container web user (`apache`):
+
+| Path in volume | Owner / mode | Written by | Holds |
+|---|---|---|---|
+| `/www/certcache/` (root) | `root:root 0755` | entrypoint (setup) | mount root; root-owned on purpose |
+| `cache/` | `apache 0700` | web app | harvested CA completion certs (sha256-named) |
+| `crl/` | `apache 0700` | web app | downloaded CRLs |
+| `tmp/` | `apache 0700` | web app | conversion scratch |
+| `trusted-ca.d/` | `root:root 0755` | the primer (as root) | primed public bundles (mozilla/chrome/microsoft/apple) |
+
+So every writable path lives inside the one `decode_cer-cache` volume; everything
+under `/etc/decode_cer` is read-only to the container by design — the web user
+can neither trust its own roots nor replace the TLS key. The entrypoint creates
+and re-permissions the four volume sub-dirs on each start, so an empty volume is
+populated automatically; `customer-trusted-ca.d` is **not** copied into the
+volume (it is read directly from its read-only mount).
 
 ---
 
@@ -186,6 +307,10 @@ chcon -Rt container_file_t /etc/decode_cer/customer-trusted-ca.d  # SELinux host
 ```
 
 Rules:
+- **Accepted file names and formats.** Files ending in `.pem`, `.crt`, `.cer`,
+  `.cert` or `.der` are read; any other extension is ignored. PEM (one or more
+  `-----BEGIN CERTIFICATE-----` blocks) and raw DER are both accepted, so a root
+  exported as `acme-root.crt` or binary `acme-root.der` is picked up as well.
 - **Admin-owned, read-only to the web user.** This is a security requirement:
   anyone who could write here could have their own root trusted. That's why it is
   a separate read-only mount, never the writable cache volume.
@@ -225,7 +350,7 @@ Two mechanisms: use one:
 
 **In-container schedule** (simplest; the time lives wherever you set the env):
 - `PRIME_SCHEDULE=HH:MM`: run daily at that time, in the container's `TZ`.
-  Set it in `decode_cer.env`, the kube YAML, or the Quadlet unit.
+  Set it in `decode_cer.env` (Quadlet and ctl) or inline in the kube YAML.
 - `PRIME_SCHEDULE=` (empty), disabled.
 - `PRIME_ON_START=1`, also run once at container start.
 - `PRIME_ARGS=...`, extra `prime_trust.pl` flags, kept space-free, e.g.
@@ -252,12 +377,100 @@ systemctl --user enable --now decode_cer-prime.timer
 ./container/decode_cer-ctl.sh prime            # refresh now, in the running container
 ```
 
+### 7.3 E-mailing a summary
+
+The downloader e-mails a summary table after each trust-store run - both the
+**scheduled** run and the **on-demand** `decode_cer-ctl.sh prime`. It is
+configured with `prime_trust.pl`'s `--email` flag, passed through the
+`PRIME_ARGS` environment variable - `from=`, `to=` and `smtp=` are required:
+
+```
+# Quadlet AND classic service / ctl.sh -> one place, decode_cer.env:
+PRIME_ARGS=--email=from=certcache@example.com,to=ops@example.com,smtp=mail.example.com
+
+# kube only (carries env inline in decode_cer-kube.yaml):
+- name: PRIME_ARGS
+  value: "--email=from=certcache@example.com,to=ops@example.com,smtp=mail.example.com"
+```
+
+The Quadlet units load `decode_cer.env` via `EnvironmentFile=`, so `PRIME_ARGS`
+is set once there and reaches both the scheduled prime and the web container. The
+`decode_cer-ctl.sh prime` command forwards it into the `podman exec` (which does
+**not** inherit the container's start-up environment on its own), and the
+container entrypoint also recovers it from PID 1 as a fallback - so the manual
+prime mails exactly like the scheduled one.
+
+**Write it as `--email=` (equals, no space).** The env file is parsed both as a
+shell file and as a podman env-file, and systemd/shell split on whitespace, so
+`--email from=...` would truncate `PRIME_ARGS` to just `--email` and no mail is
+sent. The value itself must stay comma-separated and space-free.
+
+- Authenticating relay: add `,user=you@example.com` and supply the password out
+  of band - `CERTCACHE_SMTP_PASSWORD=...` (env) or `,passwordfile=/path` - never
+  inline (where `ps` could read it).
+- STARTTLS is used automatically when the server offers it; `,tls=require` forces
+  it, `,tls=off` disables it. Use `smtp=host:port` for a non-25 port such as 587.
+  Implicit-TLS port 465 is not supported (STARTTLS only).
+- SMTP goes **direct** (not through the HTTP proxy), so an internal relay must be
+  reachable from the container.
+
+Test it without waiting for the schedule (prints the HTML instead of sending):
+
+```
+podman exec -u root decode_cer /usr/bin/perl /opt/decode_cer/bin/prime_trust.pl \
+    --config /etc/decode_cer.cfg --dry-run \
+    --email=from=certcache@example.com,to=ops@example.com,smtp=mail.example.com
+```
+
+Drop `--dry-run` to actually send; any failure is printed as `e-mail summary
+failed: ...`.
+
 ---
 
 ## 8. Running the service
 
 httpd listens on **8443**; front it with 443 at your reverse proxy or firewall
 (see section 9).
+
+**Quick path - `make container_install`.** Instead of the manual steps in 8.1-8.5,
+one target does the whole deployment: it creates `/etc/decode_cer` (config + env,
+**kept** if they already exist), installs the Quadlet units and the control
+script, and runs `daemon-reload`.
+
+```
+make container                      # build the image first (if not already)
+make container_install              # system-wide as root; add SCOPE=user for rootless
+make container_configure            # interactively set env + cfg (optional; see below)
+# -> then: put the TLS cert in /etc/decode_cer/tls/ and
+#    systemctl [--user] start decode_cer   (the installer prints these steps)
+make container_uninstall            # stop + remove units and the control script
+make container_uninstall PURGE=1    # also delete /etc/decode_cer and the cache volume
+```
+
+`SCOPE=system` uses `/etc/containers/systemd` + `systemctl`; `SCOPE=user` uses
+`~/.config/containers/systemd` + `systemctl --user` (default: system as root, user
+otherwise). The installer never overwrites an existing config, env file or TLS
+cert; it does refresh the Quadlet units and control script. It does not build the
+image or start the service. The manual sections below document the same steps if
+you prefer to run them yourself or need the classic (non-Quadlet) unit.
+
+**`make container_configure`** is an optional interactive helper that sets the
+values most deployments change — in `decode_cer.env` (`SERVER_NAME`, `HOST_PORT`,
+`TZ`, `PRIME_SCHEDULE`, and the prime e-mail) and in `decode_cer.cfg`
+(`ENABLE_ONLINE_CHECK`, `ENABLE_PROXY`, `PROXY`, `LOCAL_NETWORK`,
+`CONTACT_EMAIL`). It seeds either file from its template if missing, shows the
+current/default for each key (Enter keeps it), and writes the answers in place.
+`decode_cer.cfg` is re-read per request so cfg changes take effect at once;
+`decode_cer.env` changes apply only after `systemctl [--user] restart decode_cer`.
+You can always edit the two files by hand instead.
+
+> The `make container*` targets exist only on **Linux** (they need podman;
+> Quadlet needs podman >= 4.4). `Makefile.PL` omits them on every other platform,
+> so on AIX the Makefile has just the normal build/test/install targets and
+> `make container` reports an unknown target — the native (non-container) install
+> is unaffected. If you invoke the container scripts directly (`./build.sh`,
+> `./install.sh`), they self-guard via `preflight.sh` and refuse to run off
+> Linux/podman.
 
 ### 8.1 systemd: classic unit (any Podman; identical on SLES and Rocky)
 
@@ -275,11 +488,15 @@ without dropping the container).
 ### 8.2 systemd: Quadlet (Podman >= 4.4)
 
 ```
+mkdir -p ~/.config/containers/systemd/      # the Quadlet dir doesn't exist by default
 cp container/decode_cer.container container/decode_cer-cache.volume \
-   ~/.config/containers/systemd/
+   container/decode_cer.network ~/.config/containers/systemd/
 systemctl --user daemon-reload
 systemctl --user start decode_cer
 ```
+
+(Rootful instead of rootless: use `/etc/containers/systemd/` as the Quadlet dir
+and drop `--user` from the `systemctl` commands - see the table in 8.5.)
 
 ### 8.3 podman kube play
 
@@ -305,7 +522,7 @@ Where each unit file goes depends on whether you run **rootful** (system-wide) o
 | Unit | Rootful (system-wide) | Rootless (per-user) |
 |------|-----------------------|---------------------|
 | `decode_cer.service` (classic) | `/etc/systemd/system/` | `~/.config/systemd/user/` |
-| `decode_cer.container`, `decode_cer-cache.volume` (Quadlet) | `/etc/containers/systemd/` | `~/.config/containers/systemd/` |
+| `decode_cer.container`, `decode_cer-cache.volume`, `decode_cer.network` (Quadlet) | `/etc/containers/systemd/` | `~/.config/containers/systemd/` |
 | `decode_cer-prime.container` (Quadlet, oneshot) | `/etc/containers/systemd/` | `~/.config/containers/systemd/` |
 | `decode_cer-prime.timer` | `/etc/systemd/system/` | `~/.config/systemd/user/` |
 
@@ -328,8 +545,8 @@ systemctl --user status decode_cer
 loginctl enable-linger "$USER"     # so it starts at boot without you logged in
 ```
 
-**Quadlet:** copy the `.container` / `.volume` files into the Quadlet dir for your
-scope (table above), then `systemctl [--user] daemon-reload` and
+**Quadlet:** copy the `.container`, `.volume` and `.network` files into the
+Quadlet dir for your scope (table above), then `systemctl [--user] daemon-reload` and
 `systemctl [--user] start decode_cer`. Quadlet generates the service name from the
 file name, so `decode_cer.container` becomes `decode_cer.service`. You don't
 `enable` a Quadlet service: its `[Install] WantedBy=` handles boot start (plus
@@ -367,6 +584,26 @@ published port in your run method.
 Because the app has **no authentication by design** (nothing is stored
 server-side beyond cached public intermediates/roots), keep it behind your
 network ACL / reverse proxy and off untrusted networks.
+
+### 9.1 Container subnet (avoiding a 10.88.0.0/16 clash)
+
+By default Podman puts the container on its built-in bridge, subnet
+**`10.88.0.0/16`**. If your site routes `10.88.0.0/16` (or any address in it),
+the container's own address collides with a real route and the service is
+unreachable. decode_cer ships a dedicated network so you can pick a free subnet:
+
+- **Quadlet:** `decode_cer.network` (installed by `make container_install`)
+  defines the network. Edit its `Subnet=` to a free RFC1918 range, then
+  `systemctl [--user] daemon-reload && systemctl [--user] restart decode_cer`.
+- **ctl / `podman run`:** set `SUBNET=` (and optionally `NETWORK=`, default
+  `decode_cer`) in `decode_cer.env`; `decode_cer-ctl.sh` creates that network on
+  first `start`. Leaving `SUBNET` empty keeps Podman's default bridge.
+- **`podman kube play`:** Pod networking is set at `play` time
+  (`--network`); it does not read these.
+
+Confirm what the container actually got with `podman exec decode_cer ip -4 a`.
+To remove a network you created, `podman network rm decode_cer` (the
+`container_uninstall` residuals list reminds you of this).
 
 ---
 

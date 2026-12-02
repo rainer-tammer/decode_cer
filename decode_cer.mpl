@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.0.5';
+our $VERSION = '1.0.6';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -310,14 +310,33 @@ our $REQ_WRITE_OK   = 0;               # request-scoped: same-origin POST (F6 st
 #     stylesheet  ->  $URL_BASE/$CSS_BASE/decode_cer.css
 #     mermaid JS  ->  $URL_BASE/$JS_BASE/mermaid.min.js
 #     help page   ->  $URL_BASE/$HELP_BASE/README.html
-# Redundant slashes between the parts are collapsed, so any part may be left
-# '' (e.g. $HELP_BASE='' serves README.html directly under $URL_BASE).
-# A "Help" menu link is shown when $URL_BASE is non-empty; set $URL_BASE=''
-# to omit the Help link (assets then resolve under /$CSS_BASE, /$JS_BASE).
-our $URL_BASE  = '/decode_cer';        # common base path for assets
+# Redundant slashes between the parts are collapsed, so any part may be left ''.
+# DEFAULT: $URL_BASE is '' - the tool is assumed to own its vhost, so the asset
+# directories live directly at the server root (/css, /js, /help, /fonts),
+# matching the docroot layout css/ js/ help/ fonts/. When the tool instead
+# shares a docroot with other content, set $URL_BASE = /decode_cer (and lay the
+# dirs out under <docroot>/decode_cer/) so its assets sit under a private prefix.
+# The "Help" menu link is shown whenever a help location exists ($HELP_BASE or
+# $URL_BASE non-empty); set BOTH to '' to omit it.
+our $URL_BASE  = '';                   # common base path for assets ('' = vhost root)
 our $CSS_BASE  = '/css';               # stylesheet sub-path  (decode_cer.css)
 our $JS_BASE   = '/js';                # mermaid sub-path      (mermaid.min.js)
 our $HELP_BASE = '/help';              # README.html sub-path  -> $URL_BASE/help
+
+# URL base under which the local IBM Plex web fonts are served. Unlike the
+# other asset bases this is an ABSOLUTE URL path (not joined under $URL_BASE),
+# because the fonts may live at the server root (/fonts) or alongside the tool
+# (/decode_cer/fonts) depending on how the vhost is laid out - the stylesheet is
+# served statically by Apache and cannot know the mount point, so the tool emits
+# the @font-face rules itself from this value (see font_face_html).
+#   FONTS_BASE = /fonts            -> fonts at the server docroot (adsmsrv6)
+#   FONTS_BASE = /decode_cer/fonts -> fonts beside the tool (sub-path vhost)
+#   FONTS_BASE =                   -> empty: no web fonts, system stack only,
+#                                     and NO /fonts requests (hence no 404s).
+# The package ships no font files; deploy the .woff2/.woff under this path to
+# use them. The font-family stacks (--font-ui / --font-mono) already fall back
+# to the system fonts, so an empty or unpopulated FONTS_BASE is purely cosmetic.
+our $FONTS_BASE = '/fonts';
 
 # Contact address shown in the page footer ("Questions? Contact ..."). Change it
 # per deployment. Config key: CONTACT_EMAIL (underscore - the config parser only
@@ -367,6 +386,39 @@ sub url_join
     push @p, $t if length $t;
   }
   return '/' . join( '/', @p );
+}
+
+# Inline <style> with the local IBM Plex @font-face rules, built from the
+# configured $FONTS_BASE. The static decode_cer.css carries NO active @font-face
+# (its block is commented out), so this is the single, deployment-aware source
+# of the web-font rules. Returns '' when $FONTS_BASE is empty, so FONTS_BASE=''
+# turns local web fonts off entirely: no @font-face is emitted, the browser
+# requests no /fonts/* files, and the UI renders from the system stack in
+# --font-ui / --font-mono. Served same-origin, so it satisfies the page CSP
+# (style-src 'self' 'unsafe-inline'; font-src inherits default-src 'self').
+# The .woff2/.woff files are not shipped; deploy them under $FONTS_BASE to use
+# them (font-display:swap shows the system fallback until they load).
+sub font_face_html
+{
+  my $b = defined $FONTS_BASE ? $FONTS_BASE : '';
+  $b =~ s{/+$}{};                                   # trim trailing slash(es)
+  return '' unless length $b;
+  my @faces = (
+    [ 'IBM Plex Sans', 400, 'IBMPlexSans-Regular'  ],
+    [ 'IBM Plex Sans', 600, 'IBMPlexSans-SemiBold' ],
+    [ 'IBM Plex Mono', 400, 'IBMPlexMono-Regular'  ],
+    [ 'IBM Plex Mono', 600, 'IBMPlexMono-SemiBold' ],
+  );
+  my $css = '';
+  for my $f (@faces)
+  {
+    my ( $fam, $w, $stem ) = @$f;
+    $css .= "\@font-face{font-family:'$fam';font-weight:$w;font-style:normal;"
+          . "font-display:swap;"
+          . "src:url($b/$stem.woff2) format('woff2'),"
+          . "url($b/$stem.woff) format('woff');}";
+  }
+  return qq{<style>$css</style>};
 }
 
 # per-REQUEST memo: url -> parsed Crypt::X509::CRL. 'our' so the named subs
@@ -450,13 +502,16 @@ our $KEYTOOL = '';                     # '' = auto-discover (see _find_keytool)
 #------------------------------------------------------------------------------#
 our $CONFIG_FILE = '/etc/decode_cer.cfg';
 
-# deprecated config keys -> current name (proxy rename, 1.0.x; OPENSSL->OPENSSL_BIN)
+# deprecated config keys -> current name (proxy rename, 1.0.x; OPENSSL->OPENSSL_BIN).
+# Only GENUINE renames belong here. A pure case change (old enable_proxy ->
+# ENABLE_PROXY, proxy_user -> PROXY_USER) must NOT be listed: keys are matched
+# case-insensitively below, so the old spelling already resolves to the canonical
+# key, and listing it would make the alias "deprecate" the canonical key against
+# itself (uc('enable_proxy') eq 'ENABLE_PROXY').
 our %CFG_ALIAS = (
-  enable_proxy => 'ENABLE_PROXY',
-  CRL_PROXY    => 'PROXY',
-  proxy_user   => 'PROXY_USER',
-  proxy_pass   => 'PROXY_PASSWD',
-  OPENSSL      => 'OPENSSL_BIN',
+  CRL_PROXY  => 'PROXY',
+  proxy_pass => 'PROXY_PASSWD',
+  OPENSSL    => 'OPENSSL_BIN',
 );
 
 # canonical config key -> script variable, where the two differ. The loader
@@ -509,6 +564,7 @@ our %CFG_TYPE = (
   CSS_BASE                => 's',
   JS_BASE                 => 's',
   HELP_BASE               => 's',
+  FONTS_BASE              => 's',
   ASSET_DIR               => 's',
   CONTACT_EMAIL           => 's',
   MENU                    => 'm',
@@ -615,14 +671,18 @@ sub load_config
     # keys are case-insensitive; resolve to the canonical whitelist spelling,
     # and accept the pre-rename proxy keys as deprecated aliases
     my $uk = uc $k;
-    if ( my $new = $CFG_ALIAS_UC{$uk} )
+    # Canonical spelling first: a key that IS a current config key (in any case)
+    # is never a deprecated alias - otherwise a case-only historical rename like
+    # enable_proxy/ENABLE_PROXY would "deprecate" the canonical key against
+    # itself. Only a key that is NOT canonical is looked up as a deprecated alias.
+    if ( defined $CFG_CANON{$uk} )
+    {
+      $k = $CFG_CANON{$uk};
+    }
+    elsif ( my $new = $CFG_ALIAS_UC{$uk} )
     {
       warn "decode_cer: config key '$k' is deprecated; use '$new'\n";
       $k = $new;
-    }
-    elsif ( defined $CFG_CANON{$uk} )
-    {
-      $k = $CFG_CANON{$uk};
     }
     my $t = $CFG_TYPE{$k};
     next unless defined $t;                        # ignore keys not in the whitelist
@@ -1517,7 +1577,8 @@ sub page_head
                           . '?v=' . asset_ver( $CSS_BASE, 'decode_cer.css' ) },
     -head     => qq{<link rel="icon" type="image/svg+xml" href="}
                . url_join( $URL_BASE, $CSS_BASE, 'decode_cer.svg' )
-               . '?v=' . asset_ver( $CSS_BASE, 'decode_cer.svg' ) . qq{">},
+               . '?v=' . asset_ver( $CSS_BASE, 'decode_cer.svg' ) . qq{">}
+               . font_face_html(),      # local IBM Plex @font-face from FONTS_BASE
   );
   $top =~ s{<!DOCTYPE[^>]*>}{<!DOCTYPE html>}i;
   print $top;
@@ -1529,9 +1590,12 @@ sub page_head
   @items = @items[ 0 .. 4 ] if @items > 5;
 
   my @links;
+  # Show Help whenever a help location exists. Decoupled from $URL_BASE so the
+  # link still appears under the default vhost-root layout ($URL_BASE=''); set
+  # BOTH $HELP_BASE and $URL_BASE to '' to omit it.
   push @links, qq{<a href="} . esc( url_join( $URL_BASE, $HELP_BASE, 'README.html' ) )
       . qq{" target="_blank" rel="noopener">Help</a>}
-      if defined $URL_BASE && length $URL_BASE;
+      if length( $HELP_BASE // '' ) || length( $URL_BASE // '' );
   my $have_help = @links ? 1 : 0;
   push @links, qq{<span class="menu-sep">|</span>} if $have_help && @items;
   push @links, qq{<a href="} . esc( $_->[1] ) . qq{">} . esc( $_->[0] ) . qq{</a>}
@@ -1673,6 +1737,21 @@ sub _run_mode
   return 'plain CGI';
 }
 
+# Deployment environment, for the About dialog: whether the tool runs inside a
+# container or directly on the host. Podman drops /run/.containerenv and Docker
+# drops /.dockerenv inside every container; neither exists on a native (e.g. AIX)
+# install. $DECODE_CER_IN_CONTAINER, if set, overrides the probe (the container
+# image can export it for certainty).
+sub _deploy_env
+{
+  my $f = $ENV{DECODE_CER_IN_CONTAINER};
+  return 'Native'            if defined $f && $f =~ /^(?:0|no|false|)$/i;
+  return 'Container (Podman)' if -e '/run/.containerenv';
+  return 'Container (Docker)' if -e '/.dockerenv';
+  return 'Container'         if defined $f && $f =~ /^(?:1|yes|true)$/i;
+  return 'Native';
+}
+
 # The About dialog: reached by clicking the title-bar logo (or pressing
 # Enter/Space on it). Shows the tool version, the OpenSSL version, the server run
 # mode and the copyright, plus the GPLv3 licence note. Styled like the page's
@@ -1684,6 +1763,7 @@ sub about_modal_html
   my $osver  = $HAVE_OPENSSL ? openssl_cap('version') : '';
   my $osdisp = length $osver ? 'OpenSSL ' . esc($osver) : 'not available';
   my $mode   = esc( _run_mode() );
+  my $env    = esc( _deploy_env() );
   my $cr     = esc('Copyright (C) 2021-2026 by Rainer Tammer');
   return <<"ABOUT";
 <div id="app-about" class="app-modal" role="dialog" aria-modal="true" aria-labelledby="app-about-title">
@@ -1695,6 +1775,7 @@ sub about_modal_html
       <tr><th>Version</th><td>decode_cer v$ver</td></tr>
       <tr><th>OpenSSL</th><td>$osdisp</td></tr>
       <tr><th>Run mode</th><td>$mode</td></tr>
+      <tr><th>Environment</th><td>$env</td></tr>
       <tr><th>Copyright</th><td>$cr</td></tr>
     </table>
     <p class="app-about-license">Licensed under the GNU General Public License,
@@ -1856,7 +1937,24 @@ NAVJS
         p.removeAttribute('name'); p.value = ''; p.disabled = true;
       }
       var ov = document.getElementById('decode-spinner');
-      if (ov){ ov.classList.add('on'); ov.setAttribute('aria-hidden', 'false'); }
+      if (ov){
+        var std = ov.querySelector('.spinner-text');
+        if (std) std.textContent = 'Decoding…';
+        ov.classList.add('on'); ov.setAttribute('aria-hidden', 'false');
+      }
+    }
+
+    /* online certificate check (field p_host): the TLS fetch + trust/revocation
+       checks take a few seconds and the form navigates away, so show the spinner
+       at once - otherwise the button press has no feedback until the result page
+       arrives. */
+    if (form.querySelector('[name="p_host"]')){
+      var ovo = document.getElementById('decode-spinner');
+      if (ovo){
+        var sto = ovo.querySelector('.spinner-text');
+        if (sto) sto.textContent = 'Fetching certificate…';
+        ovo.classList.add('on'); ovo.setAttribute('aria-hidden', 'false');
+      }
     }
   }, true);
 
@@ -7965,12 +8063,19 @@ sub trust_store_ders
     # sorted for a stable order; each file may hold one or more PEM blocks.
     if ( opendir my $dh, $path )
     {
-      for my $e ( sort grep { /\.pem$/i } readdir $dh )
+      # Accept the common CA-cert extensions, PEM or DER. Each file is parsed as
+      # PEM (one or more blocks); a file with no PEM block whose bytes are a DER
+      # SEQUENCE is taken as a single DER cert. So an internal root dropped in as
+      # .crt / .cer / .der (not only .pem) is still picked up.
+      for my $e ( sort grep { /\.(?:pem|crt|cer|cert|der)$/i } readdir $dh )
       {
         my $f = "$path/$e";
         next unless -f $f && -r $f && open my $fh, '<', $f;
+        binmode $fh;
         local $/; my $b = <$fh>; close $fh;
-        push @d, grep { defined && length } map { cert_der_from_pem($_) } split_pem($b);
+        my @ders = grep { defined && length } map { cert_der_from_pem($_) } split_pem($b);
+        @ders = ($b) if !@ders && $b =~ /\A\x30\x82/;      # DER fallback
+        push @d, @ders;
       }
       closedir $dh;
     }
