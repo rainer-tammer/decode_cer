@@ -117,6 +117,7 @@ doc ::
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer README.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CHANGELOG.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CONTAINER.install.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer Features.md
 MAKE
 
     # The container build/deploy targets are Linux + podman only (preflight.sh

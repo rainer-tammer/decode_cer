@@ -13,16 +13,17 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
 ## Features
 
 - **Tile-based landing screen.** The home page opens on a responsive grid of
-  tool tiles, Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore and
-  Check a live server (only the ones the deployment supports are shown), each
+  tool tiles, Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore,
+  Check a live server, Trust Store Viewer and Cached CA Viewer (only the ones the
+  deployment supports are shown), each
   with a short description and a *Run tool* button. Picking a tile opens just
   that tool's form, selected server-side via `?tool=<id>` (no extra client-side
   script, and each tool is bookmarkable). A **Tools** button sits beside every
   **New query** button: *Tools* returns to the picker, *New query* reopens the
   current tool's blank form.
 - **About dialog** (click the title-bar logo): shows the tool version, the
-  OpenSSL version, the server **run mode** (plain CGI / mod_perl / FastCGI,
-  auto-detected), the copyright and the GPLv3+ licence.
+  OpenSSL version, the server **run mode** (plain CGI or mod_perl, the two
+  supported modes, auto-detected), the copyright and the GPLv3+ licence.
 - Decodes **one or many** PEM blocks pasted together; text outside the
   `-----BEGIN/END-----` markers is ignored.
 - Input by **paste and/or file**, in **PEM, binary DER, or PKCS#7**: paste PEM
@@ -274,6 +275,34 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
   reports the **negotiated TLS version and cipher** and the **OCSP-stapling
   status** (`s_client -status`: *not stapled* / *stapled (status: good/REVOKED)*),
   parsed from the same handshake output.
+
+- **Trust Store Viewer** (always available). A read-only browse of the anchors
+  the tool validates against: the primed public root stores (Mozilla / Chrome /
+  Microsoft / Apple) in one tab and the enterprise roots in
+  `customer-trusted-ca.d` in another. Each public root shows which stores carry
+  it (per-store badges), its status (**Trusted**, **Expired**, or a browser
+  **distrust** such as *Chrome SCTNotAfter*, with the distrusted roots behind a
+  *Show distrusted* toggle), key, expiry and SHA-256. A client-side filter box
+  narrows the list; clicking a row shows the **full decode** of that certificate
+  (the same renderer as the Decode tool), and every row and the detail offer a
+  **PEM download** (`?vpem=<sha256>`).
+
+- **Cached CA Viewer** (shown when the CA cache is enabled). A read-only browse
+  of the intermediates and roots harvested to complete chains - role (**Root** /
+  **Intermediate**), issuer, key, expiry and SHA-256 - with the same filter,
+  full-decode detail and PEM download, and a prominent note that **caching is not
+  trust** (anchors come only from the trust stores; each cache entry was verified
+  to have signed its child before being kept).
+
+- **Viewer summary index.** Both lists would otherwise re-decode every
+  certificate (hundreds) on each view. Instead a compact per-row summary is
+  cached: a per-process memo backed by an on-disk index under the cache volume
+  (`.viewer_public.idx` / `.viewer_cache.idx` / `.viewer_custom.idx`), each keyed
+  on a cheap signature of its sources - the trust-bundle mtimes (which change only
+  on prime) for the public store, the cache / customer dir file-set for the
+  others - so it rebuilds automatically **only** when the source changes. Browser
+  distrust is recomputed per view (it depends on live `chrome_distrust.tsv` and
+  the date) and needs no certificate parse, so a cached list stays correct.
   **Incomplete-chain detection.** Sending the full chain (leaf + every
   intermediate) is the server's job; only the root may be omitted. If an
   **intermediate** had to be backfilled from the local CA cache, the result

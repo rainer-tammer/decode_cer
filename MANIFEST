@@ -6,6 +6,9 @@ CHANGELOG.md
 CONTAINER.install
 CONTAINER.install.html
 CONTAINER.install.md
+Features
+Features.html
+Features.md
 container/build.sh
 container/install.sh
 container/configure.sh
@@ -113,6 +116,7 @@ t/47-security-stage2.t
 t/48-security-stage3.t
 t/49-security-stage4.t
 t/56-file-modes.t
+t/57-viewers.t
 t/55-asset-base.t
 t/54-fonts.t
 t/53-security-reaudit.t

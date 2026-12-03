@@ -37,6 +37,11 @@ sub grab
     if ( $name =~ /^sub\s+(\S+)$/ )
     {
         my $s = $1;
+        # One-line sub: "sub NAME ... { ... }" whole on a single line. Its closing
+        # brace is mid-line (not in column 0), so the multi-line pattern below would
+        # skip past it and swallow the *next* sub - a redefine when both are loaded.
+        return "$1\n" if $src =~ /^(sub \Q$s\E\b[^\n]*\})[ \t]*$/m;
+        # Multi-line sub: body closes with a brace in column 0.
         $src =~ /^sub \Q$s\E\b.*?^\}/sm
             or die "testlib: sub $s not found in decode_cer.mpl";
         return "$&\n";

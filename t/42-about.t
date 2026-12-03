@@ -43,11 +43,14 @@ our %OPENSSL_CAP;
     local %ENV = ( GATEWAY_INTERFACE => 'CGI-Perl/1.1' );
     is( _run_mode(), 'mod_perl', 'Perl gateway interface -> mod_perl (no version)' );
 
+    # Only CGI and mod_perl are supported. An FCGI/fcgid environment is NOT a
+    # recognised mode: it must fall through to plain CGI, so the About dialog
+    # never advertises an unsupported "FastCGI" mode.
     local %ENV = ( FCGI_ROLE => 'RESPONDER' );
-    is( _run_mode(), 'FastCGI', 'FCGI_ROLE -> FastCGI' );
+    is( _run_mode(), 'plain CGI', 'FCGI_ROLE is not special-cased -> plain CGI' );
 
     local %ENV = ( SERVER_SOFTWARE => 'Apache/2.4 mod_fcgid/2.3.9' );
-    is( _run_mode(), 'FastCGI', 'fcgid server banner -> FastCGI' );
+    is( _run_mode(), 'plain CGI', 'fcgid banner is not special-cased -> plain CGI' );
 }
 
 #--- container vs native detection ---------------------------------------------

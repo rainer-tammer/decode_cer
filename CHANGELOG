@@ -1,4 +1,4 @@
-perlmods version 1.0.6
+decode_cer version 1.0.7
 
 Changelog
 =========
@@ -10,6 +10,36 @@ project aims to follow Semantic Versioning (https://semver.org/).
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
 
+[1.0.7] - 2026-12-03
+====================
+
+Feature release: two new read-only browse tools, plus a summary index so their
+lists do not re-decode every certificate on each view.
+
+Added
+-----
+
+- Trust Store Viewer (new tool tile). Browses the primed public root stores
+  (Mozilla / Chrome / Microsoft / Apple) and the enterprise CAs in
+  customer-trusted-ca.d, in two tabs. Each public root shows which stores carry
+  it (per-store badges), its trust/distrust status (including the Chrome
+  SCTNotAfter constraint, with distrusted roots behind a toggle), key, expiry
+  and SHA-256. Client-side filter box; click any row for the full decode;
+  per-cert PEM download.
+- Cached CA Viewer (new tool tile; shown when the CA cache is enabled). Browses
+  the harvested intermediates/roots used for chain completion - role (Root /
+  Intermediate), issuer, key, expiry, SHA-256 - with the same filter / detail /
+  PEM-download affordances and a clear "caching is not trust" note.
+- Per-certificate detail reuses the full decoder, so "View" shows every field,
+  extension and SCT, not a reduced summary.
+- Summary index so the viewer lists do not re-decode hundreds of certificates on
+  each view: a per-process memo backed by an on-disk index under the cache
+  volume (.viewer_public.idx / .viewer_cache.idx / .viewer_custom.idx), each
+  keyed on a cheap signature of its sources (the trust-bundle mtimes, which
+  change only on prime; the cache / customer dir file-set otherwise) and rebuilt
+  automatically only when that changes. Browser distrust is recomputed per view
+  (it depends on live data), needing no parse.
+
 [1.0.6] - 2026-12-01
 ====================
 
@@ -20,6 +50,10 @@ hardening is carried forward unchanged.
 Fixed
 -----
 
+- About dialog could report an unsupported "FastCGI" run mode. Only plain CGI
+  and mod_perl are supported, but _run_mode() also detected and labelled
+  fcgid/FastCGI environments. That branch is removed: an FCGI environment now
+  reports as plain CGI, and the README no longer lists FastCGI as a run mode.
 - make failed to parse on AIX. The container postamble used GNU make's ?=
   operator, which AIX make rejects ("Dependency line needs colon…"), breaking
   make, make test and make install for the native AIX build even though the
@@ -72,6 +106,11 @@ Fixed
 - build.sh / entrypoint.sh / decode_cer-ctl.sh lost their execute bits in the
   tarball, so make container failed with Permission denied (exit 126). Execute
   bits are restored and guarded by t/56-file-modes.t.
+- imageconvert.pl and render-doc.pl shipped read-only (0555) - runnable but not
+  owner-writable, so they could not be edited in place after extraction. Both
+  are now 0755, and t/56-file-modes.t now asserts the exact mode 0755 (not
+  merely the execute bit) for every shipped script, catching a read-only
+  regression too.
 - HEALTHCHECK dropped when buildah defaulted to the OCI format; the build now
   pins --format docker.
 - OpenSSL recompiled on every make container. OpenSSL 3.5.9 is now built once

@@ -20,9 +20,11 @@ require "$FindBin::Bin/testlib.pl";
 our ( $ProgName, $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK );
 $ProgName = 'decode_cer.mpl';
 
+our $CA_VIEWER_ON = 1;                 # gates the Cached CA Viewer tile in tests
 no warnings 'redefine', 'once';
-*main::esc      = sub { my $s = $_[0]; defined $s ? $s : '' };
-*main::is_https = sub { $_[0] && $_[0]->{https} ? 1 : 0 };
+*main::esc        = sub { my $s = $_[0]; defined $s ? $s : '' };
+*main::is_https   = sub { $_[0] && $_[0]->{https} ? 1 : 0 };
+*main::ca_enabled = sub { $CA_VIEWER_ON };
 use warnings 'redefine', 'once';
 
 main::load_decls(
@@ -59,15 +61,17 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
 #--- _tool_defs availability gating -------------------------------------------
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 0, 0, 0, 0 );
+    local $CA_VIEWER_ON = 0;                                     # no CA cache
     my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );
-    is_deeply( [ map { $_->{id} } @a ], ['decode'],
-               'only Decode when nothing else is available' );
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode truststore/],
+               'Decode + Trust Store Viewer when nothing else is available' );
 }
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
+    local $CA_VIEWER_ON = 1;
     my $q = MockQ->new({}); $q->{https} = 1;
     my @a = grep { $_->{avail} } _tool_defs($q);
-    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online/],
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online truststore cachedca/],
                'all tools when everything is available and HTTPS' );
 }
 {
@@ -79,6 +83,7 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
 #--- _render_tiles output -----------------------------------------------------
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 0, 0, 1 );
+    local $CA_VIEWER_ON = 0;
     my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );
     my $out = '';
     open my $fh, '>', \$out or die;
@@ -88,9 +93,10 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     like( $out, qr/class="tool-tiles"/,       'tiles grid rendered' );
     like( $out, qr/Run tool/,                 '"Run tool" button present' );
     like( $out, qr/\?tool=online/,            'a tile links to its tool via ?tool=' );
+    like( $out, qr/\?tool=truststore/,        'the Trust Store Viewer tile is present' );
     like( $out, qr/<svg class="tile-ic"/,     'tile carries an inline icon' );
-    is( scalar( () = $out =~ /class="tool-tile"/g ), 3,
-        'one tile per available tool (decode + csr + online here)' );
+    is( scalar( () = $out =~ /class="tool-tile"/g ), 4,
+        'one tile per available tool (decode + csr + online + truststore here)' );
 }
 
 done_testing();

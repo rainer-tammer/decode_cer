@@ -334,3 +334,44 @@ footer.app-footer a:focus-visible,
 .pw-reveal:hover{color:var(--color-ink);}
 .pw-reveal svg{width:1.1em;height:1.1em;display:block;}
 @media(max-width:480px){.pw-wrap{margin-left:0;width:100%;}}
+
+/* ===== Trust Store Viewer & Cached CA Viewer ===== */
+table.list{border-collapse:collapse;width:100%;background:#fff;font-size:0.9em;}
+table.list th,table.list td{border:1px solid var(--color-border);padding:0.4em 0.6em;text-align:left;vertical-align:middle;}
+table.list th{background:#eaecef;color:var(--color-label);font-weight:600;white-space:nowrap;}
+table.list tbody tr:hover td{background:#f0f6ff;}
+table.list .cn{font-weight:600;color:var(--color-heading);}
+table.list .org{color:var(--color-muted);font-size:0.9em;}
+table.list .fp{font-family:var(--font-mono);font-size:0.82em;color:var(--color-muted);white-space:nowrap;}
+table.list .exp-soon{color:var(--color-danger);font-weight:600;}
+.ts-stats{display:flex;flex-wrap:wrap;gap:0.5em;margin:0 0 1em;}
+.ts-stat{background:#fff;border:1px solid #cdeede;border-radius:6px;padding:0.45em 0.75em;font-size:0.86em;}
+.ts-stat b{color:var(--color-heading);font-size:1.15em;display:block;line-height:1.1;}
+.ts-stat span{color:var(--color-muted);}
+.ts-stat .sub{color:var(--color-danger);font-weight:600;}
+.ts-tabs{display:flex;gap:0.4em;margin-bottom:1em;flex-wrap:wrap;}
+.ts-tabs button{font-family:inherit;font-size:0.92em;font-weight:600;padding:0.4em 1em;border:1px solid #b6d4f0;background:#fff;color:#154a8f;border-radius:999px;cursor:pointer;}
+.ts-tabs button.on{background:#cfe3f7;border-color:#9ec4ec;color:#113f78;}
+.ts-toolbar{display:flex;flex-wrap:wrap;gap:0.6em;align-items:center;margin-bottom:0.8em;}
+.ts-toolbar .ts-search{font-family:inherit;font-size:0.9em;padding:0.4em 0.6em;border:1px solid var(--color-border);border-radius:5px;min-width:16em;}
+.ts-count{color:var(--color-faint);font-size:0.85em;margin-left:auto;}
+.ts-toolbar .chk{display:inline-flex;align-items:center;gap:0.35em;font-size:0.88em;color:var(--color-label);}
+.ts-note{background:var(--color-warn-bg);border:1px solid var(--color-warn-border);color:#6b5500;border-radius:6px;padding:0.55em 0.8em;font-size:0.86em;margin-bottom:1em;}
+.store-badges{display:inline-flex;gap:3px;}
+.sb{display:inline-block;min-width:1.9em;text-align:center;font-size:0.68em;font-weight:700;border-radius:4px;padding:1px 3px;background:#eef1f4;color:#5a636d;border:1px solid #d7dce2;}
+.sb.on{background:var(--color-accent-bg);color:var(--color-accent-dark);border-color:var(--color-accent-border);}
+.sb.dis{background:var(--color-danger-bg);color:var(--color-danger-text);border-color:var(--color-danger-border);text-decoration:line-through;}
+.pill-trusted{background:#e6ffec;color:#1a7f37;border-color:#9bd9a8;}
+.pill-distrusted{background:var(--color-danger-bg);color:var(--color-danger-text);border-color:var(--color-danger-border);}
+.pill-enterprise{background:#eaf2fb;color:#164a8f;border-color:#9bc3e6;}
+/* Actions cell: a normal table cell (inherits vertical-align:middle from
+   table.list td, so the buttons sit centred); NOT display:flex, which left a
+   thin artifact line below the buttons in tall rows. */
+.list .acts{white-space:nowrap;}
+.list .acts .btn{vertical-align:middle;padding:0.22em 0.6em;font-size:0.8em;}
+.list .acts .btn + .btn{margin-left:0.35em;}
+.pill{display:inline-block;font-size:0.72em;font-weight:600;border:1px solid transparent;border-radius:999px;padding:1px 9px;white-space:nowrap;vertical-align:middle;}
+.ts-legend{display:flex;flex-wrap:wrap;gap:12px 26px;margin-top:0.8em;padding-top:0.7em;border-top:1px solid #cfe0f3;font-size:0.85em;color:var(--color-ink);}
+.ts-legend .ts-leg-grp{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;}
+.ts-legend .ts-leg-h{color:var(--color-muted);font-weight:600;}
+.ts-legend .ts-leg-item{display:inline-flex;align-items:center;gap:6px;}

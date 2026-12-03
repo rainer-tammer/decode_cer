@@ -16,7 +16,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=localhost/decode_cer:1.0.6
+Image=localhost/decode_cer:1.0.7
 Exec=prime
 # Same single config surface as decode_cer.container: TZ and PRIME_ARGS (the
 # --email= summary flags) come from the shared env file, so the oneshot prime

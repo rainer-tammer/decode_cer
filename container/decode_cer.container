@@ -22,7 +22,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=localhost/decode_cer:1.0.6
+Image=localhost/decode_cer:1.0.7
 # Fixed name so `decode_cer-ctl.sh {prime,status,logs,reload}` and the docs find
 # the container. Without this, Quadlet names it "systemd-decode_cer" (its
 # systemd-%N default) and those exec/read commands report "no such container".

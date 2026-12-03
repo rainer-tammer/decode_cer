@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.0.6';
+our $VERSION = '1.0.7';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -1719,10 +1719,10 @@ sub footer_html
        . qq{</footer>\n};
 }
 
-# Server runtime mode, for the About dialog: mod_perl (with its version when the
-# server exposes it), FastCGI, or plain CGI. Detected from the environment the
-# web server sets - MOD_PERL / a "...-Perl" GATEWAY_INTERFACE for mod_perl; an
-# FCGI role, a loaded FCGI module or an fcgid/FastCGI server banner for FastCGI.
+# Server runtime mode, for the About dialog. Only two modes are supported:
+# mod_perl (with its version when the server exposes it) and plain CGI. Detected
+# from the environment the web server sets - MOD_PERL or a "...-Perl"
+# GATEWAY_INTERFACE marks mod_perl; anything else is reported as plain CGI.
 sub _run_mode
 {
   if ( exists $ENV{MOD_PERL} || ( $ENV{GATEWAY_INTERFACE} // '' ) =~ /perl/i )
@@ -1730,10 +1730,6 @@ sub _run_mode
     my $v = ( $ENV{MOD_PERL} // '' ) =~ m{mod_perl/(\S+)} ? " $1" : '';
     return "mod_perl$v";
   }
-  return 'FastCGI'
-      if exists $ENV{FCGI_ROLE}
-      || $INC{'FCGI.pm'}
-      || ( $ENV{SERVER_SOFTWARE} // '' ) =~ /fcgid|fast[\s-]?cgi/i;
   return 'plain CGI';
 }
 
@@ -2365,6 +2361,12 @@ sub _tool_defs
     { id => 'online', title => 'Check a live server', icon => 'online',
       desc  => 'Connect to a host:port and inspect the live TLS chain, cipher and key exchange.',
       avail => ( $ENABLE_ONLINE_CHECK && $HAVE_OPENSSL ), render => \&_form_online },
+    { id => 'truststore', title => 'Trust Store Viewer', icon => 'truststore',
+      desc  => 'Browse the public root stores (Mozilla / Chrome / Microsoft / Apple, incl. distrusted) and your enterprise CAs.',
+      avail => 1, render => \&_form_truststore },
+    { id => 'cachedca', title => 'Cached CA Viewer', icon => 'cachedca',
+      desc  => 'Browse the harvested intermediates and roots used to complete chains.',
+      avail => ca_enabled(), render => \&_form_cachedca },
   );
 }
 
@@ -2374,7 +2376,7 @@ sub _norm_tool
   my $raw = shift;
   return '' unless defined $raw;
   $raw =~ s/^\s+|\s+$//g;
-  return $raw =~ /^(?:decode|csr|pfx|jks|online)$/ ? $raw : '';
+  return $raw =~ /^(?:decode|csr|pfx|jks|online|truststore|cachedca)$/ ? $raw : '';
 }
 
 # The tool a results/error page belongs to, inferred from the action parameter
@@ -2410,6 +2412,8 @@ sub _tile_icon
     pfx    => '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
     jks    => '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l2 2M14.5 8.5l2 2"/>',
     online => '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18z"/>',
+    truststore => '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+    cachedca   => '<ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v14c0 1.7 3.1 3 7 3s7-1.3 7-3V5"/><path d="M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>',
   );
   my $d = $p{$id} || $p{decode};
   return qq{<svg class="tile-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">$d</svg>};
@@ -2444,6 +2448,594 @@ sub _tool_topnav
   return qq{<div class="tool-topnav">}
        . qq{<a class="btn btn-tools" href="$tools">&#8592; Tools</a>}
        . qq{</div>\n};
+}
+
+#------------------------------------------------------------------------------#
+# Trust Store Viewer & Cached CA Viewer (read-only browse + per-cert PEM).      #
+#                                                                              #
+# Both reuse decode_one() for the per-certificate detail, so "View" shows the  #
+# full decode (fields, extensions, SCTs) rather than a reduced summary. The    #
+# list tables carry a compact summary from _viewer_summary(). A certificate is #
+# addressed by its SHA-256 fingerprint for both the detail (?view=) and the PEM#
+# download (?vpem=), located across the trust stores and the CA cache.         #
+#------------------------------------------------------------------------------#
+
+# "RSA 2048" / "EC P-384" / "DSA 1024" from a cert DER (public params only).
+sub _viewer_keystr
+{
+  my $der = shift;
+  my ( $pk, $t ) = cert_pubkey($der);
+  return 'RSA/EC' unless $pk;
+  my $h = eval { $pk->key2hash } || {};
+  if ( $t eq 'RSA' )
+  {
+    my $bits = $h->{size} ? $h->{size} * 8 : ( $h->{N} ? length( $h->{N} ) * 4 : undef );
+    return $bits ? "RSA $bits" : 'RSA';
+  }
+  if ( $t eq 'ECC' )
+  {
+    my %cn = ( secp256r1 => 'P-256', prime256v1 => 'P-256', nistp256 => 'P-256',
+               secp384r1 => 'P-384', nistp384 => 'P-384',
+               secp521r1 => 'P-521', nistp521 => 'P-521' );
+    my $c = $h->{curve_name} || '';
+    return 'EC ' . ( $cn{ lc $c } || $c || '?' );
+  }
+  return $t;
+}
+
+# colon-grouped lower-case SHA-256, and a head.tail abbreviation for the table.
+sub _fp_colon { my $x = lc shift; $x =~ s/(..)(?=.)/$1:/g; return $x; }
+sub _fp_short
+{
+  my @p = split /:/, _fp_colon(shift);
+  return join( ':', @p ) if @p <= 9;
+  return join( ':', @p[ 0 .. 4 ] ) . '&hellip;' . join( ':', @p[ -3 .. -1 ] );
+}
+
+# Compact per-certificate summary for a viewer list row (undef on parse error).
+sub _viewer_summary
+{
+  my $der = shift;
+  my $d = eval { Crypt::X509->new( cert => $der ) };
+  return undef if !$d || $d->error;
+  my $cn = eval { $d->subject_cn };
+  my ( $o, $icn );
+  my $s = eval { $d->Subject } || [];
+  for (@$s) { $cn = $1 if ( !defined $cn || !length $cn ) && /^CN=(.+)/i; $o = $1 if !defined $o && /^O=(.+)/i; }
+  my $iss = eval { $d->Issuer } || [];
+  for (@$iss) { $icn = $1 if !defined $icn && /^CN=(.+)/i; }
+  my $na = eval { $d->not_after };
+  my $expired = ( defined $na && $na =~ /^\d+$/ && time > $na ) ? 1 : 0;
+  my $self = _self_signed($d) ? 1 : 0;
+  return {
+    der        => $der,
+    cn         => ( defined $cn && length $cn ) ? $cn : ( defined $o && length $o ? $o : '(no CN)' ),
+    org        => ( defined $o ? $o : '' ),
+    issuer_cn  => ( defined $icn ? $icn : '' ),
+    expires    => ( defined $na && $na =~ /^\d+$/ ? _ymd($na) : '' ),
+    expired    => $expired,
+    selfsigned => $self,
+    role       => ( $self ? 'Root' : ( cert_is_ca($der) ? 'Intermediate' : 'Leaf' ) ),
+    key        => _viewer_keystr($der),
+    fp         => lc _fp($der),
+  };
+}
+
+# URL to this script selecting $tool with one extra key=value (fp is hex-safe).
+sub _vurl { my ( $tool, $k, $v ) = @_; return _tool_url($tool) . '&' . $k . '=' . $v; }
+
+# --- summary index -----------------------------------------------------------#
+# The list pages would otherwise re-decode every certificate (hundreds) on each
+# view. Instead the compact per-row summary is cached: a per-process memo (so a
+# mod_perl worker parses once), backed by an on-disk index under the cache
+# volume (so even plain CGI and cold workers read instead of decode). Each index
+# is keyed on a cheap signature of its sources - the trust-bundle mtimes (change
+# only on prime) for the public store, and the cache/customer dir file-set for
+# the others - so it rebuilds automatically when, and only when, the source
+# changes. Distrust state is NOT cached (it depends on live chrome_distrust data
+# and today's date); it is recomputed per view, which needs no certificate parse.
+our %VIEWER_MEMO;                                  # per-process: "name\0sig" -> rows
+our @VIDX_COLS = qw(fp cn org issuer_cn expires expired selfsigned role key stores);
+
+sub _vidx_clean { my $s = shift; $s = '' unless defined $s; $s =~ s/[\t\r\n]+/ /g; return $s; }
+sub _vidx_enc
+{
+  my $r = shift;
+  my $stores = join( ',', sort keys %{ $r->{stores} || {} } );
+  return join( "\t", map { _vidx_clean( $_ eq 'stores' ? $stores : $r->{$_} ) } @VIDX_COLS );
+}
+sub _vidx_dec
+{
+  my %r;
+  @r{@VIDX_COLS} = split /\t/, $_[0], scalar @VIDX_COLS;
+  $r{expired}    = $r{expired}    ? 1 : 0;
+  $r{selfsigned} = $r{selfsigned} ? 1 : 0;
+  $r{stores}     = { map { $_ => 1 } grep { length } split /,/, ( defined $r{stores} ? $r{stores} : '' ) };
+  return \%r;
+}
+sub _vidx_file
+{
+  my $name = shift;
+  return '' unless defined $CA_CACHE && length $CA_CACHE && -d $CA_CACHE && -w $CA_CACHE;
+  return "$CA_CACHE/.viewer_$name.idx";
+}
+# memo -> on-disk index (if its signature still matches) -> build + persist.
+sub _vidx
+{
+  my ( $name, $sig, $build ) = @_;
+  my $mk = "$name\0$sig";
+  return $VIEWER_MEMO{$mk} if $VIEWER_MEMO{$mk};
+  my $path = _vidx_file($name);
+  if ( $path && open my $fh, '<', $path )
+  {
+    my $head = <$fh>;
+    if ( defined $head && $head =~ /^\#vidx1\t(.*?)\s*$/ && $1 eq $sig )
+    {
+      my @rows; while ( my $l = <$fh> ) { chomp $l; push @rows, _vidx_dec($l); }
+      close $fh;
+      return $VIEWER_MEMO{$mk} = \@rows;
+    }
+    close $fh;
+  }
+  my $rows = $build->();
+  if ( $path && open my $w, '>', "$path.$$" )      # atomic replace, best-effort
+  {
+    print {$w} "#vidx1\t$sig\n";
+    print {$w} _vidx_enc($_), "\n" for @$rows;
+    close $w;
+    rename "$path.$$", $path or unlink "$path.$$";
+  }
+  return $VIEWER_MEMO{$mk} = $rows;
+}
+# signatures (stat only - no certificate parsing)
+sub _vidx_sig_public
+{
+  my @p;
+  for my $st ( trust_stores() )
+  {
+    next if $st->{key} eq 'customer';
+    my @s = stat $st->{path};
+    push @p, $st->{key} . '=' . ( @s ? "$s[9]:$s[7]" : '0' );
+  }
+  return join( ';', @p ) || 'none';
+}
+sub _vidx_sig_cache
+{
+  return 'none' unless defined $CA_CACHE && length $CA_CACHE && -d $CA_CACHE;
+  my ( $n, $max ) = ( 0, 0 );
+  if ( opendir my $dh, $CA_CACHE )
+  {
+    for my $e ( readdir $dh )
+    {
+      next unless $e =~ /\.pem$/ && $e !~ /_trust\.pem$/;        # same set as ca_cache_list
+      my @s = stat "$CA_CACHE/$e"; next unless @s;
+      $n++; $max = $s[9] if $s[9] > $max;
+    }
+    closedir $dh;
+  }
+  return "$n:$max";
+}
+sub _vidx_sig_customer
+{
+  my $dir = $CUSTOMER_TRUSTED_CA_DIR;
+  return 'none' unless defined $dir && length $dir && -d $dir;
+  my ( $n, $max ) = ( 0, 0 );
+  if ( opendir my $dh, $dir )
+  {
+    for my $e ( readdir $dh )
+    {
+      next unless $e =~ /\.(?:pem|crt|cer|cert|der)$/i;
+      my @s = stat "$dir/$e"; next unless @s;
+      $n++; $max = $s[9] if $s[9] > $max;
+    }
+    closedir $dh;
+  }
+  return "$n:$max";
+}
+
+# All public trust-store anchors, deduped by fingerprint, tagged with the stores
+# that carry them (via the index) and their live browser-distrust state.
+sub _public_trust_rows
+{
+  my $rows = _vidx( 'public', _vidx_sig_public(), \&_build_public_rows );
+  $_->{distrust} = _viewer_distrust( $_->{cn}, $_->{fp} ) for @$rows;
+  return $rows;
+}
+
+# Browser distrust for the viewer. _distrust_info() only flags roots whose CN is
+# in the curated %CT_DISTRUST list (to keep the decode flow quiet). The viewer is
+# a dedicated trust inspector, so it additionally surfaces EVERY Chrome
+# SCTNotAfter distrust from the primed chrome_distrust.tsv (keyed by fingerprint),
+# not only the curated ones. A past SCTNotAfter date means Chrome distrusts newly
+# issued certs under that root. load_chrome_distrust() must have run first.
+sub _viewer_distrust
+{
+  my ( $cn, $fp ) = @_;
+  my $today = _ymd(time);
+  my $di = _distrust_info( $cn, $today, undef, $fp );
+  return $di if $di->{active};
+  # Fully-qualified: these globals are declared further down (distrust section),
+  # after this sub, so the lexical `our` alias is not yet in scope here.
+  my $ep = $main::CHROME_SCT_NA{ lc $fp };
+  if ( defined $ep && $today ge _ymd($ep) )
+  {
+    my $ver = $main::CHROME_SCT_VER{ lc $fp };
+    return {
+      active => 1, stores => { chrome => 1 },
+      label  => 'Chrome SCTNotAfter' . ( ( defined $ver && length $ver ) ? " ($ver+)" : '' ),
+      msg    => qq{"$cn" has a Chrome SCTNotAfter date of } . _ymd($ep) . q{ (chrome_distrust.tsv)},
+    };
+  }
+  return $di;
+}
+sub _build_public_rows
+{
+  my %seen;
+  for my $st ( trust_stores() )
+  {
+    next if $st->{key} eq 'customer';          # custom roots have their own tab
+    for my $der ( @{ trust_store_ders( $st->{path} ) } )
+    {
+      my $fp  = lc _fp($der);
+      my $row = $seen{$fp};
+      if ( !$row )
+      {
+        my $sum = _viewer_summary($der) or next;
+        delete $sum->{der};
+        $row = $seen{$fp} = { %$sum, stores => {} };
+      }
+      $row->{stores}{ $st->{key} } = 1;
+    }
+  }
+  return [ sort { lc $a->{cn} cmp lc $b->{cn} } values %seen ];
+}
+
+sub _custom_trust_rows
+{
+  return _vidx( 'custom', _vidx_sig_customer(), sub {
+    my @rows;
+    for my $der ( @{ customer_trust_ders() } )
+    {
+      my $s = _viewer_summary($der) or next;
+      delete $s->{der};
+      push @rows, $s;
+    }
+    return [ sort { lc $a->{cn} cmp lc $b->{cn} } @rows ];
+  } );
+}
+
+sub _cached_rows
+{
+  return _vidx( 'cache', _vidx_sig_cache(), sub {
+    my @rows;
+    for my $c ( @{ ca_cache_list() } )
+    {
+      my $s = _viewer_summary( $c->{der} ) or next;
+      delete $s->{der};
+      push @rows, $s;
+    }
+    return [ sort { lc $a->{cn} cmp lc $b->{cn} } @rows ];
+  } );
+}
+
+# Locate a cert DER by fingerprint across stores + customer + cache.
+# Returns ( $der, $cached_flag ) or () .
+sub _viewer_find_der
+{
+  my $want = lc shift;
+  return () unless $want =~ /^[0-9a-f]{64}$/;
+  for my $st ( trust_stores() )
+  {
+    for my $der ( @{ trust_store_ders( $st->{path} ) } )
+    {
+      return ( $der, 0 ) if lc _fp($der) eq $want;
+    }
+  }
+  for my $c ( @{ ca_cache_list() } )
+  {
+    return ( $c->{der}, 1 ) if lc _fp( $c->{der} ) eq $want;
+  }
+  return ();
+}
+
+# ?vpem=<sha256hex> : stream one anchor/cache cert as PEM. 1 if handled.
+sub viewer_pem_download
+{
+  my $query = shift;
+  my $fp = $query->param('vpem');
+  return 0 unless defined $fp && $fp =~ /^[0-9a-fA-F]{64}$/;
+  my ($der) = _viewer_find_der($fp);
+  return 0 unless defined $der;
+  my $pem = "-----BEGIN CERTIFICATE-----\n"
+          . join( "\n", unpack( '(A64)*', MIME::Base64::encode_base64( $der, '' ) ) )
+          . "\n-----END CERTIFICATE-----\n";
+  ( my $name = lc $fp ) =~ s/^(.{16}).*/$1/;
+  stream_download( $query, "cert-$name.pem", 'application/x-pem-file', $pem );
+  return 1;
+}
+
+# Per-certificate detail: reuse the full decoder, with back-nav and PEM link.
+# $tab (optional) carries the Trust Store Viewer tab the cert was opened from, so
+# "Back to list" returns to that tab rather than always the default.
+sub _viewer_detail
+{
+  my ( $query, $tool, $der, $cached, $tab ) = @_;
+  my $fp = lc _fp($der);
+  my $back = _tool_url($tool) . ( ( defined $tab && length $tab ) ? '&vtab=' . esc($tab) : '' );
+  print qq{<div class="tool-topnav">}
+      . qq{<a class="btn btn-tools" href="$back">&#8592; Back to list</a> }
+      . qq{<a class="btn" href="} . _vurl( $tool, 'vpem', $fp ) . qq{">&#10515; Download PEM</a>}
+      . qq{</div>\n};
+  my ($html) = decode_one( MIME::Base64::encode_base64( $der, '' ), 1, 0, $cached, 0 );
+  print $html;
+}
+
+# "Clear filter" button beside a filter box; $for is the tbody id it filters.
+sub _ts_clear
+{
+  my $for = shift;
+  return qq{<button type="button" class="btn btn-tools ts-clear" data-for="$for">Clear filter</button>};
+}
+
+# Legend under the Public CA roots table: the store letters and the badge colours.
+sub _ts_legend
+{
+  return qq{<div class="ts-legend">}
+       . qq{<div class="ts-leg-grp"><span class="ts-leg-h">Stores:</span>}
+       . qq{<span><b class="mono">M</b> Mozilla</span>}
+       . qq{<span><b class="mono">C</b> Chrome</span>}
+       . qq{<span><b class="mono">MS</b> Microsoft</span>}
+       . qq{<span><b class="mono">A</b> Apple</span></div>}
+       . qq{<div class="ts-leg-grp"><span class="ts-leg-h">Badge:</span>}
+       . qq{<span class="ts-leg-item"><span class="sb on">MS</span> in this store (trusted)</span>}
+       . qq{<span class="ts-leg-item"><span class="sb">MS</span> not in this store</span>}
+       . qq{<span class="ts-leg-item"><span class="sb dis">C</span> distrusted by this store</span></div>}
+       . qq{</div>\n};
+}
+
+# A viewer list row (shared columns differ slightly per tool; built inline).
+sub _trust_row_html
+{
+  my $r  = shift;
+  my $fp = $r->{fp};
+  my $di = $r->{distrust} || { active => 0, stores => {} };
+  my @sb;
+  for my $k (qw(mozilla chrome microsoft apple))
+  {
+    my $lbl = { mozilla => 'M', chrome => 'C', microsoft => 'MS', apple => 'A' }->{$k};
+    my $cls = ( $di->{active} && $di->{stores}{$k} ) ? 'sb dis'
+            : ( $r->{stores}{$k} ? 'sb on' : 'sb' );
+    push @sb, qq{<span class="$cls">$lbl</span>};
+  }
+  my $status = $r->{expired}
+      ? qq{<span class="pill pill-distrusted">Expired</span>}
+      : ( $di->{active}
+          ? qq{<span class="pill pill-distrusted">} . esc( $di->{label} || 'Distrusted' ) . qq{</span>}
+          : qq{<span class="pill pill-trusted">Trusted</span>} );
+  my $dattr = $di->{active} ? ' data-dis="1"' : '';
+  my $ff    = esc( lc( $r->{cn} . ' ' . $r->{org} . ' ' . $fp ) );
+  return qq{<tr$dattr data-f="$ff">}
+       . qq{<td><div class="cn">} . esc( $r->{cn} ) . qq{</div>}
+       . ( length $r->{org} ? qq{<div class="org">} . esc( $r->{org} ) . qq{</div>} : '' ) . qq{</td>}
+       . qq{<td><span class="store-badges">} . join( '', @sb ) . qq{</span></td>}
+       . qq{<td>$status</td><td>} . esc( $r->{key} ) . qq{</td>}
+       . qq{<td>} . ( $r->{expired} ? qq{<span class="exp-soon">} . esc( $r->{expires} ) . qq{</span>} : esc( $r->{expires} ) ) . qq{</td>}
+       . qq{<td class="fp">} . _fp_short($fp) . qq{</td>}
+       . qq{<td class="acts"><a class="btn btn-tools" href="} . _vurl( 'truststore', 'view', $fp ) . qq{">View</a>}
+       . qq{<a class="btn" href="} . _vurl( 'truststore', 'vpem', $fp ) . qq{">&#10515; PEM</a></td></tr>\n};
+}
+
+# Trust Store Viewer tool page.
+sub _form_truststore
+{
+  my $query = shift;
+  load_chrome_distrust();
+
+  # which tab: 'cust' or 'pub' (default); preserved across view/back navigation
+  my $rawtab = scalar $query->param('vtab');
+  my $vtab = ( defined $rawtab && $rawtab eq 'cust' ) ? 'cust' : 'pub';
+
+  my $view = scalar $query->param('view');
+  if ( defined $view && $view =~ /^[0-9a-fA-F]{64}$/ )
+  {
+    my ( $der, $cached ) = _viewer_find_der($view);
+    if ( defined $der ) { _viewer_detail( $query, 'truststore', $der, $cached, $vtab ); return; }
+  }
+
+  my $pub  = _public_trust_rows();
+  my $cust = _custom_trust_rows();
+  my %cnt;
+  for my $st ( trust_stores() )
+  {
+    next if $st->{key} eq 'customer';
+    $cnt{ $st->{key} } = scalar @{ trust_store_ders( $st->{path} ) };
+  }
+  my $disn = grep { $_->{distrust}{active} } @$pub;
+  my $cdir = ( defined $CUSTOMER_TRUSTED_CA_DIR && length $CUSTOMER_TRUSTED_CA_DIR )
+           ? $CUSTOMER_TRUSTED_CA_DIR : '(not configured)';
+
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">Trust Store Viewer</h2>\n};
+  print qq{<p class="form-intro">The anchors this tool validates against: the primed public root stores and your own enterprise roots.</p>\n};
+
+  # stat strip (Chrome tile also shows how many of its roots are distrusted)
+  my $chrome_dis = grep { $_->{distrust}{active} && $_->{distrust}{stores}{chrome} } @$pub;
+  print qq{<div class="ts-stats">\n};
+  for my $s ( [ mozilla => 'Mozilla' ], [ chrome => 'Chrome' ], [ microsoft => 'Microsoft' ], [ apple => 'Apple' ] )
+  {
+    my ( $k, $label ) = @$s;
+    my $n = defined $cnt{$k} ? $cnt{$k} : 0;
+    my $sub = ( $k eq 'chrome' && $chrome_dis )
+            ? qq{ &middot; <span class="sub">$chrome_dis distrusted</span>} : '';
+    print qq{<div class="ts-stat"><b>$n</b><span>} . esc($label) . $sub . qq{</span></div>\n};
+  }
+  print qq{<div class="ts-stat"><b>} . scalar(@$cust) . qq{</b><span>Custom / Enterprise</span></div>\n};
+  print qq{</div>\n};
+
+  # tabs (open on $vtab)
+  my $pub_on  = $vtab eq 'cust' ? ''        : ' class="on"';
+  my $cust_on = $vtab eq 'cust' ? ' class="on"' : '';
+  print qq{<div class="sub-section">\n};
+  print qq{<div class="ts-tabs">}
+      . qq{<button type="button"$pub_on data-tab="pub">Public CA roots (} . scalar(@$pub) . qq{)</button>}
+      . qq{<button type="button"$cust_on data-tab="cust">Custom / Enterprise CAs (} . scalar(@$cust) . qq{)</button>}
+      . qq{</div>\n};
+
+  # public tab
+  print qq{<div id="ts-pub"} . ( $vtab eq 'cust' ? ' hidden' : '' ) . qq{>\n};
+  print qq{<div class="ts-toolbar">}
+      . qq{<input type="search" class="ts-search" data-for="ts-pub-tb" placeholder="Filter subject / fingerprint&hellip;">}
+      . _ts_clear('ts-pub-tb')
+      . ( $disn ? qq{<label class="chk"><input type="checkbox" id="ts-showdis"> Show distrusted ($disn)</label>} : '' )
+      . qq{<span class="ts-count" id="ts-pub-count"></span></div>\n};
+  if (@$pub)
+  {
+    print qq{<table class="list ts-list"><thead><tr><th>Subject</th><th>Stores</th><th>Status</th><th>Key</th><th>Expires</th><th>SHA-256</th><th>Actions</th></tr></thead><tbody id="ts-pub-tb">\n};
+    print _trust_row_html($_) for @$pub;
+    print qq{</tbody></table>\n};
+  }
+  else
+  {
+    print qq{<p class="muted">No public trust stores are available. Run the trust-store priming (prime_trust.pl) to populate them.</p>\n};
+  }
+  print _ts_legend() if @$pub;
+  print qq{</div>\n};
+
+  # custom tab
+  print qq{<div id="ts-cust"} . ( $vtab eq 'cust' ? '' : ' hidden' ) . qq{>\n};
+  print qq{<div class="ts-toolbar"><input type="search" class="ts-search" data-for="ts-cust-tb" placeholder="Filter subject / fingerprint&hellip;">}
+      . _ts_clear('ts-cust-tb')
+      . qq{<span class="ts-count">} . scalar(@$cust) . qq{ enterprise root(s) &middot; <span class="v-mono">} . esc($cdir) . qq{</span></span></div>\n};
+  if (@$cust)
+  {
+    print qq{<table class="list ts-list"><thead><tr><th>Subject</th><th>Status</th><th>Key</th><th>Expires</th><th>SHA-256</th><th>Actions</th></tr></thead><tbody id="ts-cust-tb">\n};
+    for my $r (@$cust)
+    {
+      my $fp = $r->{fp};
+      my $st = $r->{expired} ? qq{<span class="pill pill-distrusted">Expired</span>}
+                             : qq{<span class="pill pill-enterprise">Enterprise &middot; Trusted</span>};
+      print qq{<tr data-f="} . esc( lc( $r->{cn} . ' ' . $fp ) ) . qq{">}
+          . qq{<td><div class="cn">} . esc( $r->{cn} ) . qq{</div>}
+          . ( length $r->{org} ? qq{<div class="org">} . esc( $r->{org} ) . qq{</div>} : '' ) . qq{</td>}
+          . qq{<td>$st</td><td>} . esc( $r->{key} ) . qq{</td>}
+          . qq{<td>} . esc( $r->{expires} ) . qq{</td>}
+          . qq{<td class="fp">} . _fp_short($fp) . qq{</td>}
+          . qq{<td class="acts"><a class="btn btn-tools" href="} . _vurl( 'truststore', 'view', $fp ) . qq{&vtab=cust">View</a>}
+          . qq{<a class="btn" href="} . _vurl( 'truststore', 'vpem', $fp ) . qq{">&#10515; PEM</a></td></tr>\n};
+    }
+    print qq{</tbody></table>\n};
+  }
+  else
+  {
+    print qq{<p class="muted">No enterprise roots installed. Drop PEM/CRT/CER/DER roots into } . esc($cdir) . qq{.</p>\n};
+  }
+  print qq{</div>\n};        # ts-cust
+  print qq{</div>\n};        # sub-section
+  print qq{</div>\n};        # tool-section
+  print _viewer_js();
+}
+
+# Cached CA Viewer tool page.
+sub _form_cachedca
+{
+  my $query = shift;
+
+  my $view = scalar $query->param('view');
+  if ( defined $view && $view =~ /^[0-9a-fA-F]{64}$/ )
+  {
+    my ( $der, $cached ) = _viewer_find_der($view);
+    if ( defined $der ) { _viewer_detail( $query, 'cachedca', $der, $cached ); return; }
+  }
+
+  my $rows = _cached_rows();
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">Cached CA Viewer</h2>\n};
+  print qq{<p class="form-intro">Intermediates and roots harvested while decoding, used to complete chains.</p>\n};
+  print qq{<div class="ts-note">Caching is <b>not</b> trust. These certificates only fill chain gaps; trust is decided solely by the trust stores. Each entry was cryptographically verified to have signed its child before being cached.</div>\n};
+
+  print qq{<div class="ts-toolbar"><input type="search" class="ts-search" data-for="cc-tb" placeholder="Filter subject / issuer / fingerprint&hellip;">}
+      . _ts_clear('cc-tb')
+      . qq{<span class="ts-count">} . scalar(@$rows) . qq{ cached CA(s)</span></div>\n};
+  if (@$rows)
+  {
+    print qq{<table class="list ts-list"><thead><tr><th>Subject</th><th>Role</th><th>Issuer</th><th>Key</th><th>Expires</th><th>SHA-256</th><th>Actions</th></tr></thead><tbody id="cc-tb">\n};
+    for my $r (@$rows)
+    {
+      my $fp   = $r->{fp};
+      my $pill = $r->{selfsigned} ? 'pill-root' : 'pill-intermediate';
+      my $role = $r->{selfsigned} ? 'Root' : 'Intermediate';
+      print qq{<tr data-f="} . esc( lc( $r->{cn} . ' ' . $r->{issuer_cn} . ' ' . $fp ) ) . qq{">}
+          . qq{<td><div class="cn">} . esc( $r->{cn} ) . qq{</div>}
+          . ( length $r->{org} ? qq{<div class="org">} . esc( $r->{org} ) . qq{</div>} : '' ) . qq{</td>}
+          . qq{<td><span class="pill $pill">$role</span></td>}
+          . qq{<td class="org">} . ( length $r->{issuer_cn} ? esc( $r->{issuer_cn} ) : ( $r->{selfsigned} ? '&mdash; self-signed &mdash;' : '' ) ) . qq{</td>}
+          . qq{<td>} . esc( $r->{key} ) . qq{</td>}
+          . qq{<td>} . esc( $r->{expires} ) . qq{</td>}
+          . qq{<td class="fp">} . _fp_short($fp) . qq{</td>}
+          . qq{<td class="acts"><a class="btn btn-tools" href="} . _vurl( 'cachedca', 'view', $fp ) . qq{">View</a>}
+          . qq{<a class="btn" href="} . _vurl( 'cachedca', 'vpem', $fp ) . qq{">&#10515; PEM</a></td></tr>\n};
+    }
+    print qq{</tbody></table>\n};
+  }
+  else
+  {
+    print qq{<p class="muted">The CA cache is empty. It fills as certificates with intermediates are decoded, or after priming.</p>\n};
+  }
+  print qq{</div>\n};        # tool-section
+  print _viewer_js();
+}
+
+# Small progressive-enhancement JS shared by both viewers: tab switch, the
+# distrusted toggle, and a client-side filter box over the rows already in the
+# page. Everything works without it (all rows render; the first tab shows).
+sub _viewer_js
+{
+  # Nonce'd so it passes the page's strict CSP; events are wired with
+  # addEventListener (inline on* handlers would be blocked by the same policy).
+  return qq{<script nonce="$CSP_NONCE">\n} . <<'VJS' . qq{</script>\n};
+(function(){
+  function applyRow(r){
+    var tbl=r.closest('table');
+    var q=(tbl&&tbl.dataset.q)||'';
+    var hideDis=(r.dataset.dis==='1' && r.dataset.dishide==='1');
+    var hideQ=(q && (r.dataset.f||'').indexOf(q)<0);
+    r.style.display=(hideDis||hideQ)?'none':'';
+  }
+  function recount(tbId){
+    var tb=document.getElementById(tbId); if(!tb) return;
+    var cnt=document.getElementById(tbId.replace(/-tb$/,'-count')); if(!cnt) return;
+    var vis=0; tb.querySelectorAll('tr').forEach(function(r){ if(r.style.display!=='none') vis++; });
+    cnt.textContent=vis+' shown';
+  }
+  document.querySelectorAll('.ts-tabs button').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      var which=btn.dataset.tab;
+      btn.parentNode.querySelectorAll('button').forEach(function(b){ b.classList.toggle('on', b===btn); });
+      var p=document.getElementById('ts-pub'), c=document.getElementById('ts-cust');
+      if(p) p.hidden=(which!=='pub'); if(c) c.hidden=(which!=='cust');
+    });
+  });
+  var dis=document.getElementById('ts-showdis');
+  if(dis) dis.addEventListener('change',function(){
+    document.querySelectorAll('tr[data-dis="1"]').forEach(function(r){ r.dataset.dishide=dis.checked?'':'1'; applyRow(r); });
+  });
+  document.querySelectorAll('.ts-search').forEach(function(inp){
+    inp.addEventListener('input',function(){
+      var tb=document.getElementById(inp.dataset.for); if(!tb) return;
+      tb.closest('table').dataset.q=inp.value.trim().toLowerCase();
+      tb.querySelectorAll('tr').forEach(applyRow);
+      recount(inp.dataset.for);
+    });
+  });
+  document.querySelectorAll('.ts-clear').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      var inp=document.querySelector('.ts-search[data-for="'+btn.dataset.for+'"]');
+      if(inp){ inp.value=''; inp.dispatchEvent(new Event('input',{bubbles:true})); inp.focus(); }
+    });
+  });
+  document.querySelectorAll('tr[data-dis="1"]').forEach(function(r){ r.dataset.dishide='1'; applyRow(r); });
+})();
+VJS
 }
 
 sub validate_trust_checkbox
@@ -8541,6 +9133,7 @@ if ( my $cgierr = $query->cgi_error )
 }
 
 if ( handle_download($query) ) { %CRL_MEM = (); exit 0; }
+if ( viewer_pem_download($query) ) { %CRL_MEM = (); exit 0; }
 
 # CSR generator: a separate screen reached from the per-certificate "New CSR"
 # button. p_csr_go marks the generate submission; p_csr_cert (alone) the initial
