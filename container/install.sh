@@ -125,6 +125,12 @@ report_residuals() {
             rl="$rl   rm -f $QUADLET_DIR/$u   (optional prime unit; then $SCTL daemon-reload)\n"
         fi
     done
+    # The CSR e-mail log lives on the cache volume and the inline SMTP password
+    # in decode_cer.cfg - both covered by PURGE above. A SMTP_PASSWORD_FILE kept
+    # OUTSIDE $CONF_DIR was captured before the purge; list it for manual removal.
+    if [ -n "${SPF_EXTERNAL:-}" ]; then
+        rl="$rl   rm -f $SPF_EXTERNAL   (SMTP_PASSWORD_FILE secret outside $CONF_DIR)\n"
+    fi
     echo
     if [ -n "$rl" ]; then
         echo ">> NOT removed automatically - delete manually if you want them gone:"
@@ -147,6 +153,12 @@ do_uninstall() {
     $SCTL daemon-reload || true
 
     if [ "${PURGE:-0}" = "1" ]; then
+        # Note any SMTP_PASSWORD_FILE secret kept OUTSIDE $CONF_DIR before the
+        # purge removes the cfg (report_residuals lists it for manual deletion).
+        if grep -qsE '^[[:space:]]*SMTP_PASSWORD_FILE[[:space:]]*=[[:space:]]*\S' "$CONF_DIR/decode_cer.cfg" 2>/dev/null; then
+            _spf=$(sed -n 's/^[[:space:]]*SMTP_PASSWORD_FILE[[:space:]]*=[[:space:]]*//p' "$CONF_DIR/decode_cer.cfg" | tail -n1)
+            case "$_spf" in "$CONF_DIR"/*|'') : ;; *) SPF_EXTERNAL="$_spf" ;; esac
+        fi
         rm -rf "$CONF_DIR" 2>/dev/null && info "purged $CONF_DIR" || true
         if podman volume rm "$CACHE_VOL" 2>/dev/null; then info "removed cache volume $CACHE_VOL"
         else info "could not remove volume $CACHE_VOL (listed below for manual removal)"; fi

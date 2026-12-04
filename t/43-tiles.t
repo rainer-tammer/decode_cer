@@ -40,6 +40,7 @@ main::load_decls(
 
 #--- _norm_tool ---------------------------------------------------------------
 is( _norm_tool('online'),  'online', 'known tool id passes' );
+is( _norm_tool('cms'),     'cms',    'cms tool id passes' );
 is( _norm_tool(' decode '),'decode', 'surrounding space trimmed' );
 is( _norm_tool('bogus'),   '',       'unknown id -> empty' );
 is( _norm_tool(undef),     '',       'undef -> empty' );
@@ -53,6 +54,7 @@ is( _tool_url(undef),    '/cgi-bin/decode_cer.mpl',             'undef -> bare u
 is( _current_tool( MockQ->new({ p_onlinebtn => 1 }) ), 'online', 'online inferred from action' );
 is( _current_tool( MockQ->new({ p_pfxbtn => 1 }) ),    'pfx',    'pfx inferred' );
 is( _current_tool( MockQ->new({ p_jksbtn => 1 }) ),    'jks',    'jks inferred' );
+is( _current_tool( MockQ->new({ p_cms => 1 }) ),       'cms',    'cms inferred' );
 is( _current_tool( MockQ->new({ p_csr_new => 1 }) ),   'csr',    'csr inferred' );
 is( _current_tool( MockQ->new({ p_query => 1 }) ),     'decode', 'decode inferred' );
 is( _current_tool( MockQ->new({ tool => 'online' }) ), 'online', 'tool param used on a form page' );
@@ -71,7 +73,7 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     local $CA_VIEWER_ON = 1;
     my $q = MockQ->new({}); $q->{https} = 1;
     my @a = grep { $_->{avail} } _tool_defs($q);
-    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online truststore cachedca/],
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online cms truststore cachedca/],
                'all tools when everything is available and HTTPS' );
 }
 {
@@ -95,8 +97,8 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     like( $out, qr/\?tool=online/,            'a tile links to its tool via ?tool=' );
     like( $out, qr/\?tool=truststore/,        'the Trust Store Viewer tile is present' );
     like( $out, qr/<svg class="tile-ic"/,     'tile carries an inline icon' );
-    is( scalar( () = $out =~ /class="tool-tile"/g ), 4,
-        'one tile per available tool (decode + csr + online + truststore here)' );
+    is( scalar( () = $out =~ /class="tool-tile"/g ), 5,
+        'one tile per available tool (decode + csr + online + cms + truststore here)' );
 }
 
 done_testing();

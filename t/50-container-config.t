@@ -26,6 +26,10 @@ SKIP: {
         or diag( "offending line(s):\n" . join( "\n", @bad ) );
     like( $httpd, qr/^\s*LimitRequestBody\s+\d+\s*$/m,
           'LimitRequestBody stands alone on its line' );
+    like( $httpd, qr/^\s*ErrorDocument\s+413\s+"/m,
+          'a friendly ErrorDocument replaces the bare 413 page' );
+    like( $httpd, qr/ErrorDocument 413 .*Upload too large/,
+          'the 413 document names the problem and a way out' );
 }
 
 #--- N3: the kube ConfigMap is migrated to the 1.0.x trust-dir layout -----------
@@ -125,6 +129,86 @@ SKIP: {
     like( $quadlet, qr/^\s*Network\s*=\s*decode_cer\.network\s*$/m,
           'decode_cer.container joins the dedicated network' );
     like( $ctl, qr/\bSUBNET\b/,                     'ctl honours a configurable SUBNET' );
+}
+
+#--- TLS enumeration: legacy-protocol build + permissive probe config wiring -----
+my $cfile  = slurp("$dir/container/Containerfile");
+my $ofile  = slurp("$dir/container/Containerfile.openssl");
+my $enumc  = slurp("$dir/container/openssl-tls-enum.cnf");
+my $cfgc   = slurp("$dir/container/decode_cer.cfg.container");
+SKIP: {
+    skip 'no container files', 6 unless defined $cfile && defined $ofile
+                                     && defined $enumc && defined $cfgc;
+    like( $ofile, qr/enable-ssl3\b.*enable-ssl3-method\b/s,
+          'OpenSSL build enables the SSLv3 method for legacy-protocol probing' );
+    like( $ofile, qr/enable-weak-ssl-ciphers\b/,
+          'OpenSSL build enables the weak (legacy) ciphers' );
+    like( $cfile, qr{COPY\s+openssl-tls-enum\.cnf\s+/usr/local/openssl/ssl/openssl-tls-enum\.cnf},
+          'the permissive enumeration config is installed into the image' );
+    like( $cfgc, qr{^\s*TLS_ENUM_OPENSSL_CONF\s*=\s*/usr/local/openssl/ssl/openssl-tls-enum\.cnf\s*$}m,
+          'the container cfg points TLS_ENUM_OPENSSL_CONF at the shipped config' );
+    like( $enumc, qr/MinProtocol\s*=\s*None/,
+          'the enumeration config lifts the MinProtocol floor' );
+    like( $enumc, qr/\@SECLEVEL=0/,
+          'the enumeration config drops the security level for the probes' );
+}
+
+#--- every bare COPY source in the Containerfile is staged into the build
+#    context by build.sh. (A Containerfile `COPY openssl-tls-enum.cnf ...` whose
+#    file build.sh never copied into the context failed `make container` with
+#    "no such file or directory" only at build time - catch it here instead.)
+{
+    my $cf  = slurp("$dir/container/Containerfile");
+    my $bsh = slurp("$dir/container/build.sh");
+    SKIP: {
+        skip 'no Containerfile / build.sh', 1 unless defined $cf && defined $bsh;
+        # the config-staging loop: `for f in <names...>; do cp -f "$HERE/$f" ...`
+        my ($list) = $bsh =~
+            /for f in\s+(.+?);\s*do\s*\n\s*cp -f "\$HERE\/\$f" "\$BUILD\/\$f"/s;
+        $list //= '';
+        $list =~ s/\\\s*\n/ /g;                      # fold line continuations
+        my %staged = map { $_ => 1 } grep { length } split /\s+/, $list;
+        my @missing;
+        for my $line ( split /\n/, $cf ) {
+            next unless $line =~ /^\s*COPY\s+(.+)$/;
+            my $args = $1;
+            next if $args =~ /--from/;              # from another image, not the context
+            my ($src) = split ' ', $args;           # first token is the source
+            next if $src =~ m{/};                    # app/... and dirs: staged by the app loop
+            # staged either by the config `for f` loop, or written to $BUILD/<src>
+            # directly (e.g. cpanm via an explicit cp/curl)
+            next if $staged{$src} || index( $bsh, qq{"\$BUILD/$src"} ) >= 0;
+            push @missing, $src;
+        }
+        is( scalar @missing, 0,
+            'every bare COPY source in the Containerfile is in build.sh\'s staging loop' )
+            or diag( "referenced by COPY but not staged into the context:\n  "
+                     . join( "\n  ", @missing ) );
+    }
+}
+
+#--- no shipped container unit hardcodes a stale decode_cer:<version> image tag.
+#    build.sh tags the image :<VERSION> *and* :latest; the Quadlet units / ctl /
+#    kube must track :latest so the tag never drifts from the source (a pinned
+#    1.0.9 in the units made systemd try to pull a nonexistent image).
+{
+    my @stale;
+    for my $f (qw(decode_cer.container decode_cer-prime.container decode_cer-ctl.sh
+                  decode_cer-kube.yaml decode_cer.env.container)) {
+        my $c = slurp("$dir/container/$f");
+        next unless defined $c;
+        push @stale, "$f: $1" while $c =~ m{(localhost/decode_cer:\d+\.\d+\.\d+)}g;
+    }
+    is( scalar @stale, 0,
+        'no container unit pins a stale decode_cer:<version> image tag' )
+        or diag( "pinned version tags (use :latest):\n  " . join( "\n  ", @stale ) );
+
+    my $mu = slurp("$dir/container/decode_cer.container");
+    SKIP: {
+        skip 'no decode_cer.container', 1 unless defined $mu;
+        like( $mu, qr{^Image=localhost/decode_cer:latest\s*$}m,
+              'the main Quadlet unit tracks the :latest image tag' );
+    }
 }
 
 done_testing();

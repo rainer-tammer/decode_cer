@@ -125,8 +125,8 @@ like( $css, qr/\.app-tip\{/, 'the custom tooltip bubble is styled' );
 #--- "Delivered by server" pill (online check) ---------------------------------
 like( $src, qr/\$served \? qq\{<span class="cert-index pill-served">Delivered by server<\/span>\}/,
       'a server-delivered certificate gets the "Delivered by server" pill' );
-like( $src, qr/decode_one\( MIME::Base64::encode_base64\( \$cp->\[0\] \), \+\+\$n, \$do_crl, \$cp->\[1\], !\$cp->\[1\] \)/,
-      'the online-check path marks served certs as delivered (complement of cached)' );
+like( $src, qr/decode_one\( MIME::Base64::encode_base64\( \$cp->\[0\] \), \+\+\$n, \$do_crl,\s*\$cp->\[1\], !\$cp->\[1\], \$cp->\[2\] \)/s,
+      'the online-check path marks served certs as delivered (complement of cached), with AIA provenance' );
 like( $css, qr/\.pill-served\{background:#e7f1ff;color:#0b63c4;/,
       'the served pill has its own (blue) colour, distinct from the grey cached pill' );
 # the pill is scoped to the online path: the paste handlers call decode_one with

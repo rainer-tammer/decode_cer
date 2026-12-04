@@ -38,7 +38,7 @@ like( $src, qr/defined \$target && !_alias_safe\(\$target\)/,
       'decode_jks refuses an unsafe resolved alias' );
 
 #--- F3-OCSP: a verified signature is now required -----------------------------
-like( $src, qr/openssl_capture\(\s*\[ 'ocsp', '-respin'[\s\S]{0,120}my \$text/,
+like( $src, qr/openssl_capture\(\s*\[ 'ocsp', '-respin'[\s\S]{0,200}my \$text/,
       'OCSP response is captured with its exit code' );
 like( $src, qr/\$text !~ \/Response verify OK\/i/,
       'OCSP requires "Response verify OK"' );
@@ -46,6 +46,14 @@ like( $src, qr/Status times invalid/,
       'OCSP rejects a stale (times-invalid) response' );
 like( $src, qr/\\Q\$cp\\E:\\s\*\(good\|revoked\|unknown\)/,
       'OCSP reads the per-certificate summary line, not the first Cert Status' );
+# OCSP responder signature is verified against the issuer's chain to a self-signed
+# root (so a responder that chains above the immediate issuer still verifies),
+# while -issuer stays the immediate issuer (delegated-responder authorization is
+# enforced by openssl independently of -CAfile).
+like( $src, qr/_self_signed\(\$x\)[\s\S]{0,200}find_issuer_der\( \$cur, \$known \)/,
+      'OCSP builds the issuer->root trust chain for verification' );
+like( $src, qr/'-issuer', \$ip, '-cert', \$cp,\s*\n\s*'-CAfile', \$caf/,
+      'OCSP verifies with issuer=immediate issuer but CAfile=full chain' );
 
 #--- L2: trust DER cache reset at request start --------------------------------
 like( $src, qr/# main[\s\S]{0,400}%TRUST_DER_CACHE = \(\);/,

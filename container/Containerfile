@@ -51,6 +51,9 @@ COPY --from=${OPENSSL_IMAGE} /usr/local/openssl /usr/local/openssl
 
 # openssl.cnf activates default + legacy providers for the 3.5.9 CLI.          #
 COPY openssl.cnf /usr/local/openssl/ssl/openssl.cnf
+# Permissive config used ONLY by the online check's protocol/cipher enumeration
+# probes (TLS_ENUM_OPENSSL_CONF); every other openssl call keeps openssl.cnf.    #
+COPY openssl-tls-enum.cnf /usr/local/openssl/ssl/openssl-tls-enum.cnf
 
 #--- Perl dependencies (from CPAN) --------------------------------------------#
 # cpanm is staged by build.sh (bootstrapped from https://cpanmin.us).          #
@@ -67,9 +70,12 @@ RUN chmod 0755 /usr/local/bin/cpanm \
         CryptX \
         URI \
         IO::Socket::SSL \
+        Net::SSLeay \
         LWP::UserAgent \
         LWP::Protocol::https \
  && rm -rf /root/.cpanm
+# Net::SMTP (perl-core) + IO::Socket::SSL + Net::SSLeay above cover the optional
+# CSR e-mail feature (ALLOW_CSR_MAIL), incl. its starttls/ssl transport modes.
 
 #--- application --------------------------------------------------------------#
 # Layout inside the image:                                                     #
@@ -87,9 +93,6 @@ RUN install -d -m 0755 \
 
 COPY app/decode_cer.mpl        /opt/decode_cer/cgi-bin/decode_cer.mpl
 COPY app/decode_cer.css        /opt/decode_cer/htdocs/css/decode_cer.css
-COPY app/decode_cer.svg        /opt/decode_cer/htdocs/css/decode_cer.svg
-COPY app/decode_cer-50.png     /opt/decode_cer/htdocs/css/decode_cer-50.png
-COPY app/decode_cer-100.png    /opt/decode_cer/htdocs/css/decode_cer-100.png
 COPY app/mermaid.min.js        /opt/decode_cer/htdocs/js/mermaid.min.js
 # IBM Plex web fonts (OFL-1.1); DocumentRoot serves this dir at /fonts (= the
 # default FONTS_BASE), so the app's @font-face rules resolve with no 404s.

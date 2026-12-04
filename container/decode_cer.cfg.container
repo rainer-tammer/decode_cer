@@ -36,6 +36,23 @@ PFX_EXPORT_LEGACY = 0
 # an editor that saves via rename needs a restart to re-point the mount).
 ENABLE_ONLINE_CHECK = 0
 
+# AIA chasing: 1 shows a "Fetch missing issuers via AIA (caIssuers)" checkbox, so
+# a missing intermediate is fetched from the certificate's AIA caIssuers URL and
+# the chain completed (marked "Fetched via AIA"). Off by default (outbound
+# connections); the fetch follows the same proxy/SSRF rules and bounds as the
+# CRL/OCSP lookups. Needs the CA cache (enabled in this image).
+ENABLE_AIA_FETCH = 0
+
+# The online check's opt-in "Enumerate supported protocols & ciphers" box probes
+# every TLS version this OpenSSL supports. Legacy versions (TLS 1.0/1.1, and
+# SSLv3 when the binary was built with enable-ssl3) are reachable only under a
+# relaxed policy, applied to the ENUMERATION PROBES ONLY via this permissive
+# config - every other openssl call keeps the strict openssl.cnf. The image
+# ships the file below. Comment it out to disable the override (TLS 1.0/1.1 are
+# still probed via an inline @SECLEVEL=0 cipher list; SSLv3 then shows as "not
+# compiled" unless the binary was built for it).
+TLS_ENUM_OPENSSL_CONF = /usr/local/openssl/ssl/openssl-tls-enum.cnf
+
 # --- static assets (cache-busting keyed off each file's mtime) --------------
 ASSET_DIR = /opt/decode_cer/htdocs
 # FONTS_BASE defaults to /fonts when unset; the image ships the IBM Plex fonts
@@ -78,6 +95,24 @@ PROXY        = http://proxy.acme.com:3128
 
 # --- branding ---------------------------------------------------------------
 CONTACT_EMAIL = change.me@acme.com
+
+# --- e-mail: "Email this request" for generated CSRs ------------------------
+# OFF by default. When on, the generated-CSR page offers a compose -> preview ->
+# confirm flow that mails the request (decoded summary in the body, the raw .csr
+# attached). It is a plain mail composer, NOT a ticket/automation API. The app
+# has no auth of its own, so keep it behind your network ACL. Set ALLOW_CSR_MAIL
+# and run `make container_configure` (or edit here) to fill the SMTP_* block.
+#ALLOW_CSR_MAIL     = 0
+#SMTP_ENVELOPE_FROM = noreply@acme.com        # envelope MAIL FROM (mandatory when on)
+#SMTP_SERVER        = mail.acme.com           # host or host:port (default port 25)
+#SMTP_PORT          =                         # empty = 25 (off/starttls) or 465 (ssl)
+#SMTP_TLS           = off                     # off | starttls | ssl
+#SMTP_USER          =                         # AUTH LOGIN user (empty = no AUTH)
+#SMTP_PASSWORD      =                         # AUTH LOGIN password (only with a user)
+#SMTP_PASSWORD_FILE =                         # read the password from this 0600 file instead
+#SMTP_REPLY_TO      = from                    # from (requester) | envelope
+#SPOOL_DIR          =                         # empty = /www/certcache/spool (on the cache volume)
+#EMAIL_LOG          =                         # empty = <SPOOL_DIR>/email.log
 
 # --- HSTS (emitted by the app on HTTPS) -------------------------------------
 HSTS = max-age=63072000; includeSubDomains

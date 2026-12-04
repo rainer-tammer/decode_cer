@@ -26,6 +26,7 @@ export SERVER_NAME="${SERVER_NAME:-localhost}"
 CA_CACHE_DIR="$CACHE_DIR/cache"               # completion cache (web user)
 CRL_DIR="$CACHE_DIR/crl"                      # CRL index        (web user)
 TMP_DIR="$CACHE_DIR/tmp"                      # conversion temp  (web user)
+SPOOL_DIR="$CACHE_DIR/spool"                  # mail send log    (web user)
 TRUST_DIR="$CACHE_DIR/trusted-ca.d"           # primed bundles   (root)
 # NB: the internal-CA trust anchors (CUSTOMER_TRUSTED_CA_DIR) are NOT under the
 # cache volume - they are a read-only admin bind-mount at
@@ -59,12 +60,12 @@ run_prime() {
 }
 
 #--- create the layout; anchors root-owned 0755, caches web-owned 0700 --------#
-mkdir -p "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR" "$TRUST_DIR"
+mkdir -p "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR" "$SPOOL_DIR" "$TRUST_DIR"
 chown root:root "$CACHE_DIR" "$TRUST_DIR" 2>/dev/null || true
 chmod 755 "$CACHE_DIR" "$TRUST_DIR"
-chown "$WEB_USER:$WEB_USER" "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR" 2>/dev/null || \
+chown "$WEB_USER:$WEB_USER" "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR" "$SPOOL_DIR" 2>/dev/null || \
     echo "WARN: could not chown cache dirs to $WEB_USER (continuing)" >&2
-chmod 700 "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR"
+chmod 700 "$CA_CACHE_DIR" "$CRL_DIR" "$TMP_DIR" "$SPOOL_DIR"
 
 #--- oneshot mode: download and exit (invoked by a host-side timer) -----------#
 if [ "${1:-}" = "prime" ]; then

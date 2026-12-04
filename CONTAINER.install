@@ -1,4 +1,4 @@
-decode_cer version 1.0.7
+decode_cer version 1.2.3
 
 decode_cer in a container
 =========================
@@ -219,6 +219,11 @@ Start from the shipped template and edit:
   Notes: reserved, not shown as of 1.0.1 (the footer contact line was removed;
 	 see README)
 
+  Key: ALLOW_CSR_MAIL + SMTP_*
+  Edit?: optional
+  Notes: the opt-in "Email this request" flow on a generated CSR (section 4.5).
+	 Off by default
+
   Key: HSTS
   Edit?: optional
   Notes: leave default unless you have a reason to change it
@@ -350,12 +355,93 @@ are owned by the in-container web user (apache):
   Written by: the primer (as root)
   Holds: primed public bundles (mozilla/chrome/microsoft/apple)
 
+  Path in volume: spool/
+  Owner / mode: apache 0700
+  Written by: web app
+  Holds: CSR mail send log (email.log); a sibling of the caches, laid out by the
+	 entrypoint
+
 So every writable path lives inside the one decode_cer-cache volume; everything
 under /etc/decode_cer is read-only to the container by design — the web user can
 neither trust its own roots nor replace the TLS key. The entrypoint creates and
 re-permissions the four volume sub-dirs on each start, so an empty volume is
 populated automatically; customer-trusted-ca.d is not copied into the volume (it
 is read directly from its read-only mount).
+
+4.5 Email a request (opt-in)
+----------------------------
+
+The generated-CSR page can mail the request to your CA / IT team (compose →
+preview → confirm → send; decoded summary in the body, the raw .csr attached).
+It is off by default and, because the app has no auth of its own, should run
+only behind your network ACL. See the README for the full flow and security
+model; this is the container-specific wiring.
+
+Set it up with the interactive configurator (it grew an e-mail section):
+
+    make container_configure        # answer "Enable the CSR e-mail composer" = 1
+
+or edit decode_cer.cfg directly (keys live in the application config, not
+decode_cer.env):
+
+  Key: ALLOW_CSR_MAIL
+  Example: 1
+  Notes: master switch (off by default)
+
+  Key: SMTP_ENVELOPE_FROM
+  Example: noreply@acme.com
+  Notes: envelope MAIL FROM; mandatory when on
+
+  Key: SMTP_SERVER
+  Example: mail.acme.com
+  Notes: host or host:port (default port 25)
+
+  Key: SMTP_PORT
+  Example: (empty)
+  Notes: explicit port > :port in server > TLS default (25 / 465)
+
+  Key: SMTP_TLS
+  Example: off
+  Notes: off | starttls | ssl (image ships IO::Socket::SSL + Net::SSLeay)
+
+  Key: SMTP_USER / SMTP_PASSWORD
+  Example: (empty)
+  Notes: AUTH LOGIN, only when a user is set
+
+  Key: SMTP_PASSWORD_FILE
+  Example: (empty)
+  Notes: read the password from a 0600 file instead (see below)
+
+  Key: SMTP_REPLY_TO
+  Example: from
+  Notes: from (requester) | envelope
+
+  Key: SPOOL_DIR
+  Example: (empty)
+  Notes: mail spool dir; empty = /www/certcache/spool (sibling of the caches,
+	 laid out by the entrypoint, persisted)
+
+  Key: EMAIL_LOG
+  Example: (empty)
+  Notes: defaults to <SPOOL_DIR>/email.log
+
+Where the password goes. decode_cer.cfg is mounted read-only and is parsed only
+by Perl (no shell/env-file double-parse), so an inline SMTP_PASSWORD is safe to
+place there — the same as the existing PROXY_PASSWD. It is, however,
+world-readable (0644). To keep the secret out of that file, use
+SMTP_PASSWORD_FILE: write the password to a 0600 file, add a read-only bind
+mount for it in decode_cer.container (the config dir is mounted file-by-file, so
+the secret needs its own mount), and point SMTP_PASSWORD_FILE at the
+in-container path. Do not put the SMTP password in decode_cer.env — that file is
+parsed both as /bin/sh and as a podman --env-file, which disagree on quoting.
+
+TLS modules for starttls/ssl (IO::Socket::SSL, Net::SSLeay) and the CSR decoder
+(Crypt::PKCS10) are already in the image; Net::SMTP is in perl-core. If a TLS
+mode is set but its modules were somehow absent, the pre-flight hides the mail
+section and says why — it never sends in clear.
+
+Egress. Sending opens an outbound SMTP connection from the container to your
+relay over the (configurable-subnet) container network; allow that egress.
 
 --------------------------------------------------------------------------------
 

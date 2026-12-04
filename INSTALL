@@ -12,6 +12,9 @@ Web-served files
                            /cgi-bin/decode_cer.mpl)
   decode_cer.css      ->  <docroot>/css/decode_cer.css             mode 0644
                           (matches the default  $URL_BASE/$CSS_BASE = /css)
+                          (decode_cer.svg is NOT a served asset: the favicon is
+                           an inline data: URI. The .svg ships only as the logo
+                           master for the e-mail PNGs - nothing to deploy)
   js/mermaid.min.js   ->  <docroot>/js/mermaid.min.js              mode 0644
                           (matches the default  $URL_BASE/$JS_BASE  = /js)
   README.html         ->  <docroot>/help/README.html              mode 0644

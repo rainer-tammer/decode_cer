@@ -44,4 +44,13 @@ is( $help_shown->( '/decode_cer','/help' ), 1, 'shared-docroot install shows Hel
 is( $help_shown->( '/decode_cer','' ),      1, 'README-under-prefix (HELP_BASE="") shows Help' );
 is( $help_shown->( '',           '' ),      0, 'both empty -> Help omitted' );
 
+# --- the favicon is an inline data: URI, not a served css/decode_cer.svg ----- #
+{
+    my $src = main::tool_src();
+    like( $src, qr/<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml;base64,/,
+          'favicon is emitted as an inline base64 data: URI' );
+    unlike( $src, qr/url_join\([^)]*'decode_cer\.svg'\)/,
+          'no external css/decode_cer.svg favicon request is built' );
+}
+
 done_testing();

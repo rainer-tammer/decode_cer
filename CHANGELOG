@@ -1,4 +1,4 @@
-decode_cer version 1.0.7
+decode_cer version 1.2.3
 
 Changelog
 =========
@@ -9,6 +9,130 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.2.3] - 2026-12-04
+====================
+
+Consolidated release of all work since 1.0.7.
+
+Added
+-----
+
+- RFC 5280 path validation in the trust check — name constraints, path length
+  (pathLenConstraint) and CA key usage (keyCertSign), run as the acceptance test
+  inside the backtracking chain walk. A path that reaches an anchor but fails
+  one is REJECTED (distinct from UNTRUSTED); a per-leaf Path validation panel
+  shows each check and the reason. Certificate policies, EKU chaining and
+  unknown-critical-extension rejection stay out of scope.
+- CMS / PKCS#7 decoder tile — message type, algorithms, each signer and
+  recipient, attached-vs-detached content, and embedded certificates (decoded in
+  full). For attached SignedData a Signed content panel extracts and inspects
+  the payload (type, charset, SHA-256; text up to 128 KiB, .eml headers, hex for
+  binary). Structural view only — nothing is verified or decrypted.
+- TLS protocol & cipher enumeration on the live-server check (opt-in) — each TLS
+  version the OpenSSL build can speak is probed and its cipher suites listed.
+  Build capability is detected locally (openssl ciphers -<proto>) and probes run
+  under a relaxed policy (@SECLEVEL=0 / optional TLS_ENUM_OPENSSL_CONF) so
+  legacy versions are reachable; the container's OpenSSL is built with SSLv3. An
+  inventory, not a security assessment.
+- Authority Information Access (AIA) — the decode shows the OCSP and caIssuers
+  URLs; an opt-in caIssuers fetch (ENABLE_AIA_FETCH) completes a chain by
+  fetching a missing issuer (DER or .p7c), marked Fetched via AIA, over the
+  SSRF-vetted proxy path.
+- Five more X.509 v3 extensions decoded from the DER: Name Constraints, Policy
+  Constraints, inhibit-anyPolicy, Policy Mappings and Qualified-Certificate
+  Statements (eIDAS set named); critical ones flagged.
+- Email this request on a generated CSR (opt-in, ALLOW_CSR_MAIL) — a compose →
+  preview → confirm → send flow with a generic SMTP_* config block, branded HTML
+  + plain-text body and the .csr attached. Hard preview gate, per-send logging.
+- "Open in decoder" button on certificates shown by the other tiles (CMS, live
+  server, PFX/JKS, cached-CA, AIA) — re-posts the cert into the main decoder
+  with trust validation on.
+- Upload size limit shown on every upload form and enforced client-side before
+  the request is sent (no more bare Apache 413; container ships a styled
+  ErrorDocument 413).
+- Timing on the live-server check (handshake + fetch, enumeration scan time),
+  and the revocation-timing line moved inside the OCSP box.
+
+Changed
+-------
+
+- CSR subject hardened — server-side validation, plain-ASCII only (portable
+  substitutes suggested), per-field length caps, and a Country dropdown of ISO
+  3166-1 codes, to avoid UTF8String CSRs that public CAs reject.
+- Favicon is an inline data: URI — no served css/decode_cer.svg to deploy or
+  404; the .svg remains only as the e-mail logo master.
+
+Fixed
+-----
+
+- Signature hash name spelling was inconsistent. The Signature hashing algorithm
+  row showed SHA384 for RSA (straight from Crypt::X509) but SHA-384 for ECDSA.
+  It is now normalised to the hyphenated FIPS 180-4 / RFC 6234 form (SHA-384)
+  for every key type; the Signature algorithm (OpenSSL) row keeps its PKIX
+  spelling (sha384WithRSAEncryption, ecdsa-with-SHA384). SHA-3 / SHAKE names are
+  left untouched.
+- Certificate policies rendered a raw Perl structure. The row printed
+  Crypt::X509's CertificatePolicies verbatim (policyQualifiers=ARRAY(0x..), a
+  stray leading comma on the CPS URI). It is now decoded straight from the
+  certificatePolicies extension DER into readable lines - Policy: <oid>, and per
+  qualifier CPS: <uri> or User notice: <text> - with the critical flag, for
+  every certificate (not just EC).
+- EC public keys were mislabelled as an RSA modulus. Crypt::OpenSSL::X509's
+  modulus returns the EC public point for a non-RSA key, so the Public key size
+  row read e.g. 772 bits (RSA modulus) for an ECDSA P-384 root. The RSA path is
+  now gated on the RSA public-key OID; EC keys report the curve field size read
+  from the SPKI namedCurve (384 bits (EC P-384)), and Ed25519/Ed448 are labelled
+  too.
+- Empty signature algorithm fields for ECDSA / EdDSA certs. The "Signature
+  encryption algorithm" and "Signature hashing algorithm" rows came straight
+  from Crypt::X509, which only decodes the RSA PKCS#1 OIDs - for an ECDSA or
+  EdDSA certificate both returned undef, so the hashing row was blank and the
+  encryption row showed only the bare OID. They now fall back to the signature
+  OID itself (e.g. ecdsa-with-SHA384 -> ECDSA / SHA-384), where the hash is
+  encoded in the composite algorithm.
+- make test aborted on a host without CGI.pm. The new RFC 5280 test (t/67)
+  hard-used CGI and Crypt::X509, so on a build host lacking them (e.g. SLES,
+  where CGI is not installed) the file failed to compile instead of skipping. It
+  now installs the same minimal CGI::escapeHTML stub the other tests use and
+  guards the openssl-backed block behind Crypt::X509, matching the suite's
+  degrade-gracefully convention.
+- Container units pointed at a stale image tag. build.sh tags the image
+  :<version> (now 1.2.3) and :latest, but the Quadlet units
+  (decode_cer.container, decode_cer-prime.container), decode_cer-ctl.sh and the
+  Kubernetes manifest hardcoded localhost/decode_cer:1.0.9 (kube: 1.0.7), so
+  after a rebuild systemctl start tried to pull a nonexistent :1.0.9 image and
+  failed (exit 125). They now track :latest (which build.sh always tags), so the
+  tag can no longer drift; a t/50 guard rejects any pinned decode_cer:<version>
+  in the shipped units.
+- configure.sh: the "e-mail a summary after refresh?" prompt ignored the saved
+  value. It always showed [y/N] and, on re-run, lost the configured
+  sender/recipient/SMTP. It now defaults to the current state ([Y/n] when
+  already on), pre-fills the sub-fields from the existing --email= flag, and a
+  plain Enter keeps the setting (answering n now actually turns it off).
+- make container could not find openssl-tls-enum.cnf. The Containerfile COPYs
+  it, but container/build.sh never staged it into the build context, so the
+  build stopped at that COPY ("no such file or directory"). It is now staged
+  with the other image-config files, and a t/50 guard cross-checks every bare
+  Containerfile COPY source against build.sh's staging.
+- OCSP full-chain verification — the response signer is validated against the
+  issuer's full chain to a root, fixing a false UNKNOWN for responders (e.g.
+  Sectigo) whose signer chains above the immediate issuer; -issuer still
+  enforces delegated-responder authorization. Transient/soft failures are
+  retried once and shown as a warning.
+- AIA chasing walked from undef — a my ( %seen, $cur ) = ( (), $leaf ) list
+  assignment let %seen slurp the list, leaving $cur undefined (logging Odd
+  number of elements / Convert::ASN1 warnings) and making AIA chasing a silent
+  no-op.
+- CSR decode no longer warns "isn't numeric" when Crypt::PKCS10 returns the
+  version as a string.
+
+Security
+--------
+
+- The mail feature is off by default and must stay behind a network ACL: CR/LF
+  stripped from header values, addresses format-checked, attachment re-parsed
+  server-side, SMTP connection per request, and no plaintext fallback.
 
 [1.0.7] - 2026-12-03
 ====================

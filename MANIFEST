@@ -28,6 +28,7 @@ container/decode_cer.service
 container/entrypoint.sh
 container/httpd-decode_cer.conf
 container/openssl.cnf
+container/openssl-tls-enum.cnf
 COPYING
 crl_proxy_test.pl
 decode_cer-100.png
@@ -117,6 +118,18 @@ t/48-security-stage3.t
 t/49-security-stage4.t
 t/56-file-modes.t
 t/57-viewers.t
+t/58-csr-mail.t
+t/59-ext-decode.t
+t/60-cms.t
+t/61-tls-enum.t
+t/62-aia.t
+t/63-upload-limit.t
+t/64-ocsp-outcome.t
+t/65-timing.t
+t/66-cms-payload.t
+t/67-rfc5280-path.t
+t/68-rfc5280-wiring.t
+t/69-sig-alg-parts.t
 t/55-asset-base.t
 t/54-fonts.t
 t/53-security-reaudit.t
@@ -124,3 +137,5 @@ t/52-trust-backtrack.t
 t/51-prime-hardening.t
 t/50-container-config.t
 t/testlib.pl
+META.yml                                 Module YAML meta-data (added by MakeMaker)
+META.json                                Module JSON meta-data (added by MakeMaker)

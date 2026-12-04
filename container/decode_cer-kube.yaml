@@ -68,7 +68,7 @@ metadata:
 spec:
   containers:
     - name: decode-cer
-      image: localhost/decode_cer:1.0.7
+      image: localhost/decode_cer:latest
       imagePullPolicy: IfNotPresent
       env:
         - name: SERVER_NAME

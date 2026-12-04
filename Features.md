@@ -9,7 +9,7 @@ as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship
-> with the package. Reflects **v1.0.7**.
+> with the package. Reflects **v1.2.3**.
 
 ---
 
@@ -21,10 +21,11 @@ are shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 | Tile | What it does |
 |---|---|
 | **Decode PEM/DER** | Decode one or many certificates, keys, CSRs, CRLs and PKCS#7 bundles |
-| **Generate CSR** | Build a PKCS#10 CSR from a certificate's subject/SAN, with a new or existing key |
+| **Generate CSR** | Build a PKCS#10 CSR from a certificate's subject/SAN, with a new or existing key; optionally **email the request** (opt-in) |
 | **PKCS#12 / PFX** | Open a password-protected `.pfx`/`.p12`, decode its contents, export formats |
 | **Java KeyStore** | Read `.jks` / `.jceks` keystores via a `keytool` bridge (included by default) |
-| **Check a live server** | Open a TLS connection to `host:port` and inspect the chain the server actually serves |
+| **Check a live server** | Open a TLS connection to `host:port` and inspect the chain the server actually serves; optionally **enumerate supported protocols & ciphers** (opt-in) |
+| **CMS / PKCS#7** | Inspect a CMS / PKCS#7 message — type, algorithms, signers, recipients and embedded certificates (structural view only) |
 | **Trust Store Viewer** | Browse the public root stores (incl. distrusted) and your enterprise CAs; view any cert, download PEM |
 | **Cached CA Viewer** | Browse the harvested intermediates/roots used to complete chains; view any cert, download PEM |
 
@@ -44,6 +45,9 @@ version, run mode (CGI or mod_perl) and deployment environment
   pasted).
 - **Many blocks at once** — any number of PEM blocks pasted together; text
   outside the `BEGIN/END` markers is ignored.
+- **Upload size shown and enforced** — every upload form states the maximum size
+  (`MAX_POST`) and a client-side guard blocks an oversize file before it is sent,
+  with an inline message instead of the web server's bare *413* page.
 - Encrypted PKCS#8 DER private keys are accepted (decoded with the passphrase
   field, over HTTPS).
 - One request body, capped at a configurable size (default 4 MiB).
@@ -56,9 +60,19 @@ version, run mode (CGI or mod_perl) and deployment environment
   OID on hover), basic constraints, CRL distribution points, certificate
   policies, subject/authority key identifiers, and MD5/SHA-1/SHA-256
   fingerprints. Non-ASCII DN fields (UTF-8) render correctly.
+- **More v3 extensions** (decoded straight from the DER, no external parsing):
+  **Name Constraints** (permitted/excluded DNS, email, URI, IP-as-CIDR and
+  directoryName subtrees), **Policy Constraints**, **inhibit-anyPolicy**,
+  **Policy Mappings**, and **Qualified-Certificate Statements** (eIDAS QC types
+  named). Critical extensions are flagged `(critical)`.
+- **Authority information access** — the AIA block (OID `1.3.6.1.5.5.7.1.1`),
+  listing the **OCSP** responder URL(s) and the **CA Issuers** URL(s), parsed
+  from the DER. The OCSP check reuses this URL; CA Issuers drives the opt-in AIA
+  fetch (below).
 - **Role markers** — *Root-CA* / *Intermediate-CA* pills (read from
-  `basicConstraints`), plus a grey *Cached* pill for certs pulled from the CA
-  cache to complete a chain.
+  `basicConstraints`), a grey *Cached* pill for certs pulled from the CA cache,
+  and a violet *Fetched via AIA* pill for an issuer retrieved from its caIssuers
+  URL to complete a chain.
 - **CSRs (PKCS#10)** — subject, key algorithm/size, signature algorithm,
   requested extensions, and a self-signature check.
 - **Private keys** — type, size/curve and **public parameters only** (the
@@ -74,8 +88,16 @@ version, run mode (CGI or mod_perl) and deployment environment
 
 - **Trust verification** — a pure-Perl chain-and-dates *membership* check (no
   `openssl verify`) against **every** available trust store, reporting
-  *trusted / untrusted / distrusted / expired*. Controlled by a **Validate
-  trust** checkbox.
+  *trusted / untrusted / distrusted / expired / rejected*. Controlled by a
+  **Validate trust** checkbox.
+- **RFC 5280 path validation** — the trust walk also runs name-constraint,
+  path-length and CA-key-usage (`keyCertSign`) checks over the built chain, as the
+  acceptance test inside its backtracking climb. A path that reaches an anchor but
+  violates one is **REJECTED** (vs **UNTRUSTED** = no anchor), and another path is
+  tried. A **"Path validation (RFC 5280)"** panel shows all three checks with a
+  one-line reason; a name-constraint violation names the offending SAN, the
+  subtree and the CA that imposed it. (Certificate policies, EKU chaining and
+  unknown-critical-extension rejection are out of scope.)
 - **Multi-store** — validated against Mozilla, **Chrome**, **Microsoft** and
   **Apple** root stores side by side, as a per-store table; a chain can read
   TRUSTED under some stores and DISTRUSTED under another.
@@ -109,9 +131,14 @@ version, run mode (CGI or mod_perl) and deployment environment
   compact on-disk serial index until `nextUpdate`; result *good / REVOKED /
   unknown* per certificate, with large-CRL handling.
 - **OCSP check** (opt-in) — each non-root certificate queried live from its
-  responder; response verified with `openssl`.
+  responder; the response signature is verified with `openssl` against the
+  issuer's **full chain to a trusted root** (so a shared/delegated responder that
+  chains above the immediate issuer still verifies), while the delegated-responder
+  authorization stays enforced. An unreachable responder or a soft `tryLater` /
+  `internalError` status is **retried once** and then shown as a warning.
 - **Revocation timing** — a one-line summary reports how long the CRL/OCSP
-  lookups took and how many certs were checked.
+  lookups took and how many certs were checked, shown inside the **OCSP
+  revocation** box when OCSP ran (otherwise on its own).
 
 ---
 
@@ -123,6 +150,14 @@ version, run mode (CGI or mod_perl) and deployment environment
   SHA-256) and used to fill chain gaps, but only when **cryptographically
   verified to have signed** the child. Completion is *not* trust. Cached certs
   are kept until they expire.
+- **AIA chasing** (opt-in; `ENABLE_AIA_FETCH`) — when an intermediate is still
+  missing, the issuing CA certificate is fetched from the certificate's AIA
+  **caIssuers** URL (a DER cert or a PKCS#7 `.p7c` bundle), harvested into the CA
+  cache and used to complete the chain — what browsers do. Fetched certs are
+  marked *Fetched via AIA*, distinct from server-delivered and cache-completed.
+  The fetch reuses the CRL/OCSP network path (same SSRF vetting, proxy routing,
+  timeout and size cap) with a hop cap against AIA loops. Off by default
+  (outbound connections); completion is still *not* trust.
 - **Incomplete-chain detection** — if an intermediate had to be backfilled, the
   result names the missing intermediate(s) and warns that the server is
   misconfigured (a missing root is not flagged — clients ship roots).
@@ -138,9 +173,24 @@ version, run mode (CGI or mod_perl) and deployment environment
   optional CRL/OCSP checks.
 - **Server panel** — negotiated TLS version, cipher (with IANA code),
   key-exchange group, handshake signature, ALPN, compression,
-  secure-renegotiation, extended-master-secret and OCSP-stapling status.
+  secure-renegotiation, extended-master-secret and OCSP-stapling status, plus the
+  **handshake + fetch** time.
 - Optional **offered groups & signature algorithms** (when the local openssl has
   `enable-ssl-trace`).
+- Optional **protocol & cipher inventory** (opt-in checkbox) — offers every TLS
+  version the local OpenSSL was *built* with (decided by a local `openssl
+  ciphers -<proto>` check) and lists, per accepted version, the cipher suites the
+  server will negotiate (in negotiation order — the server's own preference when
+  it enforces one, otherwise the probe's offer order). Probes run under a **relaxed
+  policy** (an `@SECLEVEL=0` cipher list, and optionally a permissive
+  `OPENSSL_CONF` via `TLS_ENUM_OPENSSL_CONF`) applied to the enumeration children
+  only, so a stock `MinProtocol`/`SECLEVEL` floor does not hide legacy versions
+  the build supports. A version marked *not compiled into this build* was **not
+  checked** (a build-capability note is shown), separate from one the server
+  *declines*. It is an **inventory only** — nothing is graded or flagged — and
+  reuses the same SSRF vetting and proxy routing for each probe, and reports its
+  own **scan time** (and how many protocols/suites it found). SSLv3 needs a
+  binary built with `enable-ssl3 enable-ssl3-method` (the container image is).
 - **StartTLS** for `smtp` / `imap` / `pop3` / `ftp` (implicit TLS otherwise).
 - **Proxy-aware** — non-local targets tunnelled via a built-in Perl `CONNECT`
   forwarder (works even on OpenSSL 1.0.2u); a **Disable proxy** toggle forces a
@@ -149,6 +199,39 @@ version, run mode (CGI or mod_perl) and deployment environment
   ranges refused unless covered by `LOCAL_NETWORK`; the vetted IP is pinned
   against DNS rebinding.
 - Read-only: no private keys are involved.
+
+---
+
+## CMS / PKCS#7 decoder
+
+*(Available whenever the `openssl` binary is present.)*
+
+- Inspects a CMS / PKCS#7 message — a `.p7b`/`.p7c` certificate bundle, a signed
+  `.p7s`/`.p7m`, or an enveloped message — supplied as **DER or PEM** (file
+  upload or paste).
+- **Message panel** — the content type (`SignedData`, `EnvelopedData`, …), the
+  digest algorithms, and for a `SignedData` whether the content is **attached or
+  detached**; for an `EnvelopedData`, the content-encryption algorithm.
+- **Per signer** — issuer + serial (or subject-key-id), digest algorithm,
+  signature algorithm and the **signing time**.
+- **Per recipient** — issuer + serial (or subject-key-id) and key-encryption
+  algorithm.
+- **Embedded certificates** carried in a `SignedData` are extracted and decoded
+  in full through the normal per-certificate view.
+- **Signed content** — when a `SignedData` has **attached** content, the payload
+  is extracted (straight from the DER, so it works even with no embedded signer
+  cert) and inspected: detected type (HTML / XML / JSON / PEM / **.eml** / plain
+  text, or a recognised binary — PDF / PNG / ZIP / ELF / … via magic bytes), size,
+  charset and SHA-256. Textual content is shown as **escaped source** (never
+  rendered) up to **128 KiB**; an `.eml` shows its From / To / Subject / Date
+  headers and a body preview; binary shows a short hex preview.
+- Structure is parsed directly from the DER; **nothing is verified and no content
+  is decrypted** — a read-only structural view (the signed content is extracted
+  without validating the signature against any trust store).
+- **Open in decoder** — every embedded certificate (and every certificate shown
+  by the live-server, PFX/JKS, cached-CA and AIA views) carries an *Open in
+  decoder* button that re-posts it into the main decoder with trust validation
+  on, for a full decode + trust/revocation check in one click.
 
 ---
 
@@ -183,6 +266,30 @@ to the requester, never stored.)*
 - **Java KeyStore** — build a `.jks` (or use the PKCS#12 directly on Java 8+),
   via `keytool`; passwords are passed only through `0600` files, never argv/env.
 - A red warning is shown whenever no root is present.
+
+---
+
+## Email a request *(opt-in)*
+
+*(Off by default — `ALLOW_CSR_MAIL`. The app has no auth of its own, so keep it
+behind your network ACL.)*
+
+- After generating a CSR, an **Email this request** section offers a
+  **compose → preview → confirm → send** flow: fill in the From/To, review the
+  rendered message, then press *Confirm send*. Nothing is sent before that.
+- The e-mail uses the **same branded styling as the trust-store priming summary**
+  (Certificate Toolbox logo card + a decoded-details table), with a plain-text
+  alternative; the raw `.csr` is **attached**. The **To** field accepts several
+  comma-separated recipients. It is a plain mail composer, **not** a
+  ticketing/automation API.
+- **Envelope** sender is `SMTP_ENVELOPE_FROM`; the **From:** header is the
+  requester's address (mandatory, format-checked); the requester is always
+  **Cc'd**; **Reply-To:** follows `SMTP_REPLY_TO`.
+- Generic SMTP transport: host/`host:port`, explicit port, TLS `off | starttls |
+  ssl` (no plaintext fallback), optional `AUTH LOGIN` with the password inline or
+  from a `0600` file. Every send is logged.
+- Header fields are stripped of CR/LF (header-injection defence) and the
+  connection is per-request (never cached across mod_perl requests).
 
 ---
 

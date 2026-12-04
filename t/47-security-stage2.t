@@ -14,7 +14,7 @@ like( $src, qr/next unless cert_is_ca\( \$cand->\{der\} \);\s*#\s*F2/,
 # the leaf is climbed with allow_spki = 0 (last arg), and _trust_climb only
 # consults the SPKI index when allow_spki is true, so a cert merely carrying an
 # anchor's key is never trusted as the leaf
-like( $src, qr/_trust_climb\(\s*\n?\s*\$leaf_der,.*\\%seen, 20, 0, \\\$budget \);/s,
+like( $src, qr/_trust_climb\(\s*\n?\s*\$leaf_der,.*\\%seen, 20, 0, \\\$budget, \[\], \$accept \);/s,
       'the leaf is climbed with the SPKI shortcut disabled' );
 like( $src, qr/\$allow_spki && do \{ my \$s = _spki_fp\(\$cur\); length \$s && \$trusted_spki->\{\$s\} \}/,
       'the SPKI shortcut applies only to issuers (allow_spki), never the leaf' );

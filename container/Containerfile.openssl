@@ -19,6 +19,13 @@ RUN dnf -y --setopt=install_weak_deps=0 install \
  && dnf clean all
 
 # The source tarball is provided by the build context (build.sh stages it).
+# enable-ssl3 / enable-ssl3-method / enable-weak-ssl-ciphers compile the legacy
+# SSLv3 method and its ciphers into THIS CLI so the online check's opt-in
+# protocol/cipher enumeration can probe old protocols (TLS 1.0/1.1 are compiled
+# in by default; SSLv3 is not). The app only ever speaks these when the user
+# explicitly runs the enumeration and a probe requests that version; no other
+# flow negotiates them. The web server and Perl TLS modules use the SYSTEM
+# OpenSSL and are unaffected.
 COPY openssl-${OPENSSL_VERSION}.tar.gz /tmp/openssl.tar.gz
 RUN cd /tmp \
  && tar xzf openssl.tar.gz \
@@ -28,6 +35,7 @@ RUN cd /tmp \
         --openssldir=/usr/local/openssl/ssl \
         --libdir=lib \
         shared zlib \
+        enable-ssl3 enable-ssl3-method enable-weak-ssl-ciphers \
         '-Wl,-rpath,/usr/local/openssl/lib' \
  && make -j"$(nproc)" \
  && make install_sw install_ssldirs \

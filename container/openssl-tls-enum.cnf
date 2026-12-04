@@ -1,0 +1,38 @@
+#
+# Permissive OpenSSL config used ONLY by the online check's protocol/cipher
+# enumeration probes (decode_cer config key TLS_ENUM_OPENSSL_CONF). It is applied
+# via OPENSSL_CONF to the enumeration s_client children and NOTHING else - every
+# other openssl call (chain fetch, verification, OCSP, CRL, PFX, decode) keeps
+# the strict default config at /usr/local/openssl/ssl/openssl.cnf.
+#
+# Purpose: a stock openssl.cnf pins MinProtocol=TLSv1.2 / SECLEVEL=2, which would
+# make legacy protocols the build supports look unsupported. This lifts the floor
+# so the enumeration can actually offer TLS 1.0/1.1 (and SSLv3, when the binary
+# was built with enable-ssl3) and report what the server accepts. It does NOT
+# make any other flow negotiate a weak protocol.
+#
+# Installed in the image as /usr/local/openssl/ssl/openssl-tls-enum.cnf.
+#
+openssl_conf = openssl_init
+
+[openssl_init]
+providers = provider_sect
+ssl_conf  = ssl_sect
+
+[provider_sect]
+default = default_sect
+legacy  = legacy_sect
+
+[default_sect]
+activate = 1
+
+[legacy_sect]
+activate = 1
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+MinProtocol  = None
+MaxProtocol  = None
+CipherString = ALL:COMPLEMENTOFALL:@SECLEVEL=0

@@ -16,7 +16,7 @@ require "$FindBin::Bin/testlib.pl";
 my $src = do { local $/; open my $fh, '<', "$FindBin::Bin/../decode_cer.mpl" or die; <$fh> };
 like( $src, qr/id => 'truststore'.*render => \\&_form_truststore/s, 'Trust Store Viewer registered in _tool_defs' );
 like( $src, qr/id => 'cachedca'.*render => \\&_form_cachedca/s,     'Cached CA Viewer registered in _tool_defs' );
-like( $src, qr/decode\|csr\|pfx\|jks\|online\|truststore\|cachedca/, '_norm_tool accepts the two new ids' );
+like( $src, qr/decode\|csr\|pfx\|jks\|online\|cms\|truststore\|cachedca/, '_norm_tool accepts the viewer and cms ids' );
 like( $src, qr/truststore => '<path/,                 'Trust Store tile icon defined' );
 like( $src, qr/cachedca\s*=> '<ellipse/,              'Cached CA tile icon defined' );
 like( $src, qr/if \( viewer_pem_download\(\$query\) \)/, 'PEM download wired into the early dispatch' );

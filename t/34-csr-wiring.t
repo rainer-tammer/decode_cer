@@ -21,6 +21,20 @@ like( $src, qr/\$csr_btn\s*=\s*\(\s*!\$is_ca\s*&&\s*\$HAVE_OPENSSL\s*\)/,
 like( $src, qr/name="p_csr_cert" value="\}\s*\.\s*esc\(\$pem\)/,
       'button posts the certificate PEM' );
 
+#--- the per-cert "Open in decoder" button -------------------------------------
+# Certificates surfaced by the other tiles (CMS, live server, PFX/JKS, cached
+# CA, AIA) carry a button that re-posts the PEM into the main decode flow with
+# trust validation on; it is suppressed inside the decoder itself.
+like( $src, qr/\$open_btn\s*=\s*\(\s*length \$pem\s*&&\s*\$REQ_TOOL\s+ne\s+'decode'\s*\)/,
+      'Open-in-decoder button shown off the decoder, suppressed within it' );
+like( $src, qr/class="cert-open-form"[\s\S]{0,160}name="p_cert" value="\}\s*\.\s*esc\(\$pem\)/,
+      'Open-in-decoder posts this certificate PEM as p_cert' );
+like( $src, qr/class="cert-open-form"[\s\S]{0,260}name="p_query"[\s\S]{0,120}name="p_validatetrust" value="1"/,
+      'Open-in-decoder triggers a decode (p_query) with trust validation on' );
+like( $src, qr/\. \$open_btn \. \$csr_btn \./,
+      'both header buttons are placed in the certificate heading' );
+like( $css, qr/\.cert-open-form\{float:right/, 'the Open-in-decoder form is styled' );
+
 #--- dispatch -------------------------------------------------------------------
 like( $src, qr/defined \$query->param\('p_csr_go'\)\s*\)\s*\{\s*csr_generate_page/,
       'p_csr_go routes to csr_generate_page' );
@@ -84,5 +98,16 @@ like( $css, qr/\.sub-section\{background:#eaf3fc/,
       'the light-blue sub-section panel is styled' );
 like( $css, qr/\.sub-section-title\{[^}]*background:#cfe3f7/,
       'the sub-section heading uses the light-blue bar' );
+
+#--- Subject: ASCII-only note, country dropdown, server-side validation ---------
+like( $form, qr/Use <strong>plain ASCII<\/strong> only/,
+      'the Subject section shows the ASCII-only note' );
+like( $form, qr/_csr_select\( 'p_csr_c', \[ '', \@codes \]/,
+      'Country is a dropdown (ISO 3166 codes), not a free-text field' );
+unlike( $form, qr/type="text" name="p_csr_c"/,
+      'Country is no longer a text input' );
+like( $src, qr/our %CSR_COUNTRY = \(/,  'the ISO 3166 country table is defined' );
+like( $src, qr/if \( my \$e = _csr_dn_check\( \\%raw \) \)/,
+      'generation validates the raw subject before building the CSR' );
 
 done_testing();

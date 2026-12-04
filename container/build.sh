@@ -26,7 +26,7 @@ IMAGE="${IMAGE:-decode_cer}"
 # Default the tag to the application version ($VERSION in decode_cer.mpl) so the
 # image tag tracks the source and cannot drift. Override with TAG=... if needed.
 TAG="${TAG:-$(awk -F"'" '/^our \$VERSION/{print $2; exit}' "$PKG/decode_cer.mpl")}"
-: "${TAG:=1.0.7}"
+: "${TAG:=1.0.9}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.9}"
 WITH_JAVA="${WITH_JAVA:-1}"
 BASE_IMAGE="${BASE_IMAGE:-registry.access.redhat.com/ubi9/ubi:latest}"
@@ -41,18 +41,18 @@ echo ">> preparing build context under ./container/build"
 # cpanm, which live directly under $BUILD) are kept to avoid re-fetching.
 rm -rf "$BUILD/app"
 rm -f "$BUILD"/Containerfile "$BUILD"/Containerfile.openssl "$BUILD"/entrypoint.sh \
-      "$BUILD"/httpd-decode_cer.conf "$BUILD"/openssl.cnf
+      "$BUILD"/httpd-decode_cer.conf "$BUILD"/openssl.cnf "$BUILD"/openssl-tls-enum.cnf
 mkdir -p "$BUILD/app"
 
 echo ">> copying image config into the context"
-for f in Containerfile Containerfile.openssl entrypoint.sh httpd-decode_cer.conf openssl.cnf; do
+for f in Containerfile Containerfile.openssl entrypoint.sh httpd-decode_cer.conf \
+         openssl.cnf openssl-tls-enum.cnf; do
     cp -f "$HERE/$f" "$BUILD/$f"
 done
 
 echo ">> staging application files"
-for f in decode_cer.mpl decode_cer.css decode_cer.svg decode_cer-50.png \
-         decode_cer-100.png README.html CHANGELOG.html CONTAINER.install.html \
-         prime_trust.pl diag_cache.pl jks_probe.pl; do
+for f in decode_cer.mpl decode_cer.css README.html CHANGELOG.html \
+         CONTAINER.install.html prime_trust.pl diag_cache.pl jks_probe.pl; do
     cp -f "$PKG/$f" "$BUILD/app/$f"
 done
 cp -f "$PKG/js/mermaid.min.js" "$BUILD/app/mermaid.min.js"
@@ -104,10 +104,21 @@ BUILD_FORMAT="${BUILD_FORMAT:-docker}"
 
 # OpenSSL is compiled ONCE into its own base image and reused on every app
 # rebuild (the main Containerfile COPY --from's it). It is (re)built only when
-# missing - first build, or an OPENSSL_VERSION bump - or when you force it with
-# REBUILD_OPENSSL=1. This is what keeps `make container` from recompiling
-# OpenSSL every time.
-OPENSSL_IMAGE="localhost/decode_cer-openssl:${OPENSSL_VERSION}"
+# missing - first build, an OPENSSL_VERSION bump, or a change to the build RECIPE
+# (Containerfile.openssl, e.g. new Configure flags) - or when you force it with
+# REBUILD_OPENSSL=1. This is what keeps `make container` from recompiling OpenSSL
+# every time, while still rebuilding automatically when the recipe really changed.
+#
+# The recipe is folded into the image tag as a short content hash, so the moment
+# Containerfile.openssl changes (new enable-/no- flags, a patched build) the tag
+# no longer exists and the base image rebuilds; an unchanged recipe reuses it.
+# (Old hash-tagged base images are left in place; `podman image prune` clears
+# any that are no longer referenced.)
+RECIPE_HASH=""
+if command -v sha256sum >/dev/null 2>&1; then
+    RECIPE_HASH="$(sha256sum "$BUILD/Containerfile.openssl" | cut -c1-12)"
+fi
+OPENSSL_IMAGE="localhost/decode_cer-openssl:${OPENSSL_VERSION}${RECIPE_HASH:+-$RECIPE_HASH}"
 if [ "${REBUILD_OPENSSL:-0}" = "1" ] || ! podman image exists "$OPENSSL_IMAGE"; then
     echo ">> building OpenSSL base image $OPENSSL_IMAGE (one-time per version)"
     podman build \

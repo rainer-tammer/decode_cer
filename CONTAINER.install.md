@@ -174,6 +174,7 @@ cp container/decode_cer.cfg.container /etc/decode_cer/decode_cer.cfg
 | `PROXY_USER`, `PROXY_PASSWD` | if needed | uncomment for an authenticating proxy |
 | `LOCAL_NETWORK` | **recommended** | proxy exclude: internal hosts/subnets reached **directly** (no proxy) for the online check *and* revocation (CRL/OCSP) lookups. Also whitelists which private targets may be reached at all. Set to your internal domain/subnets, e.g. `*.example.com, 10.0.0.0/8` |
 | `CONTACT_EMAIL` | optional | reserved, not shown as of 1.0.1 (the footer contact line was removed; see README) |
+| `ALLOW_CSR_MAIL` + `SMTP_*` | optional | the opt-in **"Email this request"** flow on a generated CSR (section 4.5). Off by default |
 | `HSTS` | optional | leave default unless you have a reason to change it |
 
 See `decode_cer.cfg.sample` in the package root for every available key.
@@ -271,6 +272,7 @@ working dirs are owned by the in-container web user (`apache`):
 | `crl/` | `apache 0700` | web app | downloaded CRLs |
 | `tmp/` | `apache 0700` | web app | conversion scratch |
 | `trusted-ca.d/` | `root:root 0755` | the primer (as root) | primed public bundles (mozilla/chrome/microsoft/apple) |
+| `spool/` | `apache 0700` | web app | CSR mail send log (`email.log`); a sibling of the caches, laid out by the entrypoint |
 
 So every writable path lives inside the one `decode_cer-cache` volume; everything
 under `/etc/decode_cer` is read-only to the container by design — the web user
@@ -278,6 +280,55 @@ can neither trust its own roots nor replace the TLS key. The entrypoint creates
 and re-permissions the four volume sub-dirs on each start, so an empty volume is
 populated automatically; `customer-trusted-ca.d` is **not** copied into the
 volume (it is read directly from its read-only mount).
+
+### 4.5 Email a request *(opt-in)*
+
+The generated-CSR page can mail the request to your CA / IT team (compose →
+preview → confirm → send; decoded summary in the body, the raw `.csr` attached).
+It is **off by default** and, because the app has no auth of its own, should run
+only behind your network ACL. See the README for the full flow and security
+model; this is the container-specific wiring.
+
+Set it up with the interactive configurator (it grew an e-mail section):
+
+```
+make container_configure        # answer "Enable the CSR e-mail composer" = 1
+```
+
+or edit `decode_cer.cfg` directly (keys live in the application config, **not**
+`decode_cer.env`):
+
+| Key | Example | Notes |
+|---|---|---|
+| `ALLOW_CSR_MAIL` | `1` | master switch (off by default) |
+| `SMTP_ENVELOPE_FROM` | `noreply@acme.com` | envelope `MAIL FROM`; mandatory when on |
+| `SMTP_SERVER` | `mail.acme.com` | host or `host:port` (default port 25) |
+| `SMTP_PORT` | *(empty)* | explicit port > `:port` in server > TLS default (25 / 465) |
+| `SMTP_TLS` | `off` | `off` \| `starttls` \| `ssl` (image ships `IO::Socket::SSL` + `Net::SSLeay`) |
+| `SMTP_USER` / `SMTP_PASSWORD` | *(empty)* | `AUTH LOGIN`, only when a user is set |
+| `SMTP_PASSWORD_FILE` | *(empty)* | read the password from a `0600` file instead (see below) |
+| `SMTP_REPLY_TO` | `from` | `from` (requester) \| `envelope` |
+| `SPOOL_DIR` | *(empty)* | mail spool dir; empty = `/www/certcache/spool` (sibling of the caches, laid out by the entrypoint, persisted) |
+| `EMAIL_LOG` | *(empty)* | defaults to `<SPOOL_DIR>/email.log` |
+
+**Where the password goes.** `decode_cer.cfg` is mounted **read-only** and is
+parsed only by Perl (no shell/env-file double-parse), so an inline
+`SMTP_PASSWORD` is safe to place there — the same as the existing `PROXY_PASSWD`.
+It is, however, world-readable (`0644`). To keep the secret out of that file, use
+`SMTP_PASSWORD_FILE`: write the password to a `0600` file, add a **read-only bind
+mount** for it in `decode_cer.container` (the config dir is mounted file-by-file,
+so the secret needs its own mount), and point `SMTP_PASSWORD_FILE` at the
+in-container path. Do **not** put the SMTP password in `decode_cer.env` — that
+file is parsed both as `/bin/sh` and as a podman `--env-file`, which disagree on
+quoting.
+
+**TLS modules** for `starttls`/`ssl` (`IO::Socket::SSL`, `Net::SSLeay`) and the
+CSR decoder (`Crypt::PKCS10`) are already in the image; `Net::SMTP` is in
+`perl-core`. If a TLS mode is set but its modules were somehow absent, the
+pre-flight hides the mail section and says why — it never sends in clear.
+
+**Egress.** Sending opens an outbound SMTP connection from the container to your
+relay over the (configurable-subnet) container network; allow that egress.
 
 ---
 

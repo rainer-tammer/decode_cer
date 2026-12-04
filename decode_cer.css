@@ -85,6 +85,7 @@ code,.mono{font-family:var(--font-mono);}
 .pill-intermediate{background:#fff4e5;color:#9a6700;border-color:#e8c37e;} /* intermediate: amber */
 .pill-cached{background:#eceff2;color:#555;border-color:#c9ced4;}          /* from CA cache: grey */
 .pill-served{background:#e7f1ff;color:#0b63c4;border-color:#a9cdf5;}       /* delivered by the server: blue */
+.pill-aia{background:#efe9fb;color:#5a3cae;border-color:#c9bbec;}          /* fetched via AIA caIssuers: violet */
 /* ExtKeyUsage readable name; raw OID is shown in the title tooltip on hover */
 .eku-name{text-decoration:underline dotted;text-underline-offset:2px;cursor:help;}
 /* conversion / download panel */
@@ -104,6 +105,10 @@ code,.mono{font-family:var(--font-mono);}
 @media(max-width:640px){.conv-item{flex-wrap:wrap;}.conv-btn{min-width:0;width:100%;}}
 /* file picker row under the PEM textarea */
 .file-row{margin-top:0.5em;display:flex;flex-wrap:wrap;align-items:center;gap:0.4em;}
+/* upload-size hint + client-side "too large" message */
+.file-hint{margin-top:0.25em;color:var(--color-muted);font-size:0.85em;}
+.upload-size-error{margin-top:0.35em;padding:0.4em 0.6em;border:1px solid #d9a0a0;border-radius:0.3em;background:#fbeaea;color:#8a1f1f;font-size:0.9em;}
+.upload-size-error[hidden]{display:none;}
 /* decode spinner overlay */
 .spinner-overlay{position:fixed;inset:0;background:rgba(244,245,247,0.78);z-index:9999;
      display:none;align-items:center;justify-content:center;}
@@ -127,7 +132,20 @@ pre.block{margin:0;font-family:var(--font-mono);font-size:0.9em;white-space:pre-
 .st-failed{color:var(--color-danger);font-weight:700;}
 .v-warn{color:var(--color-warn);font-weight:600;}
 .rev-unknown{color:var(--color-warn);font-weight:600;}
+.st-warn{color:var(--color-warn);font-weight:600;}
 .rev-detail{color:var(--color-muted);font-size:0.9em;}
+.pv-title{margin:.9em 0 .3em;font-weight:600;color:var(--color-heading);font-size:.95em;}
+.pv-sub{font-weight:400;color:var(--color-muted);font-size:.9em;}
+.pv-table td .pv-verdict{font-weight:700;margin-right:.35em;white-space:nowrap;}
+.pv-table td .pv-detail{color:var(--color-muted);}
+.pv-reject{color:var(--color-danger-text);}
+/* TLS protocol/cipher enumeration: a wrapped list of cipher-suite chips */
+.tls-enum-ciphers{display:flex;flex-wrap:wrap;gap:0.35em;margin-top:0.4em;}
+.tls-enum-ciphers .tls-cipher{display:inline-block;padding:0.1em 0.5em;border:1px solid var(--color-border,#ccc);border-radius:0.3em;background:var(--color-subtle,#f3f4f6);font-size:0.88em;}
+.tls-enum-note{margin-top:0.6em;}
+/* CMS "Signed content" payload previews */
+.payload-text{white-space:pre-wrap;word-break:break-word;max-height:30em;overflow:auto;}
+.payload-hex{white-space:pre;overflow-x:auto;font-size:0.85em;max-height:20em;}
 /* JKS slot label: which alias (and entry type) the following certificate(s) belong to */
 .jks-slot{margin:1.4em 0 0.3em;font-weight:600;color:var(--color-accent,#1f4e79);}
 .jks-slot code{font-weight:600;}
@@ -174,6 +192,7 @@ textarea.cer-input::placeholder{color:#7d7d7d;opacity:1;}
 .btn-primary{background:var(--color-accent);font-weight:600;}
 /* CSR generator ---------------------------------------------------------- */
 .csr-new-form{float:right;margin:-0.1em 0 0;}
+.cert-open-form{float:right;margin:-0.1em 0 0 0.5em;}
 .csr-grid{display:grid;grid-template-columns:1fr 1fr;gap:0.7em 1.2em;}
 .csr-f label{display:block;font-size:0.82em;color:var(--color-label);margin:0 0 0.25em;font-weight:500;}
 .csr-span{grid-column:1 / -1;}
@@ -227,6 +246,12 @@ ul.proxy-notes li{margin:0.1em 0;}
      border:1px solid var(--color-danger-border);border-left:5px solid var(--color-danger-text);}
 .page-banner--info{background:var(--color-accent-bg);color:var(--color-accent-dark);
      border:1px solid var(--color-accent-border);border-left:5px solid var(--color-accent);}
+.page-banner--success{background:var(--color-success-bg);color:var(--color-success);
+     border:1px solid var(--color-success-border);border-left:5px solid var(--color-success);}
+/* e-mail preview: renders the actual HTML message (fixed-width card), so allow
+   horizontal scroll on a narrow viewport rather than letting it overflow. */
+.mail-preview{margin:0 0 0.8em;overflow-x:auto;border:1px solid var(--color-border);
+     border-radius:6px;}
 .summary-line{color:var(--color-muted);font-size:0.95em;margin:0 0 0.4em;}
 /* certificate chain */
 pre.mermaid{background:#fff;border:1px solid var(--color-border);border-radius:6px;

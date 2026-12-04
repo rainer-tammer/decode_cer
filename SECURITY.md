@@ -26,9 +26,11 @@ Please include:
 ## Scope
 
 decode_cer processes untrusted certificates, CSRs, CRLs and key material, and
-can make outbound fetches (CRL, OCSP, the online check). Reports about input
-handling, SSRF, private-key exposure, injection, or the download/conversion
-gating are especially welcome.
+can make outbound fetches (CRL, OCSP, the online check). With the opt-in CSR
+e-mail feature enabled (`ALLOW_CSR_MAIL`, off by default) it can also send mail
+via a configured SMTP relay. Reports about input handling, SSRF, private-key
+exposure, injection (including mail header injection in the e-mail feature), or
+the download/conversion gating are especially welcome.
 
 Note that the tool ships with **no authentication of its own**: it stores
 nothing per user and relies on the fronting web server (network ACL or HTTP

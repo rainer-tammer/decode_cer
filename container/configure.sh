@@ -69,21 +69,39 @@ ask HOST_PORT      "HTTPS host port"                          "$(cur "$ENV_FILE"
 ask TZ             "Time zone"                                "$(cur "$ENV_FILE" TZ)"
 ask PRIME_SCHEDULE "Daily trust refresh HH:MM (empty=off)"    "$(cur "$ENV_FILE" PRIME_SCHEDULE)"
 
+# The summary-mail state is encoded in PRIME_ARGS (an --email= flag). Reflect the
+# current value in the prompt default (Y/n when already on) and pre-fill the
+# sub-fields from it, so re-running configure preserves the old settings; a plain
+# Enter keeps the current state, and answering "n" turns it off.
 PRIME_ARGS="$(cur "$ENV_FILE" PRIME_ARGS)"
-printf 'E-mail a summary after scheduled refresh? [y/N]: '
-if IFS= read -r _em && echo "$_em" | grep -qiE '^y'; then
-    ask MFROM "  mail from"    "certcache@$(echo "${SERVER_NAME:-example.com}" | sed 's/^[^.]*\.//')"
-    ask MTO   "  mail to"      "$(cur "$CFG_FILE" CONTACT_EMAIL)"
-    ask MSMTP "  smtp server"  "mail.$(echo "${SERVER_NAME:-example.com}" | sed 's/^[^.]*\.//')"
+_email=$(printf '%s' "$PRIME_ARGS" | sed -n 's/.*--email=\([^ ]*\).*/\1/p')
+mail_from=$(printf '%s' "$_email" | sed -n 's/.*from=\([^,]*\).*/\1/p')
+mail_to=$(printf   '%s' "$_email" | sed -n 's/.*to=\([^,]*\).*/\1/p')
+mail_smtp=$(printf '%s' "$_email" | sed -n 's/.*smtp=\([^,]*\).*/\1/p')
+if [ -n "$_email" ]; then mail_on=1; _yn='Y/n'; else mail_on=0; _yn='y/N'; fi
+printf 'E-mail a summary after scheduled refresh? [%s]: ' "$_yn"
+IFS= read -r _em || _em=''
+case "$_em" in
+    '')    _on="$mail_on" ;;
+    [Yy]*) _on=1 ;;
+    *)     _on=0 ;;
+esac
+if [ "$_on" = 1 ]; then
+    _dom=$(echo "${SERVER_NAME:-example.com}" | sed 's/^[^.]*\.//')
+    ask MFROM "  mail from"    "${mail_from:-certcache@$_dom}"
+    ask MTO   "  mail to"      "${mail_to:-$(cur "$CFG_FILE" CONTACT_EMAIL)}"
+    ask MSMTP "  smtp server"  "${mail_smtp:-mail.$_dom}"
     # --email= (equals, no space) so it survives the shell env file
     PRIME_ARGS="--email=from=$MFROM,to=$MTO,smtp=$MSMTP"
+else
+    PRIME_ARGS=""
 fi
 
 put "$ENV_FILE" SERVER_NAME    "$SERVER_NAME"    "="
 put "$ENV_FILE" HOST_PORT      "$HOST_PORT"      "="
 put "$ENV_FILE" TZ             "$TZ"             "="
 put "$ENV_FILE" PRIME_SCHEDULE "$PRIME_SCHEDULE" "="
-[ -n "$PRIME_ARGS" ] && put "$ENV_FILE" PRIME_ARGS "$PRIME_ARGS" "="
+put "$ENV_FILE" PRIME_ARGS "$PRIME_ARGS" "="   # always write (empty clears it)
 
 echo
 echo "-- application (decode_cer.cfg) --"
@@ -98,6 +116,41 @@ put "$CFG_FILE" ENABLE_PROXY        "$ENABLE_PROXY"        " = "
 put "$CFG_FILE" PROXY               "$PROXY"               " = "
 put "$CFG_FILE" LOCAL_NETWORK       "$LOCAL_NETWORK"       " = "
 put "$CFG_FILE" CONTACT_EMAIL       "$CONTACT_EMAIL"       " = "
+
+echo
+echo "-- e-mail: 'Email this request' for generated CSRs (decode_cer.cfg) --"
+ask ALLOW_CSR_MAIL "Enable the CSR e-mail composer (1/0)" "$(cur "$CFG_FILE" ALLOW_CSR_MAIL)"
+put "$CFG_FILE" ALLOW_CSR_MAIL "$ALLOW_CSR_MAIL" " = "
+if [ "$ALLOW_CSR_MAIL" = "1" ]; then
+    _dom="$(echo "${SERVER_NAME:-example.com}" | sed 's/^[^.]*\.//')"
+    ask SMTP_ENVELOPE_FROM "  envelope sender (MAIL FROM)"        "$(cur "$CFG_FILE" SMTP_ENVELOPE_FROM)"
+    [ -z "$SMTP_ENVELOPE_FROM" ] && SMTP_ENVELOPE_FROM="noreply@$_dom"
+    ask SMTP_SERVER        "  SMTP server (host or host:port)"    "$(cur "$CFG_FILE" SMTP_SERVER)"
+    [ -z "$SMTP_SERVER" ] && SMTP_SERVER="mail.$_dom"
+    ask SMTP_PORT          "  SMTP port (empty = 25/465 by TLS)"  "$(cur "$CFG_FILE" SMTP_PORT)"
+    ask SMTP_TLS           "  TLS (off|starttls|ssl)"             "$(cur "$CFG_FILE" SMTP_TLS)"
+    [ -z "$SMTP_TLS" ] && SMTP_TLS="off"
+    ask SMTP_USER          "  AUTH user (empty = no AUTH)"        "$(cur "$CFG_FILE" SMTP_USER)"
+    ask SMTP_PASSWORD      "  AUTH password (only with a user)"   "$(cur "$CFG_FILE" SMTP_PASSWORD)"
+    ask SMTP_REPLY_TO      "  Reply-To (from|envelope)"           "$(cur "$CFG_FILE" SMTP_REPLY_TO)"
+    [ -z "$SMTP_REPLY_TO" ] && SMTP_REPLY_TO="from"
+
+    put "$CFG_FILE" SMTP_ENVELOPE_FROM "$SMTP_ENVELOPE_FROM" " = "
+    put "$CFG_FILE" SMTP_SERVER        "$SMTP_SERVER"        " = "
+    put "$CFG_FILE" SMTP_PORT          "$SMTP_PORT"          " = "
+    put "$CFG_FILE" SMTP_TLS           "$SMTP_TLS"           " = "
+    put "$CFG_FILE" SMTP_USER          "$SMTP_USER"          " = "
+    put "$CFG_FILE" SMTP_PASSWORD      "$SMTP_PASSWORD"      " = "
+    put "$CFG_FILE" SMTP_REPLY_TO      "$SMTP_REPLY_TO"      " = "
+    # SPOOL_DIR / EMAIL_LOG left at default: /www/certcache/spool/email.log (persisted).
+    # The SMTP password is written inline to decode_cer.cfg (admin-owned,
+    # mounted read-only, like PROXY_PASSWD). To keep it out of that file use
+    # SMTP_PASSWORD_FILE and add a read-only bind mount for the secret.
+    if [ "${SMTP_TLS}" != "off" ]; then
+        echo "   note: TLS needs IO::Socket::SSL + Net::SSLeay in the image"
+        echo "         (included in the shipped Containerfile)."
+    fi
+fi
 
 echo
 echo ">> wrote $ENV_FILE and $CFG_FILE"
