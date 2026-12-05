@@ -17,7 +17,7 @@ BEGIN {
 
 require "$FindBin::Bin/testlib.pl";
 
-our ( $ProgName, $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK );
+our ( $ProgName, $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK, $HAVE_JSON );
 $ProgName = 'decode_cer.mpl';
 
 our $CA_VIEWER_ON = 1;                 # gates the Cached CA Viewer tile in tests
@@ -64,6 +64,7 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
 #--- _tool_defs availability gating -------------------------------------------
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 0, 0, 0, 0 );
+    local $HAVE_JSON = 0;
     local $CA_VIEWER_ON = 0;                                     # no CA cache
     my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );
     is_deeply( [ map { $_->{id} } @a ], [qw/decode truststore glossary/],
@@ -71,11 +72,12 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
 }
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
+    local $HAVE_JSON = 1;
     local $CA_VIEWER_ON = 1;
     my $q = MockQ->new({}); $q->{https} = 1;
     my @a = grep { $_->{avail} } _tool_defs($q);
-    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online cms truststore cachedca glossary/],
-               'all tools when everything is available and HTTPS (glossary last)' );
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online cms truststore cachedca jwk glossary/],
+               'all tools when everything is available and HTTPS (jwk then glossary last)' );
 }
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
@@ -86,6 +88,7 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
 #--- _render_tiles output -----------------------------------------------------
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 0, 0, 1 );
+    local $HAVE_JSON = 0;
     local $CA_VIEWER_ON = 0;
     my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );
     my $out = '';

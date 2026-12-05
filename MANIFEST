@@ -149,6 +149,7 @@ t/75-base-config.t
 t/76-proxy-fallback.t
 t/77-glossary.t
 t/78-ssh-hint.t
+t/79-jwk.t
 t/testlib.pl
 META.yml                                 Module YAML meta-data (added by MakeMaker)
 META.json                                Module JSON meta-data (added by MakeMaker)

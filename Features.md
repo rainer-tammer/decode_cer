@@ -9,7 +9,7 @@ as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship
-> with the package. Reflects **v1.2.7**.
+> with the package. Reflects **v1.2.8**.
 
 ---
 
@@ -28,6 +28,8 @@ are shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 | **CMS / PKCS#7** | Inspect a CMS / PKCS#7 message — type, algorithms, signers, recipients and embedded certificates (structural view only) |
 | **Trust Store Viewer** | Browse the public root stores (incl. distrusted) and your enterprise CAs; view any cert, download PEM |
 | **Cached CA Viewer** | Browse the harvested intermediates/roots used to complete chains; view any cert, download PEM |
+| **JWK / JWKS** | Inspect a JSON Web Key or key set — type, curve/size, `use`, `alg`, `kid`, RFC 7638 thumbprint, private/secret detection, and any embedded `x5c` chain decoded and trust-checked (needs `JSON::PP`) |
+| **Glossary** | In-app, letter-grouped definitions of the abbreviations the tool uses and the wider PKI/TLS terms |
 
 An **About** dialog (click the title-bar logo) shows the tool version, OpenSSL
 version, run mode (CGI or mod_perl) and deployment environment

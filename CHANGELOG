@@ -1,4 +1,4 @@
-decode_cer version 1.2.7
+decode_cer version 1.2.8
 
 Changelog
 =========
@@ -9,6 +9,35 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.2.8] - 2026-12-05
+====================
+
+Adds a JWK / JWKS viewer and a friendlier "wrong ecosystem" hint. No change to
+the existing decode paths or the trust verdict.
+
+Added
+-----
+
+- JWK / JWKS viewer (new tile). Inspect a JSON Web Key or key set (RFC 7517):
+  per key it shows the type, curve or RSA size, the RSA public exponent, use,
+  alg, kid, key_ops and x5u, computes the RFC 7638 thumbprint, and detects
+  private/secret members without ever echoing them. When use and key_ops are
+  both present it flags the RFC 7517 §4.3 advisory. An embedded x5c chain is
+  decoded and trust-checked through the normal certificate path; the JWK's
+  public key is checked against the leaf (certificate binding — an exact
+  SubjectPublicKeyInfo match, byte-for-byte with the certificate, falling back
+  to a key-material test), and x5t / x5t#S256 are verified against it. A
+  malformed x5c reports a precise reason (base64url characters, a non-base64
+  character, or a truncated DER structure) instead of a generic error. The tile
+  is gated on JSON::PP (core since Perl 5.14) and sits just before the Glossary.
+  Pasting a JWK/JWKS into the main decoder now points to this tile.
+
+Documented
+----------
+
+- Glossary gains JWK, JWKS, x5c and SPKI TLV entries (in-app and README), and a
+  JWK decode-flow diagram in the README.
 
 [1.2.7] - 2026-12-05
 ====================

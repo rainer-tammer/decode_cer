@@ -3,8 +3,8 @@
 A self-contained Apache/Perl **certificate toolbox**: decode, inspect, match,
 convert and validate X.509 certificates, PKCS#10 CSRs, CRLs and RSA/EC/DSA keys
 — open PKCS#12 and Java keystores, verify a chain's trust across every root
-store, look up revocation via CRL and OCSP, and fetch a live server's chain —
-all on one page.
+store, look up revocation via CRL and OCSP, fetch a live server's chain, and
+inspect JSON Web Keys (JWK / JWKS) — all on one page.
 
 Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
 
@@ -14,7 +14,8 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
 
 - **Tile-based landing screen.** The home page opens on a responsive grid of
   tool tiles, Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore,
-  Check a live server, CMS/PKCS#7, Trust Store Viewer and Cached CA Viewer (only
+  Check a live server, CMS/PKCS#7, Trust Store Viewer, Cached CA Viewer,
+  JWK/JWKS and Glossary (only
   the ones the deployment supports are shown), each
   with a short description and a *Run tool* button. Picking a tile opens just
   that tool's form, selected server-side via `?tool=<id>` (no extra client-side
@@ -357,6 +358,21 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
   trust** (anchors come only from the trust stores; each cache entry was verified
   to have signed its child before being kept).
 
+- **JWK / JWKS viewer** (available when `JSON::PP` is present — core Perl since
+  5.14). Paste or upload a JSON Web Key or key set (RFC 7517). For every key it
+  shows the type and curve/size, `use`, `alg`, `kid` and `key_ops`, the RSA public
+  exponent, and the **RFC 7638 thumbprint** (SHA-256). Private and secret members
+  (`d`, `p`, `q`, …, `k`) are **detected and never echoed** — the key is flagged
+  private instead. If `use` and `key_ops` are both present it notes the RFC 7517
+  §4.3 advisory. When a key carries an **`x5c`** certificate chain, each
+  certificate is decoded and trust-checked through the normal certificate path
+  (chain diagram and trust table included); the JWK's public key is checked
+  against the leaf (**certificate binding**), and `x5t` / `x5t#S256` are verified
+  against it. A malformed `x5c` gets a **precise reason** (base64url characters
+  where standard base64 is required, a non-base64 character, or a truncated DER
+  structure) rather than a generic error. Nothing is fetched from `x5u`. Pasting a
+  JWK into the main decoder points here.
+
 - **Viewer summary index.** Both lists would otherwise re-decode every
   certificate (hundreds) on each view. Instead a compact per-row summary is
   cached: a per-process memo backed by an on-disk index under the cache volume
@@ -633,6 +649,31 @@ flowchart TD
   VD -->|"expired / not yet valid"| EX["EXPIRED / NOT YET VALID<br/>(all cells)"]
 ```
 
+**JWK / JWKS decode.** The JWK viewer parses the JSON, analyses each key, and —
+when a key carries an `x5c` chain — hands the embedded certificate to the very
+same certificate path (and therefore the trust flow above), so a key and its
+certificate are checked together.
+
+```mermaid
+flowchart TD
+  J["JWK or JWKS (JSON)"] --> P{"parse JSON"}
+  P -->|"invalid / not a JWK"| ER["error + form again"]
+  P -->|"ok"| K["for each key"]
+  K --> SU["type, curve/size, use, alg,<br/>kid, key_ops, RSA exponent"]
+  K --> TP["RFC 7638 thumbprint (SHA-256)"]
+  K --> PV{"private / secret members?<br/>(d / p / q / k)"}
+  PV -->|"yes"| PR["flagged PRIVATE / secret<br/>(never displayed)"]
+  PV -->|"no"| PB["public key"]
+  K --> XC{"x5c present?"}
+  XC -->|"no"| DONE["key summary only"]
+  XC -->|"malformed"| XE["precise reason:<br/>base64url char / non-base64 /<br/>truncated DER"]
+  XC -->|"valid"| CD["decode certificate + trust table<br/>(the certificate path above)"]
+  CD --> BIND{"JWK public key == x5c[0]?"}
+  BIND -->|"no"| MM["binding MISMATCH"]
+  BIND -->|"yes"| OK["binding OK"]
+  CD --> XT["x5t / x5t#S256 verified vs x5c[0]"]
+```
+
 ---
 
 ## Requirements
@@ -655,6 +696,9 @@ Perl 5 with the following modules.
 **Optional – PKCS#12 / PFX upload:**
 - `Crypt::OpenSSL::PKCS12` (plus `CryptX`, as above, for the key). Only used
   over HTTPS.
+
+**Optional – JWK / JWKS viewer:**
+- `JSON::PP` (core since Perl 5.14). When absent the JWK tile is hidden.
 
 **Optional – conversion / download:**
 - the `openssl` command-line binary (for PKCS#8, encrypted-key and PKCS#12
@@ -955,6 +999,16 @@ Two small operational notes:
 
 If you deploy the container, just pull the new image: it rebuilds OpenSSL with
 SSLv3 support, lays out `SPOOL_DIR`, and ships the updated Apache config.
+
+## Upgrading from 1.2.7 to 1.2.8
+
+A **drop-in** upgrade — no config change. Adds a **JWK / JWKS** tile (a JSON Web
+Key viewer: key type/size, `kid`, RFC 7638 thumbprint, and any embedded `x5c`
+chain decoded and trust-checked). The tile appears automatically when `JSON::PP`
+is present (core Perl since 5.14); if it is missing the tile stays hidden and the
+rest of the tool is unaffected. Pasting a JWK into the main decoder now points to
+the new tile, and an OpenSSH key paste gets a tailored "not X.509" hint. Replace
+the scripts (or pull the new container image); nothing else changes.
 
 ## Upgrading from 1.2.6 to 1.2.7
 
@@ -2027,6 +2081,11 @@ web-security terms that help place them in context. Grouped alphabetically.
 
 ### J
 
+- **JWK** — JSON Web Key (RFC 7517). A key represented as JSON (`kty`, `crv`/`n`,
+  `kid`, …), optionally carrying an X.509 chain in `x5c`. The **JWK / JWKS** tile
+  decodes these.
+- **JWKS** — JSON Web Key Set. A JSON object with a `keys` array of JWKs, as served
+  at an OIDC/OAuth `jwks_uri`.
 - **JWT** — JSON Web Token. A signed or encrypted JSON credential (RFC 7519);
   related to X.509 only in that both carry signed claims.
 
@@ -2088,6 +2147,10 @@ web-security terms that help place them in context. Grouped alphabetically.
   server can present the right certificate.
 - **SPKI** — Subject Public Key Info. The public-key structure; its fingerprint
   links a cross-signed CA to its root.
+- **SPKI TLV** — The standard binary representation of a public key and its
+  algorithm identifier: the SubjectPublicKeyInfo encoded with ASN.1 DER in
+  Tag-Length-Value (TLV) form. The JWK tile builds this from a key to compare it
+  byte-for-byte with a certificate's.
 - **SSL** — Secure Sockets Layer. The deprecated predecessor of TLS; the name
   persists colloquially.
 - **SSRF** — Server-Side Request Forgery. The attack class the online and
@@ -2109,6 +2172,9 @@ web-security terms that help place them in context. Grouped alphabetically.
 
 - **X.509** — The ITU-T standard for public-key certificates, profiled for the
   Internet by RFC 5280.
+- **x5c** — X.509 Certificate Chain. An optional JWK parameter (RFC 7517 §4.7)
+  carrying a chain of one or more X.509 certificates that validate the public key
+  the JWK represents; the JWK tile decodes and trust-checks it.
 
 ---
 

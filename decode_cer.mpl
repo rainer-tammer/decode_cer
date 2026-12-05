@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.2.7';
+our $VERSION = '1.2.8';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -617,6 +617,10 @@ our $HAVE_CRL = eval {
 
 # Crypt::OpenSSL::PKCS12 (optional) decodes PKCS#12 / PFX uploads.
 our $HAVE_PKCS12 = eval { require Crypt::OpenSSL::PKCS12; 1 } ? 1 : 0;
+
+# JSON parser for the JWK / JWKS viewer. JSON::PP is core since Perl 5.14; when
+# it is absent the JWK tile stays hidden (avail gate), like the other features.
+our $HAVE_JSON = eval { require JSON::PP; 1 } ? 1 : 0;
 
 # --- OpenSSL CLI (for PKCS#8/encrypted key output and PFX generation) -----   #
 # Only the container/encryption steps shell out; everything else is pure       #
@@ -3998,6 +4002,9 @@ sub _tool_defs
     { id => 'cachedca', title => 'Cached CA Viewer', icon => 'cachedca',
       desc  => 'Browse the harvested intermediates and roots used to complete chains.',
       avail => ca_enabled(), render => \&_form_cachedca },
+    { id => 'jwk', title => 'JWK / JWKS', icon => 'jwk',
+      desc  => 'Inspect a JSON Web Key or key set: type, curve/size, use, kid, RFC 7638 thumbprint, and any embedded x5c certificate chain.',
+      avail => $HAVE_JSON, render => \&_form_jwk },
     # Glossary is reference content, always available, and must stay LAST.
     { id => 'glossary', title => 'Glossary', icon => 'glossary',
       desc  => 'Plain-language definitions of the abbreviations this tool uses (AIA, CRL, OCSP, SAN, X.509, ...) and the wider PKI/TLS terms.',
@@ -4011,7 +4018,7 @@ sub _norm_tool
   my $raw = shift;
   return '' unless defined $raw;
   $raw =~ s/^\s+|\s+$//g;
-  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|glossary)$/ ? $raw : '';
+  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|jwk|glossary)$/ ? $raw : '';
 }
 
 # The tool a results/error page belongs to, inferred from the action parameter
@@ -4021,6 +4028,7 @@ sub _current_tool
   my $query = shift;
   return 'online' if defined $query->param('p_onlinebtn') || defined $query->param('p_host');
   return 'cms'    if defined $query->param('p_cms');
+  return 'jwk'    if defined $query->param('p_jwk');
   return 'pfx'    if defined $query->param('p_pfxbtn');
   return 'jks'    if defined $query->param('p_jksbtn');
   return 'csr'    if defined $query->param('p_csr_go')
@@ -4052,6 +4060,7 @@ sub _tile_icon
     truststore => '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
     cachedca   => '<ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v14c0 1.7 3.1 3 7 3s7-1.3 7-3V5"/><path d="M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>',
     glossary   => '<path d="M12 7v13"/><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v15h5.5a2.5 2.5 0 0 1 2.5 2.5z"/>',
+    jwk        => '<path d="M15 7a4 4 0 1 0-4 4"/><path d="M11 11l-6 6"/><path d="M8 14l2 2M5 17l2 2"/><circle cx="12" cy="7" r="0.5" fill="currentColor"/>',
   );
   my $d = $p{$id} || $p{decode};
   return qq{<svg class="tile-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">$d</svg>};
@@ -4090,6 +4099,8 @@ sub _glossary_entries
     [ 'HTTPS', q{HTTP over TLS.} ],
     [ 'IETF', q{Internet Engineering Task Force. The body that publishes the RFC standards, including RFC 5280.} ],
     [ 'ITU-T', q{The telecommunication standards body that defines X.509.} ],
+    [ 'JWK', q{JSON Web Key (RFC 7517). A key represented as JSON (<code>kty</code>, <code>crv</code>/<code>n</code>, <code>kid</code>, ...), optionally carrying an X.509 chain in <code>x5c</code>.} ],
+    [ 'JWKS', q{JSON Web Key Set. A JSON object with a <code>keys</code> array of JWKs, as served at an OIDC/OAuth <code>jwks_uri</code>.} ],
     [ 'JWT', q{JSON Web Token. A signed or encrypted JSON credential (RFC 7519); related to X.509 only in that both carry signed claims.} ],
     [ 'KU', q{Key Usage. The low-level operations a key is permitted (e.g. <code>keyCertSign</code>, <code>digitalSignature</code>, <code>keyEncipherment</code>).} ],
     [ 'MITM', q{Man-in-the-Middle. An attacker who intercepts a connection; trust validation exists to detect exactly this.} ],
@@ -4113,12 +4124,14 @@ sub _glossary_entries
     [ 'SKI', q{Subject Key Identifier. A hash of this certificate's public key; pairs with the AKI.} ],
     [ 'SNI', q{Server Name Indication. The TLS handshake field naming the host, so a server can present the right certificate.} ],
     [ 'SPKI', q{Subject Public Key Info. The public-key structure; its fingerprint links a cross-signed CA to its root.} ],
+    [ 'SPKI TLV', q{The standard binary representation of a public key and its algorithm identifier: the SubjectPublicKeyInfo encoded with ASN.1 DER in Tag-Length-Value (TLV) form. The JWK tile builds this from a key to compare it byte-for-byte with a certificate's.} ],
     [ 'SSL', q{Secure Sockets Layer. The deprecated predecessor of TLS; the name persists colloquially.} ],
     [ 'SSRF', q{Server-Side Request Forgery. The attack class the online and revocation fetchers are hardened against.} ],
     [ 'STARTTLS', q{An in-band upgrade from a plaintext protocol (SMTP, IMAP, ...) to TLS on the same port; the live-server check can drive it.} ],
     [ 'TLS', q{Transport Layer Security. The protocol behind HTTPS that the live-server check speaks.} ],
     [ 'URI / URL', q{Uniform Resource Identifier / Locator. The address forms that appear in SAN, AIA and CRL-distribution-point entries.} ],
     [ 'X.509', q{The ITU-T standard for public-key certificates, profiled for the Internet by RFC 5280.} ],
+    [ 'x5c', q{X.509 Certificate Chain. An optional JWK parameter (RFC 7517 &sect;4.7) carrying a chain of one or more X.509 certificates that validate the public key the JWK represents; the JWK tile decodes and trust-checks it.} ],
   );
 }
 
@@ -5047,6 +5060,526 @@ sub _looks_like_ssh_key
   return 1 if $t =~ /-----BEGIN OPENSSH (?:PRIVATE|PUBLIC) KEY-----/;
   return 1 if $t =~ /^\s*(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-)/m;
   return 0;
+}
+
+# True when the pasted text looks like a JWK or JWKS (JSON with a "kty" member
+# or a "keys" array). Only a hint trigger - the JWK tile does the real parsing.
+sub _looks_like_jwk
+{
+  my $t = shift;
+  return 0 unless defined $t && $t =~ /\{/;
+  return 1 if $t =~ /"kty"\s*:/;
+  return 1 if $t =~ /"keys"\s*:\s*\[/;
+  return 0;
+}
+
+#------------------------------------------------------------------------------#
+# JWK / JWKS viewer (?tool=jwk).  A JSON Web Key (set) is structural, not a PEM #
+# object, so it has its own tile.  Per key: type/size, use, alg, kid, RFC 7638  #
+# thumbprint, private/secret detection (never echoed) and - the tie-in - any    #
+# embedded X.509 chain (x5c) decoded + trust-checked through the normal path,   #
+# with x5t / x5t#S256 verified against it.                                      #
+#------------------------------------------------------------------------------#
+
+# base64url <-> bytes (JWK uses base64url without padding).
+sub _b64url_decode
+{
+  my $s = shift;
+  return '' unless defined $s;
+  $s =~ s/\s+//g;
+  $s =~ tr{-_}{+/};
+  my $m = length($s) % 4;
+  $s .= '=' x ( 4 - $m ) if $m;
+  return MIME::Base64::decode_base64($s);
+}
+
+sub _b64url_encode
+{
+  my $b = MIME::Base64::encode_base64( defined $_[0] ? $_[0] : '', '' );
+  $b =~ tr{+/}{-_};
+  $b =~ s/=+$//;
+  return $b;
+}
+
+# Exact bit length of a big-endian byte string (leading zero bytes ignored).
+sub _int_bits
+{
+  my $b = shift;
+  $b = '' unless defined $b;
+  $b =~ s/^\x00+//;
+  return 0 unless length $b;
+  my $fb   = ord substr( $b, 0, 1 );
+  my $hbit = 0;
+  $hbit++ while $fb >>= 1;                           # index of the top set bit
+  return 8 * ( length($b) - 1 ) + $hbit + 1;
+}
+
+# A minimal JSON string literal, for the RFC 7638 canonical form only.
+sub _json_qstr
+{
+  my $s = shift;
+  $s = '' unless defined $s;
+  $s =~ s/([\\"])/\\$1/g;
+  $s =~ s/\x08/\\b/g; $s =~ s/\x09/\\t/g; $s =~ s/\x0a/\\n/g;
+  $s =~ s/\x0c/\\f/g; $s =~ s/\x0d/\\r/g;
+  $s =~ s/([\x00-\x1f])/sprintf('\\u%04x', ord $1)/ge;
+  return '"' . $s . '"';
+}
+
+# RFC 7638 JWK thumbprint (SHA-256, base64url). undef for an unknown key type or
+# a key missing a required member.
+sub _jwk_thumbprint
+{
+  my $k   = shift;
+  my $kty = defined $k->{kty} ? $k->{kty} : '';
+  my @req = $kty eq 'RSA' ? qw/e kty n/
+          : $kty eq 'EC'  ? qw/crv kty x y/
+          : $kty eq 'OKP' ? qw/crv kty x/
+          : $kty eq 'oct' ? qw/k kty/
+          :                 ();
+  return undef unless @req;
+  for my $m (@req) { return undef unless defined $k->{$m} && length $k->{$m}; }
+  my $json = '{' . join( ',', map { _json_qstr($_) . ':' . _json_qstr( $k->{$_} ) } @req ) . '}';
+  require Digest::SHA;
+  return _b64url_encode( Digest::SHA::sha256($json) );
+}
+
+# Human description of the key type and its size / curve.
+sub _jwk_keysize
+{
+  my $k   = shift;
+  my $kty = defined $k->{kty} ? $k->{kty} : '';
+  if ( $kty eq 'RSA' )
+  {
+    my $bits = _int_bits( _b64url_decode( $k->{n} ) );
+    return $bits ? "RSA, ${bits}-bit" : 'RSA';
+  }
+  return 'EC, ' . ( defined $k->{crv} ? $k->{crv} : '?' )  if $kty eq 'EC';
+  return 'OKP, ' . ( defined $k->{crv} ? $k->{crv} : '?' ) if $kty eq 'OKP';
+  if ( $kty eq 'oct' )
+  {
+    my $bits = 8 * length( _b64url_decode( $k->{k} ) );
+    return $bits ? "oct (symmetric), ${bits}-bit" : 'oct (symmetric)';
+  }
+  return length $kty ? $kty : 'unknown';
+}
+
+# True when a DER blob is a self-contained ASN.1 SEQUENCE: the outer tag is
+# SEQUENCE and its declared length matches the bytes present exactly (so a
+# truncated certificate is caught without needing an X.509 parser).
+sub _der_complete
+{
+  my $der = shift;
+  return 0 unless defined $der && length($der) >= 2;
+  return 0 unless ord( substr( $der, 0, 1 ) ) == 0x30;     # SEQUENCE
+  my $b = ord substr( $der, 1, 1 );
+  my ( $len, $hdr );
+  if ( $b < 0x80 ) { $len = $b; $hdr = 2; }
+  else
+  {
+    my $n = $b & 0x7f;
+    return 0 if $n == 0 || $n > 4 || length($der) < 2 + $n;
+    $len = 0;
+    $len = ( $len << 8 ) | ord( substr( $der, 2 + $_, 1 ) ) for 0 .. $n - 1;
+    $hdr = 2 + $n;
+  }
+  return ( $hdr + $len == length($der) ) ? 1 : 0;
+}
+
+# Diagnose an x5c entry (whitespace already stripped). Returns a precise HTML
+# message naming the defect, or undef when it is well-formed standard-base64 DER
+# of a complete certificate structure (decode_one then does the X.509 parse).
+sub _x5c_problem
+{
+  my $s = shift;
+  return 'the <code>x5c</code> entry is empty.' unless defined $s && length $s;
+  return 'this <code>x5c</code> entry contains base64url characters '
+       . '(<code>-</code> / <code>_</code>), but <code>x5c</code> must be '
+       . '<strong>standard</strong> base64 of the DER certificate (RFC 7517 '
+       . '&sect;4.7). It looks like a base64url value (such as a JWK modulus) was '
+       . 'pasted where a certificate belongs.'
+      if $s =~ /[-_]/;
+  if ( $s =~ m{([^A-Za-z0-9+/=])} )
+  {
+    return 'this <code>x5c</code> entry contains a character that is not valid '
+         . 'base64 (' . sprintf( '0x%02X', ord $1 ) . ').';
+  }
+  return 'this <code>x5c</code> entry is not a whole number of base64 quartets '
+       . '(length ' . length($s) . ').'
+      if length($s) % 4;
+  my $der = eval { MIME::Base64::decode_base64($s) };
+  return 'this <code>x5c</code> entry could not be base64-decoded.'
+      unless defined $der && length $der;
+  return 'the decoded ' . length($der) . ' bytes are not a complete DER '
+       . 'certificate &ndash; the outer SEQUENCE length does not match the data, '
+       . 'so the certificate is truncated or malformed.'
+      unless _der_complete($der);
+  return undef;
+}
+
+# DER INTEGER (TLV, hex) from an unsigned big-endian hex string: drop leading
+# zero octets, then prepend 00 when the top bit is set so it stays positive.
+sub _der_int_hex
+{
+  my $h = shift;
+  $h = '' unless defined $h;
+  $h =~ s/^(?:00)+//;
+  $h = '00' if $h eq '';
+  $h = '00' . $h if hex( substr( $h, 0, 2 ) ) & 0x80;
+  return '02' . _der_len( length($h) / 2 ) . $h;
+}
+
+# Build the canonical SubjectPublicKeyInfo (DER bytes) for a JWK's PUBLIC key,
+# the same encoding a certificate carries, so it can be compared byte-for-byte
+# with _spki_from_cert_der. Returns undef for an unknown/unsupported key type.
+sub _jwk_spki
+{
+  my $k   = shift;
+  my $kty = defined $k->{kty} ? $k->{kty} : '';
+  if ( $kty eq 'RSA' )
+  {
+    return undef unless defined $k->{n} && defined $k->{e};
+    my $body = _der_int_hex( unpack 'H*', _b64url_decode( $k->{n} ) )
+             . _der_int_hex( unpack 'H*', _b64url_decode( $k->{e} ) );
+    my $rsapub  = '30' . _der_len( length($body) / 2 ) . $body;
+    my $algid   = '300D06092A864886F70D0101010500';        # rsaEncryption + NULL
+    my $bs_body = '00' . $rsapub;                           # BIT STRING, 0 unused
+    my $bitstr  = '03' . _der_len( length($bs_body) / 2 ) . $bs_body;
+    my $spki    = $algid . $bitstr;
+    return pack 'H*', '30' . _der_len( length($spki) / 2 ) . $spki;
+  }
+  if ( $kty eq 'EC' )
+  {
+    my %crv = ( 'P-256' => 'prime256v1', 'P-384' => 'secp384r1',
+                'P-521' => 'secp521r1',  'secp256k1' => 'secp256k1' );
+    my $cv = $crv{ $k->{crv} // '' } or return undef;
+    my $e  = $EC_CURVE{$cv} or return undef;
+    my ( $coid, $clen ) = @$e;                              # $coid already a 06-TLV
+    my $x = unpack 'H*', _b64url_decode( $k->{x} );
+    my $y = unpack 'H*', _b64url_decode( $k->{y} );
+    $x = ( '0' x ( $clen * 2 - length $x ) ) . $x if length $x < $clen * 2;
+    $y = ( '0' x ( $clen * 2 - length $y ) ) . $y if length $y < $clen * 2;
+    return undef if length $x != $clen * 2 || length $y != $clen * 2;
+    my $algid_body = '06072A8648CE3D0201' . $coid;          # ecPublicKey + curve
+    my $algid  = '30' . _der_len( length($algid_body) / 2 ) . $algid_body;
+    my $point  = '0004' . $x . $y;                          # 00 unused | 04 | X | Y
+    my $bitstr = '03' . _der_len( length($point) / 2 ) . $point;
+    my $spki   = $algid . $bitstr;
+    return pack 'H*', '30' . _der_len( length($spki) / 2 ) . $spki;
+  }
+  if ( $kty eq 'OKP' )
+  {
+    my %oid = ( Ed25519 => '06032B6570', Ed448 => '06032B6571',
+                X25519  => '06032B656E', X448  => '06032B656F' );
+    my $o = $oid{ $k->{crv} // '' } or return undef;
+    return undef unless defined $k->{x};
+    my $algid   = '30' . _der_len( length($o) / 2 ) . $o;   # curve OID, no params
+    my $bs_body = '00' . unpack 'H*', _b64url_decode( $k->{x} );
+    my $bitstr  = '03' . _der_len( length($bs_body) / 2 ) . $bs_body;
+    my $spki    = $algid . $bitstr;
+    return pack 'H*', '30' . _der_len( length($spki) / 2 ) . $spki;
+  }
+  return undef;
+}
+
+# Does the JWK's PUBLIC key match the certificate in x5c[0]? A JWK that carries an
+# x5c must describe the same key the certificate does (RFC 7517 §4.7); a mismatch
+# means the key and certificate were paired wrongly. Compares the JWK's canonical
+# SubjectPublicKeyInfo to the certificate's, exactly (so the exponent and curve
+# must match too); on a non-exact result it falls back to a raw key-material
+# containment test, which still catches a genuinely different key. Returns
+# 'exact', 'material', 'mismatch', or undef (cannot tell).
+sub _jwk_matches_cert
+{
+  my ( $k, $der ) = @_;
+  my $cert_spki = eval { _spki_from_cert_der($der) };
+  return undef unless defined $cert_spki && length $cert_spki;
+
+  my $jwk_spki = _jwk_spki($k);
+  return 'exact' if defined $jwk_spki && length $jwk_spki && $jwk_spki eq $cert_spki;
+
+  my $kty = defined $k->{kty} ? $k->{kty} : '';
+  my $needle;
+  if ( $kty eq 'RSA' ) { ( $needle = _b64url_decode( $k->{n} ) ) =~ s/^\x00+//; }
+  elsif ( $kty eq 'EC' )
+  {
+    my $x = _b64url_decode( $k->{x} );
+    my $y = _b64url_decode( $k->{y} );
+    $needle = "\x04" . $x . $y if length $x && length $y;
+  }
+  elsif ( $kty eq 'OKP' ) { $needle = _b64url_decode( $k->{x} ); }
+  return undef unless defined $needle && length $needle;
+  return ( index( $cert_spki, $needle ) >= 0 ) ? 'material' : 'mismatch';
+}
+
+# Read the submitted JWK/JWKS text. ( $raw, undef ) on success, ( undef, '' )
+# when there is nothing yet (render the form), ( undef, $msg ) on an error.
+sub _jwk_input_text
+{
+  my $query = shift;
+  my $raw   = '';
+  my $fh    = eval { $query->upload('p_jwk_file') };
+  if ($fh) { local $/; binmode $fh; my $d = <$fh>; $raw = $d if defined $d; }
+  if ( !length $raw )
+  {
+    my $t = $query->param('p_jwk_text');
+    $raw = $t if defined $t && length $t;
+  }
+  return ( undef, '' ) unless defined $raw && $raw =~ /\S/;
+  return ( undef, 'The input is too large (limit ' . _upload_max_label() . ').' )
+      if length($raw) > _upload_max_bytes();
+  return ( $raw, undef );
+}
+
+sub _form_jwk
+{
+  my $query = shift;
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">JWK / JWKS viewer</h2>\n};
+  print qq{<p class="rev-detail">Inspect a JSON Web Key or key set (RFC 7517). }
+      . qq{Each key's type, curve or size, use, algorithm and <code>kid</code> are }
+      . qq{shown, with its RFC 7638 thumbprint. Private and secret members are }
+      . qq{detected and never echoed. An embedded certificate chain }
+      . qq{(<code>x5c</code>) is decoded and trust-checked like a pasted }
+      . qq{certificate, and <code>x5t</code> / <code>x5t#S256</code> are verified }
+      . qq{against it.</p>\n};
+  print $query->start_multipart_form( -method => 'POST' );
+  print qq{<input type="hidden" name="p_jwk" value="1">\n};
+  print qq{<div class="file-row"><label for="p_jwk_file">File (.json / .jwk / .jwks): </label>}
+      . qq{<input type="file" name="p_jwk_file" id="p_jwk_file" accept=".json,.jwk,.jwks,.txt"></div>\n};
+  print _upload_limit_hint();
+  print qq{<div class="file-row"><label for="p_jwk_text">or paste JSON: </label>}
+      . qq{<textarea name="p_jwk_text" id="p_jwk_text" class="cer-input" rows="12" }
+      . qq{placeholder='{ "keys": [ { "kty": "EC", "crv": "P-256", ... } ] }' }
+      . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+  print qq{<div class="action-row">};
+  print $query->submit( -name => 'p_jwkbtn', -value => 'Decode JWK', -class => 'btn' );
+  print qq{</div>\n};
+  print $query->end_form;
+  print qq{</div>\n};
+}
+
+# Render one key's summary table (no private/secret material).
+sub _render_jwk_key
+{
+  my ( $k, $idx ) = @_;
+  my $kty  = defined $k->{kty} ? $k->{kty} : '';
+  my $rows = '';
+  $rows .= row( 'kid', ( defined $k->{kid} && length $k->{kid} )
+      ? '<span class="v-mono">' . esc( $k->{kid} ) . '</span>'
+      : '<span class="rev-detail">(none)</span>' );
+  $rows .= row( 'Type / size', esc( _jwk_keysize($k) ) );
+
+  # RSA public exponent, as an integer (65537 = F4 is the near-universal value).
+  if ( $kty eq 'RSA' && defined $k->{e} && length $k->{e} )
+  {
+    ( my $eb = _b64url_decode( $k->{e} ) ) =~ s/^\x00+//;
+    if ( length($eb) && length($eb) <= 7 )
+    {
+      my $ev = 0; $ev = $ev * 256 + ord($_) for split //, $eb;
+      $rows .= row( 'Exponent (e)', esc($ev) . ( $ev == 65537 ? ' (F4)' : '' ) );
+    }
+  }
+
+  $rows .= row( 'Use',       esc( $k->{use} ) ) if defined $k->{use} && length $k->{use};
+  $rows .= row( 'Algorithm', esc( $k->{alg} ) ) if defined $k->{alg} && length $k->{alg};
+  $rows .= row( 'Key ops',   esc( join( ', ', grep { defined } @{ $k->{key_ops} } ) ) )
+      if ref $k->{key_ops} eq 'ARRAY' && @{ $k->{key_ops} };
+
+  # RFC 7517 §4.3: "use" and "key_ops" SHOULD NOT be present together.
+  $rows .= row( 'Note', '<span class="v-warn">&#9888; both <code>use</code> and '
+      . '<code>key_ops</code> are present &ndash; RFC 7517 &sect;4.3 recommends '
+      . 'not using them together</span>' )
+      if defined $k->{use} && length $k->{use}
+      && ref $k->{key_ops} eq 'ARRAY' && @{ $k->{key_ops} };
+
+  my $tp = _jwk_thumbprint($k);
+  $rows .= row( 'Thumbprint (RFC 7638)', defined $tp
+      ? '<span class="v-mono">' . esc($tp) . '</span> <span class="rev-detail">(SHA-256)</span>'
+      : '<span class="rev-detail">n/a for this key type</span>' );
+
+  my %priv = ( RSA => [qw/d p q dp dq qi/], EC => ['d'], OKP => ['d'], oct => ['k'] );
+  my $has_priv = 0;
+  for my $m ( @{ $priv{$kty} || [] } ) { $has_priv = 1 if defined $k->{$m} && length $k->{$m}; }
+  if ( $kty eq 'oct' )
+  {
+    $rows .= row( 'Visibility', '<span class="st-failed">symmetric secret &ndash; not displayed</span>' );
+  }
+  elsif ($has_priv)
+  {
+    $rows .= row( 'Visibility', '<span class="st-failed">PRIVATE key &ndash; private parameters present, not displayed</span>' );
+  }
+  else
+  {
+    $rows .= row( 'Visibility', '<span class="st-success">public key</span>' );
+  }
+
+  $rows .= row( 'x5u', '<span class="v-mono">' . esc( $k->{x5u} ) . '</span>'
+      . ' <span class="rev-detail">(certificate URL - not fetched)</span>' )
+      if defined $k->{x5u} && length $k->{x5u};
+
+  # x5c-derived checks - only when x5c[0] is a usable certificate; against a
+  # broken x5c a "mismatch" would be misleading.
+  if ( ref $k->{x5c} eq 'ARRAY' && @{ $k->{x5c} } )
+  {
+    ( my $c = defined $k->{x5c}[0] ? $k->{x5c}[0] : '' ) =~ s/\s+//g;
+    my $bad = _x5c_problem($c);
+    if ($bad)
+    {
+      $rows .= row( 'Certificate binding', '<span class="rev-detail">cannot check '
+          . '&ndash; x5c[0] is not a valid certificate</span>' );
+      for my $field ( 'x5t', 'x5t#S256' )             # not qw// - the '#' trips it
+      {
+        next unless defined $k->{$field} && length $k->{$field};
+        $rows .= row( $field, '<span class="rev-detail">cannot verify &ndash; '
+            . 'x5c[0] is not a valid certificate</span>' );
+      }
+    }
+    else
+    {
+      my $der = MIME::Base64::decode_base64($c);
+
+      # the JWK and its certificate must describe the SAME public key
+      my $bind = _jwk_matches_cert( $k, $der );
+      my %bmsg = (
+        exact    => '<span class="st-success">the public key matches x5c[0] '
+                  . '(exact SPKI match)</span>',
+        material => '<span class="st-success">the public key matches x5c[0]</span>',
+        mismatch => '<span class="st-failed">the public key does NOT match x5c[0] '
+                  . '&ndash; key and certificate are mismatched</span>',
+      );
+      $rows .= row( 'Certificate binding', ( defined $bind && $bmsg{$bind} )
+          ? $bmsg{$bind}
+          : '<span class="rev-detail">could not compare the keys</span>' );
+
+      require Digest::SHA;
+      for my $pair ( [ 'x5t', \&Digest::SHA::sha1 ], [ 'x5t#S256', \&Digest::SHA::sha256 ] )
+      {
+        my ( $field, $fn ) = @$pair;
+        next unless defined $k->{$field} && length $k->{$field};
+        ( my $got = $k->{$field} ) =~ s/\s+//g;
+        my $ok = _b64url_encode( $fn->($der) ) eq $got;
+        $rows .= row( $field, $ok
+            ? '<span class="st-success">matches x5c[0]</span>'
+            : '<span class="st-failed">does NOT match x5c[0]</span>' );
+      }
+    }
+  }
+
+  # Each key sits in the standard green result panel, like a decoded certificate.
+  my $title = qq{<span class="cert-index">Key #$idx</span>}
+      . ( ( defined $k->{kid} && length $k->{kid} )
+          ? qq{<span class="cn">} . esc( $k->{kid} ) . qq{</span>} : '' );
+  return qq{<div class="tool-section">\n}
+       . qq{<h2 class="tool-section-title">$title</h2>\n}
+       . qq{<table class="kv">\n$rows</table>\n}
+       . qq{</div>\n};
+}
+
+sub jwk_decode_page
+{
+  my $query = shift;
+  page_head( $query, no_store => 1 );
+  print "<h1>JWK / JWKS viewer</h1>\n";
+
+  if ( !$HAVE_JSON )
+  {
+    print _tool_topnav( $query, 'jwk' );
+    print page_banner( 'error', '&#9888; The JWK viewer needs the JSON::PP '
+        . 'module, which is not available in this build.' );
+    page_foot( $query, new_query => 1 );
+    return;
+  }
+
+  my ( $raw, $err ) = _jwk_input_text($query);
+  if ( !defined $raw )
+  {
+    print _tool_topnav( $query, 'jwk' );
+    print page_banner( 'error', '&#9888; ' . esc($err) ) if defined $err && length $err;
+    _form_jwk($query);
+    page_foot( $query, new_query => 0 );
+    return;
+  }
+
+  my $data = eval { JSON::PP->new->utf8->decode($raw) };
+  if ( $@ || !defined $data )
+  {
+    print _tool_topnav( $query, 'jwk' );
+    print page_banner( 'error', '&#9888; This is not valid JSON.' );
+    _form_jwk($query);
+    page_foot( $query, new_query => 0 );
+    return;
+  }
+
+  my @keys;
+  if    ( ref $data eq 'HASH' && ref $data->{keys} eq 'ARRAY' ) { @keys = @{ $data->{keys} }; }
+  elsif ( ref $data eq 'HASH' && defined $data->{kty} )         { @keys = ($data); }
+  else
+  {
+    print _tool_topnav( $query, 'jwk' );
+    print page_banner( 'error', '&#9888; JSON parsed, but it is neither a JWKS '
+        . '(a "keys" array) nor a single JWK (a "kty" member).' );
+    _form_jwk($query);
+    page_foot( $query, new_query => 0 );
+    return;
+  }
+
+  print _result_topnav($query);                     # New query + Tools (results)
+  my $MAXK = 50;
+  my $ntot = scalar @keys;
+  if ( @keys > $MAXK )
+  {
+    print qq{<div class="cert-error">The set holds $ntot keys; showing the first }
+        . qq{$MAXK.</div>\n};
+    @keys = @keys[ 0 .. $MAXK - 1 ];
+  }
+  print qq{<p class="summary-line">Found $ntot key} . ( $ntot == 1 ? '' : 's' )
+      . qq{ in the input.</p>\n};
+
+  my @x5c_meta;
+  my $cn  = 0;
+  my $idx = 0;
+  for my $k (@keys)
+  {
+    $idx++;
+    unless ( ref $k eq 'HASH' )
+    {
+      print qq{<div class="cert-error">Key #$idx is not a JSON object - skipped.</div>\n};
+      next;
+    }
+    print _render_jwk_key( $k, $idx );
+
+    next unless ref $k->{x5c} eq 'ARRAY' && @{ $k->{x5c} };
+    my $xi = 0;
+    for my $b64 ( @{ $k->{x5c} } )
+    {
+      $xi++;
+      ( my $clean = defined $b64 ? $b64 : '' ) =~ s/\s+//g;
+      my $prob = _x5c_problem($clean);
+      if ( defined $prob )
+      {
+        # Precise, on-screen reason instead of a generic "could not decode".
+        print qq{<div class="tool-section">\n}
+            . qq{<h2 class="tool-section-title"><span class="cert-index">x5c #$xi</span>}
+            . qq{ invalid certificate</h2>\n}
+            . qq{<div class="cert-error">&#9888; $prob</div>\n}
+            . qq{</div>\n};
+        next;
+      }
+      my $der = MIME::Base64::decode_base64($clean);
+      my ( $h, $meta ) = decode_one( MIME::Base64::encode_base64($der), ++$cn, 0, 0 );
+      print $h;
+      push @x5c_meta, $meta if $meta;
+    }
+  }
+
+  if (@x5c_meta)
+  {
+    print intercept_banner( [ map { $_->{der} } grep { $_->{der} } @x5c_meta ] );
+    print chain_controls( \@x5c_meta );
+  }
+
+  page_foot( $query, new_query => 1 );
 }
 
 #------------------------------------------------------------------------------#
@@ -13741,6 +14274,11 @@ if ( defined $query->param('p_cms')
      || _norm_tool( scalar $query->param('tool') ) eq 'cms' )
 { cms_decode_page($query); %CRL_MEM = (); exit 0; }
 
+# JWK / JWKS viewer tile (?tool=jwk or a p_jwk submission). Own page, own exit.
+if ( defined $query->param('p_jwk')
+     || _norm_tool( scalar $query->param('tool') ) eq 'jwk' )
+{ jwk_decode_page($query); %CRL_MEM = (); exit 0; }
+
 # Input may be pasted text and/or uploaded files, each of which may be PEM,
 # PKCS#7, or binary DER. normalize_blob() converts everything to PEM text; the
 # results are concatenated and any text outside BEGIN/END markers is ignored.
@@ -14224,6 +14762,13 @@ elsif ( defined $cert_in && length $cert_in )
           . qq{X.509 CRLs and PKCS#1/PKCS#8 private keys &ndash; not SSH keys. If }
           . qq{you need the key in a PKCS#8 / PEM form, convert it first with }
           . qq{<code>ssh-keygen</code>.</div>\n};
+    }
+    elsif ( $HAVE_JSON && _looks_like_jwk($cert_in) )
+    {
+      print qq{<div class="login-notice">This looks like a }
+          . qq{<strong>JWK / JWKS</strong> (JSON Web Key). Use the }
+          . qq{<a href="} . _tool_url('jwk') . qq{">JWK / JWKS viewer</a> tile to }
+          . qq{inspect it &ndash; this box decodes PEM/DER X.509 objects.</div>\n};
     }
     else
     {
