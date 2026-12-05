@@ -7,6 +7,61 @@ the project aims to follow [Semantic Versioning](https://semver.org/).
 The `$VERSION` string in `decode_cer.mpl` is the authoritative build number and
 is stamped into the rendered documentation.
 
+## [1.2.7] - 2026-12-05
+
+OCSP joins the revocation proxy↔direct fallback, completing the resilience work
+begun in 1.2.6. No change to certificate decoding or the trust verdict.
+
+### Added
+- **OpenSSH-key hint.** Pasting an SSH key (OpenSSH PEM block or an
+  `authorized_keys` public line) into the decoder now returns a tailored "this is
+  an SSH key, not X.509" message instead of the generic "no PEM block" notice.
+- **Glossary tile.** A new, always-available "Glossary" tile (kept last on the
+  landing page) opens an in-app, letter-grouped glossary of the abbreviations the
+  tool uses plus the wider PKI/TLS/web-security terms — no need to open the README.
+- **OCSP: automatic proxy↔direct fallback.** The OCSP responder fetch now falls
+  back the same way CRL and AIA already do (1.2.6): if it cannot connect on the
+  route the config picked, it retries once via the other route, within the
+  request budget. Only connection-level failures fall back; an OCSP transport
+  error that is a real HTTP answer does not. The fallback lives in the single
+  shared `ocsp_check`, so it is active for **every** entry point — paste, file
+  upload, PKCS#12/keystore and the live-server check. The direct route keeps the
+  full SSRF vetting (IP-pinned to the already-resolved, already-allowed address).
+
+### Changed
+- **Trust-verification legend reworked.** The TRUSTED / UNTRUSTED / DISTRUSTED /
+  REJECTED definitions are now a bulleted list, each verdict self-contained and
+  colour-matched to its table badge. The closing note states the CA check
+  precisely as *CA capability* (`basicConstraints cA:TRUE` with `keyCertSign`)
+  rather than the looser "CA key usage".
+- **Decode spinner names AIA.** The latency hint now reads "Revocation and issuer
+  lookups (CRL / OCSP / AIA)" — issuer fetches are outbound, proxied and cached
+  like revocation, so they belong in the warning.
+
+### Fixed
+- **Config: an inline `# comment` after a value silently disabled the setting.**
+  The loader stripped whole-line and trailing-whitespace only, so a value such as
+  `ALLOW_CSR_MAIL = 1  # master switch` was read as `1  # master switch` — which,
+  for a boolean, failed its exact-match coercion and became **0** (and the CSR
+  mail composer never appeared, with no error). Values now drop a
+  whitespace-introduced trailing `# …` comment; a value that must contain a
+  literal ` #` is quoted (an inner `#` inside quotes is preserved). Applies to
+  every config key, string and boolean alike.
+- **Generated-CSR page was missing the top nav.** The CSR *generator* result page
+  did not emit the standard **New query / ← Tools** top-nav bar that every other
+  result page shows; it now does (bottom nav was already present).
+
+### Documented
+- **README glossary.** A glossary, grouped by letter, now defines the
+  abbreviations the tool and its output use (AIA, CRL, OCSP, SAN, SCT, SPKI,
+  STARTTLS, X.509, …) plus the wider PKI/TLS/web-security terms that place them in
+  context (PKI, PKIX, HSTS, ACME, CA/B Forum, JWT, mTLS, …).
+- **Container hardening: the deferred "S8" audit items.** README *Security notes*
+  now records which container-audit findings are intentionally **not** applied —
+  a non-root in-image `USER` and a toolchain-stripping multi-stage build — and
+  why they are a deliberate trade-off (not an escalation path) under the shipped
+  rootless, read-only-root-FS Quadlet, rather than an oversight.
+
 ## [1.2.6] - 2026-12-05
 
 Online-check proxy control and revocation resilience. No change to certificate
@@ -42,6 +97,15 @@ decoding or the trust verdict.
   online-check intro now say that *non-local outbound lookups (CRL/OCSP
   revocation and AIA issuer fetches)* use the proxy — the AIA chain-completion
   fetches follow the same proxy rule, which the note previously omitted.
+- **Chain diagram: duplicate certs and a mislabeled node.** The *Certificate
+  chain* view now collapses byte-identical duplicates (a PKCS#12 often carries
+  the same CA cert twice — an ELSTER `.pfx` repeats SoftCA/RootCA) so each unique
+  cert appears once, and labels each node by its own basicConstraints (`is_ca`)
+  rather than by whether something in the set is issued by it. Previously a
+  duplicated CA cert with no children in the graph was drawn as a separate node
+  and mislabeled "end-entity". Distinct certs that only share a Subject DN
+  (cross-signs, or ELSTER's two same-CN signing/encryption leaves) differ by
+  fingerprint and are still shown separately.
 
 ### Note
 - OCSP uses a distinct openssl-POST fetch path; its proxy↔direct fallback is not

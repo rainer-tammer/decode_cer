@@ -34,4 +34,14 @@ like( $render, qr/<pre class="mermaid">.*?\$cache_note.*?class="chain-text"/s,
 # chain_controls must no longer print the caption itself
 unlike( $ctrls, $NOTE, 'chain_controls no longer emits the caption' );
 
+# the chain diagram collapses byte-identical duplicates (a PKCS#12 may carry the
+# same CA cert twice, e.g. an ELSTER .pfx) and labels a node by the cert's own
+# basicConstraints (is_ca), not by whether something here is issued by it.
+like( $render, qr/\{ !\$seen\{ lc _fp\( \$_->\{der\} \)/,
+      'render_chain dedups byte-identical certs by fingerprint' );
+like( $render, qr/\$m->\{is_ca\}\s*\?\s*'intermediate CA'/,
+      'a node is a CA by its own basicConstraints, not its graph position' );
+unlike( $render, qr/!\$is_parent\{\$idx\} \? 'end-entity'/,
+      'the old graph-position role heuristic is gone' );
+
 done_testing();

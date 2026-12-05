@@ -9,7 +9,7 @@ as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship
-> with the package. Reflects **v1.2.6**.
+> with the package. Reflects **v1.2.7**.
 
 ---
 
@@ -140,6 +140,12 @@ version, run mode (CGI or mod_perl) and deployment environment
 - **Revocation timing** — a one-line summary reports how long the CRL/OCSP
   lookups took and how many certs were checked, shown inside the **OCSP
   revocation** box when OCSP ran (otherwise on its own).
+- **Proxy↔direct fallback** — every revocation/issuer fetch (CRL, OCSP and AIA)
+  that cannot connect on the route the config picked retries once via the other
+  route, within the request budget, so a split-horizon distribution point or
+  responder resolves without a manual proxy switch. Only connection-level
+  failures fall back (an HTTP status is a real answer); the direct route keeps
+  the full SSRF vetting.
 
 ---
 
@@ -194,8 +200,10 @@ version, run mode (CGI or mod_perl) and deployment environment
   binary built with `enable-ssl3 enable-ssl3-method` (the container image is).
 - **StartTLS** for `smtp` / `imap` / `pop3` / `ftp` (implicit TLS otherwise).
 - **Proxy-aware** — non-local targets tunnelled via a built-in Perl `CONNECT`
-  forwarder (works even on OpenSSL 1.0.2u); a **Disable proxy** toggle forces a
-  direct connection.
+  forwarder (works even on OpenSSL 1.0.2u); a 3-way **Proxy** control
+  (*Auto* / *Force direct* / *Force proxy*) overrides routing per check — *Force
+  proxy* reaches a split-horizon `LOCAL_NETWORK` host via the proxy, *Force
+  direct* is the old bypass (the legacy `p_no_proxy=1` still maps to it).
 - **SSRF-guarded** — loopback, link-local and multicast always refused; private
   ranges refused unless covered by `LOCAL_NETWORK`; the vetted IP is pinned
   against DNS rebinding.

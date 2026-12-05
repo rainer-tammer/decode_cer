@@ -66,16 +66,16 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 0, 0, 0, 0 );
     local $CA_VIEWER_ON = 0;                                     # no CA cache
     my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );
-    is_deeply( [ map { $_->{id} } @a ], [qw/decode truststore/],
-               'Decode + Trust Store Viewer when nothing else is available' );
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode truststore glossary/],
+               'Decode + Trust Store Viewer (+ always-on Glossary) when nothing else is available' );
 }
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
     local $CA_VIEWER_ON = 1;
     my $q = MockQ->new({}); $q->{https} = 1;
     my @a = grep { $_->{avail} } _tool_defs($q);
-    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online cms truststore cachedca/],
-               'all tools when everything is available and HTTPS' );
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online cms truststore cachedca glossary/],
+               'all tools when everything is available and HTTPS (glossary last)' );
 }
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
@@ -98,8 +98,8 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     like( $out, qr/\?tool=online/,            'a tile links to its tool via ?tool=' );
     like( $out, qr/\?tool=truststore/,        'the Trust Store Viewer tile is present' );
     like( $out, qr/<svg class="tile-ic"/,     'tile carries an inline icon' );
-    is( scalar( () = $out =~ /class="tool-tile"/g ), 5,
-        'one tile per available tool (decode + csr + online + cms + truststore here)' );
+    is( scalar( () = $out =~ /class="tool-tile"/g ), 6,
+        'one tile per available tool (decode + csr + online + cms + truststore + glossary here)' );
 }
 
 done_testing();

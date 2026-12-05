@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.2.6';
+our $VERSION = '1.2.7';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -863,8 +863,22 @@ sub load_config
     $line =~ s/^\s+//;
     next if $line eq '' || $line =~ /^#/;
     my ( $k, $v ) = $line =~ /^(\w+)\s*=\s*(.*)$/ or next;
-    $v =~ s/\s+\z//;
-    $v =~ s/^(["'])(.*)\1\z/$2/;                  # strip matching surrounding quotes
+    # Value parsing. A quoted value is taken verbatim between the outermost
+    # matching quotes (so an inner '#' survives), with an optional trailing inline
+    # comment allowed after the closing quote. An unquoted value drops a trailing
+    # inline comment introduced by whitespace + '#'. Admins annotate config lines
+    # this way (the shipped templates model it); without this a boolean such as
+    # `ALLOW_CSR_MAIL = 1  # master switch` fails its exact-match coercion and
+    # silently reads as 0. A value that must contain a literal ' #' is quoted.
+    if ( $v =~ /^(["'])(.*)\1\s*(?:#.*)?$/ )
+    {
+      $v = $2;                                    # quoted: inner text, '#' preserved
+    }
+    else
+    {
+      $v =~ s/\s+#.*\z//;                          # unquoted: strip inline comment
+      $v =~ s/\s+\z//;                             # and any trailing whitespace
+    }
     # keys are case-insensitive; resolve to the canonical whitelist spelling,
     # and accept the pre-rename proxy keys as deprecated aliases
     my $uk = uc $k;
@@ -2644,7 +2658,7 @@ sub page_head
       qq{<div class="$spin_cls" id="decode-spinner" role="status" aria-live="polite" aria-hidden="$spin_hidden">\n}
     . qq{  <div class="spinner-box"><div class="spinner"></div>\n}
     . qq{    <div class="spinner-text">Decoding&hellip;</div>\n}
-    . qq{    <div class="spinner-sub">Revocation checks (CRL / OCSP) query the network}
+    . qq{    <div class="spinner-sub">Revocation and issuer lookups (CRL / OCSP / AIA) query the network}
     . ( proxy_active() ? ' through the proxy' : '' )
     . qq{ and may take a moment.</div>\n}
     . qq{    <div class="spinner-sub">The first download of a large CRL (e.g. Sectigo) can take several minutes; it is then cached, so later checks are fast.</div>\n}
@@ -3359,6 +3373,8 @@ sub _form_online { my $query = shift;
           . qq{fetches) use the proxy (<code>} . esc($PROXY) . qq{</code>).</li>\n};
       print qq{<li>Proxy excludes (reached directly): <code>} . esc($LOCAL_NETWORK)
           . qq{</code></li>\n} if length $LOCAL_NETWORK;
+      print qq{<li>If a lookup can&rsquo;t connect on that route, it retries once }
+          . qq{via the other route (proxy&#8596;direct), within the request budget.</li>\n};
       print qq{</ul>\n};
     }
     # Prefill from the submitted values so a failed check (bad host:port, fetch
@@ -3982,6 +3998,10 @@ sub _tool_defs
     { id => 'cachedca', title => 'Cached CA Viewer', icon => 'cachedca',
       desc  => 'Browse the harvested intermediates and roots used to complete chains.',
       avail => ca_enabled(), render => \&_form_cachedca },
+    # Glossary is reference content, always available, and must stay LAST.
+    { id => 'glossary', title => 'Glossary', icon => 'glossary',
+      desc  => 'Plain-language definitions of the abbreviations this tool uses (AIA, CRL, OCSP, SAN, X.509, ...) and the wider PKI/TLS terms.',
+      avail => 1, render => \&_form_glossary },
   );
 }
 
@@ -3991,7 +4011,7 @@ sub _norm_tool
   my $raw = shift;
   return '' unless defined $raw;
   $raw =~ s/^\s+|\s+$//g;
-  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca)$/ ? $raw : '';
+  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|glossary)$/ ? $raw : '';
 }
 
 # The tool a results/error page belongs to, inferred from the action parameter
@@ -4031,6 +4051,7 @@ sub _tile_icon
     cms    => '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/><path d="M8.5 14.5l2 2 4-4"/>',
     truststore => '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
     cachedca   => '<ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v14c0 1.7 3.1 3 7 3s7-1.3 7-3V5"/><path d="M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>',
+    glossary   => '<path d="M12 7v13"/><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v15h5.5a2.5 2.5 0 0 1 2.5 2.5z"/>',
   );
   my $d = $p{$id} || $p{decode};
   return qq{<svg class="tile-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">$d</svg>};
@@ -4038,6 +4059,97 @@ sub _tile_icon
 
 # The landing screen: a responsive grid of tool tiles. Each tile links to its
 # tool via ?tool=<id>; only available tools are passed in.
+# Glossary content, in display order (already alphabetical). Each entry is
+# [ term_html, definition_html ]; the term may carry <code>. Keep this in step
+# with the "Glossary" section of README.md - both are maintained by hand.
+sub _glossary_entries
+{
+  return (
+    [ 'ACME', q{Automatic Certificate Management Environment. The protocol (RFC 8555) that automates certificate issuance and renewal, popularised by Let's Encrypt.} ],
+    [ 'AIA', q{Authority Information Access. A certificate extension (RFC 5280) that tells a verifier where to find online information about the issuing CA - chiefly the <em>CA Issuers</em> URL (used to fetch a missing intermediate) and the <em>OCSP</em> responder URL.} ],
+    [ 'AKI', q{Authority Key Identifier. Identifies the public key of the CA that signed this certificate; pairs with the SKI to link a certificate to its issuer.} ],
+    [ 'ASN.1', q{Abstract Syntax Notation One. The structure-definition language X.509 is written in; DER is one way to encode it.} ],
+    [ 'BasicConstraints (<code>cA</code>)', q{The extension that marks whether a certificate may act as a CA (<code>cA:TRUE</code>) and, via <code>pathLenConstraint</code>, how many CAs may sit below it in a path.} ],
+    [ 'CA', q{Certificate Authority. An entity that issues and signs certificates; a trust anchor is a self-signed root CA.} ],
+    [ 'CAA', q{Certification Authority Authorization. A DNS record naming which CAs may issue certificates for a domain.} ],
+    [ 'CA/B Forum', q{CA/Browser Forum. The body whose Baseline Requirements govern publicly trusted certificates.} ],
+    [ 'CCADB', q{Common CA Database. The shared root-program database behind the Mozilla and Microsoft trust lists.} ],
+    [ 'CMS', q{Cryptographic Message Syntax. The IETF successor to PKCS#7 for signed and enveloped data.} ],
+    [ 'CN', q{Common Name. The subject's primary name field (for TLS historically the hostname, now carried in the SAN).} ],
+    [ 'CRL', q{Certificate Revocation List. A CA-signed, periodically published list of revoked certificate serial numbers. Its location is the <em>CRL distribution point</em> (CRL DP).} ],
+    [ 'CSR', q{Certificate Signing Request (PKCS#10). A signed request carrying a public key and subject, submitted to a CA to obtain a certificate.} ],
+    [ 'CT', q{Certificate Transparency. Public append-only logs of issued certificates; see SCT.} ],
+    [ 'DER', q{Distinguished Encoding Rules. The binary encoding of an X.509 structure; PEM is its base64 wrapping.} ],
+    [ 'DN', q{Distinguished Name. The ordered set of RDNs naming a subject or issuer (e.g. <code>CN=..., O=..., C=...</code>).} ],
+    [ 'DV / OV / EV', q{Domain-, Organization- and Extended-Validation: the three assurance levels, by how thoroughly the CA verifies the subject.} ],
+    [ 'ECDSA / EdDSA', q{Elliptic Curve, and Edwards-curve, Digital Signature Algorithms - the two elliptic-curve signature families (alongside RSA).} ],
+    [ 'EKU', q{Extended Key Usage. Restricts the purposes a certificate may serve (e.g. TLS server or client authentication).} ],
+    [ 'FQDN', q{Fully Qualified Domain Name. A complete hostname including every domain label (e.g. <code>host.example.com</code>).} ],
+    [ 'HSM', q{Hardware Security Module. Tamper-resistant hardware that stores CA private keys and performs the signing.} ],
+    [ 'HSTS', q{HTTP Strict Transport Security. A response header (RFC 6797) that tells browsers to reach a site over HTTPS only.} ],
+    [ 'HTTPS', q{HTTP over TLS.} ],
+    [ 'IETF', q{Internet Engineering Task Force. The body that publishes the RFC standards, including RFC 5280.} ],
+    [ 'ITU-T', q{The telecommunication standards body that defines X.509.} ],
+    [ 'JWT', q{JSON Web Token. A signed or encrypted JSON credential (RFC 7519); related to X.509 only in that both carry signed claims.} ],
+    [ 'KU', q{Key Usage. The low-level operations a key is permitted (e.g. <code>keyCertSign</code>, <code>digitalSignature</code>, <code>keyEncipherment</code>).} ],
+    [ 'MITM', q{Man-in-the-Middle. An attacker who intercepts a connection; trust validation exists to detect exactly this.} ],
+    [ 'mTLS', q{Mutual TLS. TLS in which both client and server present certificates.} ],
+    [ 'OCSP', q{Online Certificate Status Protocol. A request/response protocol for checking a single certificate's revocation status in real time.} ],
+    [ 'OID', q{Object Identifier. The dotted-number namespace (e.g. <code>2.5.29.19</code>) that names X.509 extensions and algorithms.} ],
+    [ 'PEM', q{Privacy-Enhanced Mail. The base64 <code>-----BEGIN...-----</code> text encoding of DER.} ],
+    [ 'PFX / PKCS#12', q{A password-protected container bundling a certificate (and its chain) with the matching private key.} ],
+    [ 'PKCS', q{Public Key Cryptography Standards. The RSA-authored family this tool meets often: #7 (messages), #8 (keys), #10 (CSRs), #12 (bundles).} ],
+    [ 'PKCS#7', q{A container for certificates and/or signed data (a chain without private keys).} ],
+    [ 'PKCS#8', q{A standard private-key container, optionally encrypted.} ],
+    [ 'PKI', q{Public Key Infrastructure. The whole system of CAs, certificates, revocation and trust that lets parties verify each other's keys.} ],
+    [ 'PKIX', q{The IETF profile of X.509 for the Internet (the working group behind RFC 5280).} ],
+    [ 'RA', q{Registration Authority. The entity that verifies a request before a CA issues; often combined with the CA.} ],
+    [ 'RDN', q{Relative Distinguished Name. One component of a DN (e.g. <code>CN=example</code>).} ],
+    [ 'RFC', q{Request for Comments. The IETF standards series; X.509 for the Internet is profiled by RFC 5280.} ],
+    [ 'RSA / RSASSA-PSS', q{The Rivest-Shamir-Adleman public-key algorithm; PSS is its modern probabilistic signature scheme.} ],
+    [ 'SAN', q{Subject Alternative Name. The extension listing the names (DNS, IP, email, URI) a certificate is valid for.} ],
+    [ 'SCT', q{Signed Certificate Timestamp. A CT log's signed proof that a certificate was logged; Chrome's <em>SCTNotAfter</em> distrust keys off it.} ],
+    [ 'SHA', q{Secure Hash Algorithm (e.g. SHA-256), the digest family used in fingerprints and signatures.} ],
+    [ 'SKI', q{Subject Key Identifier. A hash of this certificate's public key; pairs with the AKI.} ],
+    [ 'SNI', q{Server Name Indication. The TLS handshake field naming the host, so a server can present the right certificate.} ],
+    [ 'SPKI', q{Subject Public Key Info. The public-key structure; its fingerprint links a cross-signed CA to its root.} ],
+    [ 'SSL', q{Secure Sockets Layer. The deprecated predecessor of TLS; the name persists colloquially.} ],
+    [ 'SSRF', q{Server-Side Request Forgery. The attack class the online and revocation fetchers are hardened against.} ],
+    [ 'STARTTLS', q{An in-band upgrade from a plaintext protocol (SMTP, IMAP, ...) to TLS on the same port; the live-server check can drive it.} ],
+    [ 'TLS', q{Transport Layer Security. The protocol behind HTTPS that the live-server check speaks.} ],
+    [ 'URI / URL', q{Uniform Resource Identifier / Locator. The address forms that appear in SAN, AIA and CRL-distribution-point entries.} ],
+    [ 'X.509', q{The ITU-T standard for public-key certificates, profiled for the Internet by RFC 5280.} ],
+  );
+}
+
+# The Glossary tile (?tool=glossary): the abbreviations, grouped by first letter,
+# rendered straight onto the page - no form, no submit. Reference content only.
+sub _form_glossary
+{
+  my ($query) = @_;
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">Glossary</h2>\n};
+  print qq{<p class="rev-detail">Plain-language definitions of the abbreviations this tool and its output use, plus the wider PKI, TLS and web-security terms that place them in context.</p>\n};
+  my $cur = '';
+  for my $row ( _glossary_entries() )
+  {
+    my ( $term, $def ) = @$row;
+    ( my $plain = $term ) =~ s/<[^>]+>//g;             # letter from the visible term
+    my ($L) = $plain =~ /([A-Za-z])/;
+    $L = uc( $L // '#' );
+    if ( $L ne $cur )
+    {
+      print qq{</ul>\n} if length $cur;
+      print qq{<h3 class="glossary-letter">$L</h3>\n};
+      print qq{<ul class="rev-detail trust-legend glossary-list">\n};
+      $cur = $L;
+    }
+    print qq{<li><strong>$term</strong> &mdash; $def</li>\n};
+  }
+  print qq{</ul>\n} if length $cur;
+  print qq{</div>\n};
+}
+
 sub _render_tiles
 {
   my ( $query, $tools ) = @_;
@@ -4828,7 +4940,8 @@ sub crl_options_html
   {
     $out .= qq{<p class="rev-detail">Non-local outbound lookups (CRL/OCSP }
           . qq{revocation and AIA issuer fetches) use the proxy }
-          . qq{(} . esc($PROXY) . qq{).</p>\n};
+          . qq{(} . esc($PROXY) . qq{), with a one-shot fallback to a direct }
+          . qq{connection if the proxy cannot reach a target.</p>\n};
   }
   return $out;
 }
@@ -4922,6 +5035,18 @@ sub extract_key_blocks
     pos($text) = $full_end;
   }
   return @blocks;
+}
+
+# True when the pasted text is an SSH key - an OpenSSH PEM block or a classic
+# authorized_keys public line - rather than an X.509 / PKI object. Used only to
+# give a tailored "wrong ecosystem" hint; this tool does not decode SSH keys.
+sub _looks_like_ssh_key
+{
+  my $t = shift;
+  return 0 unless defined $t;
+  return 1 if $t =~ /-----BEGIN OPENSSH (?:PRIVATE|PUBLIC) KEY-----/;
+  return 1 if $t =~ /^\s*(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-)/m;
+  return 0;
 }
 
 #------------------------------------------------------------------------------#
@@ -5903,6 +6028,12 @@ sub render_chain
 {
   my $metas = shift;
   my @c = grep { defined } @{$metas};
+  # Collapse byte-identical duplicates (a PKCS#12 often carries the same CA cert
+  # more than once - an ELSTER .pfx repeats SoftCA/RootCA): the chain is about
+  # unique certificates, so each appears once, keeping its first index. Distinct
+  # certs that merely share a Subject DN (cross-signs, or ELSTER's two same-CN
+  # signing/encryption leaves) have different fingerprints and are kept.
+  { my %seen; @c = grep { !$seen{ lc _fp( $_->{der} ) }++ } @c; }
   return '' if @c < 2;
 
   # Subject DN -> index (first wins); index -> meta.  Match on a normalised DN
@@ -5940,8 +6071,11 @@ sub render_chain
   for my $m (@c)
   {
     my $idx = $m->{idx};
+    # Classify by the certificate's own basicConstraints (is_ca), not by whether
+    # something in this set happens to be issued by it - so a CA cert with no
+    # children here is still shown as a CA, never as an "end-entity".
     my $tag = $m->{selfsigned} ? 'root (self-signed)'
-            : ( !$is_parent{$idx} ? 'end-entity' : 'intermediate CA' );
+            : ( $m->{is_ca}    ? 'intermediate CA' : 'end-entity' );
     $tag .= $m->{from_aia} ? ', fetched via AIA'
           : $m->{from_cache} ? ', from cache' : '';
     push @nodes, sprintf( '  c%d["%d: %s (%s)"]',
@@ -9832,6 +9966,7 @@ sub csr_generate_page
 
   # Success: now emit the page and show the generated CSR (and key, if new).
   page_head( $query, no_store => 1 );
+  print _result_topnav($query);               # "New query" / "<- Tools", as on every result page
   print "<h1>Certificate signing request</h1>\n";
 
   #--- the CSR (public) -----------------------------------------------------
@@ -12070,11 +12205,12 @@ sub openssl_capture
 sub proxied_ua
 {
   require LWP::UserAgent;
-  my $host = shift;
+  my ( $host, $no_proxy, $force_proxy ) = @_;
   my $ua = LWP::UserAgent->new( timeout => $CRL_TIMEOUT, agent => 'decode_cer-ocsp/1.0' );
   $ua->max_size($CRL_MAX);       # F4: bound the OCSP response size
   $ua->max_redirect(0);          # do not auto-follow responder redirects (F-02)
-  my $route = apply_proxy_to_ua( $ua, ( defined $host ? $host : '' ), 0 );
+  my $route = apply_proxy_to_ua( $ua, ( defined $host ? $host : '' ),
+                                 $no_proxy, undef, $force_proxy );
   return wantarray ? ( $ua, $route ) : $ua;
 }
 
@@ -12200,8 +12336,15 @@ sub ocsp_check
 
     # One fetch+verify attempt. Returns ( $kind, $info ) where $kind is one of
     # good | revoked | unknown | verify | respstatus | transport.
+    # $last_connfail records whether the LAST attempt failed because the responder
+    # could not be REACHED (a routing problem, worth a proxy<->direct retry) vs
+    # reached-but-bad (an HTTP status or a verify failure, which flipping the
+    # route would not change). Reset at the top of each attempt.
+    my $last_connfail = 0;
     my $attempt = sub {
-      my ( $ua, $route ) = proxied_ua( _url_host($uri) );
+      my ( $np, $fp ) = @_;                                         # per-attempt route override
+      $last_connfail = 0;
+      my ( $ua, $route ) = proxied_ua( _url_host($uri), $np, $fp );
       my ( $eff, $hosthdr ) = _pin_request( $uri, $ips, $route );   # pin IP on direct (F1)
       my $resp = eval {
         defined $hosthdr
@@ -12210,8 +12353,11 @@ sub ocsp_check
           : $ua->post( $eff,
                        'Content-Type' => 'application/ocsp-request', Content => $req );
       };
-      return ( 'transport', 'responder unreachable' ) if $@ || !$resp;
-      return ( 'transport', 'responder: ' . $resp->status_line ) unless $resp->is_success;
+      if ( $@ || !$resp ) { $last_connfail = 1; return ( 'transport', 'responder unreachable' ); }
+      unless ( $resp->is_success ) {
+        $last_connfail = _conn_failed($resp) ? 1 : 0;   # LWP internal (unreachable) vs HTTP status
+        return ( 'transport', 'responder: ' . $resp->status_line );
+      }
       my ( $respder, $enc_err ) = _raw_http_body($resp);
       return ( 'transport', 'responder used a content-encoding' ) if $enc_err;
       return ( 'transport', 'empty response from responder' )
@@ -12253,14 +12399,34 @@ sub ocsp_check
       return ( 'verify', 'verified response did not state this certificate status' );
     };
 
-    my ( $kind, $info ) = $attempt->();
+    my ( $cur_np, $cur_fp ) = ( 0, 0 );            # route override in effect (config by default)
+    my ( $kind, $info ) = $attempt->( $cur_np, $cur_fp );
+
+    # Proxy<->direct fallback: if the responder could not be REACHED on the route
+    # the config picked, retry once via the OTHER route (the split-horizon fix, as
+    # for CRL/AIA). Only on a connection failure, with a proxy configured and the
+    # budget not spent; the alternate's result is adopted only if it actually
+    # reached the responder. _pin_request re-pins to the already-vetted IPs, so the
+    # direct fallback adds no SSRF surface.
+    if ( $last_connfail && proxy_active() && !_req_over_budget() )
+    {
+      my $r0 = ( route_for_host( _url_host($uri), 0, undef, 0 ) )[0];
+      my ( $np, $fp ) = ( $r0 eq 'proxy' ) ? ( 1, 0 ) : ( 0, 1 );
+      my ( $k2, $i2 ) = $attempt->( $np, $fp );
+      if ( !$last_connfail )                       # the alternate route reached the responder
+      {
+        ( $kind, $info )       = ( $k2, $i2 );
+        ( $cur_np, $cur_fp )   = ( $np, $fp );     # stay on the working route for any retry below
+      }
+    }
+
     # Retry once, after a short pause, on a transient failure - but not once the
-    # request's wall-clock budget is spent (S4).
+    # request's wall-clock budget is spent (S4). Uses whichever route is in effect.
     if ( $OCSP_RETRY_DELAY > 0 && _ocsp_transient( $kind, $info ) && !_req_over_budget() )
     {
       $retried = 1;
       select( undef, undef, undef, $OCSP_RETRY_DELAY );   # single blocking pause
-      ( $kind, $info ) = $attempt->();
+      ( $kind, $info ) = $attempt->( $cur_np, $cur_fp );
     }
     ( $status, $detail ) = _ocsp_outcome( $kind, $info, $retried );
   };
@@ -13500,17 +13666,25 @@ sub trust_section
        . qq{<h2 class="tool-section-title">Trust verification</h2>\n}
        . $blocks
        . qq{<p class="rev-detail">The chain is built with signature-verified }
-       . qq{issuer resolution and checked against each available trust store. }
-       . qq{<strong>TRUSTED</strong> = the chain reaches a certificate in that }
-       . qq{store; <strong>UNTRUSTED</strong> = it does not; }
-       . qq{<strong>DISTRUSTED</strong> = the anchor IS in the store but that }
-       . qq{browser rejects this certificate via distrust metadata (e.g. Chrome's }
-       . qq{SCTNotAfter - see the note); <strong>REJECTED</strong> = a signature }
-       . qq{path reaches an anchor but RFC 5280 path validation fails. The chain is }
-       . qq{checked for validity dates and for RFC 5280 name constraints, path }
-       . qq{length and CA key usage; certificate-policy processing and CT-log }
-       . qq{enforcement are not performed, so a membership pass is not by itself a }
-       . qq{browser's verdict.</p>\n}
+       . qq{issuer resolution and checked against each available trust store.</p>\n}
+       . qq{<ul class="rev-detail trust-legend">\n}
+       . qq{<li><span class="st-success">TRUSTED</span> &mdash; a signature-verified }
+       . qq{path from this certificate reaches a trust anchor held in this store.</li>\n}
+       . qq{<li><span class="rev-unknown">UNTRUSTED</span> &mdash; no path from this }
+       . qq{certificate reaches any anchor in this store; the store does not vouch }
+       . qq{for it.</li>\n}
+       . qq{<li><span class="st-failed">DISTRUSTED</span> &mdash; an anchor for this }
+       . qq{chain is present, but the store actively rejects this certificate through }
+       . qq{distrust metadata (e.g. Chrome's SCTNotAfter - see the note).</li>\n}
+       . qq{<li><span class="st-failed">REJECTED</span> &mdash; a signature path reaches }
+       . qq{an anchor, but RFC 5280 path validation fails, so the path is not }
+       . qq{accepted.</li>\n}
+       . qq{</ul>\n}
+       . qq{<p class="rev-detail">The chain is checked for validity dates and for }
+       . qq{RFC 5280 name constraints, path length, and CA capability }
+       . qq{(<code>basicConstraints cA:TRUE</code> with <code>keyCertSign</code>); }
+       . qq{certificate-policy processing and CT-log enforcement are not performed, }
+       . qq{so a membership pass is not by itself a browser's verdict.</p>\n}
        . qq{</div>\n};
 }
 
@@ -14039,13 +14213,28 @@ elsif ( defined $cert_in && length $cert_in )
 
   if ( !$too_many && !@blocks && !@key_blocks && !@crl_blocks )
   {
-    print qq{<div class="login-notice">No PEM block found in the input. }
-        . qq{A block must be delimited by }
-        . qq{<code>-----BEGIN CERTIFICATE-----</code>, }
-        . qq{<code>-----BEGIN CERTIFICATE REQUEST-----</code>, }
-        . qq{<code>-----BEGIN X509 CRL-----</code> or }
-        . qq{<code>-----BEGIN PRIVATE KEY-----</code> and the matching }
-        . qq{<code>END</code> marker.</div>\n};
+    # Friendly hint for the common "wrong ecosystem" paste: an OpenSSH key is not
+    # X.509, so it never matches a PEM/DER extractor and would otherwise get only
+    # the generic "no PEM block" notice.
+    if ( _looks_like_ssh_key($cert_in) )
+    {
+      print qq{<div class="login-notice">This looks like an }
+          . qq{<strong>OpenSSH</strong> key, which this tool does not decode. It }
+          . qq{handles X.509 / PKI formats &ndash; certificates, PKCS#10 CSRs, }
+          . qq{X.509 CRLs and PKCS#1/PKCS#8 private keys &ndash; not SSH keys. If }
+          . qq{you need the key in a PKCS#8 / PEM form, convert it first with }
+          . qq{<code>ssh-keygen</code>.</div>\n};
+    }
+    else
+    {
+      print qq{<div class="login-notice">No PEM block found in the input. }
+          . qq{A block must be delimited by }
+          . qq{<code>-----BEGIN CERTIFICATE-----</code>, }
+          . qq{<code>-----BEGIN CERTIFICATE REQUEST-----</code>, }
+          . qq{<code>-----BEGIN X509 CRL-----</code> or }
+          . qq{<code>-----BEGIN PRIVATE KEY-----</code> and the matching }
+          . qq{<code>END</code> marker.</div>\n};
+    }
   }
   my @cert_meta;
   if ( @blocks || @key_blocks || @crl_blocks )

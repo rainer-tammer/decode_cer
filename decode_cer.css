@@ -239,6 +239,12 @@ textarea.csr-key{min-height:7em;margin-top:0.4em;}
   pointer-events:none;white-space:normal;}
 ul.proxy-notes{margin:0.3em 0 0.6em;padding-left:1.3em;}
 ul.proxy-notes li{margin:0.1em 0;}
+ul.trust-legend{margin:0.3em 0 0.8em;padding-left:1.3em;}
+ul.trust-legend li{margin:0.25em 0;}
+h3.glossary-letter{margin:0.9em 0 0.2em;padding-bottom:0.1em;font-size:1.05em;
+     color:var(--color-heading);border-bottom:1px solid var(--color-border);}
+ul.glossary-list{margin:0.2em 0 0.4em;}
+ul.glossary-list li{margin:0.3em 0;}
 .intercept-banner{background:var(--color-danger-bg);color:var(--color-danger-text);
      border:1px solid var(--color-danger-border);border-left:5px solid var(--color-danger-text);
      border-radius:4px;padding:0.7em 1em;margin:0 0 1.1em;font-weight:bold;font-size:1.02em;}

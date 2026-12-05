@@ -1,4 +1,4 @@
-decode_cer version 1.2.6
+decode_cer version 1.2.7
 
 decode_cer
 ==========
@@ -471,7 +471,8 @@ reload the index. OCSP is the fast alternative for big-CRL CAs.
 
 Revocation (OCSP) — how a response is trusted. The request is built with
 openssl, POSTed to the certificate's OCSP responder via LWP (routed per PROXY +
-LOCAL_NETWORK), and the signed response is verified with openssl before its
+LOCAL_NETWORK, with a one-shot proxy↔direct fallback on a connection failure, as
+for CRL/AIA), and the signed response is verified with openssl before its
 good/revoked status is believed. The question is who is allowed to sign that
 response for the certificate's issuer. RFC 6960 §4.2.2.2 defines three trust
 models:
@@ -896,6 +897,18 @@ Two small operational notes:
 
 If you deploy the container, just pull the new image: it rebuilds OpenSSL with
 SSLv3 support, lays out SPOOL_DIR, and ships the updated Apache config.
+
+Upgrading from 1.2.6 to 1.2.7
+=============================
+
+A drop-in upgrade — no config change. The OCSP responder fetch gains the same
+automatic proxy↔direct fallback that CRL and AIA got in 1.2.6, so a
+split-horizon OCSP responder now resolves without a manual proxy switch; it
+applies to every decode path (paste, file, PKCS#12, online check). Replace the
+scripts (or pull the new container image); native and container behaviour is
+otherwise unchanged. The Security notes section now also documents the
+container-audit items left intentionally unapplied (non-root in-image USER,
+toolchain-stripping build) and why.
 
 Upgrading from 1.2.5 to 1.2.6
 =============================
@@ -2144,6 +2157,29 @@ Security notes
   could drop in a root and have it trusted, a MITM foothold. The tool only needs
   read access to it; it never writes there. Populate it by hand, cp the root's
   PEM in to trust it, remove the file to untrust it.
+- Container hardening — what is applied, and what is not. The shipped Quadlet
+  unit runs the image rootless (a user-namespace Podman service), with
+  NoNewPrivileges, a dropped capability set, a read-only root filesystem
+  (ReadOnly=true, state on the cache volume), and a base image pinned to a
+  digest at build time. Two findings from the external container audit (the "S8"
+  group) are intentionally not applied, as a deliberate trade-off for an
+  already-rootless internal deployment, not an oversight:
+  - A non-root USER inside the image. Under a rootless Quadlet the container
+    process already maps to an unprivileged host UID, so the in-image user is
+    not a privilege boundary here; httpd still needs to bind and hand off
+    workers in the usual way. Adding an in-image USER would complicate the
+    Apache start-up for no real gain on this deployment. (On a rootful host it
+    would matter — revisit it there.)
+  - A multi-stage build that drops the compiler/toolchain from the final image.
+    OpenSSL is compiled in an earlier stage, but the toolchain is not stripped
+    from the runtime image. With a read-only root FS and no package manager
+    reachable at runtime, the leftover toolchain is not an escalation path;
+    removing it mainly quiets image-scanner inventory noise. It is a
+    size/cosmetic improvement, not a security fix, so it is deferred.
+
+Neither item changes the request-time security posture above. See
+CONTAINER.install.md for the unit, the read-only-FS probe (§11.1) and the
+base-image pinning.
 
 --------------------------------------------------------------------------------
 
@@ -2203,6 +2239,193 @@ version alongside the HTML, named after the input with the .md suffix stripped).
 --version sets the version shown in the page and --brand the name shown in the
 sidebar and footer; both keep the renderer standalone (it does not look for any
 other project file).
+
+--------------------------------------------------------------------------------
+
+Glossary
+========
+
+Abbreviations used across this tool and its output, plus the wider PKI, TLS and
+web-security terms that help place them in context. Grouped alphabetically.
+
+A
+-
+
+- ACME — Automatic Certificate Management Environment. The protocol (RFC 8555)
+  that automates certificate issuance and renewal, popularised by Let's Encrypt.
+- AIA — Authority Information Access. A certificate extension (RFC 5280) that
+  tells a verifier where to find online information about the issuing CA —
+  chiefly the CA Issuers URL (used to fetch a missing intermediate) and the OCSP
+  responder URL.
+- AKI — Authority Key Identifier. Identifies the public key of the CA that
+  signed this certificate; pairs with the SKI to link a certificate to its
+  issuer.
+- ASN.1 — Abstract Syntax Notation One. The structure-definition language X.509
+  is written in; DER is one way to encode it.
+
+B
+-
+
+- BasicConstraints (cA) — The extension that marks whether a certificate may act
+  as a CA (cA:TRUE) and, via pathLenConstraint, how many CAs may sit below it in
+  a path.
+
+C
+-
+
+- CA — Certificate Authority. An entity that issues and signs certificates; a
+  trust anchor is a self-signed root CA.
+- CAA — Certification Authority Authorization. A DNS record naming which CAs may
+  issue certificates for a domain.
+- CA/B Forum — CA/Browser Forum. The body whose Baseline Requirements govern
+  publicly trusted certificates.
+- CCADB — Common CA Database. The shared root-program database behind the
+  Mozilla and Microsoft trust lists.
+- CMS — Cryptographic Message Syntax. The IETF successor to PKCS#7 for signed
+  and enveloped data.
+- CN — Common Name. The subject's primary name field (for TLS historically the
+  hostname, now carried in the SAN).
+- CRL — Certificate Revocation List. A CA-signed, periodically published list of
+  revoked certificate serial numbers. Its location is the CRL distribution point
+  (CRL DP).
+- CSR — Certificate Signing Request (PKCS#10). A signed request carrying a
+  public key and subject, submitted to a CA to obtain a certificate.
+- CT — Certificate Transparency. Public append-only logs of issued certificates;
+  see SCT.
+
+D
+-
+
+- DER — Distinguished Encoding Rules. The binary encoding of an X.509 structure;
+  PEM is its base64 wrapping.
+- DN — Distinguished Name. The ordered set of RDNs naming a subject or issuer
+  (e.g. CN=…, O=…, C=…).
+- DV / OV / EV — Domain-, Organization- and Extended-Validation: the three
+  assurance levels, by how thoroughly the CA verifies the subject.
+
+E
+-
+
+- ECDSA / EdDSA — Elliptic Curve, and Edwards-curve, Digital Signature
+  Algorithms — the two elliptic-curve signature families (alongside RSA).
+- EKU — Extended Key Usage. Restricts the purposes a certificate may serve (e.g.
+  TLS server or client authentication).
+
+F
+-
+
+- FQDN — Fully Qualified Domain Name. A complete hostname including every domain
+  label (e.g. host.example.com).
+
+H
+-
+
+- HSM — Hardware Security Module. Tamper-resistant hardware that stores CA
+  private keys and performs the signing.
+- HSTS — HTTP Strict Transport Security. A response header (RFC 6797) that tells
+  browsers to reach a site over HTTPS only.
+- HTTPS — HTTP over TLS.
+
+I
+-
+
+- IETF — Internet Engineering Task Force. The body that publishes the RFC
+  standards, including RFC 5280.
+- ITU-T — The telecommunication standards body that defines X.509.
+
+J
+-
+
+- JWT — JSON Web Token. A signed or encrypted JSON credential (RFC 7519);
+  related to X.509 only in that both carry signed claims.
+
+K
+-
+
+- KU — Key Usage. The low-level operations a key is permitted (e.g. keyCertSign,
+  digitalSignature, keyEncipherment).
+
+M
+-
+
+- MITM — Man-in-the-Middle. An attacker who intercepts a connection; trust
+  validation exists to detect exactly this.
+- mTLS — Mutual TLS. TLS in which both client and server present certificates.
+
+O
+-
+
+- OCSP — Online Certificate Status Protocol. A request/response protocol for
+  checking a single certificate's revocation status in real time.
+- OID — Object Identifier. The dotted-number namespace (e.g. 2.5.29.19) that
+  names X.509 extensions and algorithms.
+
+P
+-
+
+- PEM — Privacy-Enhanced Mail. The base64 -----BEGIN…----- text encoding of DER.
+- PFX / PKCS#12 — A password-protected container bundling a certificate (and its
+  chain) with the matching private key.
+- PKCS — Public Key Cryptography Standards. The RSA-authored family this tool
+  meets often: #7 (messages), #8 (keys), #10 (CSRs), #12 (bundles).
+- PKCS#7 — A container for certificates and/or signed data (a chain without
+  private keys).
+- PKCS#8 — A standard private-key container, optionally encrypted.
+- PKI — Public Key Infrastructure. The whole system of CAs, certificates,
+  revocation and trust that lets parties verify each other's keys.
+- PKIX — The IETF profile of X.509 for the Internet (the working group behind
+  RFC 5280).
+
+R
+-
+
+- RA — Registration Authority. The entity that verifies a request before a CA
+  issues; often combined with the CA.
+- RDN — Relative Distinguished Name. One component of a DN (e.g. CN=example).
+- RFC — Request for Comments. The IETF standards series; X.509 for the Internet
+  is profiled by RFC 5280.
+- RSA / RSASSA-PSS — The Rivest–Shamir–Adleman public-key algorithm; PSS is its
+  modern probabilistic signature scheme.
+
+S
+-
+
+- SAN — Subject Alternative Name. The extension listing the names (DNS, IP,
+  email, URI) a certificate is valid for.
+- SCT — Signed Certificate Timestamp. A CT log's signed proof that a certificate
+  was logged; Chrome's SCTNotAfter distrust keys off it.
+- SHA — Secure Hash Algorithm (e.g. SHA-256), the digest family used in
+  fingerprints and signatures.
+- SKI — Subject Key Identifier. A hash of this certificate's public key; pairs
+  with the AKI.
+- SNI — Server Name Indication. The TLS handshake field naming the host, so a
+  server can present the right certificate.
+- SPKI — Subject Public Key Info. The public-key structure; its fingerprint
+  links a cross-signed CA to its root.
+- SSL — Secure Sockets Layer. The deprecated predecessor of TLS; the name
+  persists colloquially.
+- SSRF — Server-Side Request Forgery. The attack class the online and revocation
+  fetchers are hardened against.
+- STARTTLS — An in-band upgrade from a plaintext protocol (SMTP, IMAP, …) to TLS
+  on the same port; the live-server check can drive it.
+
+T
+-
+
+- TLS — Transport Layer Security. The protocol behind HTTPS that the live-server
+  check speaks.
+
+U
+-
+
+- URI / URL — Uniform Resource Identifier / Locator. The address forms that
+  appear in SAN, AIA and CRL-distribution-point entries.
+
+X
+-
+
+- X.509 — The ITU-T standard for public-key certificates, profiled for the
+  Internet by RFC 5280.
 
 --------------------------------------------------------------------------------
 

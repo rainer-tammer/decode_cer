@@ -11,7 +11,8 @@ use Test::More;
 use FindBin ();
 require "$FindBin::Bin/testlib.pl";
 
-load_decls( 'sub route_for_host', 'sub _conn_failed', 'sub safe_lwp_get_routed' );
+load_decls( 'sub route_for_host', 'sub _conn_failed', 'sub safe_lwp_get_routed',
+            'sub proxied_ua' );
 
 our ( $PROXY_ON, $HOST_LOCAL, $BUDGET_OVER );
 no warnings 'redefine', 'once';
@@ -97,5 +98,29 @@ $BUDGET_OVER = 1;
 @APPLIED = (); @RESULTS = ( [ conn(), undef ] );
 ( $res ) = safe_lwp_get_routed( 'ua', 'http://x/', undef, 'host', 0, 0 );
 is( scalar @APPLIED, 1, 'no fallback once the request budget is spent' );
+
+#--- proxied_ua: the OCSP UA builder carries the force_proxy override ----------
+# OCSP's attempt closure flips routes by calling proxied_ua(host, $np, $fp); make
+# sure that $fp reaches apply_proxy_to_ua (a stubbed minimal LWP::UserAgent so no
+# network is touched). $CRL_TIMEOUT/$CRL_MAX are undef here, which is harmless.
+our @OCSP_APPLIED;
+{ package LWP::UserAgent;
+  sub new { bless {}, shift } sub max_size { } sub max_redirect { } }
+$INC{'LWP/UserAgent.pm'} = 1;   # satisfy proxied_ua's `require` without the real module
+no warnings 'redefine';
+*apply_proxy_to_ua = sub {
+    my ( $ua, $host, $no_proxy, $ips, $force ) = @_;
+    push @OCSP_APPLIED, [ $host, $no_proxy ? 1 : 0, $force ? 1 : 0 ];
+    return 'r';
+};
+@OCSP_APPLIED = (); proxied_ua( 'ocsp.host', 0, 0 );
+is_deeply( $OCSP_APPLIED[0], [ 'ocsp.host', 0, 0 ],
+           'proxied_ua(host,0,0) -> configured route (no override)' );
+@OCSP_APPLIED = (); proxied_ua( 'ocsp.host', 0, 1 );
+is_deeply( $OCSP_APPLIED[0], [ 'ocsp.host', 0, 1 ],
+           'proxied_ua(host,0,1) -> force_proxy reaches the UA (direct->proxy flip)' );
+@OCSP_APPLIED = (); proxied_ua( 'ocsp.host', 1, 0 );
+is_deeply( $OCSP_APPLIED[0], [ 'ocsp.host', 1, 0 ],
+           'proxied_ua(host,1,0) -> no_proxy reaches the UA (proxy->direct flip)' );
 
 done_testing();

@@ -49,7 +49,26 @@ like( $html, qr/<th>Trust store<\/th><th>Result<\/th>/, 'table header row' );
 like( $html, qr/Mozilla \(CCADB\).*?TRUSTED/s,   'Mozilla -> TRUSTED' );
 like( $html, qr/Chrome Root Store.*?TRUSTED/s,   'Chrome -> TRUSTED' );
 like( $html, qr/Microsoft \(CCADB\).*?UNTRUSTED/s, 'Microsoft -> UNTRUSTED' );
-is( scalar( () = $html =~ /st-success/g ), 2, 'two TRUSTED cells styled success' );
+( my $table_part = $html ) =~ s{<ul class="rev-detail trust-legend">.*}{}s;  # drop the static legend
+is( scalar( () = $table_part =~ /st-success/g ), 2, 'two TRUSTED cells styled success' );
+
+# --- 1b. legend: self-contained wording, verdict terms colour-matched to the
+#        table badges (st-success / rev-unknown / st-failed), CA-capability note
+like( $html, qr{<ul class="rev-detail trust-legend">},
+      'the legend renders as a bulleted list' );
+like( $html, qr{<li><span class="st-success">TRUSTED</span> &mdash; a signature-verified},
+      'TRUSTED: success colour + self-contained wording' );
+like( $html, qr{<li><span class="rev-unknown">UNTRUSTED</span> &mdash; no path from this},
+      'UNTRUSTED: warn colour + self-contained wording' );
+like( $html, qr{<li><span class="st-failed">DISTRUSTED</span> &mdash; an anchor for this},
+      'DISTRUSTED: danger colour + self-contained wording' );
+like( $html, qr{<li><span class="st-failed">REJECTED</span> &mdash; a signature path},
+      'REJECTED: danger colour + self-contained wording' );
+like( $html, qr{CA capability \(<code>basicConstraints cA:TRUE</code> with <code>keyCertSign</code>\)},
+      'closing note states CA capability precisely' );
+unlike( $html, qr/CA key usage/, 'the looser "CA key usage" wording is gone' );
+like( $html, qr/certificate-policy processing and CT-log enforcement are not performed/,
+      'closing note keeps the policy / CT caveat' );
 
 # --- 2. checkbox off -> no section ------------------------------------------
 {
@@ -61,7 +80,8 @@ is( scalar( () = $html =~ /st-success/g ), 2, 'two TRUSTED cells styled success'
 {
   local $stub_validity = 'expired';
   my $h = main::trust_section( \@meta );
-  unlike( $h, qr/st-success|rev-unknown/, 'no trusted/untrusted cell styling when expired' );
+  ( my $cells = $h ) =~ s{<ul class="rev-detail trust-legend">.*}{}s;   # drop the static legend
+  unlike( $cells, qr/st-success|rev-unknown/, 'no trusted/untrusted cell styling when expired' );
   is( scalar( () = $h =~ /EXPIRED/g ), 3, 'all three cells show EXPIRED' );
   like( $h, qr/Chain validity: expired/, 'validity note shown once' );
 }

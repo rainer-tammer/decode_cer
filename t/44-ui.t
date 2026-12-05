@@ -110,12 +110,21 @@ like( $online, qr/outbound lookups \(CRL\/OCSP revocation and AIA/,
       'the proxy note covers revocation AND AIA, not just revocation' );
 like( $online, qr/Proxy excludes \(reached directly\):/,
       'the proxy excludes are shown verbatim as a bullet' );
+like( $online, qr/retries once[\s\S]{0,40}other route \(proxy.{0,8}direct\)/,
+      'the proxy note mentions the one-shot proxy<->direct fallback' );
 like( $src, qr/crl_options_html\( no_proxy_note => 1 \)/,
       'the online form suppresses the duplicate CRL proxy note' );
 
-#--- revocation always follows the configured proxy/excludes ------------------
-like( $src, qr/apply_proxy_to_ua\([^;]*,\s*0\s*\)/,
-      'CRL/OCSP fetches never pass the disable-proxy flag' );
+#--- revocation defaults to the configured route, with proxy<->direct fallback -
+# CRL/AIA go through safe_lwp_get_routed; OCSP builds its UA via proxied_ua. Both
+# start on the configured route (no_proxy=0, force_proxy=0) and only flip on a
+# connection failure (split-horizon fallback, 1.2.7).
+like( $src, qr/sub proxied_ua\b[\s\S]{0,500}apply_proxy_to_ua\(\s*\$ua,[^;]*\$force_proxy\s*\)/,
+      'proxied_ua forwards the force_proxy override to the UA' );
+like( $src, qr/my \( \$cur_np, \$cur_fp \) = \( 0, 0 \);[\s\S]{0,160}\$attempt->\( \$cur_np, \$cur_fp \)/,
+      'the OCSP check starts on the configured route (0,0)' );
+like( $src, qr/if \( \$last_connfail && proxy_active\(\) && !_req_over_budget\(\) \)/,
+      'OCSP flips proxy<->direct only on a connection failure, budget permitting' );
 
 #--- faster custom tooltip -----------------------------------------------------
 like( $src, qr/var TIP_DELAY = 350;/,
@@ -205,6 +214,8 @@ like( $src, qr/OCSP responder\}\s*\n\s*\. \( proxy_active\(\) \? ' \(via the pro
       'the OCSP note mentions the proxy only when one is active' );
 unlike( $src, qr/query the network through the proxy and may take a moment/,
       'no unconditional "through the proxy" remains in the spinner' );
+like( $src, qr/Revocation and issuer lookups \(CRL \/ OCSP \/ AIA\) query the network/,
+      'the spinner latency note covers AIA issuer fetches, not only CRL/OCSP' );
 
 #--- the online check (p_host) shows the spinner on submit, like the decode tools
 # The TLS fetch takes a few seconds; without this the "Fetch certificate" button
