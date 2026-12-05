@@ -9,7 +9,7 @@ as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship
-> with the package. Reflects **v1.2.5**.
+> with the package. Reflects **v1.2.6**.
 
 ---
 

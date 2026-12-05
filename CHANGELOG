@@ -1,4 +1,4 @@
-decode_cer version 1.2.5
+decode_cer version 1.2.6
 
 Changelog
 =========
@@ -9,6 +9,53 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.2.6] - 2026-12-05
+====================
+
+Online-check proxy control and revocation resilience. No change to certificate
+decoding or the trust verdict.
+
+Added
+-----
+
+- Online check: a 3-way proxy override (Auto / Force direct / Force proxy),
+  replacing the "Disable proxy" checkbox. Force proxy routes a target via the
+  proxy even when it is in LOCAL_NETWORK — for a split-horizon internal host the
+  proxy can reach but a direct connection cannot. Auto (default) follows the
+  config; Force direct is the old bypass. The legacy p_no_proxy=1 still maps to
+  Force direct.
+- Revocation: automatic proxy↔direct fallback. A CRL or AIA fetch that cannot
+  connect on the route the config picked retries once via the other route,
+  within the request budget, so a split-horizon distribution point resolves
+  without a manual switch. Only connection-level failures fall back; an HTTP
+  status (404, 403, …) is a real answer and does not. The direct fallback keeps
+  the full SSRF vetting — loopback / private / reserved targets outside
+  LOCAL_NETWORK stay blocked.
+- Read-only-FS probe: Owner and Root-write columns. The admin diagnostic now
+  shows each path's owner:group mode and whether root (prime_trust.pl) can write
+  it even where the web user cannot — distinguishing a root-owned dir on a
+  read-write volume from a genuinely read-only mount.
+
+Fixed
+-----
+
+- BasicConstraints field order was non-deterministic. Crypt::X509 returns the cA
+  and pathLenConstraint components in hash-key order, which Perl randomises per
+  hash instance, so the same certificate could render cA = TRUE,
+  pathLenConstraint = N or the reverse — visible when a PKCS#12 carries a cert
+  more than once (e.g. an ELSTER .pfx). The row is now canonicalised to the
+  DER/RFC 5280 order (cA first, then pathLenConstraint).
+- Proxy note said "revocation" only. The decode/PFX options note and the
+  online-check intro now say that non-local outbound lookups (CRL/OCSP
+  revocation and AIA issuer fetches) use the proxy — the AIA chain-completion
+  fetches follow the same proxy rule, which the note previously omitted.
+
+Note
+----
+
+- OCSP uses a distinct openssl-POST fetch path; its proxy↔direct fallback is not
+  yet included (CRL and AIA are), to keep this change bounded.
 
 [1.2.5] - 2026-12-05
 ====================

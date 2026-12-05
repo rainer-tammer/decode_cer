@@ -107,4 +107,18 @@ CNF
     like( $src, qr/'cA = FALSE'/, 'critical cA:FALSE fallback reads "cA = FALSE"' );
 }
 
+#--- BasicConstraints components render in a stable, canonical order -----------
+# Crypt::X509 yields cA / pathLenConstraint in randomised hash-key order, so the
+# same cert could print either order (seen when a PKCS#12 carries it twice).
+# _bc_canonical_order fixes cA first, then pathLenConstraint, deterministically.
+{
+    main::load_decls('sub _bc_canonical_order');
+    is( join( ', ', _bc_canonical_order( 'cA = TRUE', 'pathLenConstraint = 1' ) ),
+        'cA = TRUE, pathLenConstraint = 1', 'already-ordered input is preserved' );
+    is( join( ', ', _bc_canonical_order( 'pathLenConstraint = 1', 'cA = TRUE' ) ),
+        'cA = TRUE, pathLenConstraint = 1', 'reversed input is canonicalised (cA first)' );
+    is( join( ', ', _bc_canonical_order( 'pathLenConstraint = 0', 'cA = TRUE' ) ),
+        'cA = TRUE, pathLenConstraint = 0', 'the same two components always print cA first' );
+}
+
 done_testing();

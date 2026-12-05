@@ -57,8 +57,10 @@ like( $src, qr/refusing to serve.*?unless defined \$CSP_NONCE/s,
 
 #--- the fetch paths thread the pin through, s_client pins the IP ---------------
 like( $src, qr/\$connect_host = \$ips\[0\];/, 's_client online check pins the vetted IP' );
-like( $src, qr/safe_lwp_get\(\s*\$ua,\s*\$url,\s*undef,\s*\$route\s*\)/,
-      'CRL fetch passes the route to safe_lwp_get for pinning' );
+like( $src, qr/safe_lwp_get_routed\(\s*\$ua,\s*\$url,\s*undef,\s*_url_host\(\$url\)/,
+      'CRL fetch uses the routed fallback wrapper' );
+like( $src, qr/sub safe_lwp_get_routed\b[\s\S]*?safe_lwp_get\(\s*\$ua,\s*\$url,\s*\$max_hops,\s*\$route\s*\)/,
+      'safe_lwp_get_routed still pins via safe_lwp_get (route threaded through)' );
 like( $src, qr/_pin_request\(\s*\$uri,\s*\$ips,\s*\$route\s*\)/, 'OCSP POST is IP-pinned' );
 
 #--- HSTS is HTTPS-gated --------------------------------------------------------

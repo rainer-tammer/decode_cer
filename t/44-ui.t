@@ -84,26 +84,30 @@ like( $src, qr/defined \$perr[\s\S]{0,160}_form_online\(\$query\)/,
 like( $src, qr/defined \$err[\s\S]{0,200}_form_online\(\$query\)/,
       'a failed fetch re-shows the prefilled online form' );
 
-#--- "Disable proxy" override (force direct), replacing force-proxy ------------
+#--- proxy override: 3-way radio (Auto / Force direct / Force proxy) -----------
 my ($online) = $src =~ /(sub _form_online\b.*?\n\}\n)/s;
 like( $online, qr/value="\$host_val"/,  'online form prefills the host' );
 like( $online, qr/\$sel->\('smtp'\)/,   'online form keeps the StartTLS selection' );
-like( $online, qr/name="p_no_proxy" value="1"\$ck/,
-      'online form keeps the Disable-proxy checkbox state' );
-like( $online, qr/name="p_no_proxy"/,
-      'live-server form offers the p_no_proxy override' );
-like( $online, qr/Disable proxy/,
-      'the override is labelled "Disable proxy"' );
+like( $online, qr/name="p_proxy_mode"/,
+      'online form has the proxy-mode radio' );
+like( $online, qr/\[\s*'auto',/,   'offers the Auto mode' );
+like( $online, qr/\[\s*'direct',/, 'offers Force direct' );
+like( $online, qr/\[\s*'proxy',/,  'offers Force proxy' );
+like( $online, qr/Force proxy/, 'the Force-proxy option is labelled' );
+like( $online, qr/\$cur eq \$val\s*\)\s*\?\s*' checked'/,
+      'the selected proxy mode is preserved on re-display' );
+like( $online, qr/p_no_proxy/,
+      'the legacy p_no_proxy value still maps to Force direct' );
 unlike( $src, qr/p_force_proxy/,
-      'the old force-proxy param is gone everywhere' );
-like( $src, qr/sub route_for_host\b[\s\S]{0,260}return \('direct'\) if \$no_proxy;/,
-      'route_for_host forces a direct connection when no_proxy is set' );
+      'force-proxy is a p_proxy_mode value, not a separate param' );
+like( $src, qr/sub route_for_host\b[\s\S]{0,320}return \('direct'\) if \$no_proxy;[\s\S]{0,200}if \$force_proxy;/,
+      'route_for_host honours no_proxy (direct) and force_proxy (proxy)' );
 
 #--- revocation proxy note moved into the online intro as a bullet list --------
 like( $online, qr/<ul class="rev-detail proxy-notes">/,
       'the online intro carries a proxy-notes bullet list' );
-like( $online, qr/Revocation lookups use the proxy/,
-      'the revocation-proxy note sits in the intro list' );
+like( $online, qr/outbound lookups \(CRL\/OCSP revocation and AIA/,
+      'the proxy note covers revocation AND AIA, not just revocation' );
 like( $online, qr/Proxy excludes \(reached directly\):/,
       'the proxy excludes are shown verbatim as a bullet' );
 like( $src, qr/crl_options_html\( no_proxy_note => 1 \)/,

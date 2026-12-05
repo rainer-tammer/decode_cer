@@ -267,12 +267,19 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
   (`_connect_tunnel_fork`, core modules only), so it works even on **OpenSSL
   1.0.2u**, which has no `s_client -proxy`. **Routing follows `PROXY` +
   `LOCAL_NETWORK`** (see *Forward proxy and the local network* below): targets in
-  the local network are reached directly, everything else via the proxy. The
-  only form toggle, **"Disable proxy"**, forces a **direct** connection for the
-  target, bypassing the proxy even for a non-local host (for a host you can reach
-  directly and do not want routed through the proxy); it is shown whenever a
-  proxy is active. Revocation lookups ignore it and always follow `PROXY` +
-  `LOCAL_NETWORK`. **SSRF-guarded:** on the direct path, loopback,
+  the local network are reached directly, everything else via the proxy. A
+  per-request **Proxy** override (shown whenever a proxy is active) offers three
+  modes: **Auto** (follow `PROXY` + `LOCAL_NETWORK`, the default); **Force
+  direct** (bypass the proxy for this target, even one that would be proxied);
+  and **Force proxy** (route this target *via* the proxy even if it is in
+  `LOCAL_NETWORK` — for a split-horizon internal host the proxy can reach but a
+  direct connection cannot). Revocation lookups ignore the override and always
+  follow `PROXY` + `LOCAL_NETWORK`, but gain an **automatic fallback**: if a
+  CRL/AIA fetch cannot connect on the route the config picked, it retries once
+  via the other route (proxy↔direct) — so a split-horizon distribution point
+  still resolves without a manual switch. A real HTTP status (404, 403, …) is a
+  definitive answer and never triggers the fallback. **SSRF-guarded:** on the
+  direct path (including a direct fallback), loopback,
   link-local and multicast are **always** refused, and a private
   (RFC1918/CGNAT/ULA) target is refused unless `LOCAL_NETWORK` covers it. The
   direct path also **pins the vetted IP**: the connection is made to the address
@@ -939,6 +946,15 @@ Two small operational notes:
 
 If you deploy the container, just pull the new image: it rebuilds OpenSSL with
 SSLv3 support, lays out `SPOOL_DIR`, and ships the updated Apache config.
+
+## Upgrading from 1.2.5 to 1.2.6
+
+A **drop-in** upgrade — no config change. The live-server check's "Disable proxy"
+checkbox becomes a 3-way **Proxy** choice (Auto / Force direct / Force proxy); the
+old `p_no_proxy=1` still maps to Force direct. Revocation (CRL/AIA) fetches gain
+an automatic proxy↔direct fallback on a connection failure. Replace the scripts
+(or pull the new container image); native and container behaviour is otherwise
+unchanged.
 
 ## Upgrading from 1.2.4 to 1.2.5
 

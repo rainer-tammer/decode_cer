@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.2.5';
+our $VERSION = '1.2.6';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -3355,8 +3355,8 @@ sub _form_online { my $query = shift;
     if ( proxy_active() )
     {
       print qq{<ul class="rev-detail proxy-notes">\n};
-      print qq{<li>Revocation lookups use the proxy (<code>} . esc($PROXY)
-          . qq{</code>) for non-local distribution points.</li>\n};
+      print qq{<li>Non-local outbound lookups (CRL/OCSP revocation and AIA issuer }
+          . qq{fetches) use the proxy (<code>} . esc($PROXY) . qq{</code>).</li>\n};
       print qq{<li>Proxy excludes (reached directly): <code>} . esc($LOCAL_NETWORK)
           . qq{</code></li>\n} if length $LOCAL_NETWORK;
       print qq{</ul>\n};
@@ -3384,13 +3384,26 @@ sub _form_online { my $query = shift;
     # otherwise). Revocation lookups ignore this and still follow the proxy.
     if ( proxy_active() )
     {
-      my $tip = esc( 'Force a direct connection for this target, bypassing the '
-                   . 'proxy. Revocation lookups still use the configured proxy.' );
-      my $ck = $query->param('p_no_proxy') ? ' checked' : '';
-      print qq{<label class="checkbox-label">}
-          . qq{<input type="checkbox" name="p_no_proxy" value="1"$ck> }
-          . qq{Disable proxy }
-          . qq{<span class="info-tip" title="$tip" aria-label="$tip">&#9432;</span></label>\n};
+      my $tip = esc( 'Auto follows the configured proxy and LOCAL_NETWORK excludes. '
+                   . 'Force direct bypasses the proxy for this target. Force proxy '
+                   . 'routes this target via the proxy even if it is in LOCAL_NETWORK '
+                   . '(for a split-horizon host the proxy can reach but direct cannot). '
+                   . 'Revocation lookups always follow the configured proxy.' );
+      my $cur = $query->param('p_proxy_mode');
+      $cur = ( $query->param('p_no_proxy') ? 'direct' : 'auto' )
+          unless defined $cur && $cur =~ /^(?:auto|direct|proxy)$/;
+      print qq{<fieldset class="proxy-mode" style="border:0;margin:0;padding:0;">}
+          . qq{<legend style="padding:0;font-weight:600;">Proxy }
+          . qq{<span class="info-tip" title="$tip" aria-label="$tip">&#9432;</span></legend>};
+      for my $o ( [ 'auto', 'Auto' ], [ 'direct', 'Force direct' ], [ 'proxy', 'Force proxy' ] )
+      {
+        my ( $val, $lbl ) = @$o;
+        my $ck = ( $cur eq $val ) ? ' checked' : '';
+        print qq{<label class="radio-label" style="margin-right:1em;">}
+            . qq{<input type="radio" name="p_proxy_mode" value="$val"$ck> }
+            . esc($lbl) . qq{</label>};
+      }
+      print qq{</fieldset>\n};
     }
     print validate_trust_checkbox();
     print crl_options_html( no_proxy_note => 1 );
@@ -4066,12 +4079,26 @@ sub _render_tiles
        && $ENV{DECODE_CER_RWPROBE} && $ENV{DECODE_CER_RWPROBE} ne '0'
        && eval { $query && $query->param('rwprobe') } )
   {
-    # Try to create/write/read/delete a probe file in $dir. Returns one of
-    # 'WRITABLE' | 'READ-ONLY' | 'MISSING' | 'UNSET', plus a note (errno etc.).
+    require Errno;   # for the EROFS (read-only mount) vs EACCES (ownership) test
+
+    # Probe $dir as the WEB user. Returns ( result, note, perm, rootwrite ):
+    #   result    : 'WRITABLE' | 'READ-ONLY' | 'MISSING' | 'UNSET'
+    #   perm      : "owner:group 0mode" from stat (root-owned vs web-owned at a glance)
+    #   rootwrite : can *root* (the entrypoint / prime_trust.pl) write here, even
+    #               when the web user cannot? A failed web write is EROFS on a
+    #               read-only mount (root cannot write either -> 'no') or EACCES on
+    #               a root-owned dir on a read-write FS (root CAN write -> 'yes').
     my $probe = sub {
       my ($dir) = @_;
-      return ( 'UNSET', 'path not configured' ) unless defined $dir && length $dir;
-      return ( 'MISSING', 'no such directory' ) unless -d $dir;
+      return ( 'UNSET',   'path not configured', '', '-' ) unless defined $dir && length $dir;
+      return ( 'MISSING', 'no such directory',   '', '-' ) unless -d $dir;
+      my @st   = stat $dir;
+      my $perm = @st
+          ? sprintf( '%s:%s %04o',
+                     ( scalar getpwuid( $st[4] ) // $st[4] ),
+                     ( scalar getgrgid( $st[5] ) // $st[5] ),
+                     $st[2] & 07777 )
+          : '?';
       my $f = "$dir/.rwprobe.$$";
       if ( open( my $fh, '>', $f ) ) {
         print $fh "x";
@@ -4079,9 +4106,14 @@ sub _render_tiles
         my $ok = 0;
         if ( open( my $rh, '<', $f ) ) { local $/; my $c = <$rh>; close $rh; $ok = ( defined $c && $c eq 'x' ); }
         unlink $f;
-        return $ok ? ( 'WRITABLE', '' ) : ( 'READ-ONLY', 'write/read-back mismatch' );
+        # the web user wrote it, so root can too
+        return $ok ? ( 'WRITABLE', '', $perm, 'yes' )
+                   : ( 'READ-ONLY', 'write/read-back mismatch', $perm, 'yes' );
       }
-      return ( 'READ-ONLY', "$!" );
+      my $errno = $! + 0;              # capture errno before anything clobbers $!
+      my $errstr = "$!";
+      my $erofs  = ( $errno == Errno::EROFS() );
+      return ( 'READ-ONLY', $errstr, $perm, $erofs ? 'no' : 'yes' );
     };
 
     # path, purpose, want: 'rw' = the web app writes it at runtime (must be a
@@ -4102,12 +4134,13 @@ sub _render_tiles
 
     print qq{<div class="rwprobe" style="margin-top:2em;padding:1em;border:1px dashed #b00;border-radius:6px;">\n};
     print qq{<h2 style="margin-top:0;color:#b00;">Read-only root-FS probe <small>(admin diagnostic)</small></h2>\n};
-    print qq{<p>Writes a probe file into each path and reports the result. For a <code>--read-only</code> / <code>ReadOnly=true</code> deployment, every <b>RW</b> path (the web app writes it) must be a tmpfs or volume shown WRITABLE; every <b>RO</b> path — the root FS and the admin-seeded trust stores the web user only reads — should be READ-ONLY.</p>\n};
+    print qq{<p>Writes a probe file into each path <b>as the web user</b> and reports the result. For a <code>--read-only</code> / <code>ReadOnly=true</code> deployment, every <b>RW</b> path (the web app writes it) must be a tmpfs or volume shown WRITABLE; every <b>RO</b> path — the root FS and the admin-seeded trust stores the web user only reads — should be READ-ONLY. <b>Owner</b> is the directory's owner:group and mode; <b>Root&nbsp;write</b> says whether <i>root</i> (the entrypoint / <code>prime_trust.pl</code>) can write it even where the web user cannot — <code>yes</code> on a read-write FS (e.g. a root-owned dir on the cache volume), <code>no</code> on a read-only mount.</p>\n};
     print qq{<table style="border-collapse:collapse;width:100%;">\n};
-    print qq{<tr><th style="text-align:left;border-bottom:1px solid #ccc;padding:3px 8px;">Path</th><th style="text-align:left;border-bottom:1px solid #ccc;padding:3px 8px;">Purpose</th><th style="text-align:left;border-bottom:1px solid #ccc;padding:3px 8px;">Needs</th><th style="text-align:left;border-bottom:1px solid #ccc;padding:3px 8px;">Result</th><th style="text-align:left;border-bottom:1px solid #ccc;padding:3px 8px;">Verdict</th><th style="text-align:left;border-bottom:1px solid #ccc;padding:3px 8px;">Note</th></tr>\n};
+    print qq{<tr>} . join( '', map { qq{<th style="text-align:left;border-bottom:1px solid #ccc;padding:3px 8px;">$_</th>} }
+        'Path', 'Purpose', 'Needs', 'Result', 'Owner', 'Root write', 'Verdict', 'Note' ) . qq{</tr>\n};
     for my $r (@rows) {
       my ( $path, $purpose, $want ) = @$r;
-      my ( $res, $note ) = $probe->($path);
+      my ( $res, $note, $perm, $rootw ) = $probe->($path);
       # Verdict: for 'rw' paths OK only if WRITABLE; for 'ro' OK if READ-ONLY/MISSING.
       my $ok = ( $want eq 'rw' ) ? ( $res eq 'WRITABLE' )
                                  : ( $res eq 'READ-ONLY' || $res eq 'MISSING' || $res eq 'UNSET' );
@@ -4118,6 +4151,8 @@ sub _render_tiles
           . qq{<td style="padding:3px 8px;">} . esc($purpose) . qq{</td>}
           . qq{<td style="padding:3px 8px;">} . ( $want eq 'rw' ? 'RW' : 'RO' ) . qq{</td>}
           . qq{<td style="padding:3px 8px;">} . esc($res) . qq{</td>}
+          . qq{<td style="padding:3px 8px;font-family:monospace;color:#555;">} . esc($perm) . qq{</td>}
+          . qq{<td style="padding:3px 8px;">} . esc( $rootw ) . qq{</td>}
           . qq{<td style="padding:3px 8px;color:$vcol;font-weight:bold;">} . esc($verdict) . qq{</td>}
           . qq{<td style="padding:3px 8px;color:#666;">} . esc($note) . qq{</td>}
           . qq{</tr>\n};
@@ -4785,13 +4820,15 @@ sub crl_options_html
           . qq{Fetch missing issuers via AIA (caIssuers) }
           . qq{<span class="info-tip" title="$tip" aria-label="$tip">&#9432;</span></label>\n};
   }
-  # Revocation fetches follow the proxy configuration automatically (PROXY +
-  # LOCAL_NETWORK); there is no per-request proxy checkbox. The online-check
-  # form already states this in its intro, so it passes no_proxy_note to skip it.
+  # Outbound lookups (CRL/OCSP revocation AND AIA issuer fetches) follow the proxy
+  # configuration automatically (PROXY + LOCAL_NETWORK); there is no per-request
+  # proxy checkbox here. The online-check form states this in its intro, so it
+  # passes no_proxy_note to skip it.
   if ( proxy_active() && !$opt{no_proxy_note} )
   {
-    $out .= qq{<p class="rev-detail">Revocation lookups use the proxy }
-          . qq{(} . esc($PROXY) . qq{) for non-local distribution points.</p>\n};
+    $out .= qq{<p class="rev-detail">Non-local outbound lookups (CRL/OCSP }
+          . qq{revocation and AIA issuer fetches) use the proxy }
+          . qq{(} . esc($PROXY) . qq{).</p>\n};
   }
   return $out;
 }
@@ -5420,6 +5457,12 @@ sub decode_one
         s/^(\s*cA\s*=\s*)1\s*$/${1}TRUE/i;
         s/^(\s*cA\s*=\s*)0\s*$/${1}FALSE/i;
     }
+    # Crypt::X509 returns the components in hash-key order, which Perl randomises
+    # per hash instance (PERL_PERTURB_KEYS) - so the SAME certificate could render
+    # "cA = .., pathLenConstraint = .." or the reverse (plainly visible when a
+    # PKCS#12 carries a cert twice). Canonicalise to the DER/RFC 5280 SEQUENCE
+    # order: cA first, then pathLenConstraint, then anything else.
+    @bc = _bc_canonical_order(@bc);
     @bc = ( _bc_is_ca($der) ? 'cA = TRUE' : 'cA = FALSE' ) unless @bc;
     $out .= row_text( 'BasicConstraints' . ( $crit ? ' (critical)' : '' ),
         join( ', ', @bc ) );
@@ -6254,14 +6297,17 @@ sub proxy_active
 }
 
 # Routing decision for a target host. Returns ( 'proxy', $phost, $pport ) or
-# ( 'direct' ). $no_proxy forces a direct connection even for non-local hosts
-# (the online-check "Disable proxy" override). Revocation lookups never pass
-# this flag -- they always follow the configured proxy/excludes.
+# ( 'direct' ). Two mutually-exclusive per-request overrides (the online-check
+# proxy radio): $no_proxy forces direct even for a host that would be proxied;
+# $force_proxy forces the proxy even for a host in LOCAL_NETWORK. no_proxy wins
+# if both are somehow set. Revocation lookups pass neither and follow the
+# configured proxy/excludes (with an automatic fallback, see safe_lwp_get_routed).
 sub route_for_host
 {
-  my ( $host, $no_proxy, $ips ) = @_;
+  my ( $host, $no_proxy, $ips, $force_proxy ) = @_;
   return ('direct') unless proxy_active();
   return ('direct') if $no_proxy;
+  return ( 'proxy', _proxy_parts() ) if $force_proxy;   # override LOCAL_NETWORK excludes
   return ('direct') if host_is_local( $host, $ips );
   return ( 'proxy', _proxy_parts() );
 }
@@ -6270,8 +6316,8 @@ sub route_for_host
 # a direct connection. Credentials (if any) are URL-encoded into the proxy URL.
 sub apply_proxy_to_ua
 {
-  my ( $ua, $host, $no_proxy, $ips ) = @_;
-  my ( $route, $ph, $pp ) = route_for_host( $host, $no_proxy, $ips );
+  my ( $ua, $host, $no_proxy, $ips, $force_proxy ) = @_;
+  my ( $route, $ph, $pp ) = route_for_host( $host, $no_proxy, $ips, $force_proxy );
   if ( $route eq 'proxy' )
   {
     my $p = $PROXY;
@@ -6500,6 +6546,44 @@ sub safe_lwp_get
     return ( $res, 'too many redirects' );
 }
 
+# True when LWP could not get a server response at all (timeout, connection
+# refused, no route, DNS) - i.e. a routing/reachability failure, NOT an HTTP
+# status. LWP marks these with 'Client-Warning: Internal response'. An HTTP
+# 404/403/500 FROM a server is a real answer and must never trigger a fallback.
+sub _conn_failed
+{
+    my ($res) = @_;
+    return 0 unless $res;
+    return ( ( $res->header('Client-Warning') // '' ) eq 'Internal response' ) ? 1 : 0;
+}
+
+# safe_lwp_get with an automatic proxy<->direct fallback for revocation/AIA.
+# Runs on the route the config picks (or an explicit per-request override, if the
+# caller passes $no_proxy/$force - then NO fallback, the choice was deliberate).
+# On a connection-level failure (not an HTTP status), with a proxy configured and
+# the request budget not spent, it retries once via the OTHER route. safe_lwp_get
+# re-runs url_is_safe on the retry, so a direct fallback still blocks loopback /
+# private / reserved targets not covered by LOCAL_NETWORK (no new SSRF surface).
+# The fallback result is kept only if it reached a server; otherwise the original
+# (primary) failure - which is the more informative one - is returned.
+sub safe_lwp_get_routed
+{
+    my ( $ua, $url, $max_hops, $host, $no_proxy, $force_proxy ) = @_;
+    my $override = ( $no_proxy || $force_proxy );
+    my $route = apply_proxy_to_ua( $ua, $host, $no_proxy, undef, $force_proxy );
+    my ( $res, $err ) = safe_lwp_get( $ua, $url, $max_hops, $route );
+    return ( $res, $err ) if $override;                       # deliberate choice: no fallback
+    return ( $res, $err )
+        unless proxy_active() && _conn_failed($res) && !_req_over_budget();
+    # Flip the route: proxy -> direct, or direct -> proxy.
+    my ( $np2, $fp2 ) = ( $route eq 'proxy' ) ? ( 1, 0 ) : ( 0, 1 );
+    my $alt = apply_proxy_to_ua( $ua, $host, $np2, undef, $fp2 );
+    return ( $res, $err ) if $alt eq $route;                  # route did not actually change
+    my ( $res2, $err2 ) = safe_lwp_get( $ua, $url, $max_hops, $alt );
+    return ( $res2, $err2 ) if $res2 && !_conn_failed($res2);  # fallback reached a server
+    return ( $res, $err );                                     # else keep the primary failure
+}
+
 #------------------------------------------------------------------------------#
 # Online certificate check: connect to a live host:port, capture the served    #
 # chain with `openssl s_client -showcerts`, and decode it like a pasted chain. #
@@ -6721,7 +6805,7 @@ sub openssl_sclient
 # Returns ( \@ders, $err, \%info ). $starttls is '' or smtp/imap/pop3/ftp.
 sub online_fetch_chain
 {
-  my ( $host, $port, $starttls, $no_proxy, $timeout, $want_trace ) = @_;
+  my ( $host, $port, $starttls, $no_proxy, $timeout, $want_trace, $force_proxy ) = @_;
   $timeout = $ONLINE_TIMEOUT unless $timeout;
   return ( undef, 'OpenSSL not available', {} ) unless $HAVE_OPENSSL;
 
@@ -6733,7 +6817,7 @@ sub online_fetch_chain
   # Resolve once (literal IPs pass through), then let LOCAL_NETWORK decide the
   # route. @ips also drives the direct-path SSRF check and the rebinding guard.
   my @ips = _looks_like_ip($host) ? ($host) : _resolve_ips($host);
-  my ( $route, $phost, $pport ) = route_for_host( $host, $no_proxy, \@ips );
+  my ( $route, $phost, $pport ) = route_for_host( $host, $no_proxy, \@ips, $force_proxy );
   my $via_proxy = ( $route eq 'proxy' ) ? 1 : 0;
   $info{via_proxy} = $via_proxy ? "$phost:$pport" : '';
   $info{route}     = $via_proxy ? 'proxy' : 'direct';
@@ -7051,9 +7135,9 @@ our $TLS_ENUM_MAX_CIPHERS = 48;     # per-protocol safety cap on the probe loop
 # IP (direct) or the proxy coordinates (a fresh tunnel is opened per probe).
 sub _tls_enum_vet
 {
-  my ( $host, $port, $no_proxy ) = @_;
+  my ( $host, $port, $no_proxy, $force_proxy ) = @_;
   my @ips = _looks_like_ip($host) ? ($host) : _resolve_ips($host);
-  my ( $route, $phost, $pport ) = route_for_host( $host, $no_proxy, \@ips );
+  my ( $route, $phost, $pport ) = route_for_host( $host, $no_proxy, \@ips, $force_proxy );
   my $local = host_is_local( $host, \@ips );
   if ( _looks_like_ip($host) )
   {
@@ -7195,12 +7279,12 @@ sub _tls_enum_ciphers_13
 # enumeration policy so a compiled-in legacy version is actually reachable.
 sub tls_enumerate
 {
-  my ( $host, $port, $starttls, $no_proxy, $timeout ) = @_;
+  my ( $host, $port, $starttls, $no_proxy, $timeout, $force_proxy ) = @_;
   return ( undef, 'OpenSSL not available' ) unless $HAVE_OPENSSL;
   $timeout = 8 unless $timeout && $timeout > 0;
   $timeout = 12 if $timeout > 12;              # keep each probe snappy
 
-  my ( $ctx, $verr ) = _tls_enum_vet( $host, $port, $no_proxy );
+  my ( $ctx, $verr ) = _tls_enum_vet( $host, $port, $no_proxy, $force_proxy );
   return ( undef, $verr ) unless $ctx;
 
   my @rows;
@@ -7571,9 +7655,11 @@ sub _crl_load
     $ua->max_size($CRL_MAX);
     $ua->max_redirect(0);          # redirects are followed manually and each
                                    # hop re-validated by safe_lwp_get (F-02)
-    # route this distribution point through the proxy unless it is local
-    my $route = apply_proxy_to_ua( $ua, _url_host($url), 0 );
-    my ( $res, $ssrf_err ) = safe_lwp_get( $ua, $url, undef, $route );   # pin IP on direct (F1)
+    # route this distribution point through the proxy unless it is local; on a
+    # connection-level failure fall back to the other route (handles a split-
+    # horizon DP that the proxy/LOCAL_NETWORK config sends the wrong way)
+    my ( $res, $ssrf_err ) =
+        safe_lwp_get_routed( $ua, $url, undef, _url_host($url), 0, 0 );   # pin IP on direct (F1)
     return 'BLOCKED' if defined $ssrf_err && !$res;    # SSRF guard refused it
     if ( $res && $res->is_success )
     {
@@ -11422,6 +11508,18 @@ sub cert_signed_by_openssl
   return $ok;
 }
 
+# Put BasicConstraints display components into a stable, canonical order (the
+# DER/RFC 5280 SEQUENCE order: cA, then pathLenConstraint, then anything else).
+# Crypt::X509 yields them in hash-key order, which Perl randomises per hash
+# instance, so without this the same certificate can render the two fields in
+# either order. Stable sort, so same-rank items keep their incoming order.
+sub _bc_canonical_order
+{
+  return map  { $_->[1] }
+         sort { $a->[0] <=> $b->[0] }
+         map  { [ ( /^\s*cA\b/i ? 0 : /pathlen/i ? 1 : 2 ), $_ ] } @_;
+}
+
 # Reliable CA detection from the basicConstraints cA BOOLEAN in the DER. This is
 # the authoritative CA marker per RFC 5280 and is present even when KeyUsage is
 # absent (many enterprise roots, e.g. "... Root CA", carry CA:TRUE but no
@@ -11730,8 +11828,10 @@ sub _aia_fetch_one
   my $ua = LWP::UserAgent->new( timeout => $CRL_TIMEOUT, agent => 'decode_cer-aia/1.0' );
   $ua->max_size($CRL_MAX);
   $ua->max_redirect(0);
-  my $route = apply_proxy_to_ua( $ua, _url_host($url), $no_proxy );
-  my ( $res, $ssrf_err ) = safe_lwp_get( $ua, $url, undef, $route );   # pin IP on direct
+  # follow the config route (AIA runs auto, $no_proxy is 0) with a connection-
+  # failure fallback to the other route, so a split-horizon issuer URL still resolves
+  my ( $res, $ssrf_err ) =
+      safe_lwp_get_routed( $ua, $url, undef, _url_host($url), $no_proxy, 0 );   # pin IP on direct
   return () unless $res && $res->is_success;
   return () if $res->header('Client-Aborted');
   my ( $body, $enc_err ) = _raw_http_body($res);
@@ -13718,11 +13818,18 @@ elsif ( length( $query->param('p_host') // '' ) )
     my ( $host, $port, $perr ) =
         _split_host_port( scalar $query->param('p_host'), $defport{$starttls} );
 
-    # Routing follows the proxy config + LOCAL_NETWORK automatically. The only
-    # override: "Disable proxy" forces a direct connection for this target even
-    # when it would otherwise be routed through the proxy. Revocation lookups
-    # ignore this flag and always follow the configured proxy/excludes.
-    my $no_proxy   = ( proxy_active() && $query->param('p_no_proxy') ) ? 1 : 0;
+    # Routing follows the proxy config + LOCAL_NETWORK automatically. The online
+    # check offers a per-request override (p_proxy_mode): 'direct' forces a direct
+    # connection even for a host that would be proxied; 'proxy' forces the proxy
+    # even for a host in LOCAL_NETWORK (reaches a split-horizon internal host the
+    # proxy can see but direct cannot). 'auto' (default) follows the config. The
+    # legacy p_no_proxy=1 still maps to 'direct'. Revocation lookups ignore this
+    # and follow the configured proxy/excludes (with an automatic fallback).
+    my $pmode = $query->param('p_proxy_mode');
+    $pmode = ( $query->param('p_no_proxy') ? 'direct' : 'auto' )
+        unless defined $pmode && $pmode =~ /^(?:auto|direct|proxy)$/;
+    my $no_proxy    = ( proxy_active() && $pmode eq 'direct' ) ? 1 : 0;
+    my $force_proxy = ( proxy_active() && $pmode eq 'proxy'  ) ? 1 : 0;
     my $do_crl     = _net_crl_wanted($query);
     my $want_trace = ( $query->param('p_trace') && openssl_has_trace() ) ? 1 : 0;
 
@@ -13735,7 +13842,7 @@ elsif ( length( $query->param('p_host') // '' ) )
     {
       my $t_fetch = _now();
       my ( $ders, $err, $info ) =
-          online_fetch_chain( $host, $port, $starttls, $no_proxy, $ONLINE_TIMEOUT, $want_trace );
+          online_fetch_chain( $host, $port, $starttls, $no_proxy, $ONLINE_TIMEOUT, $want_trace, $force_proxy );
       $ONLINE_FETCH_TIME = _now() - $t_fetch;
       if ( defined $err )
       {
@@ -13835,7 +13942,7 @@ elsif ( length( $query->param('p_host') // '' ) )
         {
           my $t_enum = _now();
           my ( $erows, $eerr ) =
-              tls_enumerate( $host, $port, $starttls, $no_proxy, $ONLINE_TIMEOUT );
+              tls_enumerate( $host, $port, $starttls, $no_proxy, $ONLINE_TIMEOUT, $force_proxy );
           $TLS_ENUM_TIME = _now() - $t_enum;
           if ( defined $eerr )
           {

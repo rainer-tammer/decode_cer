@@ -1,4 +1,4 @@
-decode_cer version 1.2.5
+decode_cer version 1.2.6
 
 decode_cer
 ==========
@@ -273,33 +273,39 @@ when empty or unset ('').
   (_connect_tunnel_fork, core modules only), so it works even on OpenSSL 1.0.2u,
   which has no s_client -proxy. Routing follows PROXY + LOCAL_NETWORK (see
   Forward proxy and the local network below): targets in the local network are
-  reached directly, everything else via the proxy. The only form toggle,
-  "Disable proxy", forces a direct connection for the target, bypassing the
-  proxy even for a non-local host (for a host you can reach directly and do not
-  want routed through the proxy); it is shown whenever a proxy is active.
-  Revocation lookups ignore it and always follow PROXY + LOCAL_NETWORK.
-  SSRF-guarded: on the direct path, loopback, link-local and multicast are
-  always refused, and a private (RFC1918/CGNAT/ULA) target is refused unless
-  LOCAL_NETWORK covers it. The direct path also pins the vetted IP: the
-  connection is made to the address that passed the guard, not by re-resolving
-  the name, so DNS rebinding between the check and the connection cannot
-  redirect it (the CRL/OCSP http fetches pin the same way, carrying the original
-  name in Host:). This flow is read-only: it only inspects what a server
-  presents, so no private keys are involved and the conversion/download panel
-  does not apply. $ONLINE_TIMEOUT (default 15 s) bounds the whole fetch. The
-  Server panel also reports the negotiated TLS version and cipher and the
-  OCSP-stapling status (s_client -status: not stapled / stapled (status:
-  good/REVOKED)), parsed from the same handshake output. An optional "Enumerate
-  supported protocols & ciphers" box (off by default) offers the server every
-  TLS version the local OpenSSL was built with (decided by a local openssl
-  ciphers -<proto> probe, not a handshake) and lists, per accepted version, the
-  cipher suites it will negotiate (the elimination method via repeated s_client
-  -<proto> -cipher for ≤ TLS 1.2; the fixed -ciphersuites set for TLS 1.3),
-  shown in negotiation order (the server's own preference when it enforces one,
-  otherwise the probe's offer order). Probes run under a relaxed policy so a
-  stock openssl.cnf (MinProtocol = TLSv1.2, SECLEVEL=2) does not mask legacy
-  versions the build supports: each probe appends @SECLEVEL=0 to its cipher
-  list, and — when TLS_ENUM_OPENSSL_CONF is set — runs with a permissive
+  reached directly, everything else via the proxy. A per-request Proxy override
+  (shown whenever a proxy is active) offers three modes: Auto (follow PROXY +
+  LOCAL_NETWORK, the default); Force direct (bypass the proxy for this target,
+  even one that would be proxied); and Force proxy (route this target via the
+  proxy even if it is in LOCAL_NETWORK — for a split-horizon internal host the
+  proxy can reach but a direct connection cannot). Revocation lookups ignore the
+  override and always follow PROXY + LOCAL_NETWORK, but gain an automatic
+  fallback: if a CRL/AIA fetch cannot connect on the route the config picked, it
+  retries once via the other route (proxy↔direct) — so a split-horizon
+  distribution point still resolves without a manual switch. A real HTTP status
+  (404, 403, …) is a definitive answer and never triggers the fallback.
+  SSRF-guarded: on the direct path (including a direct fallback), loopback,
+  link-local and multicast are always refused, and a private (RFC1918/CGNAT/ULA)
+  target is refused unless LOCAL_NETWORK covers it. The direct path also pins
+  the vetted IP: the connection is made to the address that passed the guard,
+  not by re-resolving the name, so DNS rebinding between the check and the
+  connection cannot redirect it (the CRL/OCSP http fetches pin the same way,
+  carrying the original name in Host:). This flow is read-only: it only inspects
+  what a server presents, so no private keys are involved and the
+  conversion/download panel does not apply. $ONLINE_TIMEOUT (default 15 s)
+  bounds the whole fetch. The Server panel also reports the negotiated TLS
+  version and cipher and the OCSP-stapling status (s_client -status: not stapled
+  / stapled (status: good/REVOKED)), parsed from the same handshake output. An
+  optional "Enumerate supported protocols & ciphers" box (off by default) offers
+  the server every TLS version the local OpenSSL was built with (decided by a
+  local openssl ciphers -<proto> probe, not a handshake) and lists, per accepted
+  version, the cipher suites it will negotiate (the elimination method via
+  repeated s_client -<proto> -cipher for ≤ TLS 1.2; the fixed -ciphersuites set
+  for TLS 1.3), shown in negotiation order (the server's own preference when it
+  enforces one, otherwise the probe's offer order). Probes run under a relaxed
+  policy so a stock openssl.cnf (MinProtocol = TLSv1.2, SECLEVEL=2) does not
+  mask legacy versions the build supports: each probe appends @SECLEVEL=0 to its
+  cipher list, and — when TLS_ENUM_OPENSSL_CONF is set — runs with a permissive
   OPENSSL_CONF (MinProtocol=None, @SECLEVEL=0, legacy provider) applied to the
   enumeration probe children only; every other openssl call keeps the strict
   config. A version reported not compiled into this OpenSSL build was not
@@ -890,6 +896,16 @@ Two small operational notes:
 
 If you deploy the container, just pull the new image: it rebuilds OpenSSL with
 SSLv3 support, lays out SPOOL_DIR, and ships the updated Apache config.
+
+Upgrading from 1.2.5 to 1.2.6
+=============================
+
+A drop-in upgrade — no config change. The live-server check's "Disable proxy"
+checkbox becomes a 3-way Proxy choice (Auto / Force direct / Force proxy); the
+old p_no_proxy=1 still maps to Force direct. Revocation (CRL/AIA) fetches gain
+an automatic proxy↔direct fallback on a connection failure. Replace the scripts
+(or pull the new container image); native and container behaviour is otherwise
+unchanged.
 
 Upgrading from 1.2.4 to 1.2.5
 =============================

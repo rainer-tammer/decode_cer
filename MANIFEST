@@ -146,6 +146,7 @@ t/72-request-budget.t
 t/73-tmpdir-cache.t
 t/74-decoder-fields.t
 t/75-base-config.t
+t/76-proxy-fallback.t
 t/testlib.pl
 META.yml                                 Module YAML meta-data (added by MakeMaker)
 META.json                                Module JSON meta-data (added by MakeMaker)
