@@ -59,7 +59,7 @@ SKIP: {
 }
 
 # The config's CUSTOMER_TRUSTED_CA_DIR is the read-only /etc bind-mount, not the volume
-for my $cfgfile (qw(container/decode_cer.cfg.container container/decode_cer-kube.yaml)) {
+for my $cfgfile (qw(container/decode_cer.base.cfg container/decode_cer-kube.yaml)) {
     my $c = slurp("$dir/$cfgfile") or next;
     next unless $c =~ /CUSTOMER_TRUSTED_CA_DIR/;
     like( $c, qr{CUSTOMER_TRUSTED_CA_DIR\s*=\s*/etc/decode_cer/customer-trusted-ca\.d},
@@ -136,17 +136,18 @@ my $cfile  = slurp("$dir/container/Containerfile");
 my $ofile  = slurp("$dir/container/Containerfile.openssl");
 my $enumc  = slurp("$dir/container/openssl-tls-enum.cnf");
 my $cfgc   = slurp("$dir/container/decode_cer.cfg.container");
+my $basec  = slurp("$dir/container/decode_cer.base.cfg");
 SKIP: {
     skip 'no container files', 6 unless defined $cfile && defined $ofile
-                                     && defined $enumc && defined $cfgc;
+                                     && defined $enumc && defined $cfgc && defined $basec;
     like( $ofile, qr/enable-ssl3\b.*enable-ssl3-method\b/s,
           'OpenSSL build enables the SSLv3 method for legacy-protocol probing' );
     like( $ofile, qr/enable-weak-ssl-ciphers\b/,
           'OpenSSL build enables the weak (legacy) ciphers' );
     like( $cfile, qr{COPY\s+openssl-tls-enum\.cnf\s+/usr/local/openssl/ssl/openssl-tls-enum\.cnf},
           'the permissive enumeration config is installed into the image' );
-    like( $cfgc, qr{^\s*TLS_ENUM_OPENSSL_CONF\s*=\s*/usr/local/openssl/ssl/openssl-tls-enum\.cnf\s*$}m,
-          'the container cfg points TLS_ENUM_OPENSSL_CONF at the shipped config' );
+    like( $basec, qr{^\s*TLS_ENUM_OPENSSL_CONF\s*=\s*/usr/local/openssl/ssl/openssl-tls-enum\.cnf\s*$}m,
+          'the base cfg points TLS_ENUM_OPENSSL_CONF at the shipped config' );
     like( $enumc, qr/MinProtocol\s*=\s*None/,
           'the enumeration config lifts the MinProtocol floor' );
     like( $enumc, qr/\@SECLEVEL=0/,
@@ -208,6 +209,97 @@ SKIP: {
         skip 'no decode_cer.container', 1 unless defined $mu;
         like( $mu, qr{^Image=localhost/decode_cer:latest\s*$}m,
               'the main Quadlet unit tracks the :latest image tag' );
+    }
+}
+
+#--- S8 hardening is present in the shipped container files -------------------
+{
+    for my $f (qw(decode_cer.container decode_cer-prime.container)) {
+        my $c = slurp("$dir/container/$f");
+        SKIP: {
+            skip "no $f", 2 unless defined $c;
+            like( $c, qr/^NoNewPrivileges=true/m, "$f sets NoNewPrivileges" );
+            like( $c, qr/^DropCapability=all/m,   "$f drops all capabilities by default" );
+        }
+    }
+
+    my $ep = slurp("$dir/container/entrypoint.sh");
+    SKIP: {
+        skip 'no entrypoint.sh', 1 unless defined $ep;
+        my @rchown = grep { /^\s*[^#]*\bchown\s+-R/ } split /\n/, $ep;
+        is( scalar @rchown, 0, 'entrypoint.sh has no root-run recursive chown command' )
+            or diag( "recursive chown still present:\n  " . join( "\n  ", @rchown ) );
+    }
+
+    my $bs = slurp("$dir/container/build.sh");
+    SKIP: {
+        skip 'no build.sh', 5 unless defined $bs;
+        like( $bs, qr/refusing to build/, 'build.sh refuses an unverified OpenSSL tarball' );
+        unlike( $bs, qr/skipping checksum verification/,
+                'build.sh no longer skips checksum verification' );
+
+        # S8 base-image digest pinning: build.sh resolves the base tag to a
+        # registry digest (RepoDigests) and pins BASE_IMAGE before building.
+        like( $bs, qr/pin_base_image\s*\(\)/,
+              'build.sh defines pin_base_image' );
+        like( $bs, qr/RepoDigests/,
+              'build.sh resolves the base image via RepoDigests (digest pin)' );
+        like( $bs, qr/PIN_BASE/,
+              'build.sh honours PIN_BASE (opt-out)' );
+        # A pre-pinned @sha256 BASE_IMAGE is used verbatim (no lookup).
+        like( $bs, qr/\*\@sha256:\*/,
+              'build.sh passes a pre-pinned @sha256 base image through unchanged' );
+        # The pinned digest is folded into the OpenSSL base-image cache key, so a
+        # moved base forces the OpenSSL layer to rebuild on the new base.
+        like( $bs, qr/RECIPE_HASH=.*[\s\S]{0,200}BASE_IMAGE/,
+              'the OpenSSL recipe hash includes BASE_IMAGE' );
+    }
+
+    my $mk = slurp("$dir/Makefile");
+    SKIP: {
+        skip 'no Makefile', 1 unless defined $mk;
+        like( $mk, qr/container ::[\s\S]{0,400}BASE_IMAGE=.*PIN_BASE=/,
+              'make container forwards BASE_IMAGE and PIN_BASE to build.sh' );
+    }
+
+    # install.sh: after an update over a RUNNING service, the "Next" steps must
+    # advise a restart (scope-aware), not a start, since a running service keeps
+    # its old container until restarted.
+    my $ins = slurp("$dir/container/install.sh");
+    SKIP: {
+        skip 'no install.sh', 2 unless defined $ins;
+        like( $ins, qr/is-active --quiet "\$SERVICE"/,
+              'install.sh checks whether the service is already running' );
+        like( $ins, qr/\$SCTL restart \$SERVICE/,
+              'the restart hint uses the scope-aware $SCTL (systemctl / --user)' );
+    }
+
+    # S8 read-only root FS: the Quadlet unit enables it with tmpfs for the three
+    # root-FS paths that must stay writable, and the entrypoint recreates the
+    # Apache runtime dir that a tmpfs /run masks.
+    my $unit = slurp("$dir/container/decode_cer.container");
+    my $ent  = slurp("$dir/container/entrypoint.sh");
+    SKIP: {
+        skip 'no unit/entrypoint', 3 unless defined $unit && defined $ent;
+        like( $unit, qr/^ReadOnly=true$/m, 'Quadlet unit sets ReadOnly=true' );
+        ok( $unit =~ /^Tmpfs=\/run$/m
+             && $unit =~ /^Tmpfs=\/tmp$/m
+             && $unit =~ /^Tmpfs=\/var\/log\/httpd$/m,
+            'tmpfs mounts for /run, /tmp and /var/log/httpd are all present' );
+        like( $ent, qr{install -d[^\n]*\/run\/httpd},
+              'entrypoint recreates /run/httpd (masked by a tmpfs /run)' );
+    }
+
+    # The read-only-FS probe's container gate needs these env vars at the CGI,
+    # and the probe master switch ships disabled.
+    my $hc  = slurp("$dir/container/httpd-decode_cer.conf");
+    my $env = slurp("$dir/container/decode_cer.env.container");
+    SKIP: {
+        skip 'no httpd conf / env file', 2 unless defined $hc && defined $env;
+        like( $hc, qr/PassEnv\s+DECODE_CER_IN_CONTAINER\s+DECODE_CER_RWPROBE/,
+              'httpd forwards IN_CONTAINER and RWPROBE to the CGI' );
+        like( $env, qr/^DECODE_CER_RWPROBE=0$/m,
+              'the probe master switch ships at 0 (off) in the env file' );
     }
 }
 

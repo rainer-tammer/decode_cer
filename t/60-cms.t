@@ -105,4 +105,13 @@ SKIP: {
     }
 }
 
+# both the CMS and the main-decode file pickers advertise .pkcs7
+{
+    my $src = main::tool_src();
+    like( $src, qr/accept="\.p7b,\.p7c,\.p7m,\.p7s,\.pkcs7,\.der,\.cms,\.pem"/,
+          'CMS upload accept list includes .pkcs7' );
+    like( $src, qr/accept="\.pem,\.crt,\.cer,\.der,\.key,\.txt,\.p7b,\.p7c,\.pkcs7,\.chain"/,
+          'main decode upload accept list includes .pkcs7' );
+}
+
 done_testing();

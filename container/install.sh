@@ -88,11 +88,22 @@ do_install() {
     # 4. reload so Quadlet regenerates $SERVICE.service
     $SCTL daemon-reload || true
 
+    # Was this a first install or an update over a running service? A running
+    # service keeps its OLD container until restarted, so after refreshing the
+    # image/units tell the user to RESTART (scope-aware via $SCTL) rather than
+    # start. is-active failing (stopped, or no user bus) falls back to "Start".
+    running=0
+    $SCTL is-active --quiet "$SERVICE" 2>/dev/null && running=1
+
     echo ">> done. Next:"
     echo "   1. TLS:   cp server.crt server.key $CONF_DIR/tls/      (from your internal CA)"
     echo "   2. Edit:  $CONF_DIR/decode_cer.cfg   (SERVER_NAME, proxy, LOCAL_NETWORK, ...)"
     echo "   3. Build: make container              (if the image is not built yet)"
-    echo "   4. Start: $SCTL start $SERVICE"
+    if [ "$running" = 1 ]; then
+        echo "   4. Restart: $SCTL restart $SERVICE   (already running - restart to pick up the new image/units)"
+    else
+        echo "   4. Start: $SCTL start $SERVICE"
+    fi
     if [ "$SCOPE" = user ]; then
         echo "   (rootless: 'loginctl enable-linger \"\$USER\"' to start at boot without a login)"
     fi

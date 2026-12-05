@@ -175,6 +175,10 @@ textarea.cer-input::placeholder{color:#7d7d7d;opacity:1;}
 .tool-section .form-intro,
 .tool-section .rev-detail{color:var(--color-ink);}
 .pw-input{margin-left:0.4em;height:2.2rem;padding:0 0.55em;border:1px solid var(--color-border);border-radius:4px;font-family:var(--font-mono);font-size:0.95rem;line-height:normal;min-width:18em;max-width:100%;box-sizing:border-box;vertical-align:middle;}
+/* CSR-mail "From": local-part input next to a fixed domain picker */
+.mail-from-split{display:inline-flex;align-items:center;gap:0.3em;flex-wrap:wrap;}
+.mail-from-split .pw-input{min-width:9em;margin-left:0;}
+.mail-from-split select.pw-input{min-width:12em;font-family:var(--font-mono);}
 /* hostname field: twice the standard input width */
 .file-row .pw-input{width:36em;min-width:0;max-width:100%;box-sizing:border-box;}
 .pw-input:focus{outline:none;border-color:var(--color-focus);box-shadow:0 0 0 2px rgba(45,143,239,0.25);}
@@ -346,7 +350,7 @@ footer.app-footer a:focus-visible,
 .tool-tile-head .tile-ic{width:20px;height:20px;flex:0 0 auto;}
 .tool-tile-body{padding:0.7em 0.75em;color:#3a4a42;font-size:0.9em;line-height:1.5;flex:1;}
 .tool-tile-foot{padding:0 0.75em 0.8em;}
-.tool-topnav{margin:0 0 1rem;}
+.tool-topnav{display:flex;align-items:center;gap:0.7em;margin:0 0 1rem;}
 .btn-tools{background:#fff;color:var(--color-accent);border:1px solid var(--color-accent-border);}
 .btn-tools:hover{background:var(--color-accent-bg);color:var(--color-accent-dark);}
 

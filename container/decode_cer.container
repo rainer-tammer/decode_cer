@@ -48,6 +48,30 @@ Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,Z
 Volume=/etc/decode_cer/tls:/etc/decode_cer/tls:ro,Z
 Volume=/etc/decode_cer/customer-trusted-ca.d:/etc/decode_cer/customer-trusted-ca.d:ro,Z
 
+# S8 hardening: no privilege escalation, and drop every Linux capability except
+# the few this image's root entrypoint needs - set up / own the cache dir
+# (CHOWN, DAC_OVERRIDE, FOWNER) and let httpd drop its workers to 'apache'
+# (SETUID, SETGID) and signal them (KILL). httpd binds 8443 (>1024), so
+# NET_BIND_SERVICE is not needed. If you change the entrypoint or run httpd on a
+# privileged port, adjust AddCapability accordingly.
+NoNewPrivileges=true
+DropCapability=all
+AddCapability=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETUID CAP_SETGID CAP_KILL
+
+# S8 hardening: read-only root filesystem. All persistent state is on the cache
+# volume (/www/certcache) and the read-only config mounts above; nothing the app
+# writes lives on the container's own root FS. The only root-FS paths that must
+# stay writable are runtime scratch, mounted as tmpfs here:
+#   /run          - Apache runtime dir (the entrypoint recreates /run/httpd)
+#   /tmp          - generic scratch
+#   /var/log/httpd - Apache's error/access logs (ephemeral; use `podman logs`
+#                    and the cache for anything that must persist)
+# Verify with the read-only-FS probe (CONTAINER.install.md 11.1) after a change.
+ReadOnly=true
+Tmpfs=/run
+Tmpfs=/tmp
+Tmpfs=/var/log/httpd
+
 [Service]
 Restart=always
 TimeoutStartSec=90

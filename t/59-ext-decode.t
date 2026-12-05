@@ -99,4 +99,12 @@ CNF
   ok( defined $der && length $der > 100, 'the fixture certificate parsed' );
 }
 
+#--- BasicConstraints boolean is shown as TRUE/FALSE, not Crypt::X509's 1/0 ----
+{
+    my $src = main::tool_src();
+    like( $src, qr/\$\{1\}TRUE/,  'BasicConstraints maps "cA = 1" to "cA = TRUE"' );
+    like( $src, qr/\$\{1\}FALSE/, 'BasicConstraints maps "cA = 0" to "cA = FALSE"' );
+    like( $src, qr/'cA = FALSE'/, 'critical cA:FALSE fallback reads "cA = FALSE"' );
+}
+
 done_testing();

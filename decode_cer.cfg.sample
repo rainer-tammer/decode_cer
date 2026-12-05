@@ -126,6 +126,13 @@
 # because it opens outbound connections; the fetch follows the same proxy/SSRF
 # rules, timeout (CRL_TIMEOUT) and size cap (CRL_MAX) as the CRL/OCSP lookups.
 #ENABLE_AIA_FETCH    = 0       # 1 = offer AIA caIssuers fetch (opt-in per request)
+# Bounds on AIA chasing and on a request's total outbound work, so a hostile
+# certificate cannot turn one request into a long series of slow fetches.
+#AIA_MAX_URLS        = 3       # max caIssuers URLs tried per certificate
+#AIA_MAX_FETCHES     = 10      # max AIA fetches across one request
+#REQ_BUDGET          = 60      # seconds: overall wall-clock budget for one
+                               #   request's outbound work (CRL/OCSP/AIA/TLS
+                               #   enumeration). 0 = no budget (unbounded)
 # The online check's opt-in "Enumerate supported protocols & ciphers" box probes
 # every TLS version the binary supports. Legacy versions are reachable only under
 # a relaxed policy; point this at a permissive openssl.cnf (MinProtocol=None,
@@ -233,6 +240,14 @@
 # generic (reusable by any later mail feature).
 #
 #ALLOW_CSR_MAIL     = 0                 # 0|1 master switch
+# Open-relay controls for the composer (all optional; empty = unrestricted):
+#CSR_MAIL_SENDER_DOMAINS =              # comma-separated allowed From: domains. When
+                                        #   set, the user types only the local part and
+                                        #   picks a domain from this list (no free-form From)
+#CSR_MAIL_RECIPIENTS =                  # comma-separated allowed recipients: fixed
+                                        #   addresses (pki@acme.com) and/or domains (acme.com)
+#CSR_MAIL_MAX_RCPT  = 5                 # max To: recipients per message
+#CSR_MAIL_TOKEN_TTL = 3600              # seconds a preview's single-use send token stays valid
 #SMTP_ENVELOPE_FROM = noreply@acme.com  # envelope MAIL FROM (service mailbox); mandatory when on
 #SMTP_SERVER        = mail.acme.com     # host or host:port (default port 25)
 #SMTP_PORT          =                   # empty = 25 (off/starttls) or 465 (ssl); explicit wins

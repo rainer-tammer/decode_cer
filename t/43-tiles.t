@@ -30,6 +30,7 @@ use warnings 'redefine', 'once';
 main::load_decls(
     'sub _norm_tool', 'sub _tool_url', 'sub _current_tool',
     'sub _tool_defs', 'sub _tile_icon', 'sub _render_tiles',
+    'sub _deploy_env',   # _render_tiles' read-only-FS probe gate calls this
 );
 
 # a minimal CGI-ish object with a param() reader

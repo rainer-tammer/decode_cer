@@ -30,7 +30,7 @@ main::load_decls(
         _tbs_names _dn_rdns _cert_self_issued _cert_san _nc_ip_pair _nc_struct
         _nc_nonempty _bc_pathlen _nc_host_match _nc_email_match _nc_uri_match
         _nc_dn_prefix _nc_ip_match _nc_ip_disp _nc_name_disp _nc_base_disp
-        _nc_mask_bits _cn_of_der esc rfc5280_validate/ ),
+        _nc_mask_bits _cn_of_der _bc_is_ca esc rfc5280_validate/ ),
     '%DN_ATTR',
 );
 
@@ -44,13 +44,33 @@ ok( !main::_nc_dn_prefix(  [qw/c=de o=evil/],      [qw/c=de o=corp/] ), 'DN outs
 ok(  main::_nc_ip_match( pack('C4',10,1,2,3), [ pack('C4',10,1,0,0), pack('C4',255,255,0,0) ] ), 'IP inside CIDR' );
 ok( !main::_nc_ip_match( pack('C4',10,2,2,3), [ pack('C4',10,1,0,0), pack('C4',255,255,0,0) ] ), 'IP outside CIDR' );
 
+#--- S5: _dn_rdns parses the DER, so a comma inside a value is not an RDN split -
+{
+    my $atv = sub {                                  # SEQ { OID, PrintableString }
+        my ( $oid_hex, $str ) = @_;
+        my $oid = pack( 'H*', $oid_hex );
+        my $seq = "\x06" . chr( length $oid ) . $oid . "\x13" . chr( length $str ) . $str;
+        return "\x30" . chr( length $seq ) . $seq;
+    };
+    my $rdn  = sub { "\x31" . chr( length $_[0] ) . $_[0] };    # SET OF one ATV
+    # O = "ParentCo, OU=Eng" (comma + "OU=" inside the value), then CN = leaf
+    my $body = $rdn->( $atv->( '55040a', 'ParentCo, OU=Eng' ) )
+             . $rdn->( $atv->( '550403', 'leaf' ) );
+    my $name = "\x30" . chr( length $body ) . $body;
+    my @rdns = main::_dn_rdns($name);
+    is( scalar @rdns, 2, 'a comma inside an attribute value does not forge extra RDNs' );
+    like( $rdns[0], qr/2\.5\.4\.10=parentco, ou=eng/, '  value kept whole, keyed by OID' );
+    ok( !main::_nc_dn_prefix( \@rdns, [ '2.5.4.10=parentco', '2.5.4.3=eng' ] ),
+        '  a split-value base does not prefix-match the real RDN sequence' );
+}
+
 #--- functional chains (needs openssl) ----------------------------------------
 SKIP: {
     my $o = main::find_openssl();
-    skip 'openssl not found', 26 unless $o;
+    skip 'openssl not found', 29 unless $o;
     # rfc5280_validate uses Crypt::X509 (keyCertSign / CN lookups); skip the
     # functional chains when it is absent rather than aborting the whole file.
-    skip 'Crypt::X509 not available', 26 unless eval { require Crypt::X509; 1 };
+    skip 'Crypt::X509 not available', 29 unless eval { require Crypt::X509; 1 };
     my $dir = File::Temp::tempdir( CLEANUP => 1 );
 
     my $w = sub { open my $f, '>', "$dir/$_[0]" or die $!; print $f $_[1]; close $f };
@@ -77,6 +97,8 @@ SKIP: {
         . "nameConstraints=critical,permitted;DNS:.corp.example\nsubjectKeyIdentifier=hash\n" );
     $w->( 'int_plain.cnf', "[v3]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n" );
     $w->( 'int_nokcs.cnf', "[v3]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,digitalSignature\nsubjectKeyIdentifier=hash\n" );
+    # S5: a mis-issued "CA" - keyCertSign but basicConstraints CA:FALSE.
+    $w->( 'int_cafalse.cnf', "[v3]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n" );
     $w->( 'leaf_good.cnf', "[v3]\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
         . "subjectAltName=DNS:vpn.corp.example\nextendedKeyUsage=serverAuth\n" );
     $w->( 'leaf_bad.cnf', "[v3]\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
@@ -89,8 +111,8 @@ SKIP: {
         $ossl->( 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', "$dir/$key",
                  '-out', "$dir/$crt", '-days', '2', '-config', "$dir/$cnf", '-sha256' );
     };
-    skip 'root gen failed', 26 unless $mkroot->( 'root.cnf',    'root.key', 'root.crt' );
-    skip 'root gen failed', 26 unless $mkroot->( 'rootpl0.cnf', 'r0.key',   'r0.crt'  );
+    skip 'root gen failed', 29 unless $mkroot->( 'root.cnf',    'root.key', 'root.crt' );
+    skip 'root gen failed', 29 unless $mkroot->( 'rootpl0.cnf', 'r0.key',   'r0.crt'  );
 
     # --- CA-signed cert: CSR then x509 -req with an extfile ---
     my $sign = sub {
@@ -103,7 +125,7 @@ SKIP: {
                  '-extfile', "$dir/$extcnf", '-extensions', 'v3', '-out', "$dir/$crt" );
     };
 
-    skip 'sign failed', 26 unless
+    skip 'sign failed', 29 unless
          $sign->( '/CN=Corp Issuing CA', 'root.key', 'root.crt', 'int_nc.cnf',    'inc.key', 'intnc.crt' )
       && $sign->( '/CN=Plain Sub CA',    'r0.key',   'r0.crt',   'int_plain.cnf', 'ip.key',  'intpl.crt' )
       && $sign->( '/CN=NoKCS Sub CA',    'root.key', 'root.crt', 'int_nokcs.cnf', 'ik.key',  'intnokcs.crt' )
@@ -111,12 +133,14 @@ SKIP: {
       && $sign->( '/CN=vpn.evil.test',   'inc.key',  'intnc.crt','leaf_bad.cnf',  'lb.key',  'leafbad.crt' )
       && $sign->( '/CN=app.plen.test',   'ip.key',   'intpl.crt','leaf_plain.cnf','la.key',  'leafpl.crt' )
       && $sign->( '/CN=app.nokcs.test',  'ik.key',   'intnokcs.crt','leaf_plain.cnf','lc.key','leafnokcs.crt' )
+      && $sign->( '/CN=CAFalse Sub',     'root.key', 'root.crt', 'int_cafalse.cnf','icf.key','intcaf.crt' )
+      && $sign->( '/CN=app.caf.test',    'icf.key',  'intcaf.crt','leaf_plain.cnf','lcf.key','leafcaf.crt' )
       && $sign->( '/CN=host.plain.test', 'root.key', 'root.crt', 'leaf_plain.cnf','lp.key',  'leafplain.crt' );
 
-    for my $p (qw/root r0 intnc intpl intnokcs leafgood leafbad leafpl leafnokcs leafplain/) {
-        skip "der $p failed", 26 unless $der->( "$p.crt", "$p.der" );
+    for my $p (qw/root r0 intnc intpl intnokcs intcaf leafgood leafbad leafpl leafnokcs leafcaf leafplain/) {
+        skip "der $p failed", 29 unless $der->( "$p.crt", "$p.der" );
     }
-    my %D = map { $_ => $slurp->("$_.der") } qw/root r0 intnc intpl intnokcs leafgood leafbad leafpl leafnokcs leafplain/;
+    my %D = map { $_ => $slurp->("$_.der") } qw/root r0 intnc intpl intnokcs intcaf leafgood leafbad leafpl leafnokcs leafcaf leafplain/;
 
     #--- helper unit checks on the real certs ---
     is( main::_bc_pathlen( $D{r0} ),   0, 'pathLenConstraint 0 read from the root' );
@@ -154,12 +178,18 @@ SKIP: {
     like( $ku->{checks}[2]{detail}, qr/keyCertSign/, '  reason names keyCertSign' );
     ok( $ku->{checks}[0]{ok} && $ku->{checks}[1]{ok}, '  only the key-usage check fails' );
 
+    #--- #3b CA basicConstraints: a cA:FALSE issuer is not a CA (S5) ---
+    my $caf = main::rfc5280_validate( [ $D{leafcaf}, $D{intcaf}, $D{root} ] );
+    ok( !$caf->{ok}, 'issuer with basicConstraints cA:FALSE: REJECTED' );
+    ok( !$caf->{checks}[2]{ok}, '  CA-certificate check fails' );
+    like( $caf->{checks}[2]{detail}, qr/not a CA|cA:TRUE/, '  reason names the missing cA:TRUE' );
+
     #--- unconstrained chain: all three pass, with "none in chain" wording ---
     my $plain = main::rfc5280_validate( [ $D{leafplain}, $D{root} ] );
     ok( $plain->{ok}, 'plain leaf+root: path valid' );
     like( $plain->{checks}[0]{detail}, qr/no name constraints/, '  NC detail says none in chain' );
     like( $plain->{checks}[1]{detail}, qr/no path-length constraint/, '  pathlen detail says none in chain' );
-    like( $plain->{checks}[2]{detail}, qr/keyCertSign asserted/, '  key-usage detail confirms issuers' );
+    like( $plain->{checks}[2]{detail}, qr/basicConstraints cA:TRUE/, '  CA-cert detail confirms issuers' );
 }
 
 done_testing();

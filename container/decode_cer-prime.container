@@ -27,5 +27,13 @@ Network=decode_cer.network
 Volume=decode_cer-cache.volume:/www/certcache:Z
 Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,Z
 
+# S8 hardening: the oneshot prime only writes the cache (as the web user, via
+# prime_trust.pl's fchown) and fetches over the network, so it needs even fewer
+# capabilities than the web unit - no httpd worker drop. CHOWN/DAC_OVERRIDE/
+# FOWNER cover the start-up cache-dir ownership and modes.
+NoNewPrivileges=true
+DropCapability=all
+AddCapability=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETUID CAP_SETGID
+
 [Service]
 Type=oneshot

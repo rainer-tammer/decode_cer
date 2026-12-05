@@ -1,4 +1,4 @@
-decode_cer version 1.2.3
+decode_cer version 1.2.5
 
 decode_cer
 ==========
@@ -114,15 +114,16 @@ Features
   validated against every available store and the result is a per-store table:
   TRUSTED (the chain reaches an anchor in that store and passes RFC 5280 path
   validation), UNTRUSTED (no anchor reached), REJECTED (an anchor is reached but
-  path validation — name constraints, path length or keyCertSign — fails), or
-  DISTRUSTED (the anchor is in the store but that browser rejects this
-  certificate via distrust metadata, e.g. Chrome's SCTNotAfter, labelled "Chrome
-  153+"). So a Sectigo chain can read TRUSTED under Mozilla/Microsoft/ Apple yet
-  DISTRUSTED under Chrome for a post-cutoff SCT, all in one view. Validation is
-  a chain-and-dates membership check plus RFC 5280 name/path- length/key-usage
-  enforcement and the curated distrust metadata; it does not enforce certificate
-  policies or CT logging, so a membership pass is not by itself a browser's
-  verdict. One validity note and one distrust note are shown under the table.
+  path validation — name constraints, path length, or a CA certificate missing
+  cA:TRUE/keyCertSign — fails), or DISTRUSTED (the anchor is in the store but
+  that browser rejects this certificate via distrust metadata, e.g. Chrome's
+  SCTNotAfter, labelled "Chrome 153+"). So a Sectigo chain can read TRUSTED
+  under Mozilla/Microsoft/ Apple yet DISTRUSTED under Chrome for a post-cutoff
+  SCT, all in one view. Validation is a chain-and-dates membership check plus
+  RFC 5280 name/path- length/key-usage enforcement and the curated distrust
+  metadata; it does not enforce certificate policies or CT logging, so a
+  membership pass is not by itself a browser's verdict. One validity note and
+  one distrust note are shown under the table.
 - Customer / enterprise trust anchors ($CUSTOMER_TRUSTED_CA_DIR). A drop-in
   directory of .pem files, each a root your organisation trusts but that no
   public program ships (e.g. an internal ACME Group Root CA 1). Every .pem in
@@ -173,9 +174,10 @@ when empty or unset ('').
   Intermediate-CA pill (CA but not self-signed) next to its title; end-entity
   (leaf) certificates carry no pill. The CA property is read from the
   basicConstraints cA BOOLEAN in the DER (authoritative per RFC 5280, and
-  present even on roots that carry no KeyUsage extension), falling back to
-  KeyUsage keyCertSign. A certificate pulled from the CA cache to complete a
-  chain additionally carries a grey Cached pill.
+  present even on roots that carry no KeyUsage extension). A certificate with
+  KeyUsage keyCertSign but without cA:TRUE is not treated as a CA — it is a
+  mis-issued certificate that OpenSSL also rejects. A certificate pulled from
+  the CA cache to complete a chain additionally carries a grey Cached pill.
 - Extended key usage OIDs are shown by their readable name and purpose (e.g.
   serverAuth, TLS Web Server Authentication), with the raw OID in a hover
   tooltip. Known standard and vendor OIDs (incl. Intel AMT) are mapped in
@@ -551,8 +553,9 @@ chain whose alternate path is valid still passes). A "Path validation (RFC
   CAs. A violation names the offending name, the subtree and the imposing CA.
 - Path length — non-self-issued intermediates counted against each CA's
   pathLenConstraint.
-- CA key usage — an issuer whose KeyUsage is present but omits keyCertSign is
-  rejected.
+- CA certificate — an issuer that does not assert basicConstraints cA:TRUE is
+  rejected (a keyCertSign KeyUsage alone is not a CA), and an issuer whose
+  KeyUsage is present but omits keyCertSign is rejected too.
 
 Certificate-policy processing, EKU chaining and unknown-critical-extension
 rejection are not performed (recorded as open items).
@@ -611,6 +614,13 @@ Optional – CRL revocation check:
 
 If an optional module is missing, the corresponding feature is disabled
 gracefully and the rest of the tool keeps working.
+
+    SLES 15 SP7: the two required modules (Crypt::OpenSSL::X509, Crypt::X509)
+    are not in the base SLES channels. You can install them as RPMs from the
+    openSUSE devel:languages:perl repository instead of building them with cpan
+    — see INSTALL-additional-Perl-modules-SLES15-SP7.md for the full procedure
+    (repository, signing key, the Convert::ASN1 version quirk, and how to
+    disable the repo again afterwards).
 
 CPAN distributions
 ------------------
@@ -807,7 +817,8 @@ trusted-ca.d and the completion cache to cache/):
     sudo perl prime_trust.pl --config /etc/decode_cer.cfg
     # or override paths explicitly:
     #   --trust-dir=/www/certcache/trusted-ca.d --dir=/www/certcache/cache
-    sudo chown -R nobody:nobody /www/certcache/cache
+    # prime_trust.pl writes each cache file as the web user itself, so no recursive
+    # chown is needed afterwards; just ensure the cache dir is web-owned once.
 
 Behavioural changes to be aware of (no config needed):
 
@@ -879,6 +890,80 @@ Two small operational notes:
 
 If you deploy the container, just pull the new image: it rebuilds OpenSSL with
 SSLv3 support, lays out SPOOL_DIR, and ships the updated Apache config.
+
+Upgrading from 1.2.4 to 1.2.5
+=============================
+
+A drop-in upgrade — no application config change. Native installs are
+unaffected. For the container, the shipped Quadlet unit now runs with a
+read-only root filesystem by default (ReadOnly=true); all state stays on the
+cache volume, but Apache logs become ephemeral — use podman logs decode_cer. Set
+ReadOnly=false to opt out. make container now pins the base image to a digest
+automatically. See CONTAINER.install.md 11.1.
+
+Upgrading from 1.2.3 to 1.2.4
+=============================
+
+A drop-in hardening upgrade (fixes for an external security audit) — no data or
+trust-store migration, and no new tools. Replace the scripts (or pull the new
+container image). Everything below is optional and backward-compatible: the
+defaults preserve 1.2.3 behaviour, so an upgrade needs no config change.
+
+New: a sender-domain allow-list for the CSR e-mail composer. When
+ALLOW_CSR_MAIL=1, you can now constrain who the composer can mail — most
+usefully, pin the From: domain so a user can only type the local part:
+
+  Key: CSR_MAIL_SENDER_DOMAINS
+  Default: ''
+  Effect: Comma-separated list of allowed From: domains. When set, the compose
+	  form drops the free-form From field and instead shows a local-part
+	  input + a domain picker limited to this list; the server rebuilds From
+	  as localpart@domain, so the sender domain can never be an arbitrary or
+	  spoofed one. Empty = the old free-form From (unchanged).
+
+  Key: CSR_MAIL_RECIPIENTS
+  Default: ''
+  Effect: Comma-separated recipient allow-list: fixed addresses (pki@acme.com)
+	  and/or domains (acme.com or @acme.com). When set, every To: recipient
+	  must match an entry. Empty = unrestricted (unchanged).
+
+  Key: CSR_MAIL_MAX_RCPT
+  Default: 5
+  Effect: Maximum To: recipients per message.
+
+  Key: CSR_MAIL_TOKEN_TTL
+  Default: 3600
+  Effect: Seconds a preview's single-use send token stays valid.
+
+Example (two sender domains, recipients limited to the PKI team):
+
+    CSR_MAIL_SENDER_DOMAINS = acme.com, acme.de
+    CSR_MAIL_RECIPIENTS     = pki@acme.com, ca@acme.com
+    CSR_MAIL_MAX_RCPT       = 3
+
+Behavioural change to be aware of (only with the mail feature on). A send now
+requires a same-origin POST and a single-use token that the preview issues and
+binds to the message fields. In practice the normal compose → preview → confirm
+flow is unchanged; what stops working is sending without previewing, replaying a
+send, or posting a send cross-site — the composer is no longer usable as an open
+relay. If you had automation that POSTed straight to the send step, it must now
+go through the preview to obtain a token.
+
+Other new optional knobs (safe defaults, no action needed): a per-request
+outbound wall-clock budget REQ_BUDGET (60 s), and AIA caps AIA_MAX_URLS (3) and
+AIA_MAX_FETCHES (10). The CRL, OCSP and AIA fetches now also require a
+same-origin POST, like the online check already did.
+
+One trust-verdict change. A certificate is now treated as a CA only when
+basicConstraints asserts cA:TRUE (a keyCertSign KeyUsage alone no longer
+qualifies), matching OpenSSL. A mis-issued internal CA that set keyCertSign but
+forgot cA:TRUE will now read as UNTRUSTED/REJECTED instead of TRUSTED — that is
+the corrected behaviour, but re-issue such a CA with cA:TRUE if you relied on
+it. Well-formed CAs are unaffected.
+
+If you deploy the container, pull the new image; the Quadlet units gain
+NoNewPrivileges and a capability drop, and the build now verifies the OpenSSL
+source checksum.
 
 --------------------------------------------------------------------------------
 
@@ -1009,6 +1094,17 @@ ignored). Keep it root-owned; if it sets PROXY_PASSWD, restrict it to the web
 group (chmod 0640 /etc/decode_cer.cfg). A fully commented template ships as
 decode_cer.cfg.sample. When the file is absent, the built-in defaults apply.
 
+Optional base/system config layer. If the environment variable
+DECODE_CER_BASE_CFG names a readable file, it is loaded before
+/etc/decode_cer.cfg, and the admin file overrides it. This lets a deployment
+image carry the settings it fixes (binary paths, docroot, cache layout) in a
+baked, read-only file while keeping the admin-mounted config limited to the keys
+an operator tunes. The container build uses exactly this: image-fixed keys live
+in /opt/decode_cer/etc/decode_cer.base.cfg (shipped as
+container/decode_cer.base.cfg) and the mounted decode_cer.cfg holds only tunable
+keys — see CONTAINER.install.md §4. On an ordinary install the variable is unset
+and nothing changes.
+
     Renamed in this release. The proxy keys are now PROXY, ENABLE_PROXY,
     PROXY_USER, PROXY_PASSWD (previously CRL_PROXY, enable_proxy, proxy_user,
     proxy_pass), and the OpenSSL binary key is now OPENSSL_BIN (previously
@@ -1128,8 +1224,26 @@ not):
 	   harvested into the CA cache and used to complete the chain (marked
 	   Fetched via AIA). Off by default — it makes outbound connections; the
 	   fetch follows the same proxy/SSRF rules, $CRL_TIMEOUT and $CRL_MAX as
-	   the CRL/OCSP lookups, with a hop cap. Needs the CA cache and
-	   LWP::UserAgent
+	   the CRL/OCSP lookups, with a hop cap, the per-certificate URL cap and
+	   the per-request fetch cap and wall-clock budget below. Gated to a
+	   same-origin POST. Needs the CA cache and LWP::UserAgent
+
+  Variable: $AIA_MAX_URLS
+  Default: 3
+  Meaning: Maximum caIssuers URLs tried per certificate during AIA chasing, so a
+	   certificate advertising many slow URLs cannot stall a request
+
+  Variable: $AIA_MAX_FETCHES
+  Default: 10
+  Meaning: Maximum AIA fetches made across one request, regardless of chain
+	   length
+
+  Variable: $REQ_BUDGET
+  Default: 60
+  Meaning: Overall wall-clock budget in seconds for one request's outbound work.
+	   Every fetch/probe loop (CRL, OCSP, AIA, TLS enumeration) checks it
+	   and stops once spent, so a set of slow or unresponsive targets cannot
+	   pin a worker. 0 disables the budget (unbounded)
 
   Variable: $TLS_ENUM_OPENSSL_CONF
   Default: ''
@@ -1379,6 +1493,32 @@ not):
   Meaning: Reply-To: policy: from (the requester — replies reach the human) or
 	   envelope (the service mailbox). The requester is always Cc'd
 	   regardless
+
+  Variable: $CSR_MAIL_SENDER_DOMAINS
+  Default: ''
+  Meaning: Comma-separated allow-list of sender (From:) domains. When set, the
+	   composer no longer takes a free-form From: the user types only the
+	   local part and picks a domain from this list, and the server rebuilds
+	   From as localpart@domain, so the sender domain can never be an
+	   arbitrary one. Empty = free-form From (legacy)
+
+  Variable: $CSR_MAIL_RECIPIENTS
+  Default: ''
+  Meaning: Comma-separated recipient allow-list: fixed addresses (pki@acme.com)
+	   and/or domains (acme.com or @acme.com). When set, every To: recipient
+	   must match an entry. Empty = unrestricted (legacy)
+
+  Variable: $CSR_MAIL_MAX_RCPT
+  Default: 5
+  Meaning: Maximum number of To: recipients accepted per message
+
+  Variable: $CSR_MAIL_TOKEN_TTL
+  Default: 3600
+  Meaning: Seconds a preview's single-use send token stays valid before a fresh
+	   preview is required. Every send must carry the token the preview
+	   issued (bound to a hash of the fields and same-origin), which ties
+	   each send to a preview, makes it one-shot and refuses a replay or any
+	   post-preview tampering
 
   Variable: $SPOOL_DIR
   Default: '' → <cache root>/spool

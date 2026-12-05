@@ -81,7 +81,7 @@ like( $form, qr/<form id="csr-cancel-form" method="POST"[\s\S]{0,200}name="p_cer
       'the Cancel form re-decodes the primed certificate and marks the return' );
 like( $src, qr/if \( \$query->param\('p_cancel_return'\) \)[\s\S]{0,200}page_banner\( 'info'/,
       'the re-decode page shows an info banner about key/password-protected content' );
-like( $form, qr/>Tools<\/a>/,                  'a Tools button in the action row' );
+like( $form, qr/>&#8592; Tools<\/a>/,          'a ← Tools button in the action row' );
 like( $form, qr/\n  page_foot\(\$query\);/,
       'no separate New query / Tools footer row on the CSR form' );
 

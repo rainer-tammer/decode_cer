@@ -30,7 +30,55 @@ TAG="${TAG:-$(awk -F"'" '/^our \$VERSION/{print $2; exit}' "$PKG/decode_cer.mpl"
 OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.9}"
 WITH_JAVA="${WITH_JAVA:-1}"
 BASE_IMAGE="${BASE_IMAGE:-registry.access.redhat.com/ubi9/ubi:latest}"
-OPENSSL_SHA256="${OPENSSL_SHA256:-}"
+
+# S8: pin the base image to an immutable digest so every layer builds against a
+# known ubi9 snapshot - reproducible, and immune to a moved :latest tag. This is
+# automatic on every `make container` / build.sh run:
+#   - a BASE_IMAGE already given as ...@sha256:<hex> is used verbatim (no lookup);
+#   - a tag (the default :latest, or any BASE_IMAGE=...:<tag>) is pulled and
+#     resolved to its current registry digest, then pinned for this build;
+#   - PIN_BASE=0 disables it (build straight from the tag - e.g. an air-gapped
+#     host with a locally tagged base image that has no RepoDigest).
+# A tag that cannot be resolved (no registry access, or a local-only image with
+# no RepoDigest) is a warning, not an error: the build falls back to the tag.
+pin_base_image() {
+    case "$BASE_IMAGE" in
+        *@sha256:*)
+            echo ">> base image already digest-pinned: $BASE_IMAGE"
+            return 0
+            ;;
+    esac
+    if [ "${PIN_BASE:-1}" = "0" ]; then
+        echo ">> base image pinning disabled (PIN_BASE=0): $BASE_IMAGE"
+        return 0
+    fi
+    echo ">> resolving base image digest for $BASE_IMAGE"
+    if ! podman pull -q "$BASE_IMAGE" >/dev/null 2>&1; then
+        echo "   (registry pull failed; trying a local copy of $BASE_IMAGE)"
+    fi
+    _pinned="$(podman image inspect "$BASE_IMAGE" \
+                 --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' 2>/dev/null || true)"
+    if [ -n "$_pinned" ]; then
+        BASE_IMAGE="$_pinned"
+        echo "   pinned: $BASE_IMAGE"
+    else
+        echo "   WARNING: could not resolve a digest; building from the tag $BASE_IMAGE" >&2
+    fi
+    return 0
+}
+pin_base_image
+
+# S8: known-good OpenSSL source checksums (from the openssl.org release .sha256
+# files). The download is ALWAYS verified: OPENSSL_SHA256 wins when set, else the
+# built-in value for OPENSSL_VERSION is used, and an unknown version with no
+# OPENSSL_SHA256 is a hard error - the tarball is never built unverified.
+known_openssl_sha256() {
+    case "$1" in
+        3.5.9) echo 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a ;;
+        *)     echo '' ;;
+    esac
+}
+OPENSSL_SHA256="${OPENSSL_SHA256:-$(known_openssl_sha256 "$OPENSSL_VERSION")}"
 
 OSSL_TARBALL="openssl-${OPENSSL_VERSION}.tar.gz"
 
@@ -41,12 +89,13 @@ echo ">> preparing build context under ./container/build"
 # cpanm, which live directly under $BUILD) are kept to avoid re-fetching.
 rm -rf "$BUILD/app"
 rm -f "$BUILD"/Containerfile "$BUILD"/Containerfile.openssl "$BUILD"/entrypoint.sh \
-      "$BUILD"/httpd-decode_cer.conf "$BUILD"/openssl.cnf "$BUILD"/openssl-tls-enum.cnf
+      "$BUILD"/httpd-decode_cer.conf "$BUILD"/openssl.cnf "$BUILD"/openssl-tls-enum.cnf \
+      "$BUILD"/decode_cer.base.cfg
 mkdir -p "$BUILD/app"
 
 echo ">> copying image config into the context"
 for f in Containerfile Containerfile.openssl entrypoint.sh httpd-decode_cer.conf \
-         openssl.cnf openssl-tls-enum.cnf; do
+         openssl.cnf openssl-tls-enum.cnf decode_cer.base.cfg; do
     cp -f "$HERE/$f" "$BUILD/$f"
 done
 
@@ -71,17 +120,25 @@ else
     curl -fsSL -o "$BUILD/$OSSL_TARBALL" \
         "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/${OSSL_TARBALL}"
 fi
-if [ -n "$OPENSSL_SHA256" ]; then
-    echo "   verifying checksum"
-    echo "${OPENSSL_SHA256}  $BUILD/$OSSL_TARBALL" | sha256sum -c -
-else
-    echo "   WARN: OPENSSL_SHA256 not set - skipping checksum verification" >&2
+if [ -z "$OPENSSL_SHA256" ]; then
+    echo "ERROR: no known SHA-256 for OpenSSL ${OPENSSL_VERSION}; refusing to build" >&2
+    echo "       an unverified tarball. Set OPENSSL_SHA256=<hex> (from the" >&2
+    echo "       openssl.org release .sha256 file) or add it to known_openssl_sha256()." >&2
+    exit 1
 fi
+echo "   verifying checksum"
+echo "${OPENSSL_SHA256}  $BUILD/$OSSL_TARBALL" | sha256sum -c -
 
 echo ">> staging cpanm"
+# S8: prefer a vetted local cpanm checked in beside this script; the unverified
+# network bootstrap from cpanmin.us is only a last resort and is flagged loudly.
+# To pin it: curl -fsSL https://cpanmin.us -o container/cpanm, review it, commit.
 if   [ -f "$HERE/cpanm" ]; then cp -f "$HERE/cpanm" "$BUILD/cpanm"
 elif [ -f "$BUILD/cpanm" ]; then :
-else curl -fsSL -o "$BUILD/cpanm" https://cpanmin.us
+else
+    echo "   WARN: no vetted container/cpanm found - bootstrapping from cpanmin.us" >&2
+    echo "         UNVERIFIED. Stage a reviewed copy at container/cpanm to pin it." >&2
+    curl -fsSL -o "$BUILD/cpanm" https://cpanmin.us
 fi
 
 # Pin the mtime of the large COPY'd inputs to a fixed timestamp. Classic buildah
@@ -110,13 +167,15 @@ BUILD_FORMAT="${BUILD_FORMAT:-docker}"
 # every time, while still rebuilding automatically when the recipe really changed.
 #
 # The recipe is folded into the image tag as a short content hash, so the moment
-# Containerfile.openssl changes (new enable-/no- flags, a patched build) the tag
-# no longer exists and the base image rebuilds; an unchanged recipe reuses it.
+# Containerfile.openssl changes (new enable-/no- flags, a patched build) - or the
+# pinned base image digest moves - the tag no longer exists and the base image
+# rebuilds on the new base; an unchanged recipe and base reuse it.
 # (Old hash-tagged base images are left in place; `podman image prune` clears
 # any that are no longer referenced.)
 RECIPE_HASH=""
 if command -v sha256sum >/dev/null 2>&1; then
-    RECIPE_HASH="$(sha256sum "$BUILD/Containerfile.openssl" | cut -c1-12)"
+    RECIPE_HASH="$( { cat "$BUILD/Containerfile.openssl"; printf '%s\n' "$BASE_IMAGE"; } \
+                   | sha256sum | cut -c1-12)"
 fi
 OPENSSL_IMAGE="localhost/decode_cer-openssl:${OPENSSL_VERSION}${RECIPE_HASH:+-$RECIPE_HASH}"
 if [ "${REBUILD_OPENSSL:-0}" = "1" ] || ! podman image exists "$OPENSSL_IMAGE"; then

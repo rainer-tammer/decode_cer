@@ -118,6 +118,7 @@ doc ::
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CHANGELOG.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CONTAINER.install.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer Features.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer INSTALL-additional-Perl-modules-SLES15-SP7.md
 MAKE
 
     # The container build/deploy targets are Linux + podman only (preflight.sh
@@ -138,14 +139,25 @@ MAKE
 #     make container WITH_JAVA=0           # omit the JRE (no JKS tab, smaller image)
 #     make container OPENSSL_SHA256=<hex>  # verify the OpenSSL source checksum
 #     make container BUILD_FORMAT=oci      # OCI image (drops the HEALTHCHECK)
+#
+# The ubi9 base image is pinned to an immutable digest automatically: `make
+# container` pulls the base tag, resolves its current registry digest and builds
+# every layer against that snapshot (shown as "pinned: ...@sha256:..." in the
+# log). Override the pinning:
+#     make container BASE_IMAGE=registry.access.redhat.com/ubi9/ubi@sha256:<hex>
+#                                          # build against an exact digest you chose
+#     make container PIN_BASE=0            # no pinning (build straight from :latest,
+#                                          # e.g. an air-gapped host with a local base)
 WITH_JAVA      ?= 1
 OPENSSL_SHA256 ?=
 BUILD_FORMAT   ?= docker
+BASE_IMAGE     ?=
+PIN_BASE       ?=
 SCOPE          ?=
 PURGE          ?=
 
 container ::
-	cd container && TAG=$(VERSION) WITH_JAVA=$(WITH_JAVA) OPENSSL_SHA256='$(OPENSSL_SHA256)' BUILD_FORMAT=$(BUILD_FORMAT) ./build.sh
+	cd container && TAG=$(VERSION) WITH_JAVA=$(WITH_JAVA) OPENSSL_SHA256='$(OPENSSL_SHA256)' BUILD_FORMAT=$(BUILD_FORMAT) BASE_IMAGE='$(BASE_IMAGE)' PIN_BASE='$(PIN_BASE)' ./build.sh
 
 # Deploy the container service: create /etc/decode_cer (config + env, kept if
 # already present), install the Quadlet units + the control script, daemon-reload.

@@ -89,7 +89,13 @@ RUN install -d -m 0755 \
         /opt/decode_cer/htdocs/help \
         /opt/decode_cer/htdocs/fonts \
         /opt/decode_cer/bin \
+        /opt/decode_cer/etc \
         /etc/decode_cer/tls
+
+# Image-fixed base config (OpenSSL paths, docroot, cache/trust layout). Loaded
+# before the admin config via DECODE_CER_BASE_CFG (set in the httpd conf). It is
+# baked read-only and is NOT the mounted admin config.
+COPY decode_cer.base.cfg       /opt/decode_cer/etc/decode_cer.base.cfg
 
 COPY app/decode_cer.mpl        /opt/decode_cer/cgi-bin/decode_cer.mpl
 COPY app/decode_cer.css        /opt/decode_cer/htdocs/css/decode_cer.css

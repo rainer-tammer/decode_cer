@@ -53,7 +53,11 @@ run_prime() {
     # shellcheck disable=SC2086
     /usr/bin/perl /opt/decode_cer/bin/prime_trust.pl --config "$CFG" ${PRIME_ARGS:-}
     rc=$?
-    chown -Rh "$WEB_USER:$WEB_USER" "$CA_CACHE_DIR" 2>/dev/null || true
+    # S8: no root-run recursive chown over the web-writable cache. prime_trust.pl
+    # writes each cache file AS the web user (fchown on the open handle, N1), so
+    # the files are already owned correctly; the cache dir ownership is set once
+    # at start-up below. Removing the `chown -Rh` closes the window where a
+    # symlink planted under the cache could redirect a root chown.
     [ "$rc" -eq 0 ] && echo "$(date '+%F %T') prime_trust: done" >&2 \
                     || echo "$(date '+%F %T') prime_trust: FAILED rc=$rc" >&2
     return "$rc"
@@ -121,4 +125,8 @@ if [ -n "${PRIME_SCHEDULE:-}" ]; then
 fi
 
 #--- hand off to the web server -----------------------------------------------#
+# Apache's runtime dir (pid, scoreboard, mutexes) lives under /run/httpd. A
+# read-only root FS mounts /run as a fresh tmpfs, which masks the dir baked at
+# build time, so (re)create it here. Idempotent on a writable root FS.
+install -d -m 0710 -o apache -g root /run/httpd 2>/dev/null || mkdir -p /run/httpd
 exec /usr/sbin/httpd -DFOREGROUND

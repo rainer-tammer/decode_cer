@@ -109,7 +109,7 @@ SKIP: {
 
 #--- safety invariants: gating and the URL-scheme guard ------------------------
 our $ENABLE_AIA_FETCH;
-main::load_decls( 'sub aia_fetch_chain', 'sub _aia_fetch_one' );
+main::load_decls( 'sub aia_fetch_chain', 'sub _aia_fetch_one', 'sub _req_over_budget' );
 
 # _aia_fetch_one only ever touches http/https URLs (never ftp/file/etc.)
 is_deeply( [ main::_aia_fetch_one('ftp://host/x') ], [], 'non-http(s) caIssuers URL is refused' );

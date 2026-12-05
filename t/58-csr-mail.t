@@ -156,10 +156,32 @@ is_deeply( [ main::_addr_list_ok('a@x.com, b@y.com ; c@z.com') ],
 is_deeply( [ main::_addr_list_ok('a@x.com, bogus') ], [],
            'one bad address rejects the whole field' );
 
-#--- collect + validate (no Crypt::PKCS10 needed; summary degrades) ------------
-main::load_decls( 'sub _mail_collect', 'sub _csr_text_summary', 'sub safe_name' );
-our ( $SMTP_ENVELOPE_FROM, $SMTP_REPLY_TO );
-my $pem = "-----BEGIN CERTIFICATE REQUEST-----\nQQ==\n-----END CERTIFICATE REQUEST-----\n";
+#--- collect + validate -------------------------------------------------------
+main::load_decls( 'sub _mail_collect', 'sub _csr_text_summary', 'sub safe_name',
+    'sub _csr_pem_parses', 'sub _tlv', 'sub _csr_mail_sender_domains',
+    'sub _csv_list', 'sub _rcpt_allowed' );
+our ( $SMTP_ENVELOPE_FROM, $SMTP_REPLY_TO,
+      $CSR_MAIL_SENDER_DOMAINS, $CSR_MAIL_RECIPIENTS, $CSR_MAIL_MAX_RCPT );
+# A real generated CSR: the server-side re-parse (S3) now rejects anything that
+# is not a structurally valid PKCS#10 request between the BEGIN/END markers.
+my $pem = <<'CSR';
+-----BEGIN CERTIFICATE REQUEST-----
+MIICmzCCAYMCAQAwVjEWMBQGA1UEAwwNdGVzdC5hY21lLmNvbTENMAsGA1UECgwE
+QWNtZTELMAkGA1UEBhMCVVMxIDAeBgkqhkiG9w0BCQEWEXIudGFtbWVyQGFjbWUu
+Y29tMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtrwSoj8ga8vLPfqn
+mSQE3m7CLXe3o3C/h+VwS3QvxDGdYO6lXjmlvWrFuQK1Ci+YTl4SpVFo/JQqsP+i
+SoPiS4yRaQbVgwtwjWCMLXN2RVYM9VgKQy1hyb3uKltNz0O/ijbn+lMokG4W78Nx
+09xfdTeXbfvoyr488emy0RUSFYqAUW2E9cMcVthN4RAmnsqD/EOhJUJlvnun1W5Q
+Zd4CzyAl1gsBDnmybLt3wh0QVgDWIxdHODxgh5ru5Qkvt/3UzN63pno1NJK5VPh6
+bxF1VyXqX5vdocSbdpH27hNFlk4vP5pCVO66am+4IRP2yfUoncZFbl2bbl2vqprA
+PnVSJQIDAQABoAAwDQYJKoZIhvcNAQELBQADggEBABhuEo3PyZfwfKRISOskPpfJ
+rIQXPtXhSCKjHlkFKTg4dB9dDgb7Et5HMGQ+QfGJuAPZ/kCg3WSTl2RFhxMPUKtE
+NrYVor2gYt6tZL+u8/yOXDJJhvPULSYKGdCI+UN6j4sfppVsgAuU1qUHMDjASwhq
+aIEeiYAcRkL97oPga8reHUSq7le+2n3lk1iUukfbIwWnU3hT+dYWf3e9DYJFmgqk
+Odw9Fqq7MG6o5gSoyrr74ZdqAigf/B5Cg7FTsDukuVes/yvPdOrvEk+so1vdls22
+Ntu5ESGJcVK8v8RgVlsE2e5M/dZLF/9MAi9+H34qRbgy+fNnRmS1OxA1QHaFksY=
+-----END CERTIFICATE REQUEST-----
+CSR
 {
   local $SMTP_ENVELOPE_FROM = 'noreply@acme.com';
   local $SMTP_REPLY_TO = 'from';
@@ -187,6 +209,115 @@ my $pem = "-----BEGIN CERTIFICATE REQUEST-----\nQQ==\n-----END CERTIFICATE REQUE
                           p_mail_subject => 's', p_mail_body => 'b' } );
   my ( undef, $e2 ) = main::_mail_collect( $bad, $pem );
   like( $e2, qr/valid From/, 'an injected From address is rejected' );
+}
+
+#--- S3: server-side CSR re-parse ---------------------------------------------
+{
+  local $SMTP_ENVELOPE_FROM = 'noreply@acme.com';
+  local $SMTP_REPLY_TO      = 'from';
+  # arbitrary text between the markers is no longer accepted as an attachment
+  my $junk = "-----BEGIN CERTIFICATE REQUEST-----\nbm90IGEgQ1NS\n-----END CERTIFICATE REQUEST-----\n";
+  my $q = MockQ->new( { p_mail_from => 'r@acme.com', p_mail_to => 'pki@acme.com',
+                        p_mail_subject => 's', p_mail_body => 'b' } );
+  my ( $f, $err ) = main::_mail_collect( $q, $junk );
+  ok( !$f && $err =~ /valid certificate signing request/,
+      'a non-CSR payload between the markers is refused' );
+  ok( main::_csr_pem_parses($pem),   '_csr_pem_parses accepts a real CSR' );
+  ok( !main::_csr_pem_parses($junk), '_csr_pem_parses rejects non-CSR text' );
+}
+
+#--- S3: recipient allow-list + cap -------------------------------------------
+{
+  local $SMTP_ENVELOPE_FROM = 'noreply@acme.com';
+  local $SMTP_REPLY_TO      = 'from';
+
+  # cap
+  local $CSR_MAIL_MAX_RCPT = 2;
+  my $q3 = MockQ->new( { p_mail_from => 'r@acme.com',
+                         p_mail_to => 'a@acme.com, b@acme.com, c@acme.com',
+                         p_mail_subject => 's', p_mail_body => 'b' } );
+  my ( undef, $ecap ) = main::_mail_collect( $q3, $pem );
+  like( $ecap, qr/Too many recipients/, 'recipient cap is enforced' );
+
+  # domain allow-list
+  local $CSR_MAIL_MAX_RCPT = 5;
+  local $CSR_MAIL_RECIPIENTS = 'acme.com, ca@partner.com';
+  ok(  main::_rcpt_allowed('pki@acme.com'),    'allow-list: domain match' );
+  ok(  main::_rcpt_allowed('ca@partner.com'),  'allow-list: fixed address match' );
+  ok( !main::_rcpt_allowed('x@evil.com'),      'allow-list: other domain refused' );
+  ok( !main::_rcpt_allowed('other@partner.com'),'allow-list: wrong local part refused' );
+
+  my $qbad = MockQ->new( { p_mail_from => 'r@acme.com', p_mail_to => 'x@evil.com',
+                           p_mail_subject => 's', p_mail_body => 'b' } );
+  my ( undef, $eallow ) = main::_mail_collect( $qbad, $pem );
+  like( $eallow, qr/not permitted/, 'a recipient outside the allow-list is refused' );
+
+  my $qok = MockQ->new( { p_mail_from => 'r@acme.com', p_mail_to => 'pki@acme.com',
+                          p_mail_subject => 's', p_mail_body => 'b' } );
+  my ( $fok ) = main::_mail_collect( $qok, $pem );
+  ok( $fok, 'an allow-listed recipient passes' );
+}
+
+#--- S3: sender-domain mode ---------------------------------------------------
+{
+  local $SMTP_ENVELOPE_FROM     = 'noreply@acme.com';
+  local $SMTP_REPLY_TO          = 'from';
+  local $CSR_MAIL_SENDER_DOMAINS = 'acme.com, acme.de';
+
+  # the server rebuilds From from the local part + an allow-listed domain
+  my $q = MockQ->new( { p_mail_fromlocal => 'r.tammer', p_mail_fromdomain => 'acme.de',
+                        p_mail_to => 'pki@acme.com', p_mail_subject => 's', p_mail_body => 'b' } );
+  my ( $f, $err ) = main::_mail_collect( $q, $pem );
+  ok( !$err, 'sender-domain compose passes' ) or diag $err;
+  is( $f->{from}, 'r.tammer@acme.de', 'From is rebuilt as localpart@chosen-domain' );
+
+  # a domain outside the list is refused even if posted directly
+  my $qbad = MockQ->new( { p_mail_fromlocal => 'r', p_mail_fromdomain => 'evil.com',
+                           p_mail_to => 'pki@acme.com', p_mail_subject => 's', p_mail_body => 'b' } );
+  my ( undef, $ebad ) = main::_mail_collect( $qbad, $pem );
+  like( $ebad, qr/sender domain/i, 'a sender domain outside the list is refused' );
+
+  # a free-form p_mail_from is ignored in domain mode (cannot smuggle a domain)
+  my $qsmug = MockQ->new( { p_mail_from => 'ceo@victim.com',
+                            p_mail_fromlocal => 'r', p_mail_fromdomain => 'acme.com',
+                            p_mail_to => 'pki@acme.com', p_mail_subject => 's', p_mail_body => 'b' } );
+  my ( $fs ) = main::_mail_collect( $qsmug, $pem );
+  is( $fs->{from}, 'r@acme.com', 'free-form From cannot smuggle a domain in sender-domain mode' );
+}
+
+#--- S3: single-use send token ------------------------------------------------
+{
+  main::load_decls( 'sub _csr_mail_field_hash', 'sub _const_eq' );
+  our $CSR_MAIL_SECRET;
+  local $CSR_MAIL_SECRET = 'a' x 64;      # fixed key so HMAC is deterministic
+  main::load_decls( 'sub _csr_mail_issue_token' );
+
+  no warnings 'redefine', 'once';
+  local *main::_csr_mail_secret = sub { 'a' x 64 };
+  my %claimed;
+  local *main::_csr_mail_claim_token = sub { my $m = shift; $claimed{$m}++ ? 0 : 1 };
+  main::load_decls( 'sub _csr_mail_check_token' );
+  our $CSR_MAIL_TOKEN_TTL; local $CSR_MAIL_TOKEN_TTL = 3600;
+
+  my $f = { from => 'r@acme.com', to => 'pki@acme.com', subject => 's',
+            body => 'b', pem => $pem };
+  my $tok = main::_csr_mail_issue_token($f);
+  like( $tok, qr/^\d+:[0-9a-f]{64}$/, 'issue_token returns issued:hmac' );
+
+  my ( $ok1, $w1 ) = main::_csr_mail_check_token( $tok, $f );
+  ok( $ok1, 'a fresh token for the previewed fields verifies' ) or diag $w1;
+
+  my ( $ok2 ) = main::_csr_mail_check_token( $tok, $f );
+  ok( !$ok2, 'the same token cannot be used twice (single-use)' );
+
+  # tamper: change a field after preview -> token no longer matches
+  my $f2 = { %$f, to => 'attacker@evil.com' };
+  my ( $ok3, $w3 ) = main::_csr_mail_check_token( $tok, $f2 );
+  ok( !$ok3, 'a token does not verify once a field is changed' );
+  like( $w3, qr/changed after preview/, 'tamper is reported as a field change' );
+
+  my ( $ok4 ) = main::_csr_mail_check_token( 'garbage', $f );
+  ok( !$ok4, 'a malformed token is refused' );
 }
 
 #--- pre-flight gate ----------------------------------------------------------

@@ -1,4 +1,4 @@
-decode_cer version 1.2.3
+decode_cer version 1.2.5
 
 decode_cer in a container
 =========================
@@ -81,17 +81,36 @@ which both of the above satisfy.
     make container WITH_JAVA=0           # omit the JRE (no JKS tab, smaller image)
     make container OPENSSL_SHA256=<hex>  # verify the OpenSSL source checksum
     make container BUILD_FORMAT=oci      # OCI image (drops the HEALTHCHECK)
+    make container PIN_BASE=0            # do NOT pin the base image (build from :latest)
+    make container BASE_IMAGE=registry.access.redhat.com/ubi9/ubi@sha256:<hex>
+                                         # pin to an exact base digest you chose
 
     # or call build.sh directly (same knobs, as environment variables):
     cd container && ./build.sh
     WITH_JAVA=0 ./build.sh
     OPENSSL_SHA256=<hex> ./build.sh
 
-make container forwards WITH_JAVA, OPENSSL_SHA256 and BUILD_FORMAT to build.sh,
-so the two forms are equivalent (and the environment form, WITH_JAVA=0 make
-container, works too). A JRE is included by default (WITH_JAVA=1) so the
-JKS/JCEKS keystore tab works out of the box; pass WITH_JAVA=0 to drop it for a
-smaller image.
+make container forwards WITH_JAVA, OPENSSL_SHA256, BUILD_FORMAT, BASE_IMAGE and
+PIN_BASE to build.sh, so the two forms are equivalent (and the environment form,
+WITH_JAVA=0 make container, works too). A JRE is included by default
+(WITH_JAVA=1) so the JKS/JCEKS keystore tab works out of the box; pass
+WITH_JAVA=0 to drop it for a smaller image.
+
+The base image is digest-pinned automatically. Every make container run pulls
+the ubi9 base tag, resolves its current registry digest and builds all layers
+against that immutable snapshot - so the build is reproducible and a moved
+:latest tag can never change it mid-stream. The log shows the resolved pin:
+
+    >> resolving base image digest for registry.access.redhat.com/ubi9/ubi:latest
+       pinned: registry.access.redhat.com/ubi9/ubi@sha256:0101e9ee…
+
+To rebuild against an exact digest of your choosing (e.g. one you vetted
+earlier), pass it as BASE_IMAGE=…/ubi9/ubi@sha256:<hex> - a BASE_IMAGE that
+already carries a digest is used verbatim with no lookup. On an air-gapped host,
+or one whose base image is a local tag with no registry digest, use PIN_BASE=0
+to build straight from the tag. The pinned digest is folded into the OpenSSL
+base-image cache key, so a changed base digest also forces the OpenSSL layer to
+recompile on the new base rather than silently reusing the old one.
 
 OpenSSL is compiled once, not every build. build.sh builds OpenSSL into a
 separate base image, localhost/decode_cer-openssl:<version> (from
@@ -157,9 +176,18 @@ size; it is left out of v1 for build reliability.
 
 Keep these straight: they are different things:
 
-1. decode_cer.cfg, the application's own config (OpenSSL paths, cache, proxy,
-   trust dir, branding). Mounted read-only at /etc/decode_cer.cfg.
-2. Environment, container/runtime settings: SERVER_NAME, TZ, and the download
+1. decode_cer.cfg, the application's own config. In the container this is split
+   in two:
+  - an image base config baked into the image at
+    /opt/decode_cer/etc/decode_cer.base.cfg (read-only), holding the settings
+    fixed by the image — the OpenSSL paths, the docroot and the cache/trust
+    layout. It is loaded first, via the DECODE_CER_BASE_CFG environment variable
+    set in the httpd config. You do not edit it and it is not the mounted file.
+  - the admin config you mount read-only at /etc/decode_cer.cfg, loaded after
+    the base config and overriding it. It contains only the keys an operator
+    tunes (proxy, features, policy, branding, mail), each shown at its default.
+    Image-fixed keys are deliberately absent — you never need them here.
+1. Environment, container/runtime settings: SERVER_NAME, TZ, and the download
    schedule (PRIME_SCHEDULE). Set in decode_cer.env (used by both ctl and the
    Quadlet units) or, for podman kube play, inline in the kube YAML - not in
    decode_cer.cfg.
@@ -172,9 +200,11 @@ Start from the shipped template and edit:
     mkdir -p /etc/decode_cer
     cp container/decode_cer.cfg.container /etc/decode_cer/decode_cer.cfg
 
-  Key: OPENSSL_BIN, OPENSSL_CONF, OPENSSL_MODULES, OPENSSL_VER
-  Edit?: leave as-is
-  Notes: in-image paths for the 3.5.9 CLI
+Every key in the template is a setting you may tune; it is shown at its built-in
+default. The image-fixed paths (OPENSSL_*, ASSET_DIR, CA_CACHE, CRL_CACHE,
+CONV_TMP, TRUSTED_CA_DIR, TLS_ENUM_OPENSSL_CONF, CUSTOMER_TRUSTED_CA_DIR) are
+not in this file — they come from the baked base config above and must not be
+set here.
 
   Key: PFX_EXPORT_LEGACY
   Edit?: optional
@@ -184,20 +214,17 @@ Start from the shipped template and edit:
   Edit?: optional
   Notes: 1 shows the "Check a live server" tab (live TLS inspector). Off by
 	 default - it makes the container open outbound TLS connections; egress
-	 uses the proxy above. Commented in the template
+	 uses the proxy above
 
-  Key: ASSET_DIR
-  Edit?: leave as-is
-  Notes: asset dir for per-file CSS/JS cache-busting (/opt/decode_cer/htdocs)
+  Key: ENABLE_AIA_FETCH
+  Edit?: optional
+  Notes: 1 offers AIA caIssuers fetch of a missing issuer. Off by default
+	 (outbound)
 
-  Key: CA_CACHE, CRL_CACHE, CONV_TMP, TRUSTED_CA_DIR
-  Edit?: leave as-is
-  Notes: subdirs of the persistent volume; the entrypoint lays them out
-	 (web-writable caches vs root-owned anchors)
-
-  Key: CUSTOMER_TRUSTED_CA_DIR
-  Edit?: leave as-is
-  Notes: where internal CA roots are mounted (section 6)
+  Key: AIA_MAX_URLS, AIA_MAX_FETCHES, REQ_BUDGET
+  Edit?: optional
+  Notes: bounds on AIA chasing and on one request's total outbound wall-clock
+	 time (defaults 3 / 10 / 60 s)
 
   Key: ENABLE_PROXY, PROXY
   Edit?: edit
@@ -214,21 +241,37 @@ Start from the shipped template and edit:
 	 which private targets may be reached at all. Set to your internal
 	 domain/subnets, e.g. *.example.com, 10.0.0.0/8
 
+  Key: TRUST_FORWARDED_PROTO
+  Edit?: if behind a proxy
+  Notes: trust X-Forwarded-Proto: https from a front proxy
+
+  Key: VALIDITY_PERIODE, INTERCEPT_CA
+  Edit?: optional
+  Notes: validity-step warning schedule; intercept-CA issuer match
+
   Key: CONTACT_EMAIL
   Edit?: optional
   Notes: reserved, not shown as of 1.0.1 (the footer contact line was removed;
 	 see README)
 
-  Key: ALLOW_CSR_MAIL + SMTP_*
-  Edit?: optional
-  Notes: the opt-in "Email this request" flow on a generated CSR (section 4.5).
-	 Off by default
-
   Key: HSTS
   Edit?: optional
   Notes: leave default unless you have a reason to change it
 
-See decode_cer.cfg.sample in the package root for every available key.
+  Key: tuning knobs
+  Edit?: optional
+  Notes: ONLINE_TIMEOUT, CRL_TIMEOUT, CRL_MAX, CRL_TOOBIG_TTL, OCSP_RETRY_DELAY,
+	 CA_CACHE_MAX, CONV_TMP_TTL, CONV_BUNDLE_TTL, MAX_POST, MAX_BLOCKS —
+	 shown at their defaults
+
+  Key: ALLOW_CSR_MAIL + CSR_MAIL_ + SMTP_
+  Edit?: optional
+  Notes: the opt-in "Email this request" flow on a generated CSR (section 4.5).
+	 Off by default. CSR_MAIL_SENDER_DOMAINS / CSR_MAIL_RECIPIENTS /
+	 CSR_MAIL_MAX_RCPT constrain the composer
+
+See decode_cer.cfg.sample in the package root for every available key, and
+decode_cer.base.cfg for the image-fixed ones.
 
 After editing decode_cer.cfg, restart the container so the change is picked up
 reliably (systemctl --user restart decode_cer, or the rootful/ctl equivalent).
@@ -305,7 +348,7 @@ root; the container mounts it read-only):
   Host path: /etc/decode_cer/decode_cer.cfg
   Owner / mode: root:root 0644
   In container (mode): /etc/decode_cer.cfg (ro)
-  Holds: application config
+  Holds: admin-tunable application config²
 
   Host path: /etc/decode_cer/decode_cer.env
   Owner / mode: root:root 0644¹
@@ -323,6 +366,12 @@ root; the container mounts it read-only):
   Holds: your internal CA roots
 
 ¹ chmod 0600 if you put an SMTP password (CERTCACHE_SMTP_PASSWORD) in it.
+
+² Only admin-tunable keys. The image-fixed settings (OpenSSL paths, docroot,
+cache/trust layout) live in a baked, read-only base config at
+/opt/decode_cer/etc/decode_cer.base.cfg, loaded before this file via
+DECODE_CER_BASE_CFG (set in the httpd config) and overridden by it. It is not
+mounted and needs no admin action.
 
 Cache volume — decode_cer-cache, mounted read-write at /www/certcache (host path
 /var/lib/containers/storage/volumes/decode_cer-cache/_data for a rootful
@@ -818,3 +867,64 @@ untouched by a rebuild.
 
   Symptom: JKS won't open
   Check: rebuild with WITH_JAVA=1
+
+11.1 Read-only root filesystem and its probe
+--------------------------------------------
+
+The shipped Quadlet unit runs the container with a read-only root filesystem
+(ReadOnly=true). All persistent state is on the cache volume (/www/certcache)
+and the read-only config mounts; the only root-FS paths that stay writable are
+runtime scratch, provided as tmpfs by the unit:
+
+    ReadOnly=true
+    Tmpfs=/run              # Apache runtime dir (entrypoint recreates /run/httpd)
+    Tmpfs=/tmp              # generic scratch
+    Tmpfs=/var/log/httpd    # Apache logs (ephemeral; use `podman logs` for a record)
+
+Apache's logs are therefore ephemeral — they live on the tmpfs and are lost on
+restart. Use podman logs decode_cer (or the journal) for anything you need to
+keep; the CA/CRL cache and the mail spool persist on the cache volume as before.
+To opt out, set ReadOnly=false (or remove the Tmpfs= lines) in
+decode_cer.container.
+
+The probe is a built-in diagnostic that reports, per path, whether the web user
+can write it — so you can confirm the mounts after a change. It is triple-gated
+and therefore safe to leave in the image:
+
+1. it runs only inside a container (never on a native install), and
+2. only when DECODE_CER_RWPROBE=1 — the master switch in
+   decode_cer.env.container, which defaults to 0, and
+3. only on a ?rwprobe=1 request.
+
+With the switch at its 0 default a visitor's ?rwprobe=1 does nothing. It
+discloses only directory writability and the fixed install paths — no secrets,
+no file contents.
+
+To use it: set DECODE_CER_RWPROBE=1 in /etc/decode_cer/decode_cer.env, systemctl
+[--user] restart decode_cer, then open the landing page with the query parameter
+— https://<host>:8443/cgi-bin/decode_cer.mpl?rwprobe=1 — and a verdict table is
+printed below the tiles. Set it back to 0 when done.
+
+Each row is a path the container touches at runtime:
+
+  Needs: RW (the web app writes it)
+  Paths: /www/certcache/{tmp,cache,crl,spool}, /run/httpd, /tmp
+  Expected: WRITABLE → OK
+  If it differs: READ-ONLY/MISSING → add a tmpfs/volume for it
+
+  Needs: RO (web user only reads)
+  Paths: root FS /opt/decode_cer, docroot, and the admin-seeded trusted-ca.d /
+	 customer-trusted-ca.d trust stores
+  Expected: READ-ONLY/MISSING → OK
+  If it differs: WRITABLE on the root FS means the root FS isn't read-only
+
+The two trust stores are read-only to the web user by design — the entrypoint
+makes the anchors root-owned (0755) while the caches are web-owned (0700), and
+prime_trust.pl/the admin seed the anchors at start-up. So READ-ONLY there is the
+correct, healthy result, not a missing mount. In a correctly mounted read-only
+container every RW row reads WRITABLE and every RO row reads READ-ONLY (or
+MISSING for an unused optional path).
+
+The probe lives in one marked block (# >>> RWPROBE … # <<< RWPROBE) in
+decode_cer.mpl; leaving it in costs nothing because it is inert unless the
+switch is on.

@@ -1,4 +1,4 @@
-decode_cer version 1.2.3
+decode_cer version 1.2.5
 
 Changelog
 =========
@@ -9,6 +9,130 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.2.5] - 2026-12-05
+====================
+
+Container hardening and operational polish. No change to certificate decoding or
+the trust verdict.
+
+Changed
+-------
+
+- Read-only root filesystem by default. The Quadlet unit sets ReadOnly=true with
+  tmpfs for /run, /tmp and /var/log/httpd (the entrypoint recreates /run/httpd).
+  Persistent state stays on the cache volume; Apache logs become ephemeral — use
+  podman logs. ReadOnly=false opts out.
+- Automatic base-image digest pinning. make container / build.sh resolve the
+  ubi9 tag to its current registry digest and build every layer against that
+  snapshot. BASE_IMAGE=…@sha256:<hex> is used verbatim; PIN_BASE=0 disables it.
+- Read-only-FS probe (admin diagnostic). An opt-in table on the landing page
+  reports per-path writability, to confirm the read-only mounts. Triple-gated —
+  container + DECODE_CER_RWPROBE=1 (default 0) + ?rwprobe=1 — so it is off in
+  production and inert on a native install. See CONTAINER.install.md 11.1.
+- Installer restart hint. install.sh advises a scope-aware systemctl [--user]
+  restart decode_cer when the service is already running.
+- SLES 15 SP7 install guide. New companion doc
+  INSTALL-additional-Perl-modules-SLES15-SP7.md for installing the two required
+  XS modules from the openSUSE devel:languages:perl repo; linked from README.
+- Nav: the top result-page button row now matches the bottom's spacing.
+
+[1.2.4] - 2026-12-04
+====================
+
+Hardening release: fixes for an external security/consistency audit. No new
+features and no behavioural change for well-formed certificates; the trust
+verdict for a compliant chain is unchanged.
+
+Security
+--------
+
+- Pre-auth DoS via DER length (S1). The low-level TLV reader _tlv is now bounded
+  — it rejects a length that runs past the buffer and returns a terminating
+  sentinel, and every extension decode loop (AIA, name constraints, policy
+  constraints, policy mappings, QC statements) stops on it. A single crafted
+  certificate can no longer pin a worker.
+- Decompression bomb (S2). CRL, AIA and OCSP responses are read as the raw,
+  size-capped bytes and never passed through decoded_content, which would
+  inflate a gzip/deflate body in memory before any size check. A response that
+  carries a Content-Encoding is refused rather than inflated.
+- Unbounded / cross-site outbound fetches (S4). A per-request wall-clock budget
+  (REQ_BUDGET, default 60 s) stops every fetch/probe loop once spent; caIssuers
+  URLs are capped per certificate (AIA_MAX_URLS) and AIA fetches per request
+  (AIA_MAX_FETCHES); and the CRL, OCSP and AIA fetches now require a same-origin
+  POST, like the CA-cache write and the online check.
+- CSR-mail open relay (S3). A send now requires a same-origin POST and a
+  single-use token that the preview issues and binds to a hash of the fields, so
+  a cross-site POST, a replay or any post-preview tampering is refused; the
+  carried CSR is re-parsed before sending; an optional sender-domain allow-list
+  (CSR_MAIL_SENDER_DOMAINS, local-part + server-chosen domain), recipient
+  allow-list (CSR_MAIL_RECIPIENTS) and recipient cap (CSR_MAIL_MAX_RCPT)
+  constrain who the composer can mail.
+- Path validation gaps (S5). A certificate counts as a CA only with
+  basicConstraints cA:TRUE (keyCertSign alone no longer qualifies); the RFC 5280
+  directoryName constraint now compares the DER RDN sequence, so a comma inside
+  an attribute value cannot forge an RDN boundary; and a validation exception
+  now fails the path closed instead of passing it.
+- CA cache honesty (S6). The Cached-CA Viewer no longer claims entries were
+  signature-verified before caching (they are verified when placed in a chain);
+  find_issuer_der prefers an issuer whose chain reaches a trust anchor, so a
+  look-alike cross-sign is not shown ahead of the genuine one.
+- Temp-file safety (S7). make_pfx, make_jks, ocsp_check and
+  cert_signed_by_openssl now create their key/response temp files through the
+  owner/mode-checked conv_tmp_dir().
+- Container hardening (S8). The OpenSSL source checksum is mandatory (the build
+  refuses an unverified tarball); the Quadlet units set NoNewPrivileges and drop
+  all Linux capabilities bar the few the entrypoint needs; and the redundant
+  root-run recursive chown over the web-writable cache was removed
+  (prime_trust.pl already writes each file as the web user). (Base-image digest
+  pinning and a read-only root filesystem followed in 1.2.5; CPAN version
+  pinning and a non-root USER remain recommended.)
+
+Fixed
+-----
+
+- subjectAltName types rendered wrong. iPAddress showed raw bytes, directoryName
+  / otherName showed HASH(0x..). SANs are now decoded from the DER (certificate
+  and CSR): IPv4/IPv6 as text (RFC 5952 :: compression), directoryName as a DN,
+  a Microsoft UPN otherName as UPN:<principal>.
+- Public key size wrong for non-NIST EC and DSA. brainpool curves now report
+  their field size (e.g. 256 bits) instead of the SPKI bit-string length, and a
+  DSA key reports the prime-P length (e.g. 2048 bits) with the algorithm named.
+- Signature hash empty for RSA-PSS, SHA-3 and DSA. The hash is now read from the
+  RSASSA-PSS parameters, and the DSA / ECDSA-with-SHA-3 signature OIDs are
+  mapped, so the Signature hashing algorithm row is populated.
+- Weak-key warning used the SPKI bit string, ~112 bits larger than the modulus,
+  so a 1940–2047-bit RSA modulus slipped past the < 2048 test. It now checks the
+  true modulus length.
+- critical leaked into extension values. The KeyUsage list and BasicConstraints
+  row no longer show a literal critical entry (moved to a (critical) row-label
+  suffix); a critical cA:FALSE now shows cA = FALSE instead of just critical.
+- BasicConstraints cA shown as a boolean word. Crypt::X509 renders the cA
+  BOOLEAN as cA = 1 / cA = 0; the row now shows cA = TRUE / cA = FALSE
+  (pathLenConstraint is kept).
+
+Changed
+-------
+
+- Config: every key is now in the sample, and the container config is split. The
+  seven keys added in 1.2.4 (AIA_MAX_URLS, AIA_MAX_FETCHES, REQ_BUDGET,
+  CSR_MAIL_SENDER_DOMAINS, CSR_MAIL_RECIPIENTS, CSR_MAIL_MAX_RCPT,
+  CSR_MAIL_TOKEN_TTL) were missing from decode_cer.cfg.sample; all keys are now
+  present, each shown at its default. A new optional base-config layer is loaded
+  before /etc/decode_cer.cfg when DECODE_CER_BASE_CFG is set and is overridden
+  by it. The container uses it: image-fixed settings (OpenSSL paths, docroot,
+  cache/trust layout) move to a baked read-only decode_cer.base.cfg, and the
+  mounted decode_cer.cfg.container now lists only admin-tunable keys, each at
+  its default. Documented in README.md and CONTAINER.install.md.
+- Navigation: consistent back-links atop result pages. All "Tools" links use the
+  ← Tools (arrow) form, and the decode/PFX/JKS/online result pages now carry
+  both a blue New query button and ← Tools at the top — the same pair shown at
+  the bottom — so starting over or returning to the picker is one click from the
+  top of a result.
+- No warning spam when a new numeric config key is left blank. The new
+  CSR_MAIL_MAX_RCPT, CSR_MAIL_TOKEN_TTL, REQ_BUDGET, AIA_MAX_URLS and
+  AIA_MAX_FETCHES keys fall back to their defaults when set empty, instead of
+  emitting an uninitialized value in numeric gt warning to the error log.
 
 [1.2.3] - 2026-12-04
 ====================

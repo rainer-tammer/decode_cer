@@ -112,8 +112,8 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
   against **every** available store and the result is a per-store table:
   **TRUSTED** (the chain reaches an anchor in that store and passes RFC 5280 path
   validation), **UNTRUSTED** (no anchor reached), **REJECTED** (an anchor is
-  reached but path validation — name constraints, path length or `keyCertSign` —
-  fails), or **DISTRUSTED** (the anchor *is* in the store but that browser rejects
+  reached but path validation — name constraints, path length, or a CA certificate
+  missing `cA:TRUE`/`keyCertSign` — fails), or **DISTRUSTED** (the anchor *is* in the store but that browser rejects
   this certificate via distrust metadata, e.g. Chrome's SCTNotAfter, labelled
   "Chrome 153+"). So a Sectigo chain can read TRUSTED under Mozilla/Microsoft/
   Apple yet DISTRUSTED under Chrome for a post-cutoff SCT, all in one view.
@@ -164,9 +164,11 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
   self-signed) or an *Intermediate-CA* pill (CA but not self-signed) next to
   its title; end-entity (leaf) certificates carry no pill. The CA property is
   read from the `basicConstraints` **cA** BOOLEAN in the DER (authoritative per
-  RFC 5280, and present even on roots that carry no KeyUsage extension), falling
-  back to KeyUsage `keyCertSign`. A certificate pulled from the CA
-  cache to complete a chain additionally carries a grey *Cached* pill.
+  RFC 5280, and present even on roots that carry no KeyUsage extension). A
+  certificate with KeyUsage `keyCertSign` but **without** `cA:TRUE` is *not*
+  treated as a CA — it is a mis-issued certificate that OpenSSL also rejects. A
+  certificate pulled from the CA cache to complete a chain additionally carries a
+  grey *Cached* pill.
 - **Extended key usage** OIDs are shown by their readable name and purpose
   (e.g. `serverAuth`, TLS Web Server Authentication), with the raw OID in a
   hover tooltip. Known standard and vendor OIDs (incl. Intel AMT) are mapped
@@ -587,8 +589,9 @@ panel under each leaf's table shows all three checks:
   CAs. A violation names the offending name, the subtree and the imposing CA.
 - **Path length** — non-self-issued intermediates counted against each CA's
   `pathLenConstraint`.
-- **CA key usage** — an issuer whose KeyUsage is present but omits `keyCertSign`
-  is rejected.
+- **CA certificate** — an issuer that does not assert `basicConstraints`
+  **cA:TRUE** is rejected (a `keyCertSign` KeyUsage alone is not a CA), and an
+  issuer whose KeyUsage is present but omits `keyCertSign` is rejected too.
 
 Certificate-policy processing, EKU chaining and unknown-critical-extension
 rejection are **not** performed (recorded as open items).
@@ -605,7 +608,7 @@ flowchart TD
   L["leaf certificate<br/>(or a self-signed root on its own)"] --> ST["for each available trust store:<br/>Mozilla / Chrome / Microsoft / Apple /<br/>configured / Customer-Enterprise"]
   ST --> FP{"chain reaches an anchor<br/>in THIS store?<br/>(fingerprint or SPKI)"}
   FP -->|"no issuer / self-signed<br/>root not in store"| UT["UNTRUSTED"]
-  FP -->|"yes"| PV{"RFC 5280 path validation?<br/>(name constraints /<br/>pathlen / keyCertSign)"}
+  FP -->|"yes"| PV{"RFC 5280 path validation?<br/>(name constraints / pathlen /<br/>CA cert: cA:TRUE + keyCertSign)"}
   PV -->|"fails"| RJ["REJECTED"]
   PV -->|"passes"| DV{"browser distrusts this<br/>cert in this store?<br/>(e.g. Chrome SCTNotAfter)"}
   DV -->|"yes"| DS["DISTRUSTED<br/>(Chrome 153+)"]
@@ -660,6 +663,13 @@ Perl 5 with the following modules.
 
 If an optional module is missing, the corresponding feature is disabled
 gracefully and the rest of the tool keeps working.
+
+> **SLES 15 SP7:** the two required modules (`Crypt::OpenSSL::X509`,
+> `Crypt::X509`) are not in the base SLES channels. You can install them as RPMs
+> from the openSUSE `devel:languages:perl` repository instead of building them
+> with `cpan` — see **`INSTALL-additional-Perl-modules-SLES15-SP7.md`** for the
+> full procedure (repository, signing key, the `Convert::ASN1` version quirk,
+> and how to disable the repo again afterwards).
 
 ### CPAN distributions
 
@@ -864,7 +874,8 @@ fallback, so leave it empty unless you point it at a separate bundle.
 sudo perl prime_trust.pl --config /etc/decode_cer.cfg
 # or override paths explicitly:
 #   --trust-dir=/www/certcache/trusted-ca.d --dir=/www/certcache/cache
-sudo chown -R nobody:nobody /www/certcache/cache
+# prime_trust.pl writes each cache file as the web user itself, so no recursive
+# chown is needed afterwards; just ensure the cache dir is web-owned once.
 ```
 
 **Behavioural changes to be aware of (no config needed):**
@@ -928,6 +939,65 @@ Two small operational notes:
 
 If you deploy the container, just pull the new image: it rebuilds OpenSSL with
 SSLv3 support, lays out `SPOOL_DIR`, and ships the updated Apache config.
+
+## Upgrading from 1.2.4 to 1.2.5
+
+A **drop-in** upgrade — no application config change. Native installs are
+unaffected. For the **container**, the shipped Quadlet unit now runs with a
+read-only root filesystem by default (`ReadOnly=true`); all state stays on the
+cache volume, but Apache logs become ephemeral — use `podman logs decode_cer`.
+Set `ReadOnly=false` to opt out. `make container` now pins the base image to a
+digest automatically. See CONTAINER.install.md 11.1.
+
+## Upgrading from 1.2.3 to 1.2.4
+
+A **drop-in** hardening upgrade (fixes for an external security audit) — no data
+or trust-store migration, and no new tools. Replace the scripts (or pull the new
+container image). Everything below is **optional and backward-compatible**: the
+defaults preserve 1.2.3 behaviour, so an upgrade needs no config change.
+
+**New: a sender-domain allow-list for the CSR e-mail composer.** When
+`ALLOW_CSR_MAIL=1`, you can now constrain who the composer can mail — most
+usefully, pin the **From:** domain so a user can only type the local part:
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `CSR_MAIL_SENDER_DOMAINS` | `''` | Comma-separated list of allowed **From:** domains. When set, the compose form drops the free-form From field and instead shows a **local-part input + a domain picker** limited to this list; the server rebuilds `From` as `localpart@domain`, so the sender domain can never be an arbitrary or spoofed one. Empty = the old free-form From (unchanged). |
+| `CSR_MAIL_RECIPIENTS` | `''` | Comma-separated recipient allow-list: fixed addresses (`pki@acme.com`) and/or domains (`acme.com` or `@acme.com`). When set, every **To:** recipient must match an entry. Empty = unrestricted (unchanged). |
+| `CSR_MAIL_MAX_RCPT` | `5` | Maximum **To:** recipients per message. |
+| `CSR_MAIL_TOKEN_TTL` | `3600` | Seconds a preview's single-use send token stays valid. |
+
+Example (two sender domains, recipients limited to the PKI team):
+
+```
+CSR_MAIL_SENDER_DOMAINS = acme.com, acme.de
+CSR_MAIL_RECIPIENTS     = pki@acme.com, ca@acme.com
+CSR_MAIL_MAX_RCPT       = 3
+```
+
+**Behavioural change to be aware of (only with the mail feature on).** A send now
+requires a **same-origin POST** and a **single-use token** that the preview
+issues and binds to the message fields. In practice the normal *compose → preview
+→ confirm* flow is unchanged; what stops working is sending without previewing,
+replaying a send, or posting a send cross-site — the composer is no longer usable
+as an open relay. If you had automation that POSTed straight to the send step, it
+must now go through the preview to obtain a token.
+
+**Other new optional knobs (safe defaults, no action needed):** a per-request
+outbound wall-clock budget `REQ_BUDGET` (60 s), and AIA caps `AIA_MAX_URLS` (3)
+and `AIA_MAX_FETCHES` (10). The CRL, OCSP and AIA fetches now also require a
+same-origin POST, like the online check already did.
+
+**One trust-verdict change.** A certificate is now treated as a CA only when
+`basicConstraints` asserts **cA:TRUE** (a `keyCertSign` KeyUsage alone no longer
+qualifies), matching OpenSSL. A **mis-issued internal CA** that set `keyCertSign`
+but forgot `cA:TRUE` will now read as UNTRUSTED/REJECTED instead of TRUSTED — that
+is the corrected behaviour, but re-issue such a CA with `cA:TRUE` if you relied on
+it. Well-formed CAs are unaffected.
+
+If you deploy the container, pull the new image; the Quadlet units gain
+`NoNewPrivileges` and a capability drop, and the build now verifies the OpenSSL
+source checksum.
 
 ---
 
@@ -1077,6 +1147,17 @@ if it sets `PROXY_PASSWD`, restrict it to the web group
 (`chmod 0640 /etc/decode_cer.cfg`). A fully commented template ships as
 `decode_cer.cfg.sample`. When the file is absent, the built-in defaults apply.
 
+**Optional base/system config layer.** If the environment variable
+`DECODE_CER_BASE_CFG` names a readable file, it is loaded **before**
+`/etc/decode_cer.cfg`, and the admin file overrides it. This lets a deployment
+image carry the settings it fixes (binary paths, docroot, cache layout) in a
+baked, read-only file while keeping the admin-mounted config limited to the keys
+an operator tunes. The container build uses exactly this: image-fixed keys live
+in `/opt/decode_cer/etc/decode_cer.base.cfg` (shipped as
+`container/decode_cer.base.cfg`) and the mounted `decode_cer.cfg` holds only
+tunable keys — see CONTAINER.install.md §4. On an ordinary install the variable
+is unset and nothing changes.
+
 > **Renamed in this release.** The proxy keys are now `PROXY`, `ENABLE_PROXY`,
 > `PROXY_USER`, `PROXY_PASSWD` (previously `CRL_PROXY`, `enable_proxy`,
 > `proxy_user`, `proxy_pass`), and the OpenSSL binary key is now `OPENSSL_BIN`
@@ -1107,7 +1188,10 @@ not):
 | `$OCSP_RETRY_DELAY` | `5`                          | Seconds before a **single** OCSP retry when the responder is unreachable or returns a soft `tryLater`/`internalError`; after the retry the check is shown as a warning. `0` disables the retry (no blocking pause). One pause per affected certificate |
 | `$ENABLE_ONLINE_CHECK` | `0`                       | `1` shows the **Check a live server** form (online certificate check). **Off by default.** Needs `openssl`; non-local targets use `$PROXY` when set (via a built-in Perl `CONNECT` tunnel, so OpenSSL < 1.1.0 works). Read-only, no private keys |
 | `$ONLINE_TIMEOUT`| `15`                            | Seconds bounding the whole online fetch (connect + TLS handshake) |
-| `$ENABLE_AIA_FETCH` | `0`                          | `1` offers an opt-in **"Fetch missing issuers via AIA (caIssuers)"** checkbox. When ticked, a missing intermediate is fetched from the certificate's AIA caIssuers URL (a DER cert or PKCS#7 `.p7c`), harvested into the CA cache and used to complete the chain (marked *Fetched via AIA*). **Off by default** — it makes outbound connections; the fetch follows the same proxy/SSRF rules, `$CRL_TIMEOUT` and `$CRL_MAX` as the CRL/OCSP lookups, with a hop cap. Needs the CA cache and `LWP::UserAgent` |
+| `$ENABLE_AIA_FETCH` | `0`                          | `1` offers an opt-in **"Fetch missing issuers via AIA (caIssuers)"** checkbox. When ticked, a missing intermediate is fetched from the certificate's AIA caIssuers URL (a DER cert or PKCS#7 `.p7c`), harvested into the CA cache and used to complete the chain (marked *Fetched via AIA*). **Off by default** — it makes outbound connections; the fetch follows the same proxy/SSRF rules, `$CRL_TIMEOUT` and `$CRL_MAX` as the CRL/OCSP lookups, with a hop cap, the per-certificate URL cap and the per-request fetch cap and wall-clock budget below. Gated to a same-origin POST. Needs the CA cache and `LWP::UserAgent` |
+| `$AIA_MAX_URLS`  | `3`                             | Maximum caIssuers URLs tried per certificate during AIA chasing, so a certificate advertising many slow URLs cannot stall a request |
+| `$AIA_MAX_FETCHES` | `10`                          | Maximum AIA fetches made across one request, regardless of chain length |
+| `$REQ_BUDGET`    | `60`                            | Overall wall-clock budget in seconds for one request's outbound work. Every fetch/probe loop (CRL, OCSP, AIA, TLS enumeration) checks it and stops once spent, so a set of slow or unresponsive targets cannot pin a worker. `0` disables the budget (unbounded) |
 | `$TLS_ENUM_OPENSSL_CONF` | `''`                    | Path to a permissive `openssl.cnf` (`MinProtocol=None`, `@SECLEVEL=0`, legacy provider) used **only** by the online check's protocol/cipher enumeration probes, so a strict system policy does not hide legacy TLS versions the build supports. Applied via `OPENSSL_CONF` to the probe children only; every other openssl call keeps the strict config. Empty = inline `@SECLEVEL=0` cipher list only (still unlocks TLS 1.0/1.1 on most builds). The container ships and wires `/usr/local/openssl/ssl/openssl-tls-enum.cnf` |
 | `$OPENSSL_BIN`   | `/usr/bin/openssl`              | OpenSSL command-line binary (config key `OPENSSL_BIN`, alias `OPENSSL`). Drives PKCS#12/PFX read, key conversion, the online check, OCSP and the PFX/JKS download build. Absolute path preferred; a bare name is resolved on `$PATH`|
 | `$OPENSSL_CONF`  | `''`                            | Injected as `$ENV{OPENSSL_CONF}` into the forked openssl **child only**, and **only when `$OPENSSL_BIN` is 3.x** (so a 1.0.2 CLI is never fed a 3.x `openssl.cnf`). `''` = the 3.x binary uses its burned-in `OPENSSLDIR`. Point it at the `openssl.cnf` that activates the `default` + `legacy` providers |
@@ -1146,6 +1230,10 @@ not):
 | `$SMTP_PASSWORD` | `''`                            | `AUTH LOGIN` password (inline). Used only with `SMTP_USER`. `AUTH LOGIN` sends the password base64-encoded (not encrypted), so set `SMTP_TLS` whenever the relay is off a trusted network |
 | `$SMTP_PASSWORD_FILE` | `''`                       | Read the `AUTH` password from this file (store it `0600`). **Wins over** `SMTP_PASSWORD`; keeps the secret out of a world-readable config. A single trailing newline is stripped; inner characters are kept verbatim |
 | `$SMTP_REPLY_TO` | `from`                          | `Reply-To:` policy: `from` (the requester — replies reach the human) or `envelope` (the service mailbox). The requester is always **Cc'd** regardless |
+| `$CSR_MAIL_SENDER_DOMAINS` | `''`                  | Comma-separated allow-list of sender (**From:**) domains. When set, the composer no longer takes a free-form From: the user types only the local part and picks a domain from this list, and the server rebuilds `From` as `localpart@domain`, so the sender domain can never be an arbitrary one. Empty = free-form From (legacy) |
+| `$CSR_MAIL_RECIPIENTS` | `''`                       | Comma-separated recipient allow-list: fixed addresses (`pki@acme.com`) and/or domains (`acme.com` or `@acme.com`). When set, every **To:** recipient must match an entry. Empty = unrestricted (legacy) |
+| `$CSR_MAIL_MAX_RCPT` | `5`                          | Maximum number of **To:** recipients accepted per message |
+| `$CSR_MAIL_TOKEN_TTL` | `3600`                      | Seconds a preview's single-use send token stays valid before a fresh preview is required. Every send must carry the token the preview issued (bound to a hash of the fields and same-origin), which ties each send to a preview, makes it one-shot and refuses a replay or any post-preview tampering |
 | `$SPOOL_DIR`     | `''` → `<cache root>/spool`     | Mail spool directory — a **sibling** of the `crl`/`cache`/`tmp` dirs (e.g. `/www/certcache/spool`), not nested under the CRL cache. `''` derives it as the parent of `$CRL_CACHE` plus `/spool`. Must be writable by the web user |
 | `$EMAIL_LOG`     | `''` → `<SPOOL_DIR>/email.log`  | Path of the per-send TSV log (time, remote IP, envelope/header from, To, Cc, subject, result). Its directory is created if missing and must be writable by the web user. `''` places it under `$SPOOL_DIR` |
 | `@menu` (`MENU`) | New query                       | Top-right menu; up to 5 entries. Default is just the **New query** self-link. Config key **`MENU`** is one line of `label => url` (or `->`) entries separated by `;` (quotes optional); `@self` expands to this script's own URL. Omit `MENU` to keep the default; `MENU =` (empty) removes the menu. e.g. `MENU = Home => https://www.acme.com ; RZ-Tools => /rz.html ; New query => @self` |

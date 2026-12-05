@@ -39,11 +39,11 @@ sub foot_shown {
     $CONTROLS_SHOWN = 0; $POST_CONTROLS_CONTENT = 0;
     my $html = chain_controls( [] );
     like( $html, qr/New query/,    'controls still show their own New query' );
-    like( $html, qr/>Tools</,      'controls show a Tools button' );
+    like( $html, qr/&#8592; Tools</, 'controls show a ← Tools button' );
     # order: New query, then Analyze chain, then Tools (Tools is rightmost)
     my $pos_nq = index( $html, 'New query' );
     my $pos_an = index( $html, 'Analyze chain' );
-    my $pos_to = index( $html, '>Tools<' );
+    my $pos_to = index( $html, '&#8592; Tools<' );
     ok( $pos_nq >= 0 && $pos_an > $pos_nq && $pos_to > $pos_an,
         'button order is New query -> Analyze chain -> Tools (Tools rightmost)' );
     is( $CONTROLS_SHOWN, 1,        'CONTROLS_SHOWN set' );

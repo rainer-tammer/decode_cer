@@ -9,7 +9,7 @@ as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship
-> with the package. Reflects **v1.2.3**.
+> with the package. Reflects **v1.2.5**.
 
 ---
 
@@ -91,7 +91,8 @@ version, run mode (CGI or mod_perl) and deployment environment
   *trusted / untrusted / distrusted / expired / rejected*. Controlled by a
   **Validate trust** checkbox.
 - **RFC 5280 path validation** — the trust walk also runs name-constraint,
-  path-length and CA-key-usage (`keyCertSign`) checks over the built chain, as the
+  path-length and CA-certificate (`basicConstraints` cA:TRUE + `keyCertSign`)
+  checks over the built chain, as the
   acceptance test inside its backtracking climb. A path that reaches an anchor but
   violates one is **REJECTED** (vs **UNTRUSTED** = no anchor), and another path is
   tried. A **"Path validation (RFC 5280)"** panel shows all three checks with a
