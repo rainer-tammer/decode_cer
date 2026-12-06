@@ -58,6 +58,28 @@ Display only - nothing here changes the trust verdict.
   CRL is cached, so later checks stay fast). `CRL_TIMEOUT` is unchanged at 30 s.
 
 ### Fixed
+- **"Certificates served" no longer double-counts with the handshake trace.**
+  When the protocol/cipher trace is enabled, `openssl s_client -trace` prints
+  every certificate twice (once in the `-showcerts` chain, once in the handshake
+  Certificate-message dump), so a 3-certificate server (e.g. www.heise.de) was
+  scraped and reported as 6. The served chain is now de-duplicated by
+  fingerprint, so the count and the chain diagram reflect what the server
+  actually sent.
+- **Chain diagram no longer invents an alternate trust anchor from the local
+  cache.** Cache/AIA backfill now fills only genuine gaps - it climbs from each
+  delivered certificate and stops at the first issuer that was already delivered
+  or at a self-signed anchor. Previously it resolved a whole chain per served
+  cert and, because issuer lookup prefers a self-signed root, a host whose CA
+  cache held the self-signed twin of a cross-signed intermediate (e.g. Let's
+  Encrypt's self-signed "Root YR" alongside the cross-signed Root YR the server
+  delivers) showed that twin as an extra, dangling root node - so the same
+  server produced different chains on different hosts (AIX vs. a cold container
+  cache). The special per-CA SPKI twin-suppression that papered over this is
+  removed. An alternate / cross-signed path is now shown only when the input
+  actually contained it. Applies to every tool that builds a chain: live fetch,
+  paste/upload decode, PKCS#12 and Java keystore. The upload decode still
+  backfills for export; the "incomplete chain - server misconfigured" warning
+  stays limited to the live fetch.
 - **"No input was provided" now shown for the CMS / PKCS#7 and JWK / JWKS tools.**
   Submitting either form with no file and no pasted text re-rendered the form
   silently; both now show the same warning banner the certificate tools do. A

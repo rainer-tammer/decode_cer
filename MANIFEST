@@ -167,5 +167,7 @@ t/81-ct-loglist.t
 t/82-sct-issuer-source.t
 t/83-cipher-rating.t
 t/84-ocsp-order.t
+t/85-chain-backfill.t
+t/86-online-cert-scrape.t
 t/testlib.pl
 tools/gen-help-pdf.sh

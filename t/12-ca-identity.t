@@ -1,10 +1,15 @@
 #
-# t/12-ca-identity.t - the chain-diagram de-dup key: cache completion collapses
-# a self-signed root and its cross-signed twin to one node by SPKI (same key).
-# complete_meta_with_cache() keys on _spki_fp(), so a self-signed root and a
-# cross-signed twin (same key, different issuer) must share the SPKI while an
-# unrelated key differs. (The self-signed/cross-signed Let's Encrypt "Root YR"
-# orphan-node case.)
+# t/12-ca-identity.t - _spki_fp() is the CA key-identity key: a self-signed root
+# and its cross-signed twin (same key, different issuer) must share one SPKI
+# fingerprint, while an unrelated key differs. The trust logic uses this to
+# treat "is this CA's key trusted?" as a membership test by key (see the
+# trusted_spki sets), independent of which issuer signed a given twin.
+#
+# NOTE: the chain diagram no longer relies on this to collapse an orphan node.
+# The self-signed/cross-signed "Root YR" orphan is prevented upstream by
+# gap-fill backfill (t/85-chain-backfill.t): cache completion never surfaces an
+# alternate anchor for an issuer that was already delivered, so there is no twin
+# to collapse. This test now guards only the key-identity property of _spki_fp.
 #
 use strict; use warnings;
 use Test::More;
@@ -36,8 +41,8 @@ my $id_other = _spki_fp( der("$dir/other.der") );
 
 like( $id_self, qr/^[0-9a-f]{64}$/, 'SPKI fingerprint is a sha256 hex string' );
 is( $id_self, $id_cross,
-    'self-signed root and cross-signed twin share one identity (collapsed, no orphan)' );
+    'self-signed root and cross-signed twin share one key identity (trust membership by key)' );
 isnt( $id_self, $id_other,
-    'same subject but a different key -> different identity (not collapsed)' );
+    'same subject but a different key -> different identity' );
 
 done_testing();

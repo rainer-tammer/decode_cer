@@ -7987,6 +7987,27 @@ sub openssl_sclient
   return ( $out, $e, $rc, $timed_out );
 }
 
+# Extract the served certificate chain (DER list) from s_client output,
+# de-duplicated by fingerprint and kept in first-seen order. With -trace,
+# openssl prints every certificate TWICE - once in the -showcerts chain and
+# again when the handshake dump pretty-prints the Certificate message as PEM -
+# so a plain scrape doubles every cert and inflates "Certificates served" (a
+# 3-cert chain scraped as 6). The server sent each certificate once; return it
+# once. De-duping here also keeps the chain diagram's input clean.
+sub _scrape_cert_ders
+{
+  my $text = shift;
+  my ( @ders, %seen );
+  while ( $text =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/sg )
+  {
+    my $d = cert_der_from_pem($1);
+    next unless defined $d && length $d;
+    next if $seen{ _fp($d) }++;
+    push @ders, $d;
+  }
+  return @ders;
+}
+
 # Fetch and return the served certificate chain (DER list) from $host:$port.
 # Returns ( \@ders, $err, \%info ). $starttls is '' or smtp/imap/pop3/ftp.
 sub online_fetch_chain
@@ -8070,12 +8091,7 @@ sub online_fetch_chain
   if ( defined $fpid ) { kill 'TERM', $fpid; waitpid( $fpid, 0 ); }   # reap the forwarder
 
   my $both = "$out\n$e";
-  my @ders;
-  while ( $both =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/sg )
-  {
-    my $d = cert_der_from_pem($1);
-    push @ders, $d if defined $d && length $d;
-  }
+  my @ders = _scrape_cert_ders($both);
   if ( !@ders )
   {
     return ( undef, 'connection timed out', \%info ) if $to;
@@ -13521,46 +13537,36 @@ sub complete_meta_with_cache
 {
   my $metas = shift;
   return $metas unless ca_enabled();
-  aia_complete_into_cache( [ map { $_->{der} } @$metas ] );   # opt-in AIA chasing
   my @known = grep { defined } map { $_->{der} } @$metas;
   my %have  = map { _fp($_) => 1 } @known;
-  # Suppress a cache cert that is the cross-sign twin of one already present
-  # (same public key / SPKI): adding it would only dangle as an orphan node -
-  # e.g. the self-signed Let's Encrypt "Root YR" pulled from cache when the
-  # cross-signed Root YR (issued by ISRG Root X1) is already in the chain. The
-  # key identifies the CA; a self-signed root and its cross-signed twin share it.
-  my %have_id;
-  for my $der (@known) { my $id = _spki_fp($der); $have_id{$id}++ if length $id; }
   my $maxidx = 0;
   $_->{idx} && $_->{idx} > $maxidx and $maxidx = $_->{idx} for @$metas;
   my @add;
-  for my $m (@$metas)
+  # Same gap-filling backfill the live-fetch path uses (cache_completion_ders):
+  # fill only issuers that were not provided, climbing to a single anchor. No
+  # per-CA special-casing, and no alternate trust anchor is surfaced from the
+  # cache for an issuer that was already delivered - the diagram shows an
+  # alternate / cross-signed path only when it was actually in the input.
+  for my $cp ( cache_completion_ders( \@known ) )
   {
-    next unless defined $m->{der};
-    my ( $chain, $fc ) = resolve_chain( $m->{der}, \@known );
-    for my $i ( 0 .. $#$chain )
-    {
-      my $der = $chain->[$i];
-      my $fp  = _fp($der);
-      next if $have{$fp}++;
-      my $id = _spki_fp($der);
-      next if length $id && $have_id{$id}++;        # cross-sign twin already shown
-      my $d = eval { Crypt::X509->new( cert => $der ) };
-      next if !$d || $d->error;
-      my $s = $d->Subject; my $iss = $d->Issuer;
-      push @add, {
-          idx        => ++$maxidx,
-          cn         => $d->subject_cn,
-          subject    => ( $s   && @$s   ) ? join( ',', @$s   ) : '',
-          issuer     => ( $iss && @$iss ) ? join( ',', @$iss ) : '',
-          issuer_cn  => $d->issuer_cn,
-          selfsigned => _self_signed($d),
-          der        => $der,
-          from_cache => ( $fc->[$i] ? 1 : 0 ),
-          from_aia   => ( $AIA_FETCHED{$fp} ? 1 : 0 ),
-      };
-      push @known, $der;
-    }
+    my ( $der, $fc, $aia ) = @$cp;
+    my $fp = _fp($der);
+    next if $have{$fp}++;
+    my $d = eval { Crypt::X509->new( cert => $der ) };
+    next if !$d || $d->error;
+    my $s = $d->Subject; my $iss = $d->Issuer;
+    push @add, {
+        idx        => ++$maxidx,
+        cn         => $d->subject_cn,
+        subject    => ( $s   && @$s   ) ? join( ',', @$s   ) : '',
+        issuer     => ( $iss && @$iss ) ? join( ',', @$iss ) : '',
+        issuer_cn  => $d->issuer_cn,
+        selfsigned => _self_signed($d),
+        is_ca      => ( cert_is_ca($der) ? 1 : 0 ),
+        der        => $der,
+        from_cache => ( $fc  ? 1 : 0 ),
+        from_aia   => ( $aia ? 1 : 0 ),
+    };
   }
   return [ @$metas, @add ];
 }
@@ -13576,16 +13582,55 @@ sub cache_completion_ders
   aia_complete_into_cache($known);                 # opt-in AIA chasing (harvests first)
   my %have = map { _fp($_) => 1 } @$known;
   my @pool = @$known;
+
+  # Subjects (normalised DN) already present in the served set. This is how we
+  # distinguish a genuine GAP (an issuer nobody served) from an issuer that was
+  # served - we fill only the former. We must never pull an alternate trust
+  # anchor the cache happens to hold for an issuer that was already delivered:
+  # e.g. when a leaf's intermediate is served and its issuer is the cross-signed
+  # form of a CA, we do not surface that CA's self-signed twin from cache just
+  # because find_issuer_der() prefers self-signed roots. Cache fills gaps toward
+  # one anchor; it does not invent parallel paths. (No per-CA special-casing.)
+  my %have_subj;
+  for my $d (@$known)
+  {
+    my $x = eval { Crypt::X509->new( cert => $d ) };
+    next unless $x && !$x->error;
+    my $s  = $x->Subject;
+    my $sk = _dnkey( ( $s && @$s ) ? join( ',', @$s ) : '' );
+    $have_subj{$sk} = 1 if length $sk;
+  }
+
+  # Walk upward from each served certificate, but stop at the first issuer that
+  # is already present (gap filled) or at a self-signed anchor. Only issuers
+  # that are genuinely missing get pulled from the cache / AIA harvest.
   for my $der (@$known)
   {
-    my ( $chain, $fc ) = resolve_chain( $der, \@pool );
-    for my $i ( 0 .. $#$chain )
+    my $cur = $der;
+    my %seen_fp;                                   # loop guard for this walk
+    while ( defined $cur && !$seen_fp{ _fp($cur) }++ )
     {
-      my $d  = $chain->[$i];
-      my $fp = _fp($d);
-      next if $have{$fp}++;
-      push @add, [ $d, ( $fc->[$i] ? 1 : 0 ), ( $AIA_FETCHED{$fp} ? 1 : 0 ) ];
-      push @pool, $d;
+      my $cx = eval { Crypt::X509->new( cert => $cur ) };
+      last if !$cx || $cx->error;
+      last if _self_signed($cx);                   # reached an anchor
+      my $is = $cx->Issuer;
+      my $ik = _dnkey( ( $is && @$is ) ? join( ',', @$is ) : '' );
+      last unless length $ik;
+      last if $have_subj{$ik};                     # issuer already served -> gap filled
+      my $iss = find_issuer_der( $cur, \@pool );   # signature-verified best issuer
+      last unless defined $iss;                    # issuer not in cache either
+      my $fp = _fp($iss);
+      last if $have{$fp}++;                         # already known / added (loop guard)
+      push @add, [ $iss, 1, ( $AIA_FETCHED{$fp} ? 1 : 0 ) ];   # 1 = came from cache
+      push @pool, $iss;
+      my $ix = eval { Crypt::X509->new( cert => $iss ) };
+      if ( $ix && !$ix->error )
+      {
+        my $s  = $ix->Subject;
+        my $sk = _dnkey( ( $s && @$s ) ? join( ',', @$s ) : '' );
+        $have_subj{$sk} = 1 if length $sk;
+      }
+      $cur = $iss;
     }
   }
   return @add;
