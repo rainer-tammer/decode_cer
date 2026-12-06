@@ -166,7 +166,6 @@ t/80-eku-critext.t
 t/81-ct-loglist.t
 t/82-sct-issuer-source.t
 t/83-cipher-rating.t
+t/84-ocsp-order.t
 t/testlib.pl
 tools/gen-help-pdf.sh
-META.yml                                 Module YAML meta-data (added by MakeMaker)
-META.json                                Module JSON meta-data (added by MakeMaker)

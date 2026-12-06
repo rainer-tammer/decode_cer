@@ -265,7 +265,7 @@ our $AIA_MAX_FETCHES     = 10;         # total AIA fetches per request
 # fetch/probe loop (CRL, OCSP, AIA, TLS enumeration) checks it and stops once the
 # budget is spent, so a set of slow or unresponsive targets cannot pin a worker
 # for many minutes. 0 disables the budget (unbounded, the old behaviour).
-our $REQ_BUDGET          = 60;
+our $REQ_BUDGET          = 90;         # headroom for a cold large-CRL fetch (cached after)
 
 # Protocol/cipher enumeration (opt-in on the online check) runs its probes with
 # a RELAXED OpenSSL policy so it can actually offer legacy protocols the build
@@ -294,7 +294,7 @@ our $OCSP_RETRY_DELAY = 5;                  # seconds before the single OCSP ret
 # pure Perl and the FIRST parse of a big revocation list (e.g. Sectigo) can take
 # a while (a parsed serial index is then cached, so later checks are fast). A
 # CRL over this size is reported as "not checked"; OCSP stays the quickest path.
-our $CRL_MAX      = 6_000_000;         # 6 MB
+our $CRL_MAX      = 8_000_000;         # 8 MB (large public-CA CRLs, e.g. Sectigo, exceed 6 MB)
 
 # How long (seconds) to remember that a distribution point is oversized, so an
 # over-$CRL_MAX CRL is not re-downloaded on every request. A small marker file
@@ -510,6 +510,11 @@ our $CHECK_HOST     = '';              # request-scoped: hostname to match vs SA
 our $VALIDATE_TRUST = 1;               # request-scoped: "Validate trust" checkbox (default on)
 our $REQ_TOOL       = '';              # request-scoped: the tool this request belongs to
 our $REQ_WRITE_OK   = 0;               # request-scoped: same-origin POST (F6 state-write gate)
+our %OCSP_MEM = ();                    # request-scoped OCSP memo, keyed by cert fingerprint,
+                                       # so OCSP can be primed before CRL and reused by the
+                                       # OCSP section without a second query.
+our $OCSP_PRIME_WANTED = 0;            # request-scoped: run OCSP before CRL this request
+our $OCSP_PRIMED       = 0;            # request-scoped: OCSP priming already done
 our @REQ_CERT_DERS;                    # request-scoped: all certificate DERs in THIS submission.
                                        # Lets per-cert checks that run with an empty $known (the
                                        # SCT and CRL issuer lookups) resolve an issuer supplied in
@@ -1213,6 +1218,11 @@ my $query = CGI->new;
 $REQ_TOOL = _current_tool($query);   # which tool's result/form this is (for New query / Tools)
 $REQ_WRITE_OK = _same_origin_post($query);   # F6: gate state-writing actions
 @REQ_CERT_DERS = ();                  # reset the per-submission certificate set
+%OCSP_MEM = ();                       # reset the per-request OCSP memo
+$OCSP_PRIMED = 0;
+# Run OCSP before CRL when both are wanted, so the small OCSP requests get the
+# request budget first and a slow/large CRL cannot starve them.
+$OCSP_PRIME_WANTED = _net_ocsp_wanted($query) ? 1 : 0;
 
 #------------------------------------------------------------------------------#
 # helper: HTML escape (never emit raw certificate-derived text)                #
@@ -4383,7 +4393,14 @@ sub cms_decode_page
 
   if ( !defined $der )
   {
-    print page_banner( 'error', '&#9888; ' . esc($err) ) if defined $err && length $err;
+    if ( defined $err && length $err ) {
+      print page_banner( 'error', '&#9888; ' . esc($err) );
+    }
+    elsif ( defined $query->param('p_cms') ) {
+      # a genuine (but empty) submit, not a fresh ?tool=cms form open
+      print page_banner( 'warn',
+          'No input was provided &ndash; add your input below and try again.' );
+    }
     _form_cms($query);
     page_foot( $query, new_query => 0 );
     return;
@@ -5964,7 +5981,14 @@ sub jwk_decode_page
   if ( !defined $raw )
   {
     print _tool_topnav( $query, 'jwk' );
-    print page_banner( 'error', '&#9888; ' . esc($err) ) if defined $err && length $err;
+    if ( defined $err && length $err ) {
+      print page_banner( 'error', '&#9888; ' . esc($err) );
+    }
+    elsif ( defined $query->param('p_jwk') ) {
+      # a genuine (but empty) submit, not a fresh ?tool=jwk form open
+      print page_banner( 'warn',
+          'No input was provided &ndash; add your input below and try again.' );
+    }
     _form_jwk($query);
     page_foot( $query, new_query => 0 );
     return;
@@ -6299,6 +6323,10 @@ sub decode_one
   #--- Revocation (optional CRL check) -------------------------------------
   if ( $do_crl )
   {
+    # Give OCSP the request budget before the (possibly large/slow) CRL fetch,
+    # so a multi-MB CRL cannot starve the small OCSP requests. Primes once, using
+    # the submission's certificate set; the OCSP section re-reads the memo.
+    _ocsp_prime_once();
     my @urls = crl_urls_of($decoded);
     my $t0 = _now();
     # F3: locate the issuer (from the chain + CA cache) so the CRL signature can
@@ -8873,7 +8901,7 @@ sub _cipher_rating_summary
 # are shown on the Reference data page only, so a partial store set is not noisy.
 sub _primed_data_status
 {
-    my $d = sub { my $v = shift; $v ne '' ? $v : "$TRUSTED_CA_DIR/" . shift };
+    my $d = sub { my $v = shift; ( defined $v && $v ne '' ) ? $v : "$TRUSTED_CA_DIR/" . shift };
     my @defs = (
         { key => 'mozilla_tls', label => 'Mozilla TLS policy', feature => 'Cipher rating',
           path => _cipher_policy_path(), needed => $RATE_CIPHERS, alert => 1, max => 120 },
@@ -13696,7 +13724,19 @@ sub _ocsp_outcome
   return ( 'unknown', $info );   # verify / anything else
 }
 
+# Memoising wrapper: OCSP is primed before CRL and then re-read by the OCSP
+# section, so each certificate is queried at most once per request.
 sub ocsp_check
+{
+  my ( $cert_der, $known ) = @_;
+  my $fp = eval { _fp($cert_der) };
+  return @{ $OCSP_MEM{$fp} } if $fp && $OCSP_MEM{$fp};
+  my @r = _ocsp_do( $cert_der, $known );
+  $OCSP_MEM{$fp} = [@r] if $fp;
+  return @r;
+}
+
+sub _ocsp_do
 {
   my ( $cert_der, $known ) = @_;
   return ( 'error', 'OpenSSL not available' ) unless $HAVE_OPENSSL;
@@ -13883,6 +13923,35 @@ sub ocsp_check
 }
 
 # render an "OCSP revocation" section for the non-root certs in the chain
+# Pre-run OCSP for the chain's non-root certs, populating %OCSP_MEM, so the small
+# OCSP requests get the request budget before CRL (which runs inside decode_one
+# and can be slow/large). The OCSP section then re-reads the memo. Real OCSP time
+# is accounted here; the section's reads are memo hits.
+sub ocsp_prime
+{
+  my ($ders) = @_;
+  return unless $HAVE_OPENSSL && eval { require LWP::UserAgent; 1 };
+  my @known = grep { defined && length } @$ders;
+  return unless @known;
+  for my $der (@known)
+  {
+    last if _req_over_budget();
+    my $d = eval { Crypt::X509->new( cert => $der ) };
+    next if !$d || $d->error || _self_signed($d);
+    my $t0 = _now();
+    ocsp_check( $der, \@known );     # populates %OCSP_MEM
+    $OCSP_TIME += _now() - $t0;
+  }
+}
+
+# Prime OCSP once per request, before the first CRL check, when OCSP is wanted.
+sub _ocsp_prime_once
+{
+  return if $OCSP_PRIMED || !$OCSP_PRIME_WANTED;
+  $OCSP_PRIMED = 1;
+  ocsp_prime( \@REQ_CERT_DERS );
+}
+
 sub ocsp_section
 {
   my $meta = shift;

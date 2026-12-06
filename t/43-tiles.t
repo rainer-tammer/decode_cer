@@ -21,6 +21,14 @@ our ( $ProgName, $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHEC
 $ProgName = 'decode_cer.mpl';
 
 our $CA_VIEWER_ON = 1;                 # gates the Cached CA Viewer tile in tests
+
+# Globals the reference-data / cipher-policy helpers read. Declared with defined
+# neutral values so load_decls' copies don't warn "uninitialized"; the empty
+# file and nonexistent trust dir keep the primed-data status at "not primed",
+# which is what these tile tests assume.
+our $CIPHER_POLICY_FILE = '';
+our $CIPHER_POLICY_URL  = '';
+our $TRUSTED_CA_DIR     = '/nonexistent-trust-dir';
 no warnings 'redefine', 'once';
 *main::esc        = sub { my $s = $_[0]; defined $s ? $s : '' };
 *main::is_https   = sub { $_[0] && $_[0]->{https} ? 1 : 0 };

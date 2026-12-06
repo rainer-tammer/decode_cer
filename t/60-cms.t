@@ -114,4 +114,17 @@ SKIP: {
           'main decode upload accept list includes .pkcs7' );
 }
 
+# An empty CMS submit must warn "No input was provided" (like the certificate
+# tools), but a fresh ?tool=cms form open must not - the warn is gated on the
+# hidden p_cms field that every real submit carries.
+{
+    my $src = main::tool_src();
+    my ($body) = $src =~ /(sub cms_decode_page\b.*?\n\})/s;
+    $body = '' unless defined $body;
+    like( $body, qr/No input was provided/,
+          'cms_decode_page shows the "No input was provided" warning' );
+    like( $body, qr/elsif\s*\(\s*defined \$query->param\('p_cms'\)\s*\)/,
+          'the cms empty-input warning is gated on a real p_cms submit' );
+}
+
 done_testing();

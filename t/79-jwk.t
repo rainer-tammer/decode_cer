@@ -193,4 +193,16 @@ like( $src, qr/return 'jwk'\s+if defined \$query->param\('p_jwk'\)/,
       'a p_jwk submission routes to the jwk tool' );
 like( $src, qr/jwk_decode_page\(\$query\)/, 'the dispatch calls jwk_decode_page' );
 
+# An empty JWK submit must warn "No input was provided" (like the certificate
+# tools), but a fresh ?tool=jwk form open must not - the warn is gated on the
+# hidden p_jwk field that every real submit carries.
+{
+    my ($body) = $src =~ /(sub jwk_decode_page\b.*?\n\})/s;
+    $body = '' unless defined $body;
+    like( $body, qr/No input was provided/,
+          'jwk_decode_page shows the "No input was provided" warning' );
+    like( $body, qr/elsif\s*\(\s*defined \$query->param\('p_jwk'\)\s*\)/,
+          'the jwk empty-input warning is gated on a real p_jwk submit' );
+}
+
 done_testing();

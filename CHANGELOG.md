@@ -43,6 +43,32 @@ Display only - nothing here changes the trust verdict.
   A stored value only exists once you toggle a box, so server-side defaults are
   untouched until then. Disable with `PERSIST_FORM_STATE = 0`.
 
+### Changed
+- **Revocation now runs OCSP before CRL.** OCSP is one small signed request; a CRL
+  can be multiple MB (large public-CA CRLs) and slow to fetch. Previously CRL ran
+  first (inside each certificate's decode) and a slow CRL could exhaust the
+  per-request budget (`REQ_BUDGET`) before OCSP ran, so OCSP showed *not checked -
+  request budget exceeded*. OCSP is now primed before the first CRL fetch and the
+  result memoised, so it gets the budget first and is queried at most once per
+  request. Applies to every tool that does live revocation (online check, decode,
+  PKCS#12, JKS). Display and ordering of the result sections are unchanged.
+- **Default limits raised for large public-CA CRLs.** `CRL_MAX` 6 MB -> **8 MB**
+  (a 7 MB Sectigo CRL is otherwise rejected as "too large" out of the box) and
+  `REQ_BUDGET` 60 s -> **90 s** (headroom for a cold large-CRL fetch; the parsed
+  CRL is cached, so later checks stay fast). `CRL_TIMEOUT` is unchanged at 30 s.
+
+### Fixed
+- **"No input was provided" now shown for the CMS / PKCS#7 and JWK / JWKS tools.**
+  Submitting either form with no file and no pasted text re-rendered the form
+  silently; both now show the same warning banner the certificate tools do. A
+  fresh `?tool=cms` / `?tool=jwk` form open stays clean (the warning is gated on
+  the tool's hidden submit field).
+- **`make test` on non-Linux (e.g. AIX).** `t/50-container-config.t` is skipped
+  where `podman` is not installed - the container image can only be built on
+  Linux/podman, and `make container` emits no Makefile targets elsewhere, so the
+  container-config lint no longer fails on native-only deploy hosts. Also silenced
+  the harmless "uninitialized value" warnings from `t/43-tiles.t`.
+
 ### Config
 - New keys (all documented in `decode_cer.cfg.sample`): `RATE_CIPHERS`
   (default 1 - the feature master switch), `CIPHER_POLICY_FILE`, `CIPHER_POLICY_URL`,

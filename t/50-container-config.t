@@ -10,6 +10,16 @@ use FindBin ();
 my $dir = "$FindBin::Bin/..";
 sub slurp { my $p = shift; open my $f, '<', $p or return undef; local $/; <$f> }
 
+# The container image is built with podman (see container/preflight.sh, which
+# refuses non-Linux / no-podman hosts such as AIX), and `make container` only
+# emits its Makefile targets on Linux. On a host without podman the container
+# cannot be built and these container-config checks do not apply, so skip the
+# whole file there — a native-only deploy platform (e.g. AIX) must still pass
+# `make test`.
+unless ( grep { -x "$_/podman" } split /:/, ( $ENV{PATH} || '' ) ) {
+    plan skip_all => 'container tests require podman (not installed on this host)';
+}
+
 #--- N2: no Apache directive line carries a trailing comment --------------------
 my $httpd = slurp("$dir/container/httpd-decode_cer.conf");
 SKIP: {

@@ -49,6 +49,23 @@ Added
   A stored value only exists once you toggle a box, so server-side defaults are
   untouched until then. Disable with PERSIST_FORM_STATE = 0.
 
+Changed
+-------
+
+- Revocation now runs OCSP before CRL. OCSP is one small signed request; a CRL
+  can be multiple MB (large public-CA CRLs) and slow to fetch. Previously CRL
+  ran first (inside each certificate's decode) and a slow CRL could exhaust the
+  per-request budget (REQ_BUDGET) before OCSP ran, so OCSP showed not checked -
+  request budget exceeded. OCSP is now primed before the first CRL fetch and the
+  result memoised, so it gets the budget first and is queried at most once per
+  request. Applies to every tool that does live revocation (online check,
+  decode, PKCS#12, JKS). Display and ordering of the result sections are
+  unchanged.
+- Default limits raised for large public-CA CRLs. CRL_MAX 6 MB -> 8 MB (a 7 MB
+  Sectigo CRL is otherwise rejected as "too large" out of the box) and
+  REQ_BUDGET 60 s -> 90 s (headroom for a cold large-CRL fetch; the parsed CRL
+  is cached, so later checks stay fast). CRL_TIMEOUT is unchanged at 30 s.
+
 Config
 ------
 

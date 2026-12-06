@@ -54,7 +54,7 @@ RATE_CIPHERS = 1
 # certificate cannot turn one request into a long series of slow fetches.
 AIA_MAX_URLS     = 3            # max caIssuers URLs tried per certificate
 AIA_MAX_FETCHES  = 10           # max AIA fetches across one request
-REQ_BUDGET       = 60           # seconds: overall wall-clock budget for one
+REQ_BUDGET       = 90           # seconds: overall wall-clock budget for one
                                 #   request's outbound work; 0 = unbounded
 
 # --- forward proxy ----------------------------------------------------------
@@ -102,7 +102,7 @@ HSTS = max-age=63072000; includeSubDomains
 # --- tuning knobs (shown at their built-in defaults) ------------------------
 #ONLINE_TIMEOUT  = 15           # seconds for the whole online-check fetch
 #CRL_TIMEOUT     = 30           # seconds per CRL/OCSP fetch
-#CRL_MAX         = 6000000      # bytes; larger CRLs are not fetched/parsed
+#CRL_MAX         = 8000000      # bytes; larger CRLs are not fetched/parsed (8 MB default)
 #CRL_TOOBIG_TTL  = 21600        # seconds a "too big" CRL marker is cached (6h)
 #OCSP_RETRY_DELAY = 1           # seconds before one OCSP retry (0 = no retry)
 #CA_CACHE_MAX    = 5000         # max certs kept in the CA cache

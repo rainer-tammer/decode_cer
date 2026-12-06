@@ -25,7 +25,7 @@ sub body_of {
 }
 
 #--- S7: no raw $CONV_TMP fallback left in the key/OCSP temp writers -----------
-for my $sub (qw/make_pfx make_jks ocsp_check cert_signed_by_openssl/) {
+for my $sub (qw/make_pfx make_jks _ocsp_do cert_signed_by_openssl/) {
     my $b = body_of($sub);
     ok( length $b, "found sub $sub" );
     like( $b, qr/conv_tmp_dir\(\)/, "$sub uses conv_tmp_dir()" );

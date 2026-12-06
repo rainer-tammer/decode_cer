@@ -107,7 +107,7 @@
 # distribution points direct, everything else via the proxy).
 #CRL_CACHE      = /www/certcache/crl
 #CRL_TIMEOUT    = 30           # seconds
-#CRL_MAX        = 6_000_000    # bytes; larger CRLs are not fetched/parsed
+#CRL_MAX        = 8_000_000    # bytes; larger CRLs are not fetched/parsed (large public-CA CRLs exceed 6 MB)
 #CRL_TOOBIG_TTL = 21600        # seconds a "too big" marker is cached (6h)
 # OCSP: a responder that is unreachable or answers with a soft tryLater/
 # internalError is retried ONCE after this many seconds, then shown as a warning.
@@ -144,7 +144,7 @@
 # certificate cannot turn one request into a long series of slow fetches.
 #AIA_MAX_URLS        = 3       # max caIssuers URLs tried per certificate
 #AIA_MAX_FETCHES     = 10      # max AIA fetches across one request
-#REQ_BUDGET          = 60      # seconds: overall wall-clock budget for one
+#REQ_BUDGET          = 90      # seconds: overall wall-clock budget for one
                                #   request's outbound work (CRL/OCSP/AIA/TLS
                                #   enumeration). 0 = no budget (unbounded)
 # The online check's opt-in "Enumerate supported protocols & ciphers" box probes
