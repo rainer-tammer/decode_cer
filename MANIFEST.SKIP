@@ -10,3 +10,6 @@
 ^container/build/
 ^container/app/
 ^container/cpanm$
+^prepare_release\.md$
+^prepare_release$
+^prepare_release\.html$

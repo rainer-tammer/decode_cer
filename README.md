@@ -375,7 +375,26 @@ per-verdict rules and the "membership is not a browser verdict" note.
   **inventory, not a security assessment** — no suite is graded, flagged weak or
   vulnerability-tested — and each probe reuses the same SSRF vetting and proxy
   routing as the chain fetch. Opt-in because it opens one connection per protocol
-  plus one per cipher found.
+  plus one per cipher found. An optional **"Rate cipher suites (Mozilla SST)"**
+  box (shown only when `RATE_CIPHERS` is on) rates that inventory against the
+  **Mozilla Server-Side TLS** profiles (*modern* / *intermediate*; *old* was
+  removed in Mozilla v6): each suite gets a four-tier verdict — **recommended**
+  (modern) / **acceptable** (intermediate) / **legacy** (outside the profiles but
+  not broken: CBC, no forward secrecy, SHA-1) / **forbidden** (a hard break: RC4,
+  3DES, single DES, NULL, export, anonymous, MD5) — with the reason. A summary
+  shows the **matched profile** (and, when the set is not a clean subset, the
+  profile the forward-secret core would reach once the extras are dropped), a
+  **forward-secrecy count**, per-tier counts, a legacy-protocol warning, and the
+  **oldest compatible clients**; an info tip explains the profiles. It is
+  **display only** — ratings never
+  change the trust verdict, and it reflects the suites the server *offered*, not
+  an endorsement to connect. The policy JSON is primed by `prime_trust.pl`
+  (`CIPHER_POLICY_URL` → `CIPHER_POLICY_FILE`, default `mozilla-tls.json`) and
+  parsed with core `JSON::PP`; until it is present the checkbox is disabled with a
+  warning. The **Reference data** tile (next to the glossary) shows what the prime
+  script has downloaded — CT log list, Mozilla TLS policy, trust/distrust stores —
+  with presence, age and the feature each feeds; when a needed list is missing or
+  stale a light-red box appears below the tiles and links there.
 
 - **CMS / PKCS#7** (available when `openssl` is present). A **CMS / PKCS#7** tile
   decodes a CMS message — a `.p7b`/`.p7c` certificate bundle, a signed
@@ -542,7 +561,8 @@ under `help/` (served next to this page), handy for printing:
 [SCT verification](05-sct-verification.a3.pdf) ·
 [CT log list (prime)](06-ct-log-list-prime.a3.pdf) ·
 [Trust verification](07-trust-verification.a3.pdf) ·
-[JWK / JWKS](08-jwk-jwks-decode.a3.pdf).
+[JWK / JWKS](08-jwk-jwks-decode.a3.pdf) ·
+[Cipher rating](09-cipher-rating.a3.pdf).
 They are generated from this file by `make help-pdf`; see `help-pdf.md`.
 
 **Input pipeline.** Pasted text and uploaded files are normalised to PEM, split
@@ -839,6 +859,77 @@ flowchart TD
     CD --> XT["x5t / x5t#S256<br/>verified vs x5c[0]"]
   end
 ```
+
+---
+
+## Cipher-suite rating (online check)
+
+When the **"Rate cipher suites (Mozilla SST)"** box is ticked on the online check,
+the protocol/cipher **inventory** the scan enumerates is rated against the
+[Mozilla Server-Side TLS](https://wiki.mozilla.org/Security/Server_Side_TLS)
+profiles. It is **display only** — it never changes the trust verdict, it reflects
+the suites the server *offered* (not an endorsement to connect), and it rates the
+inventory the scan already produced rather than probing further. The box appears
+only when `RATE_CIPHERS` is on, and is disabled with a warning until the Mozilla
+policy has been primed (see the **Reference data** page and `prime_trust.pl`).
+
+**The Mozilla profiles.** Mozilla publishes recommended server configurations,
+chosen by the oldest clients you must still support:
+
+- **Modern** — TLS 1.3 only, AEAD suites; newest clients.
+- **Intermediate** — TLS 1.2 + 1.3, forward-secret AEAD only (no CBC, no non-PFS,
+  no RSA key exchange); the general-purpose choice.
+- **Old** — adds TLS 1.0/1.1 and CBC for very old clients. **Removed in Mozilla
+  v6.0**, so a current policy file has only *modern* and *intermediate* (the
+  Reference data page shows which profiles the primed file contains).
+
+**Per-suite verdict.** Each enumerated suite is placed in one of four tiers. The
+Mozilla profiles are *allow-lists*, so membership decides the first three; a suite
+in **no** profile is split by whether it carries a hard, break-level weakness:
+
+```mermaid
+flowchart TD
+  S["cipher suite<br/>(from the enumeration)"] --> M{"in Mozilla<br/>modern?"}
+  M -->|"yes"| REC["recommended"]
+  M -->|"no"| I{"in Mozilla<br/>intermediate?"}
+  I -->|"yes"| ACC["acceptable"]
+  I -->|"no"| O{"in Mozilla old?<br/>(only if the policy has it)"}
+  O -->|"yes"| DEP["deprecated"]
+  O -->|"no"| B{"hard break?<br/>RC4 / 3DES / DES / NULL /<br/>export / anonymous / MD5"}
+  B -->|"yes"| FORB["forbidden"]
+  B -->|"no"| LEG["legacy<br/>(CBC / no PFS / SHA-1 MAC)"]
+```
+
+So **legacy** (amber) means "outside Mozilla's profiles but not broken" — a CBC or
+non-forward-secret suite you should retire but that is not dangerous — while
+**forbidden** (red) is reserved for a genuine break. This split matters since
+Mozilla v6 dropped *Old*: without the legacy tier every legacy suite would collapse
+to *forbidden* and a well-configured server offering a few compatibility suites
+would look alarming. (If you need a stricter policy — e.g. treating non-PFS as
+forbidden — that is what a future BSI TR-02102 profile would add.)
+
+**Suite reasons** come from a name classifier (no forward secrecy, CBC, SHA-1 MAC,
+3DES, single DES, RC4, export-grade, NULL, anonymous, MD5) and are shown next to a
+non-recommended suite. **Forward secrecy** is surfaced explicitly: the summary
+shows a *forward secrecy: N of M suites* count, and any suite lacking it is tagged
+*no forward secrecy*.
+
+**Matched profile, and what "none" means.** A server *matches* a profile only when
+**every** offered suite is contained in it (Mozilla's configs are exact lists). Most
+real servers keep a few compatibility suites, so the strict match is often **none**
+— which does **not** mean "bad". When the strict match is none, the summary also
+reports the profile the server's forward-secret core would reach once the
+out-of-profile suites were removed, shown as *none → Intermediate* with a note like
+*"the forward-secret core is Intermediate-grade; N suites sit outside Modern and
+Intermediate — a clean Mozilla Intermediate means dropping them."* The summary also
+lists any legacy protocols still offered (TLS 1.0/1.1, SSLv3) and the oldest
+compatible clients for the matched (or closest) profile.
+
+**Policy data.** The policy JSON is fetched by `prime_trust.pl`
+(`CIPHER_POLICY_URL` → `CIPHER_POLICY_FILE`, default `mozilla-tls.json`) and parsed
+at decode time with core `JSON::PP`; the fetch refuses a download whose version is
+older than the pinned copy. `RATE_CIPHERS = 0` hides the feature entirely. The
+rating is inert until the policy is present.
 
 ---
 
@@ -2103,10 +2194,11 @@ what gets signature-checked before it is reduced. Both RFC 6962 `logs[]` and the
 newer Static-CT-API `tiled_logs[]` are included, so SCTs from tiled log shards
 verify too. The summary — and the `--email` report — carry the **signing-key
 SHA-256 fingerprint** (identical to `openssl pkey -pubin … -outform DER | openssl
-dgst -sha256`), so you can verify it and spot a key change at a glance. `--no-ct` skips it; an Apple list can be unioned in
-with `$CT_LOG_LIST_URL_APPLE`. New logs appear only a few times a year (annual /
-semi-annual temporal shards), so the nightly prime keeps the list fresh; a log's
-key never rotates, and retired logs keep their keys so old SCTs still verify.
+dgst -sha256`), so you can verify it and spot a key change at a glance.
+`--no-ct` skips it; an Apple list can be unioned in with `$CT_LOG_LIST_URL_APPLE`.
+New logs appear only a few times a year (annual / semi-annual temporal shards),
+so the nightly prime keeps the list fresh; a log's key never rotates, and retired
+logs keep their keys so old SCTs still verify.
 
 **`CT_LOG_PUBKEY` — the list signing key.** This is the Google log-list signing
 key `prime_trust.pl` uses to verify `$CT_LOG_SIG_URL` over the fetched list, so a

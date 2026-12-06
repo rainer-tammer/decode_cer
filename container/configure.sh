@@ -107,6 +107,7 @@ echo
 echo "-- application (decode_cer.cfg) --"
 ask ENABLE_ONLINE_CHECK "Enable the online TLS inspector tab (1/0)" "$(cur "$CFG_FILE" ENABLE_ONLINE_CHECK)"
 ask ENABLE_AIA_FETCH    "Offer AIA caIssuers fetch of missing issuers (1/0)" "$(cur "$CFG_FILE" ENABLE_AIA_FETCH)"
+ask RATE_CIPHERS        "Rate cipher suites against the Mozilla TLS profiles (1/0)" "$(cur "$CFG_FILE" RATE_CIPHERS)"
 ask ENABLE_PROXY        "Use a forward proxy for outbound checks (1/0)" "$(cur "$CFG_FILE" ENABLE_PROXY)"
 ask PROXY               "  proxy URL"                               "$(cur "$CFG_FILE" PROXY)"
 ask LOCAL_NETWORK       "Internal domains/subnets (proxy exclude, comma-sep)" "$(cur "$CFG_FILE" LOCAL_NETWORK)"

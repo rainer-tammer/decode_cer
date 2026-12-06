@@ -1,4 +1,4 @@
-decode_cer version 1.3.1
+decode_cer version 1.4.0
 
 Printable A3 diagrams (./help/*.pdf)
 ====================================
@@ -7,16 +7,32 @@ The Validation & check flows section of README.md contains the tool's flow
 diagrams as Mermaid (https://mermaid.js.org/) blocks. For printing, each diagram
 is also shipped as a single-page A3 PDF under ./help/:
 
-File                          Diagram
-----------------------------  ---------------------------------------------
-01-input-pipeline.a3.pdf      Input pipeline
-02-chain-building.a3.pdf      Chain building & cache completion (AIA)
-03-revocation-crl.a3.pdf      Revocation — CRL
-04-revocation-ocsp.a3.pdf     Revocation — OCSP
-05-sct-verification.a3.pdf    SCT signature verification (CT, RFC 6962)
-06-ct-log-list-prime.a3.pdf   CT log list acquisition (prime_trust.pl)
-07-trust-verification.a3.pdf  Trust verification & RFC 5280 path validation
-08-jwk-jwks-decode.a3.pdf     JWK / JWKS decode
+  File: 01-input-pipeline.a3.pdf
+  Diagram: Input pipeline
+
+  File: 02-chain-building.a3.pdf
+  Diagram: Chain building & cache completion (AIA)
+
+  File: 03-revocation-crl.a3.pdf
+  Diagram: Revocation — CRL
+
+  File: 04-revocation-ocsp.a3.pdf
+  Diagram: Revocation — OCSP
+
+  File: 05-sct-verification.a3.pdf
+  Diagram: SCT signature verification (CT, RFC 6962)
+
+  File: 06-ct-log-list-prime.a3.pdf
+  Diagram: CT log list acquisition (prime_trust.pl)
+
+  File: 07-trust-verification.a3.pdf
+  Diagram: Trust verification & RFC 5280 path validation
+
+  File: 08-jwk-jwks-decode.a3.pdf
+  Diagram: JWK / JWKS decode
+
+  File: 09-cipher-rating.a3.pdf
+  Diagram: Cipher-suite rating (Mozilla SST) — per-suite verdict
 
 Each PDF is one A3 page — portrait or landscape is chosen automatically from the
 diagram's aspect ratio — with a title header and a decode_cer version footer.

@@ -186,7 +186,7 @@ my $defs = main::grab('sub _tool_defs');
 my @ids  = $defs =~ /id\s*=>\s*'([a-z0-9]+)'/g;
 ok( ( grep { $_ eq 'jwk' } @ids ),  'jwk is in the catalogue' );
 is( $ids[-1], 'glossary',           'glossary is still LAST' );
-is( $ids[-2], 'jwk',                'jwk sits just before glossary' );
+is( $ids[-2], 'refdata',            'refdata sits just before glossary' );
 like( $src, qr/avail => \$HAVE_JSON, render => \\&_form_jwk/,
       'the jwk tile is gated on JSON::PP' );
 like( $src, qr/return 'jwk'\s+if defined \$query->param\('p_jwk'\)/,

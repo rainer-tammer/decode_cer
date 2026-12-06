@@ -38,7 +38,8 @@ set -- \
   "05-sct-verification|SCT signature verification (Certificate Transparency, RFC 6962)" \
   "06-ct-log-list-prime|CT log list acquisition (prime_trust.pl)" \
   "07-trust-verification|Trust verification & RFC 5280 path validation" \
-  "08-jwk-jwks-decode|JWK / JWKS decode"
+  "08-jwk-jwks-decode|JWK / JWKS decode" \
+  "09-cipher-rating|Cipher-suite rating (Mozilla SST) - per-suite verdict"
 
 note() { printf '%s\n' "$*" >&2; }
 

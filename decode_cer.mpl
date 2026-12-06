@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.3.1';
+our $VERSION = '1.4.0';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -491,6 +491,21 @@ our $CT_LOG_LIST_URL_APPLE = '';       # '' = Apple off; set to Apple's current_
 our $CT_LOG_PUBKEY       = '';         # path to the Google log-list signing key (PEM); '' = bundled
 our $CT_LOG_PUBKEY_URL   = 'https://www.gstatic.com/ct/log_list/v3/log_list_pubkey.pem';
 
+# --- Cipher-suite rating (online check) -------------------------------------
+# Rates the protocol/cipher inventory the online check enumerates against the
+# Mozilla Server-Side TLS profiles (modern / intermediate / old). Display only -
+# it never changes the trust verdict. RATE_CIPHERS is the feature master switch:
+# 0 hides the "Rate cipher suites" checkbox and the rating entirely. The policy
+# JSON is primed by prime_trust.pl (CIPHER_POLICY_URL -> CIPHER_POLICY_FILE); the
+# feature is inert until it is present.
+our $RATE_CIPHERS        = 1;          # 0 = no cipher rating (hides the checkbox)
+our $CIPHER_POLICY_FILE  = '';         # Mozilla policy JSON; '' = $TRUSTED_CA_DIR/mozilla-tls.json
+our $CIPHER_POLICY_URL   = 'https://ssl-config.mozilla.org/guidelines/latest.json';
+
+# Remember the option checkboxes on the forms between requests, client-side only
+# (localStorage - never sent to the server, no cookies). 0 disables the script.
+our $PERSIST_FORM_STATE  = 1;          # 0 = do not remember form option state
+
 our $CHECK_HOST     = '';              # request-scoped: hostname to match vs SAN/CN
 our $VALIDATE_TRUST = 1;               # request-scoped: "Validate trust" checkbox (default on)
 our $REQ_TOOL       = '';              # request-scoped: the tool this request belongs to
@@ -801,6 +816,10 @@ our %CFG_TYPE = (
   CT_LOG_LIST_URL_APPLE   => 's',
   CT_LOG_PUBKEY           => 's',
   CT_LOG_PUBKEY_URL       => 's',
+  RATE_CIPHERS            => 'b',
+  CIPHER_POLICY_FILE      => 's',
+  CIPHER_POLICY_URL       => 's',
+  PERSIST_FORM_STATE      => 'b',
   CUSTOMER_TRUSTED_CA_DIR => 's',
   ALLOW_CSR_MAIL          => 'b',
   CSR_MAIL_SENDER_DOMAINS => 's',
@@ -3325,6 +3344,31 @@ UJS_HEAD
 </script>
 UJS
   }
+  # Remember the option checkboxes (p_*) across visits, client-side only -
+  # localStorage, never a cookie, never sent to the server. A stored value only
+  # exists once the user has toggled a box, so server-side defaults (e.g. Validate
+  # trust on) are left untouched until then. Disabled boxes are skipped.
+  if ($PERSIST_FORM_STATE)
+  {
+    print qq{<script nonce="$CSP_NONCE">\n};
+    print <<'FPJS';
+(function(){
+  if(!window.localStorage) return;
+  function persistable(el){ return el && el.type==='checkbox' && el.name && el.name.indexOf('p_')===0 && !el.disabled; }
+  function key(el){ return 'decode_cer:opt:'+el.name; }
+  var boxes=document.querySelectorAll('input[type=checkbox]'), i, el, v;
+  for(i=0;i<boxes.length;i++){
+    el=boxes[i]; if(!persistable(el)) continue;
+    try{ v=localStorage.getItem(key(el)); if(v==='1') el.checked=true; else if(v==='0') el.checked=false; }catch(e){}
+  }
+  document.addEventListener('change', function(e){
+    var t=e.target; if(!persistable(t)) return;
+    try{ localStorage.setItem(key(t), t.checked?'1':'0'); }catch(e){}
+  }, true);
+})();
+</script>
+FPJS
+  }
   # Submit handling, by form type:
   #  * Conversion / download form (has cv_token, stays on the page and streams a
   #    file): validate the password for the clicked action inline so a bad value
@@ -3804,6 +3848,30 @@ sub _form_online { my $query = shift;
           . qq{<input type="checkbox" name="p_tlsenum" value="1"$ck> }
           . qq{Enumerate supported protocols &amp; ciphers }
           . qq{<span class="info-tip" title="$tip" aria-label="$tip">&#9432;</span></label>\n};
+    }
+    # Cipher-suite rating (opt-in). Only shown when the feature is enabled; the
+    # checkbox is disabled with a warning until the Mozilla policy is primed. It
+    # implies the enumeration above (the rating needs the suite list).
+    if ($RATE_CIPHERS)
+    {
+      my $primed = _cipher_policy() ? 1 : 0;
+      my $tip = esc( 'Rate the enumerated cipher suites against the Mozilla '
+                   . 'Server-Side TLS profiles (modern / intermediate / old). '
+                   . 'Display only - never changes the trust verdict. Implies '
+                   . 'the enumeration above.' );
+      my $ck = ( $primed && $query->param('p_ciphrate') ) ? ' checked' : '';
+      my $dis = $primed ? '' : ' disabled';
+      print qq{<label class="checkbox-label">}
+          . qq{<input type="checkbox" name="p_ciphrate" value="1"$ck$dis> }
+          . qq{Rate cipher suites <span class="muted">(Mozilla SST)</span> }
+          . qq{<span class="info-tip" title="$tip" aria-label="$tip">&#9432;</span></label>\n};
+      if ( !$primed )
+      {
+        print qq{<p class="online-warn">&#9888; Cipher ratings unavailable - the }
+            . qq{Mozilla policy has not been primed yet. Run }
+            . qq{<code>prime_trust.pl</code>, then re-scan. }
+            . qq{<a href="?tool=refdata">Reference data &rarr;</a></p>\n};
+      }
     }
     # Offered-algorithms trace: only when this openssl was built with the tracer
     # (enable-ssl-trace). Hidden otherwise, since the option would do nothing.
@@ -4369,6 +4437,11 @@ sub _tool_defs
     { id => 'jwk', title => 'JWK / JWKS', icon => 'jwk',
       desc  => 'Inspect a JSON Web Key or key set: type, curve/size, use, kid, RFC 7638 thumbprint, and any embedded x5c certificate chain.',
       avail => $HAVE_JSON, render => \&_form_jwk },
+    # Reference-data health: what the prime script has downloaded. Sits just
+    # before the glossary.
+    { id => 'refdata', title => 'Reference data', icon => 'refdata',
+      desc  => 'Health of the reference data the prime script downloads: CT log list, Mozilla TLS policy, trust and distrust stores - what is present, its version, and how fresh it is.',
+      avail => 1, render => \&_form_refdata },
     # Glossary is reference content, always available, and must stay LAST.
     { id => 'glossary', title => 'Glossary', icon => 'glossary',
       desc  => 'Plain-language definitions of the abbreviations this tool uses (AIA, CRL, OCSP, SAN, X.509, ...) and the wider PKI/TLS terms.',
@@ -4382,7 +4455,7 @@ sub _norm_tool
   my $raw = shift;
   return '' unless defined $raw;
   $raw =~ s/^\s+|\s+$//g;
-  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|jwk|glossary)$/ ? $raw : '';
+  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|jwk|refdata|glossary)$/ ? $raw : '';
 }
 
 # The tool a results/error page belongs to, inferred from the action parameter
@@ -4426,6 +4499,7 @@ sub _tile_icon
     truststore => '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
     cachedca   => '<ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v14c0 1.7 3.1 3 7 3s7-1.3 7-3V5"/><path d="M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>',
     glossary   => '<path d="M12 7v13"/><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v15h5.5a2.5 2.5 0 0 1 2.5 2.5z"/>',
+    refdata    => '<ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v6c0 1.7 3.1 3 7 3s7-1.3 7-3V5"/><path d="M5 11v6c0 1.7 3.1 3 7 3 1 0 2-.1 3-.3"/><path d="M16 19l2 2 4-4"/>',
     jwk        => '<path d="M15 7a4 4 0 1 0-4 4"/><path d="M11 11l-6 6"/><path d="M8 14l2 2M5 17l2 2"/><circle cx="12" cy="7" r="0.5" fill="currentColor"/>',
   );
   my $d = $p{$id} || $p{decode};
@@ -4546,6 +4620,35 @@ sub _render_tiles
         . qq{</div>\n};
   }
   print qq{</div>\n};
+
+  # Reference-data health summary: a light-red box below the tiles when a list an
+  # enabled feature relies on is missing or stale. Links to the Reference data
+  # page for the full view. Silent when everything an enabled feature needs is
+  # present and fresh.
+  {
+    my $alerts = _primed_data_alerts();
+    if ( @$alerts )
+    {
+      my $n = scalar @$alerts;
+      print qq{<div class="refdata-warn">\n}
+          . qq{<div class="refdata-warn-head">&#9888; }
+          . qq{$n reference dataset} . ( $n == 1 ? '' : 's' )
+          . qq{ need priming</div>\n<ul class="refdata-warn-list">\n};
+      for my $a (@$alerts)
+      {
+        ( my $base = $a->{path} ) =~ s{.*/}{};
+        my $why = $a->{status} eq 'missing' ? 'missing'
+                : ( defined $a->{age_days} ? "$a->{age_days} days old" : 'stale' );
+        print qq{<li>} . esc( $a->{label} ) . qq{ &mdash; <span class="v-mono">}
+            . esc($base) . qq{</span> } . esc($why)
+            . qq{ <span class="rev-detail">(} . esc( $a->{feature} ) . qq{)</span></li>\n};
+      }
+      print qq{</ul>\n<div class="refdata-warn-foot">Run }
+          . qq{<code>prime_trust.pl --config</code> (the nightly timer normally does }
+          . qq{this). Affected checks show reduced results until primed. }
+          . qq{<a href="?tool=refdata">Reference data &rarr;</a></div>\n</div>\n};
+    }
+  }
 
   # >>> RWPROBE: read-only root-FS diagnostic (admin-gated) >>>
   # A container-hardening aid. When enabled it writes a probe file into each path
@@ -8384,8 +8487,9 @@ sub tls_enumerate
 # Render the enumeration rows as a results section.
 sub tls_enum_section
 {
-  my ( $rows, $elapsed ) = @_;
+  my ( $rows, $elapsed, $rate ) = @_;
   return '' unless $rows && @$rows;
+  my $pol = $rate ? _cipher_policy() : undef;
   my $out = qq{<div class="tool-section">\n}
           . qq{<h2 class="tool-section-title">Supported protocols &amp; ciphers</h2>\n}
           . qq{<p class="rev-detail">Every TLS version the local OpenSSL was built }
@@ -8395,8 +8499,13 @@ sub tls_enum_section
           . qq{server's own preference order when it enforces one, otherwise the }
           . qq{probe's offer order). A version }
           . qq{marked <em>not compiled</em> is absent from this OpenSSL build, as }
-          . qq{opposed to one the server declines. This is an inventory only - no }
-          . qq{suite is rated or flagged.</p>\n};
+          . qq{opposed to one the server declines. }
+          . ( $pol
+              ? qq{Each suite is rated against the Mozilla Server-Side TLS }
+                . qq{profiles (display only).}
+              : qq{This is an inventory only - no suite is rated or flagged.} )
+          . qq{</p>\n};
+  $out .= _cipher_rating_summary( $rows, $pol ) if $pol;
   $out .= qq{<table class="kv tls-enum">\n};
   for my $r (@$rows)
   {
@@ -8406,7 +8515,17 @@ sub tls_enum_section
       my @c = @{ $r->{ciphers} || [] };
       my $v = @c
           ? qq{<span class="st-success">accepted</span><div class="tls-enum-ciphers">}
-            . join( '', map { qq{<span class="v-mono tls-cipher">} . esc($_) . qq{</span>} } @c )
+            . join( '', map {
+                my $cell = qq{<span class="v-mono tls-cipher">} . esc($_) . qq{</span>};
+                if ( $pol )
+                {
+                  my $rt = _rate_suite( $_, $pol );
+                  $cell .= _suite_badge( $rt->{verdict} );
+                  $cell .= qq{<span class="cr-reason">} . esc( $rt->{reason} ) . qq{</span>}
+                      if length $rt->{reason};
+                }
+                qq{<span class="cr-row">$cell</span>};
+              } @c )
             . qq{</div>}
           : qq{<span class="st-success">accepted</span> &ndash; no cipher could be enumerated};
       $out .= "<tr><th>$label</th><td>$v</td></tr>\n";
@@ -8459,6 +8578,392 @@ sub tls_enum_section
 
   $out .= "</div>\n";
   return $out;
+}
+
+# ---- Cipher-suite rating against Mozilla Server-Side TLS --------------------
+# Rates the enumerated protocol/cipher inventory against the Mozilla SST
+# profiles (modern / intermediate / old). Display only; it never changes the
+# trust verdict. The policy JSON is primed by prime_trust.pl; the feature is
+# inert (undef policy) unless RATE_CIPHERS is on, JSON::PP is present, and the
+# file is there and parses.
+our $CIPHER_POLICY_MEM;
+our $CIPHER_POLICY_TRIED = 0;
+
+sub _cipher_policy_path
+{
+    return $CIPHER_POLICY_FILE ne '' ? $CIPHER_POLICY_FILE
+                                     : "$TRUSTED_CA_DIR/mozilla-tls.json";
+}
+
+sub _cipher_policy
+{
+    return $CIPHER_POLICY_MEM if $CIPHER_POLICY_TRIED;
+    $CIPHER_POLICY_TRIED = 1;
+    $CIPHER_POLICY_MEM   = undef;
+    return undef unless $RATE_CIPHERS && $HAVE_JSON;
+    my $f = _cipher_policy_path();
+    return undef unless -f $f;
+    my $raw = do { local $/; open my $h, '<', $f or return undef; <$h> };
+    return undef unless defined $raw && length $raw;
+    my $j = eval { JSON::PP->new->utf8->decode($raw) };
+    return undef unless ref $j eq 'HASH';
+    my $cfgs = $j->{configurations} || $j->{profiles};
+    return undef unless ref $cfgs eq 'HASH';
+    my %P;
+    for my $name (qw(modern intermediate old))
+    {
+        my $c = $cfgs->{$name};
+        next unless ref $c eq 'HASH';
+        my ( %cip, @order );
+        for my $k (qw(ciphersuites openssl_ciphersuites openssl_ciphers ciphers))
+        {
+            my $v = $c->{$k};
+            if ( ref $v eq 'ARRAY' )
+            {
+                for (@$v) { next if ref; next if $cip{$_}++; push @order, $_; }
+            }
+            elsif ( ref $v eq 'HASH' )
+            {
+                for my $kk (qw(openssl iana))
+                {
+                    my $a = $v->{$kk};
+                    next unless ref $a eq 'ARRAY';
+                    for (@$a) { next if ref; next if $cip{$_}++; push @order, $_; }
+                }
+            }
+        }
+        my %ver = map { $_ => 1 } grep { !ref } @{ $c->{tls_versions} || [] };
+        my @oc  = grep { !ref } @{ $c->{oldest_clients} || [] };
+        $P{$name} = { ciphers => \%cip, order => \@order, versions => \%ver, oldest => \@oc };
+    }
+    return undef unless %P;
+    $CIPHER_POLICY_MEM = { version => $j->{version}, href => $j->{href}, profiles => \%P };
+    return $CIPHER_POLICY_MEM;
+}
+
+# Classify a suite by name. Returns a list of human reasons it is weak/legacy
+# (empty = clean). Works on both OpenSSL (ECDHE-RSA-AES128-GCM-SHA256) and IANA
+# (TLS_AES_128_GCM_SHA256) spellings.
+sub _cipher_attrs
+{
+    my $n = uc( $_[0] );
+    my @f;
+    my $pfs  = ( $n =~ /(?:^|[-_])(?:ECDHE|DHE|EECDH|EDH)(?:[-_])/ ) ? 1 : 0;
+    my $aead = ( $n =~ /(?:GCM|CHACHA20|POLY1305|CCM)/ )             ? 1 : 0;
+    # TLS 1.3 suites (TLS_*) are always AEAD + ephemeral - never flag them for it.
+    my $is13 = ( $n =~ /^TLS_(?:AES|CHACHA)/ ) ? 1 : 0;
+    push @f, 'no forward secrecy' if !$pfs && !$is13;
+    push @f, 'CBC, not AEAD'      if !$aead && !$is13 && $n =~ /(?:[-_]CBC[-_]|[-_]SHA\d*$)/;
+    push @f, 'SHA-1 MAC'          if $n =~ /[-_]SHA$/;
+    push @f, '3DES'               if $n =~ /3DES|DES[-_]CBC3/;
+    push @f, 'single DES'         if $n =~ /(?:^|[-_])DES[-_]CBC[-_]/ && $n !~ /3DES|DES[-_]CBC3/;
+    push @f, 'RC4'                if $n =~ /RC4/;
+    push @f, 'export-grade'       if $n =~ /EXP(?:ORT)?/;
+    push @f, 'NULL cipher'        if $n =~ /(?:^|[-_])E?NULL(?:[-_]|$)/;
+    push @f, 'anonymous (no auth)' if $n =~ /(?:^|[-_])A(?:DH|ECDH|NULL)/;
+    push @f, 'MD5'                if $n =~ /MD5/;
+    return @f;
+}
+
+# True when a suite carries a hard, break-level weakness (vs. merely being legacy
+# / suboptimal). These make a suite 'forbidden'; everything else outside the
+# Mozilla profiles is 'legacy'. No-PFS and CBC are NOT hard breaks (they rate
+# 'legacy') - that may change when a stricter (e.g. BSI) profile is added.
+sub _cipher_broken
+{
+    my %f = map { $_ => 1 } _cipher_attrs( $_[0] );
+    return ( $f{'RC4'} || $f{'3DES'} || $f{'single DES'} || $f{'export-grade'}
+          || $f{'NULL cipher'} || $f{'anonymous (no auth)'} || $f{'MD5'} ) ? 1 : 0;
+}
+
+# Verdict for one suite against the policy.
+# Returns { verdict => recommended|acceptable|deprecated|forbidden, reason => }.
+sub _rate_suite
+{
+    my ( $name, $pol ) = @_;
+    my $pf = $pol->{profiles};
+    my $v  = $pf->{modern}       && $pf->{modern}{ciphers}{$name}       ? 'recommended'
+           : $pf->{intermediate} && $pf->{intermediate}{ciphers}{$name} ? 'acceptable'
+           : $pf->{old}          && $pf->{old}{ciphers}{$name}          ? 'deprecated'
+           : _cipher_broken($name)                                      ? 'forbidden'
+           :                                                              'legacy';
+    my @flags = _cipher_attrs($name);
+    return { verdict => $v, reason => ( @flags ? join( ', ', @flags ) : '' ) };
+}
+
+# Strictest Mozilla profile that covers every accepted suite AND permits no
+# weaker protocol than the server offers. Returns 'modern'|'intermediate'|'old'|''.
+sub _matched_profile
+{
+    my ( $rows, $pol ) = @_;
+    my ( @suites, %protos );
+    for my $r (@$rows)
+    {
+        next unless $r->{status} eq 'accepted';
+        $protos{ $r->{id} } = 1;
+        push @suites, @{ $r->{ciphers} || [] };
+    }
+    return '' unless @suites;
+    my %pver = ( tls1_3 => 'TLSv1.3', tls1_2 => 'TLSv1.2',
+                 tls1_1 => 'TLSv1.1', tls1 => 'TLSv1', ssl3 => 'SSLv3' );
+    for my $name (qw(modern intermediate old))
+    {
+        my $p = $pol->{profiles}{$name} or next;
+        my $ok = 1;
+        for my $s (@suites) { $ok = 0, last unless $p->{ciphers}{$s}; }
+        next unless $ok;
+        for my $pid ( keys %protos )
+        {
+            my $vn = $pver{$pid} or next;
+            $ok = 0, last unless $p->{versions}{$vn};
+        }
+        return $name if $ok;
+    }
+    return '';
+}
+
+# When no single profile cleanly matches (the server also offers suites outside
+# Modern/Intermediate), the profile its forward-secret core would reach once the
+# non-profile suites are removed. Returns 'modern'|'intermediate'|''.
+sub _closest_profile
+{
+    my ( $rows, $pol ) = @_;
+    my ( %protos, $good );
+    for my $r (@$rows)
+    {
+        next unless $r->{status} eq 'accepted';
+        $protos{ $r->{id} } = 1;
+        for my $s ( @{ $r->{ciphers} || [] } )
+        {
+            my $v = _rate_suite( $s, $pol )->{verdict};
+            $good++ if $v eq 'recommended' || $v eq 'acceptable';
+        }
+    }
+    return '' unless $good;
+    # TLS 1.0/1.1/SSLv3 offered -> not a clean modern/intermediate even after a
+    # cipher cleanup (the protocols would have to go too).
+    return '' if $protos{tls1_1} || $protos{tls1} || $protos{ssl3};
+    return 'modern'       if $pol->{profiles}{modern} && !$protos{tls1_2};
+    return 'intermediate' if $pol->{profiles}{intermediate};
+    return '';
+}
+
+# Small coloured verdict pill.
+sub _suite_badge
+{
+    my $v = shift;
+    my %c = ( recommended => [ 'cr-rec',  'recommended' ],
+              acceptable  => [ 'cr-acc',  'acceptable'  ],
+              legacy      => [ 'cr-dep',  'legacy'      ],
+              deprecated  => [ 'cr-dep',  'deprecated'  ],
+              forbidden   => [ 'cr-forb', 'forbidden'   ] );
+    my $d = $c{$v} || $c{forbidden};
+    return qq{<span class="cr-badge $d->[0]">$d->[1]</span>};
+}
+
+# Rating summary block for the whole enumeration.
+sub _cipher_rating_summary
+{
+    my ( $rows, $pol ) = @_;
+    my %n = ( recommended => 0, acceptable => 0, legacy => 0, deprecated => 0, forbidden => 0 );
+    my ( $total, $pfs_yes ) = ( 0, 0 );
+    for my $r (@$rows)
+    {
+        next unless $r->{status} eq 'accepted';
+        for my $s ( @{ $r->{ciphers} || [] } )
+        {
+            $n{ _rate_suite( $s, $pol )->{verdict} }++;
+            my %fl = map { $_ => 1 } _cipher_attrs($s);
+            $pfs_yes++ unless $fl{'no forward secrecy'};
+            $total++;
+        }
+    }
+    return '' unless $total;
+
+    my %plabel  = ( modern => 'Modern', intermediate => 'Intermediate', old => 'Old' );
+    my $match   = _matched_profile( $rows, $pol );        # clean subset match
+    my $close   = $match ? '' : _closest_profile( $rows, $pol );
+    my $outside = $total - ( $n{recommended} + $n{acceptable} );
+
+    my @legacy_proto = map { $_->{label} }
+                 grep { $_->{status} eq 'accepted'
+                        && ( $_->{id} eq 'tls1_1' || $_->{id} eq 'tls1' || $_->{id} eq 'ssl3' ) }
+                 @$rows;
+
+    my $tip = esc(
+        'Mozilla Server-Side TLS profiles. '
+      . 'Modern: TLS 1.3 only, AEAD suites, newest clients. '
+      . 'Intermediate: TLS 1.2 + 1.3, forward-secret AEAD only - the general-purpose choice. '
+      . 'Old: adds TLS 1.0/1.1 and CBC for very old clients (removed in Mozilla v6). '
+      . '"none" = the offered suites are not all contained in one profile.' );
+
+    my $prof_val = $match ? $plabel{$match}
+                 : $close ? ( 'none &rarr; ' . $plabel{$close} )
+                 :          'none';
+
+    my $ver = defined $pol->{version} ? esc( $pol->{version} ) : '?';
+    my $out = qq{<div class="cr-summary">\n<div class="cr-grid">};
+    $out .= qq{<div class="cr-card"><div class="cr-k">Mozilla profile }
+          . qq{<span class="info-tip" title="$tip" aria-label="$tip">&#9432;</span></div>}
+          . qq{<div class="cr-val">$prof_val</div></div>};
+    $out .= qq{<div class="cr-card"><div class="cr-k">Forward secrecy</div>}
+          . qq{<div class="cr-val">$pfs_yes / $total</div></div>};
+    $out .= qq{<div class="cr-card"><div class="cr-k">Legacy</div><div class="cr-val">$n{legacy}</div></div>};
+    my $fv = $n{forbidden} ? qq{ style="color:#a32d2d"} : qq{ style="color:#3b6d11"};
+    $out .= qq{<div class="cr-card"><div class="cr-k">Forbidden</div><div class="cr-val"$fv>$n{forbidden}</div></div>};
+    $out .= qq{</div>\n};
+
+    $out .= qq{<p class="rev-detail">Rated against the Mozilla Server-Side TLS }
+          . qq{profiles: <span class="cr-badge cr-rec">recommended</span> $n{recommended}, }
+          . qq{<span class="cr-badge cr-acc">acceptable</span> $n{acceptable}, }
+          . qq{<span class="cr-badge cr-dep">legacy</span> $n{legacy}, }
+          . qq{<span class="cr-badge cr-forb">forbidden</span> $n{forbidden}}
+          . ( $n{deprecated} ? qq{, <span class="cr-badge cr-dep">deprecated</span> $n{deprecated}} : '' )
+          . qq{. Forward secrecy on $pfs_yes of $total suites.</p>\n};
+
+    $out .= qq{<p class="rev-detail">};
+    if ( $n{forbidden} )
+    {
+        $out .= qq{<strong>&#9888; $n{forbidden} broken suite}
+              . ( $n{forbidden} == 1 ? '' : 's' )
+              . qq{ offered</strong> (RC4 / 3DES / NULL / export / anon) - remove these first. };
+    }
+    if ($match)
+    {
+        $out .= qq{Clean Mozilla $plabel{$match} configuration. };
+    }
+    elsif ($close)
+    {
+        $out .= qq{The forward-secret core is <strong>$plabel{$close}</strong>-grade, but no }
+              . qq{single profile matches: $outside suite} . ( $outside == 1 ? '' : 's' )
+              . qq{ (CBC / non-PFS / legacy) sit outside Modern and Intermediate. A clean }
+              . qq{Mozilla $plabel{$close} means dropping them. };
+    }
+    else
+    {
+        $out .= qq{The offered suites fall below Mozilla Intermediate - review the configuration. };
+    }
+    if (@legacy_proto)
+    {
+        $out .= qq{Legacy protocols offered: } . esc( join( ', ', @legacy_proto ) )
+              . qq{ - retire these. };
+    }
+    my $oprof = $match || $close;
+    if ( $oprof && @{ $pol->{profiles}{$oprof}{oldest} } )
+    {
+        $out .= qq{Oldest compatible clients (Mozilla $plabel{$oprof}): }
+              . esc( join( ', ', @{ $pol->{profiles}{$oprof}{oldest} } ) ) . qq{. };
+    }
+    $out .= qq{</p>\n};
+
+    my @have = map { $plabel{$_} } grep { $pol->{profiles}{$_} } qw(modern intermediate old);
+    $out .= qq{<p class="rev-detail cr-src">Ruleset: Mozilla SST v$ver }
+          . qq{(profiles: } . esc( join( ', ', @have ) ) . qq{). }
+          . qq{Display only - ratings never change the trust verdict, and this is }
+          . qq{the inventory the server offered, not an endorsement to connect.</p>\n};
+    $out .= qq{</div>\n};
+    return $out;
+}
+
+# ---- Reference-data health -------------------------------------------------
+# Status of the reference data prime_trust.pl downloads. Each row:
+#   { key, label, feature, path, needed, alert, present, mtime, age_days,
+#     max_age, status } ; status: off|missing|stale|ok.
+# 'alert' rows drive the tiles-screen warning box; non-alert rows (root stores)
+# are shown on the Reference data page only, so a partial store set is not noisy.
+sub _primed_data_status
+{
+    my $d = sub { my $v = shift; $v ne '' ? $v : "$TRUSTED_CA_DIR/" . shift };
+    my @defs = (
+        { key => 'mozilla_tls', label => 'Mozilla TLS policy', feature => 'Cipher rating',
+          path => _cipher_policy_path(), needed => $RATE_CIPHERS, alert => 1, max => 120 },
+        { key => 'ct_logs', label => 'CT log list', feature => 'SCT verification',
+          path => $d->( $CT_LOG_LIST, 'ct-logs.tsv' ), needed => $VERIFY_SCT, alert => 1, max => 30 },
+        { key => 'chrome_distrust', label => 'Chrome distrust', feature => 'Trust verdict',
+          path => $d->( $CHROME_DISTRUST, 'chrome_distrust.tsv' ), needed => 1, alert => 1, max => 90 },
+        { key => 'mozilla_ca', label => 'Mozilla root store', feature => 'Trust verdict',
+          path => $d->( $MOZILLA_CA, 'mozilla_trust.pem' ), needed => 1, alert => 0, max => 90 },
+        { key => 'chrome_ca', label => 'Chrome root store', feature => 'Trust verdict',
+          path => $d->( $CHROME_CA, 'chrome_trust.pem' ), needed => 1, alert => 0, max => 90 },
+        { key => 'microsoft_ca', label => 'Microsoft root store', feature => 'Trust verdict',
+          path => $d->( $MICROSOFT_CA, 'microsoft_trust.pem' ), needed => 1, alert => 0, max => 90 },
+        { key => 'apple_ca', label => 'Apple root store', feature => 'Trust verdict',
+          path => $d->( $APPLE_CA, 'apple_trust.pem' ), needed => 1, alert => 0, max => 90 },
+    );
+    my @rows;
+    for my $r (@defs)
+    {
+        my ( $present, $mtime, $age ) = ( 0, 0, undef );
+        if ( -f $r->{path} )
+        {
+            $present = 1;
+            $mtime   = ( stat _ )[9] || 0;
+            $age     = int( ( time - $mtime ) / 86400 ) if $mtime;
+        }
+        my $status = !$r->{needed} ? 'off'
+                   : !$present     ? 'missing'
+                   : ( defined $age && $r->{max} && $age > $r->{max} ) ? 'stale'
+                   :                 'ok';
+        push @rows, { %$r, present => $present, mtime => $mtime, age_days => $age, status => $status };
+    }
+    return \@rows;
+}
+
+# The alert rows that are currently a problem (missing/stale) for an enabled
+# feature - what the tiles-screen warning box lists.
+sub _primed_data_alerts
+{
+    return [ grep { $_->{alert} && ( $_->{status} eq 'missing' || $_->{status} eq 'stale' ) }
+             @{ _primed_data_status() } ];
+}
+
+# Reference-data page.
+sub _form_refdata
+{
+    my $rows = _primed_data_status();
+    print qq{<h2 class="tool-section-title">Reference data &mdash; health</h2>\n};
+    print qq{<p class="rev-detail">What the prime script (<code>prime_trust.pl</code>) }
+        . qq{downloads and keeps fresh. These feed the trust verdict, SCT }
+        . qq{verification and cipher rating. Refresh them with }
+        . qq{<code>prime_trust.pl --config</code> (the nightly timer normally does }
+        . qq{this). Features stay usable; a missing or stale list only reduces the }
+        . qq{affected check.</p>\n};
+    print qq{<table class="kv refdata-tbl">\n};
+    print qq{<tr><th>Dataset</th><th>Status</th><th>Age</th><th>Feeds</th></tr>\n};
+    my %sc = ( ok => [ 'st-success', 'current' ], stale => [ 'st-warn', 'stale' ],
+               missing => [ 'st-failed', 'missing' ], off => [ 'rev-unknown', 'feature off' ] );
+    for my $r (@$rows)
+    {
+        my $s   = $sc{ $r->{status} } || $sc{missing};
+        my $age = !$r->{present} ? '&ndash;'
+                : defined $r->{age_days} ? ( $r->{age_days} . ' day' . ( $r->{age_days} == 1 ? '' : 's' ) )
+                : 'unknown';
+        ( my $base = $r->{path} ) =~ s{.*/}{};
+        print qq{<tr><th>} . esc( $r->{label} )
+            . qq{<div class="refdata-file v-mono">} . esc($base) . qq{</div></th>}
+            . qq{<td><span class="$s->[0]">$s->[1]</span></td>}
+            . qq{<td>$age</td>}
+            . qq{<td class="rev-detail">} . esc( $r->{feature} ) . qq{</td></tr>\n};
+    }
+    print qq{</table>\n};
+
+    # Mozilla policy detail: which profiles the primed file actually contains
+    # (Mozilla v6 removed "Old", so a current file has only modern + intermediate).
+    if ( $RATE_CIPHERS )
+    {
+        my $pol = _cipher_policy();
+        if ($pol)
+        {
+            my %pl = ( modern => 'Modern', intermediate => 'Intermediate', old => 'Old' );
+            my @have = map { $pl{$_} } grep { $pol->{profiles}{$_} } qw(modern intermediate old);
+            my $ver = defined $pol->{version} ? esc( $pol->{version} ) : '?';
+            print qq{<p class="rev-detail">Mozilla TLS policy <b>v$ver</b> &mdash; profiles: }
+                . esc( join( ', ', @have ) )
+                . qq{. (Mozilla v6 removed the <i>Old</i> profile; a suite outside the }
+                . qq{remaining profiles that is not cryptographically broken rates }
+                . qq{<span class="cr-badge cr-dep">legacy</span> rather than forbidden.)</p>\n};
+        }
+    }
 }
 
 # Decode a list of certificate DERs as a chain (leaf..root), with cache
@@ -15255,7 +15760,10 @@ elsif ( length( $query->param('p_host') // '' ) )
 
         # Opt-in protocol/cipher inventory. Reuses the same target/routing that
         # fetched the chain above, so it is subject to the same SSRF vetting.
-        if ( $query->param('p_tlsenum') )
+        # "Rate cipher suites" (p_ciphrate) implies the enumeration and adds the
+        # Mozilla verdicts; it only rates when the feature is on and primed.
+        my $want_rate = $RATE_CIPHERS && $query->param('p_ciphrate') && _cipher_policy();
+        if ( $query->param('p_tlsenum') || $want_rate )
         {
           my $t_enum = _now();
           my ( $erows, $eerr ) =
@@ -15266,7 +15774,7 @@ elsif ( length( $query->param('p_host') // '' ) )
             print page_banner( 'warn', '&#9888; Protocol/cipher enumeration could '
                 . 'not run: ' . esc($eerr) );
           }
-          else { print tls_enum_section( $erows, $TLS_ENUM_TIME ); }
+          else { print tls_enum_section( $erows, $TLS_ENUM_TIME, $want_rate ? 1 : 0 ); }
         }
 
         my ( $h, $meta, $missing ) = decode_chain_section( $ders, $do_crl );

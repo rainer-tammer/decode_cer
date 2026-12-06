@@ -41,6 +41,15 @@ ENABLE_ONLINE_CHECK = 1
 # Set 0 to hide it entirely. Needs the CA cache (enabled in this image).
 ENABLE_AIA_FETCH = 1
 
+# Cipher-suite rating - the "Rate cipher suites" checkbox on the online check.
+# Rates the enumerated suites against the Mozilla Server-Side TLS profiles
+# (display only; never changes the trust verdict). ON by default here; the
+# nightly prime fetches the Mozilla policy (CIPHER_POLICY_URL) into the trust
+# store. The checkbox is disabled with a warning until the policy is primed.
+# Set 0 to hide it entirely.
+RATE_CIPHERS = 1
+#CIPHER_POLICY_URL = https://ssl-config.mozilla.org/guidelines/latest.json
+
 # Bounds on AIA chasing and on a request's total outbound work, so a hostile
 # certificate cannot turn one request into a long series of slow fetches.
 AIA_MAX_URLS     = 3            # max caIssuers URLs tried per certificate
@@ -74,6 +83,11 @@ PROXY        = http://proxy.acme.com:3128
 # TLS-intercepting proxy CA. Both optional.
 #VALIDITY_PERIODE =
 #INTERCEPT_CA     =
+
+# --- form convenience -------------------------------------------------------
+# Remember the option checkboxes between requests, client-side only (browser
+# localStorage - never a cookie, never sent to the server). Set 0 to disable.
+PERSIST_FORM_STATE = 1
 
 # --- branding ---------------------------------------------------------------
 CONTACT_EMAIL = change.me@acme.com

@@ -250,6 +250,25 @@
                                #   if CT_LOG_PUBKEY is unset and no bundled key is
                                #   present; verify its fingerprint out-of-band.
 
+# --- cipher-suite rating (online check) -----------------------------------
+# Rates the protocol/cipher inventory the online check enumerates against the
+# Mozilla Server-Side TLS profiles (modern / intermediate / old). Display only -
+# it never changes the trust verdict. The "Rate cipher suites" checkbox appears
+# on the online-check form only when RATE_CIPHERS is on; it is inert (and the
+# checkbox disabled, with a warning) until the policy is primed.
+#RATE_CIPHERS = 1               # 0 = hide the checkbox and the rating entirely
+#CIPHER_POLICY_FILE =           # Mozilla policy JSON; '' uses $TRUSTED_CA_DIR/mozilla-tls.json
+#CIPHER_POLICY_URL = https://ssl-config.mozilla.org/guidelines/latest.json
+                               #   prime_trust.pl fetches this to CIPHER_POLICY_FILE;
+                               #   change it to point at an internal mirror.
+
+# --- form convenience -----------------------------------------------------
+# Remember the option checkboxes between requests, client-side only (browser
+# localStorage - never a cookie, never sent to the server). Handy when running
+# many checks in a row. A stored value only exists once you toggle a box, so
+# server-side defaults are untouched until then.
+#PERSIST_FORM_STATE = 1         # 0 = do not remember form option state
+
 # --- conversion / download temp files -------------------------------------
 #CONV_TMP        = /www/certcache/tmp   # 0700 web-user dir for the brief 0600 key/PFX/pw temps
                                #   and the encrypted key-download bundle. '' = system temp

@@ -16,7 +16,7 @@ Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.3.1**.
+> the package. Reflects **v1.4.0**.
 
 ---
 
@@ -268,6 +268,13 @@ container), plus licence.
   vetting and proxy routing for each probe, and reports its own **scan time** (and
   how many protocols/suites it found). SSLv3 needs a binary built with `enable-ssl3
   enable-ssl3-method` (the container image is).
+- Optional **cipher-suite rating** (opt-in checkbox, `RATE_CIPHERS`) — rates the
+  enumerated suites against the **Mozilla Server-Side TLS** profiles
+  (modern / intermediate / old): a per-suite verdict (recommended / acceptable /
+  deprecated / forbidden) with the reason, plus the matched profile, verdict
+  counts, a legacy-protocol warning, and the oldest compatible clients. Display
+  only — never changes the trust verdict. The policy JSON is primed by
+  `prime_trust.pl`; the checkbox is disabled with a warning until it is present.
 - **StartTLS** for `smtp` / `imap` / `pop3` / `ftp` (implicit TLS otherwise).
 - **Proxy-aware** — non-local targets tunnelled via a built-in Perl `CONNECT`
   forwarder (works even on OpenSSL 1.0.2u); a 3-way **Proxy** control

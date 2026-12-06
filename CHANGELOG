@@ -1,4 +1,4 @@
-decode_cer version 1.3.1
+decode_cer version 1.4.0
 
 Changelog
 =========
@@ -9,6 +9,59 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.4.0] - 2026-12-06
+====================
+
+Adds cipher-suite rating on the online check and a Reference data page. Display
+only - nothing here changes the trust verdict.
+
+Added
+-----
+
+- Cipher-suite rating (Mozilla Server-Side TLS). The online check's protocol/
+  cipher inventory can now be rated against the Mozilla SST profiles. A Rate
+  cipher suites checkbox turns it on; each enumerated suite gets a four-tier
+  verdict: recommended (Mozilla modern), acceptable (intermediate), legacy
+  (outside the profiles but not broken - e.g. CBC or no forward secrecy) or
+  forbidden (a hard break: RC4, 3DES, single DES, NULL, export, anonymous, MD5),
+  each with the reason. The summary shows the matched Mozilla profile (and, when
+  the offered set is not a clean subset, the profile the forward-secret core
+  would reach once the extras are dropped), a forward-secrecy count, per-tier
+  counts, a legacy-protocol warning, and the oldest compatible clients; an info
+  tip explains the profiles. The checkbox is shown only when RATE_CIPHERS is on,
+  and is disabled with a warning until the policy is primed. The policy JSON is
+  fetched by prime_trust.pl (CIPHER_POLICY_URL -> CIPHER_POLICY_FILE, default
+  mozilla-tls.json), parsed with core JSON::PP; a download older than the pinned
+  copy is refused. (Mozilla v6 dropped the Old profile; the legacy tier keeps
+  non-broken legacy suites out of the alarmist forbidden bucket. Display only -
+  never changes the trust verdict.)
+- Reference data page + tile. A new Reference data tile (just before the
+  glossary) shows what the prime script has downloaded - CT log list, Mozilla
+  TLS policy, trust and distrust stores - with presence, age and the feature
+  each feeds. When a list an enabled feature relies on is missing or stale, a
+  light-red summary box appears below the tiles and links to the page. Both are
+  gated per feature (CT rows only if VERIFY_SCT, the cipher row only if
+  RATE_CIPHERS).
+- Remember form options (localStorage). The option checkboxes are remembered
+  between requests, client-side only - browser localStorage, never a cookie,
+  never sent to the server - so running many checks no longer means re-ticking.
+  A stored value only exists once you toggle a box, so server-side defaults are
+  untouched until then. Disable with PERSIST_FORM_STATE = 0.
+
+Config
+------
+
+- New keys (all documented in decode_cer.cfg.sample): RATE_CIPHERS (default 1 -
+  the feature master switch), CIPHER_POLICY_FILE, CIPHER_POLICY_URL,
+  PERSIST_FORM_STATE (default 1).
+
+Container
+---------
+
+- The shipped admin profile enables RATE_CIPHERS = 1 and PERSIST_FORM_STATE = 1;
+  the nightly prime now also fetches the Mozilla TLS policy. make
+  container_configure prompts for RATE_CIPHERS.
 
 [1.3.1] - 2026-12-06
 ====================

@@ -14,6 +14,7 @@ is also shipped as a **single-page A3 PDF** under `./help/`:
 | `06-ct-log-list-prime.a3.pdf`      | CT log list acquisition (`prime_trust.pl`)           |
 | `07-trust-verification.a3.pdf`     | Trust verification & RFC 5280 path validation        |
 | `08-jwk-jwks-decode.a3.pdf`        | JWK / JWKS decode                                    |
+| `09-cipher-rating.a3.pdf`          | Cipher-suite rating (Mozilla SST) — per-suite verdict |
 
 Each PDF is one A3 page — portrait or landscape is chosen automatically from the
 diagram's aspect ratio — with a title header and a `decode_cer` version footer.

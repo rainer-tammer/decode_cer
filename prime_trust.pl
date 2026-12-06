@@ -153,6 +153,8 @@ my $do_dist  = 1;
 my $do_ct    = 1;                      # also fetch + process the CT log list
 my $ct_refresh_key = 0;                # force a re-download of the pinned CT signing key
 my %CTCFG;                             # CT_LOG_* keys read from --config
+my $do_ciphers = 1;                    # also fetch the Mozilla TLS policy (cipher rating)
+my %CPCFG;                             # CIPHER_POLICY_* / RATE_CIPHERS keys from --config
 my $email    = '';
 my $timeout  = 60;
 my $dry      = 0;
@@ -196,6 +198,9 @@ if ( length $config )
                   CT_LOG_LIST_URL_APPLE CT_LOG_PUBKEY CT_LOG_PUBKEY_URL VERIFY_SCT/) {
         $CTCFG{$k} = $c{$k} if defined $c{$k} && length $c{$k};
     }
+    for my $k (qw/CIPHER_POLICY_FILE CIPHER_POLICY_URL RATE_CIPHERS/) {
+        $CPCFG{$k} = $c{$k} if defined $c{$k} && length $c{$k};
+    }
     if ( defined $c{ENABLE_PROXY} && $c{ENABLE_PROXY} =~ /^(?:0|off|false|no)$/i )
     {
         $proxy = '';                                   # proxy disabled in cfg
@@ -228,6 +233,7 @@ GetOptions(
     'distrust!'  => \$do_dist,
     'ct!'        => \$do_ct,
     'ct-refresh-key' => \$ct_refresh_key,
+    'ciphers!'   => \$do_ciphers,
     'email=s'    => \$email,
     'timeout=i'  => \$timeout,
     'dry-run'    => \$dry,
@@ -562,6 +568,27 @@ if ($do_ct)
     {
         push @report, { name => 'ct-logs', status => 'FAILED', roots => 0,
                         error => $ct->{error} };
+    }
+}
+
+# Fetch the Mozilla Server-Side TLS policy (the cipher-rating reference). Stored
+# as-is (JSON); the decoder parses it. Display-only; a failure never affects the
+# trust bundles. Skipped when RATE_CIPHERS is 0 in the config.
+my $rate_off = defined $CPCFG{RATE_CIPHERS}
+             && $CPCFG{RATE_CIPHERS} =~ /^(?:0|off|false|no)$/i;
+if ( $do_ciphers && !$rate_off )
+{
+    my $cp = prime_cipher_policy($trust_dir);
+    if ( $cp->{status} eq 'ok' )
+    {
+        push @report, {
+            name => 'mozilla-tls', status => 'ok', unit => 'profiles',
+            roots => $cp->{count}, changed => $cp->{changed}, extra => $cp->{note} };
+    }
+    else
+    {
+        push @report, { name => 'mozilla-tls', status => 'FAILED', roots => 0,
+                        error => $cp->{error} };
     }
 }
 
@@ -982,4 +1009,71 @@ sub prime_ct_logs
     my $changed = $dry ? 0 : write_file( $out, $content, 0644 );
     my $note = $signote . ( $applied ? "; +$applied Apple" : '' ) . " -> $out";
     return { status => 'ok', count => scalar @lines, changed => $changed, note => $note };
+}
+
+# True when dotted version $a is strictly older than $b (per-component integer
+# compare, so 5.10 > 5.7).
+sub _ver_lt
+{
+    my ( $a, $b ) = @_;
+    my @A = map { $_ + 0 } split /\./, ( defined $a ? $a : '0' );
+    my @B = map { $_ + 0 } split /\./, ( defined $b ? $b : '0' );
+    my $n = @A > @B ? $#A : $#B;
+    for my $i ( 0 .. $n )
+    {
+        my $x = $A[$i] // 0;
+        my $y = $B[$i] // 0;
+        return 1 if $x < $y;
+        return 0 if $x > $y;
+    }
+    return 0;
+}
+
+# Fetch the Mozilla Server-Side TLS policy JSON and store it as-is (the decoder
+# parses it). Validates that it is JSON with usable profiles and refuses a
+# version older than the pinned copy. Display-only; failure never affects the
+# trust bundles.
+sub prime_cipher_policy
+{
+    my ($trust_dir) = @_;
+    my $url = ( defined $CPCFG{CIPHER_POLICY_URL} && length $CPCFG{CIPHER_POLICY_URL} )
+            ? $CPCFG{CIPHER_POLICY_URL}
+            : 'https://ssl-config.mozilla.org/guidelines/latest.json';
+    my $out = ( defined $CPCFG{CIPHER_POLICY_FILE} && length $CPCFG{CIPHER_POLICY_FILE} )
+            ? $CPCFG{CIPHER_POLICY_FILE}
+            : "$trust_dir/mozilla-tls.json";
+
+    my $json = eval { fetch( $url, undef ) };
+    return { status => 'FAILED', error => "fetch $url: " . ( $@ || 'empty' ) }
+        if $@ || !defined $json || !length $json;
+
+    require JSON::PP;
+    my $data = eval { JSON::PP->new->utf8->decode($json) };
+    return { status => 'FAILED', error => "parse policy: $@" }
+        if $@ || ref $data ne 'HASH';
+    my $cfgs = $data->{configurations} || $data->{profiles};
+    return { status => 'FAILED', error => 'policy has no configurations' }
+        unless ref $cfgs eq 'HASH';
+    my @profs = grep { ref $cfgs->{$_} eq 'HASH' } qw(modern intermediate old);
+    return { status => 'FAILED', error => 'policy has no usable profiles' }
+        unless @profs;
+
+    my $newv = $data->{version};
+    if ( defined $newv && -f $out )
+    {
+        my $oldraw = do { local $/; open my $h, '<', $out or undef; $h ? <$h> : '' };
+        my $old = ( defined $oldraw && length $oldraw )
+                ? eval { JSON::PP->new->utf8->decode($oldraw) } : undef;
+        if ( ref $old eq 'HASH' && defined $old->{version}
+             && _ver_lt( $newv, $old->{version} ) )
+        {
+            return { status => 'FAILED',
+                     error => "downloaded version $newv is older than pinned $old->{version}" };
+        }
+    }
+
+    my $changed = write_file( $out, $json, 0644 );
+    my $note = sprintf 'v%s, %d profiles -> %s',
+               ( defined $newv ? $newv : '?' ), scalar @profs, $out;
+    return { status => 'ok', count => scalar @profs, changed => $changed, note => $note };
 }
