@@ -5,10 +5,17 @@ decode_cer — Feature Overview
 
 decode_cer (the Certificate Toolbox) is a self-hosted, web-based X.509 toolbox
 written in Perl (CGI or mod_perl). It decodes and validates certificates, keys,
-CSRs, CRLs, PKCS#12/PFX and Java keystores, inspects live TLS servers, and
-converts between formats — all server-side, with no external service calls and
-no client-side crypto. It runs natively on AIX and Linux, or as a Podman
-container.
+CSRs, CRLs, PKCS#12/PFX and Java keystores, inspects live TLS servers, reads
+JSON Web Keys, and converts between formats — all server-side, with no external
+service calls and no client-side crypto. It runs natively on AIX and Linux, or
+as a Podman container.
+
+    Scope. decode_cer is an inspection toolbox — not a certificate authority and
+    not a browser. Its trust verdict is store membership + a signature-verified
+    chain + a defined subset of RFC 5280 path validation; it deliberately does
+    not implement browser-specific acceptance policy or full
+    Certificate-Transparency enforcement. See the README Scope and trust model
+    section for the exact boundary.
 
     This page lists what the tool can do. For installation, configuration keys
     and security internals, see the README and CONTAINER.install docs that ship
@@ -56,9 +63,11 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 		chains; view any cert, download PEM
 
   Tile: JWK / JWKS
-  What it does: Inspect a JSON Web Key or key set — type, curve/size, use, alg,
-		kid, RFC 7638 thumbprint, private/secret detection, and any
-		embedded x5c chain decoded and trust-checked (needs JSON::PP)
+  What it does: Inspect a JSON Web Key or key set — type, curve/RSA size,
+		exponent, use/alg/kid/key_ops, RFC 7638 thumbprint,
+		private/secret detection, and any embedded x5c chain decoded +
+		trust-checked with an exact-SPKI certificate binding and
+		x5t/x5t#S256 verification (needs JSON::PP)
 
   Tile: Glossary
   What it does: In-app, letter-grouped definitions of the abbreviations the tool
@@ -80,6 +89,10 @@ Input & formats
   pasted).
 - Many blocks at once — any number of PEM blocks pasted together; text outside
   the BEGIN/END markers is ignored.
+- Wrong-ecosystem hints — pasting an OpenSSH key (an OPENSSH PRIVATE KEY block
+  or an authorized_keys public line) or a JWK/JWKS into the main decoder returns
+  a tailored pointer ("this is an SSH key, not X.509" / "use the JWK tile")
+  instead of a bare "no PEM block" message.
 - Upload size shown and enforced — every upload form states the maximum size
   (MAX_POST) and a client-side guard blocks an oversize file before it is sent,
   with an inline message instead of the web server's bare 413 page.
@@ -111,8 +124,8 @@ What it decodes
   extensions, and a self-signature check.
 - Private keys — type, size/curve and public parameters only (the private scalar
   is never shown); processed over HTTPS only.
-- CRLs — issuer, this/next-update, current-or-superseded status, revoked count
-  and a sample of revoked serials.
+- CRLs — issuer, this/next-update, current-or-superseded status, revoked count,
+  a sample of revoked serials and their reason codes.
 - SPKI pin (pin-sha256) shown per certificate alongside the fingerprints, each
   with a copy-to-clipboard button.
 
@@ -124,14 +137,39 @@ Validation & checks
 - Trust verification — a pure-Perl chain-and-dates membership check (no openssl
   verify) against every available trust store, reporting trusted / untrusted /
   distrusted / expired / rejected. Controlled by a Validate trust checkbox.
-- RFC 5280 path validation — the trust walk also runs name-constraint,
-  path-length and CA-certificate (basicConstraints cA:TRUE + keyCertSign) checks
-  over the built chain, as the acceptance test inside its backtracking climb. A
-  path that reaches an anchor but violates one is REJECTED (vs UNTRUSTED = no
-  anchor), and another path is tried. A "Path validation (RFC 5280)" panel shows
-  all three checks with a one-line reason; a name-constraint violation names the
-  offending SAN, the subtree and the CA that imposed it. (Certificate policies,
-  EKU chaining and unknown-critical-extension rejection are out of scope.)
+- RFC 5280 path validation — the trust walk runs a top-down validation pass over
+  the built chain as the acceptance test inside its backtracking climb: a path
+  that reaches an anchor but fails a hard check is REJECTED (vs UNTRUSTED = no
+  anchor), and another path is tried (a leaf whose alternate path is valid still
+  passes). A "Path validation (RFC 5280)" panel lists every check with a
+  one-line reason:
+  - Name constraints — permitted/excluded dNSName, iPAddress, rfc822Name, URI,
+    directoryName, accumulated down the chain; a violation names the offending
+    SAN, the subtree and the CA that imposed it. (hard)
+  - Path length — pathLenConstraint. (hard)
+  - CA certificate — every issuer asserts basicConstraints cA:TRUE (and
+    keyCertSign where KeyUsage is present). (hard)
+  - Critical extensions (§6.1.3(f)) — a leaf/intermediate carrying a critical
+    extension the validator does not process is flagged. Caution by default; set
+    STRICT_CRITICAL_EXT = 1 to make it REJECTED.
+  - Extended Key Usage — EKU nesting (the Microsoft / CA-Browser-Forum rule, not
+    core RFC 5280), applied to the standard PKIX id-kp purposes
+    (1.3.6.1.5.5.7.3.). A leaf left with no usable standard purpose — every one
+    forbidden by a CA above it — is REJECTED by default (ENFORCE_EKU = 1; set 0
+    for a caution). A leaf that keeps a usable purpose (e.g. serverAuth) while
+    carrying an extra* standard one its issuer omits stays valid for the
+    survivors — a CAUTION, never a reject. Vendor/application EKUs outside the
+    id-kp arc (Microsoft, Intel AMT, …) are validated by their own ecosystem, so
+    they are exempt from nesting and shown as informational — e.g. an Intel AMT
+    remote-configuration cert (2.16.840.1.113741.1.2.3) under a public
+    serverAuth/clientAuth CA passes cleanly.
+  - Certificate policies — informational: shows which policy OIDs run
+    contiguously leaf→root (anyPolicy as a wildcard; well-known CA/B policies
+    labelled DV/OV/EV/IV). The full policy tree, mappings and constraints are
+    not processed, so this never rejects.
+  - A finding that does not reject is shown as an amber CAUTION, so the defaults
+    stay conservative — only a genuine hard-check failure (or an enabled
+    EKU/strict-critical violation) changes a verdict to REJECTED.
 - Multi-store — validated against Mozilla, Chrome, Microsoft and Apple root
   stores side by side, as a per-store table; a chain can read TRUSTED under some
   stores and DISTRUSTED under another.
@@ -145,7 +183,8 @@ Validation & checks
   distrust constraint (e.g. Chrome SCTNotAfter, affected Sectigo legacy roots),
   compared against the leaf's earliest embedded SCT.
 - Embedded SCTs (Certificate Transparency, RFC 6962) — each leaf SCT shown with
-  millisecond precision.
+  millisecond precision. (SCT signatures are displayed, not verified against CT
+  logs — see Scope.)
 - Expiry countdown and hostname ↔ SAN/CN match (RFC 6125; several
   comma-separated names, each reported).
 - Security warnings — weak RSA (< 2048), SHA-1/MD5 signature, self-signed leaf,
@@ -170,7 +209,7 @@ Revocation
   chains above the immediate issuer still verifies), while the
   delegated-responder authorization stays enforced. An unreachable responder or
   a soft tryLater / internalError status is retried once and then shown as a
-  warning.
+  warning — never a silent good.
 - Revocation timing — a one-line summary reports how long the CRL/OCSP lookups
   took and how many certs were checked, shown inside the OCSP revocation box
   when OCSP ran (otherwise on its own).
@@ -203,6 +242,29 @@ Chain handling
 - Incomplete-chain detection — if an intermediate had to be backfilled, the
   result names the missing intermediate(s) and warns that the server is
   misconfigured (a missing root is not flagged — clients ship roots).
+
+--------------------------------------------------------------------------------
+
+JWK / JWKS viewer
+=================
+
+(Available when JSON::PP is present — core Perl since 5.14.)
+
+- Paste or upload a JSON Web Key or key set (RFC 7517). Per key it shows the
+  type and curve / RSA size, the RSA public exponent, use, alg, kid and key_ops,
+  and the RFC 7638 thumbprint (SHA-256).
+- Private/secret safety — private members (d, p, q, …) and a symmetric k are
+  detected and never echoed; the key is flagged private/secret instead.
+- use + key_ops advisory — flags the RFC 7517 §4.3 recommendation when both are
+  present.
+- Embedded x5c certificate chain — each certificate is decoded and trust-checked
+  through the normal certificate path (chain diagram + trust table). The JWK's
+  public key is checked against the leaf as an exact SubjectPublicKeyInfo match
+  (certificate binding), and x5t / x5t#S256 are verified against it.
+- Precise x5c diagnostics — a malformed x5c reports the exact reason (base64url
+  characters where standard base64 is required, a non-base64 character, or a
+  truncated DER structure) rather than a generic error. x5u is shown but not
+  fetched.
 
 --------------------------------------------------------------------------------
 
@@ -351,10 +413,12 @@ Deployment
   one-command make container / container_install / container_configure /
   container_uninstall, an interactive configurator, a dedicated configurable
   network (no default-bridge subnet clash), bind-mounted read-only config and a
-  single writable cache volume.
-- Trust-store priming (prime_trust.pl) refreshes the Mozilla/Chrome/
-  Microsoft/Apple bundles and seeds the CA cache, on demand or on a schedule,
-  with an optional e-mail summary.
+  single writable cache volume. The image is built on a digest-pinned base, runs
+  with a read-only root filesystem, NoNewPrivileges and a dropped capability
+  set, and compiles OpenSSL with a mandatory checksum.
+- Trust-store priming (prime_trust.pl) refreshes the Mozilla/Chrome/Microsoft/
+  Apple bundles and seeds the CA cache, on demand or on a schedule, with an
+  optional e-mail summary.
 - Forward-proxy support with a LOCAL_NETWORK exclude list for outbound
   CRL/OCSP/online checks.
 

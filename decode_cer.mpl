@@ -63,8 +63,12 @@ our $TRUST_FORWARDED_PROTO = 0;
 #   validator does not process (RFC 5280 6.1.3(f)) is REJECTED; when 0 (default)
 #   it is only flagged as a caution, so an unusual-but-benign critical extension
 #   does not flip a chain to REJECTED.
-# ENFORCE_EKU: when 1 (default), a leaf Extended Key Usage that a constraining CA
-#   above it does not permit REJECTS the path; set 0 to flag it as a caution only.
+# ENFORCE_EKU: when 1 (default), an EKU-nested path whose leaf is left with NO
+#   usable standard (PKIX id-kp) purpose - every one forbidden by a constraining CA
+#   above it - is REJECTED; set 0 to flag that as a caution only. A leaf that keeps
+#   a usable purpose (e.g. serverAuth) while carrying an extra standard one its
+#   issuer omits is always a caution, never a reject. Vendor/application EKUs
+#   (Microsoft, Intel AMT, ...) are out of nesting scope and never reject.
 our $STRICT_CRITICAL_EXT = 0;
 our $ENFORCE_EKU         = 1;
 
@@ -14059,27 +14063,68 @@ sub rfc5280_validate
   }
 
   #--- Extended Key Usage nesting (opt-in) ----------------------------------
-  # A leaf purpose must be permitted by every CA above it that constrains EKU (a
-  # CA with no EKU, or with anyExtendedKeyUsage, imposes no limit). This is the
-  # CA/Browser-Forum + Microsoft nesting rule, not core RFC 5280.
-  my $eku_fail;
+  # EKU nesting (the Microsoft / CA-Browser-Forum rule, NOT core RFC 5280) applies
+  # only to the standard PKIX id-kp purposes - the OID arc 1.3.6.1.5.5.7.3.*
+  # (serverAuth, clientAuth, codeSigning, emailProtection, ...). A purpose a
+  # constraining CA does not permit is simply not honored - it does not invalidate
+  # the certificate - so the path is REJECTED only when EVERY standard purpose the
+  # leaf asserts is forbidden up the chain (no usable TLS/PKIX purpose remains); a
+  # leaf that keeps a usable standard purpose (e.g. serverAuth) while carrying an
+  # extra one its issuer omits stays valid for the survivors (a CAUTION).
+  #
+  # Vendor / application EKUs outside that arc (Microsoft 1.3.6.1.4.1.311.*, Intel
+  # AMT 2.16.840.1.113741.*, ...) are validated by their OWN ecosystem, not by
+  # public-chain nesting: an Intel AMT remote-configuration (ACM) cert legitimately
+  # carries 2.16.840.1.113741.1.2.3 under a public serverAuth/clientAuth CA that
+  # never enumerates it, and the AMT firmware - not a chain nesting check - decides
+  # its validity. Such purposes are therefore exempt here (informational only),
+  # never a caution or a reject.
+  my ( $eku_fail, $eku_drop, $eku_vnote );
   my $leaf_eku = _cert_eku_set( $chain->[0] );
   if ( $leaf_eku && !$leaf_eku->{'2.5.29.37.0'} )
   {
-    CA: for my $i ( 1 .. $n - 1 )
+    my $is_pkix = sub { $_[0] =~ /^1\.3\.6\.1\.5\.5\.7\.3\./ };   # id-kp arc
+    my %survive = map { $_ => 1 } grep { $is_pkix->($_) } keys %$leaf_eku;
+    my %dropped;                                           # standard OIDs forbidden
+    my %vendor;                                            # vendor OIDs a CA omits
+    my @restrict;                                          # CAs that forbid a standard purpose
+    for my $i ( 1 .. $n - 1 )
     {
       my $ca_eku = _cert_eku_set( $chain->[$i] );
       next unless $ca_eku;                                 # no EKU ext = no limit
       next if $ca_eku->{'2.5.29.37.0'};                    # anyEKU = no limit
-      for my $pu ( sort keys %$leaf_eku )
+      # vendor purposes this constraining CA does not list are exempt (note only)
+      $vendor{$_} = 1 for grep { !$is_pkix->($_) && !$ca_eku->{$_} } keys %$leaf_eku;
+      my @forbid = grep { !$ca_eku->{$_} } keys %survive;  # standard purposes it forbids
+      next unless @forbid;
+      delete @survive{@forbid};
+      $dropped{$_} = 1 for @forbid;
+      push @restrict, '&laquo;' . esc( _cn_of_der( $chain->[$i] ) ) . '&raquo; (allows '
+                    . esc( join( ', ', map { _eku_label($_) } sort keys %$ca_eku ) ) . ')';
+    }
+    if ( keys %dropped )
+    {
+      my $drop_txt = esc( join( ', ', map { _eku_label($_) } sort keys %dropped ) );
+      my $by_txt   = join( '; ', @restrict );
+      if ( keys %survive )
       {
-        next if $ca_eku->{$pu};
-        $eku_fail = '&laquo;' . esc( _cn_of_der( $chain->[0] ) ) . '&raquo; asserts '
-                  . esc( _eku_label($pu) ) . ' but &laquo;'
-                  . esc( _cn_of_der( $chain->[$i] ) ) . '&raquo; restricts EKU to '
-                  . esc( join( ', ', map { _eku_label($_) } sort keys %$ca_eku ) );
-        last CA;
+        $eku_drop = $drop_txt . ' not permitted by ' . $by_txt
+                  . ' &ndash; dropped, but the certificate stays valid for '
+                  . esc( join( ', ', map { _eku_label($_) } sort keys %survive ) );
       }
+      else
+      {
+        $eku_fail = '&laquo;' . esc( _cn_of_der( $chain->[0] ) ) . '&raquo; asserts '
+                  . $drop_txt . ', none permitted by ' . $by_txt
+                  . ' &ndash; no usable TLS/PKIX EKU remains after nesting';
+      }
+    }
+    if ( keys %vendor )
+    {
+      $eku_vnote = 'vendor/application EKU '
+                 . esc( join( ', ', map { _eku_label($_) } sort keys %vendor ) )
+                 . ' is not enumerated by the issuing CA (expected &ndash; validated by its '
+                 . 'own ecosystem, e.g. Intel AMT firmware, not by chain nesting)';
     }
   }
   my $ce_strict = $STRICT_CRITICAL_EXT ? 1 : 0;
@@ -14151,15 +14196,30 @@ sub rfc5280_validate
     { name => 'Certificate policies', ok => 1, warn => ( $pol_warn ? 1 : 0 ),
       detail => $pol_detail },
   );
-  if ($leaf_eku)                                           # only when there is EKU to check
+  if ($leaf_eku)                                           # only when the leaf has an EKU
   {
+    my ( $eok, $ewarn, $edetail );
+    if ( $leaf_eku->{'2.5.29.37.0'} )                      # leaf = anyEKU: no nesting limit
+    {
+      ( $eok, $ewarn, $edetail ) = ( 1, 0, 'leaf asserts anyExtendedKeyUsage (no EKU restriction)' );
+    }
+    elsif ($eku_fail)                                      # empty intersection -> genuine failure
+    {
+      $eok     = $ENFORCE_EKU ? 0 : 1;
+      $ewarn   = $ENFORCE_EKU ? 0 : 1;
+      $edetail = $eku_fail . ( $ENFORCE_EKU ? '' : ' &ndash; not enforced (ENFORCE_EKU is off)' );
+    }
+    elsif ($eku_drop)                                      # partial drop -> caution, never a reject
+    {
+      ( $eok, $ewarn, $edetail ) = ( 1, 1, $eku_drop );
+    }
+    else
+    {
+      ( $eok, $ewarn, $edetail ) = ( 1, 0, 'leaf EKU is permitted by every constraining CA' );
+    }
+    $edetail .= '; ' . $eku_vnote if $eku_vnote;           # vendor EKUs: informational
     push @checks, {
-      name => 'Extended Key Usage',
-      ok   => ( $eku_fail && $ENFORCE_EKU ) ? 0 : 1,
-      warn => ( $eku_fail && !$ENFORCE_EKU ) ? 1 : 0,
-      detail => $eku_fail
-          ? ( $eku_fail . ( $ENFORCE_EKU ? '' : ' &ndash; not enforced (ENFORCE_EKU is off)' ) )
-          : 'leaf EKU is permitted by every constraining CA',
+      name => 'Extended Key Usage', ok => $eok, warn => $ewarn, detail => $edetail,
     };
   }
   my $overall = $nc_ok && $pl_ok && $ku_ok

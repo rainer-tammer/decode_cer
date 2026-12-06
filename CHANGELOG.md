@@ -10,8 +10,8 @@ is stamped into the rendered documentation.
 ## [1.3.0] - 2026-12-05
 
 Deepens RFC 5280 path validation. **The trust verdict can change on upgrade:** a
-chain with a genuine EKU-nesting violation now reports **REJECTED** where it
-previously read TRUSTED (configurable). No change to decoding or to the three
+chain whose leaf is left with no usable EKU purpose now reports **REJECTED** where
+it previously read TRUSTED (configurable). No change to decoding or to the three
 existing path checks.
 
 ### Added
@@ -20,11 +20,19 @@ existing path checks.
   flagged in the Path-validation panel. Default is a **caution** (so an
   unusual-but-benign critical extension does not flip a chain to REJECTED); set
   `STRICT_CRITICAL_EXT = 1` to make it **REJECTED**.
-- **Extended Key Usage nesting.** When the leaf asserts an EKU, every CA above it
-  that constrains EKU (without `anyExtendedKeyUsage`) must permit each leaf
-  purpose; a forbidden purpose is **REJECTED** by default (`ENFORCE_EKU = 1`; set
-  `0` for a caution). This is the CA/Browser-Forum + Microsoft nesting rule, not
-  core RFC 5280.
+- **Extended Key Usage nesting.** Applied to the standard PKIX `id-kp` purposes
+  (`1.3.6.1.5.5.7.3.*`): the effective EKU is the leaf's standard purposes
+  intersected with every CA above it that constrains EKU (`anyExtendedKeyUsage`, or
+  no EKU extension, imposes no limit). A leaf left with **no** usable standard
+  purpose is **REJECTED** by default (`ENFORCE_EKU = 1`; set `0` for a caution). A
+  leaf that keeps a usable purpose (e.g. `serverAuth`) but carries an *extra*
+  standard one its issuer does not list stays valid for the survivors — a
+  **caution**, never a reject, as browsers treat such a certificate.
+  **Vendor/application EKUs** outside the `id-kp` arc (Microsoft, Intel AMT, …) are
+  validated by their own ecosystem and are **exempt** from nesting (informational
+  only) — e.g. an Intel AMT remote-configuration cert (`2.16.840.1.113741.1.2.3`)
+  under a public serverAuth CA passes cleanly. This is the CA/Browser-Forum +
+  Microsoft nesting rule, not core RFC 5280.
 - **Certificate-policy continuity (display only).** The panel now shows which
   policy OIDs run contiguously leaf→root (anyPolicy as a wildcard), with the
   well-known CA/B policies labelled (DV/OV/EV/IV). The full policy tree, mappings

@@ -648,7 +648,7 @@ Each cell is one of three verdicts:
 | **TRUSTED** | The built chain reaches a certificate that is **in that store** (matched by fingerprint *or* public key, so a cross-signed root counts), and every certificate in the chain is within its validity dates. |
 | **UNTRUSTED** | The chain **does not reach any anchor in that store**: the root it ends at is not present (e.g. a brand-new root not yet shipped, or the wrong hierarchy). This is about *store membership*, nothing else. |
 | **DISTRUSTED** | The anchor **is** in the store, so membership passes, **but that browser rejects this specific certificate via distrust metadata** that is not part of the certificate. Today that means Chrome's **SCTNotAfter**: a Sectigo legacy root (USERTrust/COMODO) whose SCTNotAfter date has passed for this leaf's earliest SCT. Labelled **"(Chrome 153+)"** because the constraint is version-gated; older Chrome still trusts it. It is applied **only to the affected store(s)** (SCTNotAfter → Chrome only; a reached full-distrust date → Chrome + Mozilla). |
-| **REJECTED** | A signature path **reaches an anchor in that store, but RFC 5280 path validation fails** — a name-constraint violation, a `pathLenConstraint` overrun, an issuer whose KeyUsage omits `keyCertSign`, an **EKU-nesting** violation (`ENFORCE_EKU`), or a strict unknown-critical-extension (`STRICT_CRITICAL_EXT`). Distinct from UNTRUSTED (which means *no* anchor was reached). The **Path validation** panel (below) names the failing check; policy-continuity and non-strict findings are shown as **cautions** and do not reject. |
+| **REJECTED** | A signature path **reaches an anchor in that store, but RFC 5280 path validation fails** — a name-constraint violation, a `pathLenConstraint` overrun, an issuer whose KeyUsage omits `keyCertSign`, an **EKU-nesting** violation that leaves the leaf with no usable purpose (`ENFORCE_EKU`), or a strict unknown-critical-extension (`STRICT_CRITICAL_EXT`). Distinct from UNTRUSTED (which means *no* anchor was reached). The **Path validation** panel (below) names the failing check; policy-continuity and non-strict findings are shown as **cautions** and do not reject. |
 
 A chain that is **expired** or **not yet valid** shows **EXPIRED** / **NOT YET
 VALID** in every cell instead (validity is a property of the certificates, not
@@ -676,11 +676,20 @@ panel under each leaf's table shows all three checks:
   *critical* extension the validator does not process is flagged. By default this
   is a **caution** (so an unusual-but-benign critical extension does not flip the
   chain to REJECTED); set `STRICT_CRITICAL_EXT = 1` to make it **REJECTED**.
-- **Extended Key Usage** — when the leaf asserts an EKU, each CA above it that
-  constrains EKU (without `anyExtendedKeyUsage`) must permit every leaf purpose;
-  a purpose a constraining CA forbids is **REJECTED** (`ENFORCE_EKU = 1`, the
-  default — set `0` to downgrade to a caution). This is the CA/Browser-Forum +
-  Microsoft nesting rule, not core RFC 5280.
+- **Extended Key Usage** — EKU *nesting* (the CA/Browser-Forum + Microsoft rule,
+  not core RFC 5280), applied to the standard PKIX `id-kp` purposes
+  (`1.3.6.1.5.5.7.3.*`: serverAuth, clientAuth, codeSigning, …). The effective EKU
+  is the leaf's standard purposes intersected with every CA above it that
+  constrains EKU (`anyExtendedKeyUsage`, or no EKU extension, imposes no limit). A
+  leaf left with **no** usable standard purpose — all of them forbidden somewhere
+  up the chain — is **REJECTED** (`ENFORCE_EKU = 1`, the default; `0` downgrades it
+  to a caution). A leaf that keeps a usable purpose (e.g. `serverAuth`) but carries
+  an *extra* standard one its issuer omits is **not** rejected — it stays valid for
+  the survivors and the dropped one is a **caution**, as browsers treat it.
+  **Vendor/application EKUs** outside the `id-kp` arc (Microsoft, Intel AMT, …) are
+  validated by their own ecosystem and are **exempt** from nesting (shown as
+  informational): an Intel AMT remote-configuration cert carrying
+  `2.16.840.1.113741.1.2.3` under a public serverAuth/clientAuth CA passes cleanly.
 - **Certificate policies** — *informational.* The panel reports which policy OIDs
   run contiguously leaf→root (anyPolicy acting as a wildcard). The full policy
   tree, policy mappings and policy constraints are **not** processed, so this
@@ -795,7 +804,7 @@ gracefully and the rest of the tool keeps working.
 ### CPAN distributions
 
 For provisioning, the complete set of CPAN distributions (the directly used
-modules plus their dependency closure), as resolved on **Perl 5.28**, is:
+modules plus their dependency closure), as resolved on **Perl 5.28.1**, is:
 
 ```
 CGI
@@ -819,11 +828,36 @@ Notes:
 - `CGI` was removed from the Perl core in 5.22, so on 5.28 it must be installed
   from CPAN.
 - `Convert-ASN1` is pulled in by `Crypt-X509` and `Crypt-PKCS10`.
-- `HTML-Parser`, `HTTP-Date`, `HTTP-Message`, `JSON`, `libwww-perl`, `Try-Tiny`
-  and `URI` make up the `LWP::UserAgent` stack used by the optional CRL
-  revocation check; omit them if the CRL feature is not used.
+- `HTML-Parser`, `HTTP-Date`, `HTTP-Message`, `libwww-perl`, `Try-Tiny` and
+  `URI` make up the `LWP::UserAgent` stack used for **all** outbound fetches (CRL,
+  OCSP, AIA chasing and the live-server check); omit them for a fully offline
+  decoder.
+- **`JSON`** (the CPAN front-end) is *not* required: the JWK/JWKS viewer uses
+  core **`JSON::PP`** (Perl ≥ 5.14). It appears in the closure above only because
+  the reference host happened to have `JSON` installed — a host without it runs
+  the JWK viewer unchanged.
 - Core modules used but not listed above (on 5.28): `MIME::Base64`,
   `Digest::SHA`, `Digest::MD5`, `File::Path`, `Encode`, `JSON::PP`.
+- Verified on **AIX 7.2 TL5** with Perl 5.28.1 (the primary native platform):
+  `perlmods.pl --noncore --dist` resolves exactly these 15 distributions.
+- On some hosts `perlmods.pl` leaves a few rows' distribution **unresolved**
+  (`?`) or marks **`Storable::Limit`** as *removed* — e.g. the `Convert::ASN1::*`
+  submodules (already covered by the `Convert-ASN1` distribution listed above)
+  and `Storable::Limit` (pulled in by the core `Storable`, depending on the
+  host's `Module::CoreList` data). Neither adds any install requirement beyond
+  the 15 distributions above.
+- **Hard vs. recommended:** `PREREQ_PM` holds only three hard prerequisites —
+  `CGI`, `Crypt-X509`, `Crypt-OpenSSL-X509`; MakeMaker flags these when missing.
+  The feature modules (`CryptX`, `Crypt-PKCS10`, `Crypt-OpenSSL-PKCS12`,
+  `Crypt-X509-CRL`, `LWP::UserAgent` + `URI`, `Math::BigInt`) are `recommends`, so
+  they never block the build and each missing one only disables its own feature.
+  On **Linux**, `perl Makefile.PL` additionally prints a report of every required
+  *and* optional module that is not installed (naming the feature each gap
+  disables), so a native, non-container install does not miss them silently. Pull
+  the complete set with `cpanm --installdeps --with-recommends .`.
+- A **container** install bundles the complete module set inside the image, so
+  the host's own Perl needs none of these; what `perlmods.pl` finds in the host
+  source tree is independent of what the container actually runs.
 
 Install the optional modules, e.g.:
 
@@ -1067,8 +1101,11 @@ SSLv3 support, lays out `SPOOL_DIR`, and ships the updated Apache config.
 path check gains three steps shown in the Path-validation panel: unknown
 critical-extension handling, Extended Key Usage nesting, and certificate-policy
 continuity (display only). **`ENFORCE_EKU` defaults to `1`**, so a chain whose
-leaf asserts an EKU that a CA above it does not permit now reports **REJECTED**
-where it previously read TRUSTED; set `ENFORCE_EKU = 0` to keep that a caution.
+leaf is left with **no** usable EKU purpose (every purpose it asserts forbidden by
+a CA above it) now reports **REJECTED** where it previously read TRUSTED; set
+`ENFORCE_EKU = 0` to keep that a caution. A leaf that keeps a usable purpose
+(e.g. `serverAuth`) while carrying an extra one its issuer does not list is a
+**caution**, not a reject — it stays TRUSTED.
 Unknown critical extensions are a **caution** by default (`STRICT_CRITICAL_EXT =
 0`). Both switches are documented in `decode_cer.cfg.sample`. Replace the scripts
 (or pull the new container image); nothing else changes.
@@ -1337,7 +1374,7 @@ not):
 | `$MAX_BLOCKS`    | `64`                            | Max number of PEM blocks accepted per request (independent of the byte cap); a larger input is refused. `0` disables |
 | `$TRUST_FORWARDED_PROTO` | `0`                     | `0` = detect HTTPS only via `$query->https` (this server terminates TLS). `1` = also trust `HTTPS=on` / `X-Forwarded-Proto: https`, **only** behind a trusted TLS-terminating reverse proxy |
 | `$STRICT_CRITICAL_EXT` | `0`                       | `1` = a path whose leaf/intermediate carries a **critical** extension the validator does not process is **REJECTED** (RFC 5280 §6.1.3(f)); `0` = flag it as a caution only |
-| `$ENFORCE_EKU`   | `1`                             | `1` = a leaf Extended Key Usage a constraining CA above it does not permit **REJECTS** the path (EKU nesting); `0` = flag it as a caution only |
+| `$ENFORCE_EKU`   | `1`                             | `1` = an EKU-nested path whose leaf is left with **no** usable standard (PKIX `id-kp`) purpose is **REJECTED**; `0` = caution only. A leaf that keeps a usable purpose while carrying an extra standard one its issuer omits is a caution, never a reject; vendor EKUs (Microsoft, Intel AMT, …) are out of nesting scope |
 | `$HSTS` | `max-age=63072000; includeSubDomains` | `Strict-Transport-Security` value, sent **only on HTTPS** responses (plain-HTTP intranet use unaffected). `''` disables it. Often set at the Apache vhost instead; the app also sends it as defense-in-depth |
 | `$ENABLE_PROXY`  | `1`                             | Master switch. The proxy is used iff this is true **and** `$PROXY` is non-empty; set `0` to disable a configured proxy quickly |
 | `$PROXY`         | `''`                            | Forward proxy URL (`''` = direct). Used by CRL, OCSP and the online check |

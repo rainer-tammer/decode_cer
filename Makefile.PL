@@ -18,6 +18,34 @@ use strict;
 use warnings;
 use ExtUtils::MakeMaker;
 
+# --- single source of truth for the non-core modules decode_cer loads directly.
+# HARD    = the tool will not start without them (also fed to PREREQ_PM, so
+#           MakeMaker flags them like any CPAN distribution).
+# FEATURE = each enables one feature and the tool degrades gracefully without it
+#           (also fed to runtime `recommends`).
+# The post-WriteMakefile block (Linux) reports any that are missing, so a native
+# non-container install sees the gaps that `recommends` modules otherwise hide.
+my @HARD = (
+    [ 'CGI'                  => 'CGI / mod_perl request handling' ],
+    [ 'Crypt::X509'          => 'pure-Perl certificate parser' ],
+    [ 'Crypt::OpenSSL::X509' => 'serial / modulus / fingerprints' ],
+);
+my @FEATURE = (
+    [ 'CryptX'                 => 'private-key decode, trust verify, CSPRNG' ],
+    [ 'Crypt::OpenSSL::PKCS12' => 'PKCS#12 / PFX read + build' ],
+    [ 'Crypt::PKCS10'          => 'CSR (PKCS#10) decode' ],
+    [ 'Crypt::X509::CRL'       => 'CRL decode' ],
+    [ 'LWP::UserAgent'         => 'CRL / OCSP / AIA / online-check fetch' ],
+    [ 'URI'                    => 'SSRF guard + IP pinning on outbound fetches' ],
+    [ 'Math::BigInt'           => 'large CRL serial numbers' ],
+);
+
+sub _module_available {
+    my ($mod) = @_;
+    ( my $pm = $mod ) =~ s{::}{/}g;
+    return eval { require "$pm.pm"; 1 } ? 1 : 0;
+}
+
 WriteMakefile(
     NAME             => 'decode_cer',
     VERSION_FROM     => 'decode_cer.mpl',     # single source: our $VERSION
@@ -38,11 +66,7 @@ WriteMakefile(
     # `perl Makefile.PL` warns about any that are missing, just like a normal
     # CPAN distribution. (MIME::Base64, Digest::*, Storable, File::*, POSIX,
     # Socket, IO::* and Time::* are Perl core and are not listed.)
-    PREREQ_PM => {
-        'CGI'                   => 0,          # CGI / mod_perl request handling
-        'Crypt::X509'           => 0,          # pure-Perl certificate parser
-        'Crypt::OpenSSL::X509'  => 0,          # serial/modulus/fingerprints
-    },
+    PREREQ_PM => { map { $_->[0] => 0 } @HARD },
 
     TEST_REQUIRES => {
         'Test::More' => 0,
@@ -66,15 +90,7 @@ WriteMakefile(
         },
         prereqs => {
             runtime => {
-                recommends => {
-                    'Crypt::OpenSSL::PKCS12' => 0,  # PKCS#12 / PFX read + build
-                    'Crypt::PKCS10'          => 0,  # decode certificate requests
-                    'Crypt::X509::CRL'       => 0,  # decode CRLs
-                    'CryptX'                 => 0,  # Crypt::PK::* trust verify + Crypt::PRNG CSPRNG
-                    'LWP::UserAgent'         => 0,  # CRL / OCSP / online-check fetch
-                    'URI'                    => 0,  # SSRF guard + IP pinning
-                    'Math::BigInt'           => 0,  # large CRL serials
-                },
+                recommends => { map { $_->[0] => 0 } @FEATURE },
             },
         },
     },
@@ -89,6 +105,41 @@ WriteMakefile(
     # MY::test (below) forwards them into the test-harness environment.
     macro     => { DECODE_CER_OPENSSL => '', DECODE_CER_KEYTOOL => '' },
 );
+
+# --- native-install module check (Linux) -----------------------------------
+# After the Makefile is written, report every direct non-core module that is not
+# installed. MakeMaker already warns about the hard PREREQ_PM ones, but the
+# `recommends` feature modules are NOT checked by `perl Makefile.PL`, so a native
+# (non-container) install would otherwise miss them silently. Informational only:
+# it never aborts - the tool degrades gracefully, and the container image ships
+# the full set regardless. Gated to Linux, where native non-container installs
+# are expected; AIX and other platforms are left untouched.
+if ( $^O eq 'linux' ) {
+    my @miss_hard    = grep { !_module_available( $_->[0] ) } @HARD;
+    my @miss_feature = grep { !_module_available( $_->[0] ) } @FEATURE;
+
+    if ( @miss_hard || @miss_feature ) {
+        my $bar = '-' x 70;
+        print "\n$bar\n";
+        print "decode_cer: missing Perl modules (not installed on this host)\n";
+        print "$bar\n";
+        if (@miss_hard) {
+            print "\nREQUIRED (the tool will not start until these are installed):\n";
+            printf "  %-24s  %s\n", $_->[0], $_->[1] for @miss_hard;
+        }
+        if (@miss_feature) {
+            print "\nOPTIONAL (each missing one disables only its own feature):\n";
+            printf "  %-24s  %s\n", $_->[0], $_->[1] for @miss_feature;
+        }
+        print "\nInstall the complete set (required + recommended) with:\n";
+        print "    cpanm --installdeps --with-recommends .\n";
+        print "or install the modules listed above via your OS packager or cpan.\n";
+        print "$bar\n\n";
+    }
+    else {
+        print "\ndecode_cer: all required and optional Perl modules are present.\n\n";
+    }
+}
 
 # Forward the DECODE_CER_OPENSSL / DECODE_CER_KEYTOOL make-macros into the
 # environment of the test harness, so `make test DECODE_CER_OPENSSL=/path` runs

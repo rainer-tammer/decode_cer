@@ -65,9 +65,22 @@ sign( 'int', 'root', 'root',
 # good leaf: serverAuth (permitted by int)
 sign( 'leaf_good', 'int', 'int',
       "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n" );
-# bad leaf: clientAuth only (NOT permitted by the serverAuth-only int)
+# bad leaf: clientAuth only (NOT permitted by the serverAuth-only int) -> the
+# EKU intersection is empty, so the cert is usable for nothing -> REJECT.
 sign( 'leaf_bad', 'int', 'int',
       "basicConstraints=CA:FALSE\nextendedKeyUsage=clientAuth\n" );
+# extra-purpose leaf: serverAuth (permitted) + codeSigning (NOT permitted by the
+# serverAuth-only int). serverAuth survives the nesting, so the cert stays valid
+# for TLS -> this must be a CAUTION, never a reject (the real-world Sectigo leaf
+# carrying an extra Intel-AMT EKU under a serverAuth/clientAuth-only CA).
+sign( 'leaf_extra', 'int', 'int',
+      "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth,codeSigning\n" );
+# Intel AMT leaf: serverAuth (permitted) + the Intel AMT remote-config vendor OID
+# 2.16.840.1.113741.1.2.3, which the serverAuth-only int does not (and should not)
+# enumerate. Vendor EKUs are out of nesting scope -> this must pass CLEANLY (OK,
+# not a caution), with the vendor OID reported as informational only.
+sign( 'leaf_amt', 'int', 'int',
+      "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth,2.16.840.1.113741.1.2.3\n" );
 # leaf with an unknown CRITICAL extension (private OID 1.2.3.4.5)
 sign( 'leaf_crit', 'int', 'int',
       "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n1.2.3.4.5=critical,DER:04:03:01:02:03\n" );
@@ -81,7 +94,7 @@ sign( 'leaf_disc', 'int', 'int',
       "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\ncertificatePolicies=1.3.6.1.4.1.99999.1\n" );
 
 my %D = map { $_ => der($_) }
-    qw/root int leaf_good leaf_bad leaf_crit int_pol leaf_pol leaf_disc/;
+    qw/root int leaf_good leaf_bad leaf_extra leaf_amt leaf_crit int_pol leaf_pol leaf_disc/;
 
 sub check_named {
   my ( $v, $name ) = @_;
@@ -106,10 +119,29 @@ is( main::_eku_label('1.3.6.1.5.5.7.3.1'), 'serverAuth', '_eku_label names serve
 
   my $bad = main::rfc5280_validate( [ @D{qw/leaf_bad int root/} ] );
   my $be  = check_named( $bad, 'Extended Key Usage' );
-  ok( $be && !$be->{ok}, 'clientAuth leaf under serverAuth-only CA fails EKU' );
-  like( $be->{detail}, qr/clientAuth.*restricts EKU to.*serverAuth/,
-        'EKU failure names the purpose and the constraint' );
-  ok( !$bad->{ok}, 'EKU violation rejects the path when ENFORCE_EKU=1' );
+  ok( $be && !$be->{ok}, 'clientAuth leaf under serverAuth-only CA fails EKU (no purpose survives)' );
+  like( $be->{detail}, qr/clientAuth, none permitted by.*serverAuth/,
+        'EKU failure names the dropped purpose and the constraint' );
+  ok( !$bad->{ok}, 'empty-intersection EKU rejects the path when ENFORCE_EKU=1' );
+
+  # extra forbidden purpose but serverAuth survives -> CAUTION, still accepted.
+  my $ex = main::rfc5280_validate( [ @D{qw/leaf_extra int root/} ] );
+  my $ee = check_named( $ex, 'Extended Key Usage' );
+  ok( $ee && $ee->{ok} && $ee->{warn},
+      'extra forbidden purpose with a surviving purpose is a caution, not a failure' );
+  like( $ee->{detail}, qr/codeSigning not permitted.*stays valid for.*serverAuth/,
+        'caution names the dropped purpose and the surviving one' );
+  ok( $ex->{ok}, 'path with a surviving EKU purpose is accepted even under ENFORCE_EKU=1' );
+
+  # Intel AMT vendor OID under a serverAuth-only CA: passes CLEANLY (not a caution),
+  # with the vendor purpose reported as informational.
+  my $amt = main::rfc5280_validate( [ @D{qw/leaf_amt int root/} ] );
+  my $ae  = check_named( $amt, 'Extended Key Usage' );
+  ok( $ae && $ae->{ok} && !$ae->{warn},
+      'Intel AMT vendor EKU is not a nesting violation (passes cleanly, no caution)' );
+  like( $ae->{detail}, qr/vendor\/application EKU.*intelAmtProvisioning.*not enumerated/,
+        'vendor EKU is reported as informational' );
+  ok( $amt->{ok}, 'Intel AMT provisioning cert is accepted under ENFORCE_EKU=1' );
 }
 {
   local $main::ENFORCE_EKU = 0;

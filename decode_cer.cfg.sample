@@ -70,8 +70,11 @@
 #   *critical* extension the validator does not process (RFC 5280 6.1.3(f));
 #   0 (default) = flag it as a caution only.
 #STRICT_CRITICAL_EXT = 0
-# ENFORCE_EKU: 1 (default) = reject a leaf whose Extended Key Usage a CA above
-#   it does not permit (EKU nesting); 0 = flag it as a caution only.
+# ENFORCE_EKU: 1 (default) = reject an EKU-nested path whose leaf is left with no
+#   usable standard (PKIX id-kp) purpose; 0 = flag it as a caution only. A leaf
+#   that keeps a usable purpose but carries an extra standard one its issuer omits
+#   is a caution, never a reject. Vendor EKUs (Microsoft, Intel AMT, ...) are out
+#   of nesting scope and never reject.
 #ENFORCE_EKU = 1
 
 # --- HSTS -----------------------------------------------------------------
