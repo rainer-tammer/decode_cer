@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.2.8';
+our $VERSION = '1.3.0';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -57,6 +57,16 @@ our $MAX_BLOCKS = 64;
 # honour HTTPS=on / X-Forwarded-Proto: https. Never enable with an untrusted
 # front end - a client could then forge the header and unlock key handling.
 our $TRUST_FORWARDED_PROTO = 0;
+
+# RFC 5280 path-validation strictness (both shown in the Path-validation panel).
+# STRICT_CRITICAL_EXT: when 1, a path carrying a *critical* extension the
+#   validator does not process (RFC 5280 6.1.3(f)) is REJECTED; when 0 (default)
+#   it is only flagged as a caution, so an unusual-but-benign critical extension
+#   does not flip a chain to REJECTED.
+# ENFORCE_EKU: when 1 (default), a leaf Extended Key Usage that a constraining CA
+#   above it does not permit REJECTS the path; set 0 to flag it as a caution only.
+our $STRICT_CRITICAL_EXT = 0;
+our $ENFORCE_EKU         = 1;
 
 # HTTP Strict-Transport-Security header value, sent ONLY on HTTPS responses 
 #(so a plain-HTTP intranet deployment is unaffected). '' disables it. Set via 
@@ -716,6 +726,8 @@ our %CFG_TYPE = (
   MAX_POST                => 'i',
   MAX_BLOCKS              => 'i',
   TRUST_FORWARDED_PROTO   => 'b',
+  STRICT_CRITICAL_EXT     => 'b',
+  ENFORCE_EKU             => 'b',
   HSTS                    => 's',
   ENABLE_PROXY            => 'b',
   PROXY                   => 's',
@@ -1619,6 +1631,109 @@ sub _ext_by_oid
     $p += $tot;
   }
   return ();
+}
+
+# Every extension in a cert as { oid => dotted, crit => 0|1 }, in DER order.
+# Built on the same extensions walk as _ext_by_oid.
+sub _ext_list
+{
+  my $der  = shift;
+  my $exts = _extensions_der($der);
+  return () unless defined $exts;
+  my @out;
+  my $p = 0;
+  while ( $p < length $exts )
+  {
+    my ( $t, $hl, $len, $tot ) = _tlv( $exts, $p );
+    last unless $t == 0x30;
+    my $ec = $p + $hl;
+    my ( $ot, $oh, $ol, $otot ) = _tlv( $exts, $ec );
+    if ( $ot == 0x06 )
+    {
+      my $oid = _der_oid( substr( $exts, $ec + $oh, $ol ) );
+      my $q   = $ec + $otot;
+      my $crit = 0;
+      my ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q );
+      $crit = ord( substr( $exts, $q + $ch, 1 ) ) ? 1 : 0 if $ct == 0x01;
+      push @out, { oid => $oid, crit => $crit };
+    }
+    $p += $tot;
+  }
+  return @out;
+}
+
+# Extension OIDs whose semantics decode_cer processes or safely renders, so a
+# *critical* one of these does not trip the unknown-critical-extension check
+# (RFC 5280 6.1.3(f)). Everything else, when critical, is flagged.
+our %KNOWN_CRIT_EXT = map { $_ => 1 } qw( 2.5.29.14 2.5.29.15 2.5.29.17 2.5.29.18 2.5.29.19 2.5.29.30 2.5.29.31 2.5.29.32 2.5.29.33 2.5.29.35 2.5.29.36 2.5.29.37 2.5.29.54 1.3.6.1.5.5.7.1.1 1.3.6.1.5.5.7.1.3 );
+
+# Readable label for an EKU OID (standard name when known, else the OID).
+sub _eku_label
+{
+  my $oid = shift;
+  return 'anyExtendedKeyUsage' if $oid eq '2.5.29.37.0';
+  return $EKU_NAME{$oid}[0] if exists $EKU_NAME{$oid};
+  return $oid;
+}
+
+# The set of EKU purposes a cert asserts, as { OID => 1 }, or undef when the cert
+# carries no ExtKeyUsage extension (i.e. unrestricted). Crypt::X509 returns the
+# well-known purposes by name and the rest as dotted OIDs (plus a stray 'critical'
+# token for a critical extension); both are normalised to OIDs here.
+sub _cert_eku_set
+{
+  my $der = shift;
+  my $cd  = eval { Crypt::X509->new( cert => $der ) };
+  return undef if !$cd || $cd->error;
+  my $eku = eval { $cd->ExtKeyUsage };
+  return undef unless $eku && @$eku;
+  my %set;
+  for my $e (@$eku)
+  {
+    next if $e =~ /^critical$/i;
+    my $oid = ( $e =~ /^[\d.]+$/ )            ? $e
+            : ( $EKU_BY_NAME{ lc $e } )       ? $EKU_BY_NAME{ lc $e }
+            :                                   $e;
+    $set{$oid} = 1;
+  }
+  return keys %set ? \%set : undef;
+}
+
+# Well-known certificate-policy OIDs, for a readable label in the policy row.
+our %POLICY_NAME = (
+  '2.5.29.32.0'      => 'anyPolicy',
+  '2.23.140.1.1'     => 'EV',
+  '2.23.140.1.2.1'   => 'DV',
+  '2.23.140.1.2.2'   => 'OV',
+  '2.23.140.1.2.3'   => 'IV',
+);
+sub _policy_label
+{
+  my $oid = shift;
+  return exists $POLICY_NAME{$oid} ? "$oid ($POLICY_NAME{$oid})" : $oid;
+}
+
+# The certificatePolicies OIDs a cert asserts, as { OID => 1 }, or undef when the
+# cert carries no certificatePolicies extension.
+sub _cert_policies
+{
+  my $der = shift;
+  my ( undef, $val ) = _ext_by_oid( $der, '0603551D20' );   # 2.5.29.32
+  return undef unless defined $val;
+  my %set;
+  my ( $t, $hl, $len ) = _tlv( $val, 0 );
+  return \%set unless $t == 0x30;
+  my $q = $hl;
+  my $end = $hl + $len;
+  while ( $q < $end )
+  {
+    my ( $pt, $ph, $pl, $ptot ) = _tlv( $val, $q );
+    last unless $pt == 0x30;
+    my ( $ot, $oh, $ol ) = _tlv( $val, $q + $ph );
+    $set{ _der_oid( substr( $val, $q + $ph + $oh, $ol ) ) } = 1 if $ot == 0x06;
+    $q += $ptot;
+  }
+  return \%set;
 }
 
 # INTEGER content bytes -> number (small, non-negative values: SkipCerts etc.).
@@ -13928,6 +14043,85 @@ sub rfc5280_validate
     }
   }
 
+  #--- unknown critical extensions (RFC 5280 6.1.3(f)) ----------------------
+  # Leaf + intermediates; the self-signed anchor is trusted by membership and its
+  # extensions are the store's business (as the name-constraint pass treats it).
+  my $uce;
+  for my $i ( 0 .. $n - 2 )
+  {
+    for my $e ( _ext_list( $chain->[$i] ) )
+    {
+      next unless $e->{crit} && !$KNOWN_CRIT_EXT{ $e->{oid} };
+      $uce = { cn => _cn_of_der( $chain->[$i] ), oid => $e->{oid} };
+      last;
+    }
+    last if $uce;
+  }
+
+  #--- Extended Key Usage nesting (opt-in) ----------------------------------
+  # A leaf purpose must be permitted by every CA above it that constrains EKU (a
+  # CA with no EKU, or with anyExtendedKeyUsage, imposes no limit). This is the
+  # CA/Browser-Forum + Microsoft nesting rule, not core RFC 5280.
+  my $eku_fail;
+  my $leaf_eku = _cert_eku_set( $chain->[0] );
+  if ( $leaf_eku && !$leaf_eku->{'2.5.29.37.0'} )
+  {
+    CA: for my $i ( 1 .. $n - 1 )
+    {
+      my $ca_eku = _cert_eku_set( $chain->[$i] );
+      next unless $ca_eku;                                 # no EKU ext = no limit
+      next if $ca_eku->{'2.5.29.37.0'};                    # anyEKU = no limit
+      for my $pu ( sort keys %$leaf_eku )
+      {
+        next if $ca_eku->{$pu};
+        $eku_fail = '&laquo;' . esc( _cn_of_der( $chain->[0] ) ) . '&raquo; asserts '
+                  . esc( _eku_label($pu) ) . ' but &laquo;'
+                  . esc( _cn_of_der( $chain->[$i] ) ) . '&raquo; restricts EKU to '
+                  . esc( join( ', ', map { _eku_label($_) } sort keys %$ca_eku ) );
+        last CA;
+      }
+    }
+  }
+  my $ce_strict = $STRICT_CRITICAL_EXT ? 1 : 0;
+
+  #--- certificate-policy continuity (display only; RFC 5280 6.1 subset) -----
+  # Shows which policy OIDs run contiguously leaf->root (anyPolicy acts as a
+  # wildcard at a level). The full policy tree / mappings / constraints are NOT
+  # processed - this is informational, never a reject.
+  my @pol_sets = map { _cert_policies( $chain->[$_] ) } 0 .. $n - 2;
+  my ( $pol_detail, $pol_warn );
+  if ( !grep { defined } @pol_sets )
+  {
+    $pol_detail = 'no certificate policies in the chain';
+  }
+  else
+  {
+    my $leaf_pol = $pol_sets[0];
+    my @cand = $leaf_pol ? grep { $_ ne '2.5.29.32.0' } keys %$leaf_pol : ();
+    my @cont;
+    for my $P (@cand)
+    {
+      my $ok = 1;
+      for my $s (@pol_sets) { $ok = 0, last unless $s && ( $s->{$P} || $s->{'2.5.29.32.0'} ); }
+      push @cont, $P if $ok;
+    }
+    if (@cont)
+    {
+      $pol_detail = 'policy ' . esc( join( ', ', map { _policy_label($_) } sort @cont ) )
+                  . ' present leaf&rarr;root';
+    }
+    elsif ( $leaf_pol && $leaf_pol->{'2.5.29.32.0'} )
+    {
+      $pol_detail = 'leaf asserts anyPolicy';
+    }
+    else
+    {
+      $pol_detail = 'certificate policies present but not continuous to the root '
+                  . '(not enforced)';
+      $pol_warn = 1;
+    }
+  }
+
   my ( $nc_ok, $pl_ok, $ku_ok ) = ( !$nc_fail, !$pl_fail, !$ku_fail );
   my $perm_sum = @perm_dns_summary
       ? ' (' . join( ', ', @perm_dns_summary[ 0 .. ( @perm_dns_summary > 3 ? 2 : $#perm_dns_summary ) ] )
@@ -13946,8 +14140,32 @@ sub rfc5280_validate
     { name => 'CA certificate', ok => $ku_ok,
       detail => $ku_ok ? 'every issuer asserts basicConstraints cA:TRUE (and keyCertSign where KeyUsage is present)'
                        : $ku_fail },
+    { name => 'Critical extensions',
+      ok   => ( $uce && $ce_strict ) ? 0 : 1,
+      warn => ( $uce && !$ce_strict ) ? 1 : 0,
+      detail => $uce
+          ? ( 'unprocessed critical extension <code>' . esc( $uce->{oid} )
+            . '</code> in &laquo;' . esc( $uce->{cn} ) . '&raquo;'
+            . ( $ce_strict ? '' : ' &ndash; not enforced (set STRICT_CRITICAL_EXT=1 to reject)' ) )
+          : 'every critical extension in the path is recognized' },
+    { name => 'Certificate policies', ok => 1, warn => ( $pol_warn ? 1 : 0 ),
+      detail => $pol_detail },
   );
-  return { ok => ( $nc_ok && $pl_ok && $ku_ok ), checks => \@checks };
+  if ($leaf_eku)                                           # only when there is EKU to check
+  {
+    push @checks, {
+      name => 'Extended Key Usage',
+      ok   => ( $eku_fail && $ENFORCE_EKU ) ? 0 : 1,
+      warn => ( $eku_fail && !$ENFORCE_EKU ) ? 1 : 0,
+      detail => $eku_fail
+          ? ( $eku_fail . ( $ENFORCE_EKU ? '' : ' &ndash; not enforced (ENFORCE_EKU is off)' ) )
+          : 'leaf EKU is permitted by every constraining CA',
+    };
+  }
+  my $overall = $nc_ok && $pl_ok && $ku_ok
+      && !( $uce && $ce_strict )
+      && !( $eku_fail && $ENFORCE_EKU );
+  return { ok => $overall, checks => \@checks };
 }
 
 sub verify_trust_store
@@ -14133,8 +14351,10 @@ sub trust_section
         my $prows = qq{<tr><th>RFC 5280 check</th><th>Result</th></tr>\n};
         for my $c ( @{ $pv->{checks} } )
         {
-          my ( $vt, $vcl ) = $c->{ok} ? ( '&#10003; OK', 'st-success' )
-                                      : ( '&#10007; FAIL', 'st-failed' );
+          my ( $vt, $vcl ) =
+                $c->{warn} ? ( '&#9888; CAUTION', 'rev-unknown' )
+              : $c->{ok}   ? ( '&#10003; OK',     'st-success' )
+              :              ( '&#10007; FAIL',   'st-failed' );
           $prows .= row( esc( $c->{name} ),
               qq{<span class="$vcl pv-verdict">$vt</span> }
             . qq{<span class="pv-detail">} . $c->{detail} . qq{</span>} );

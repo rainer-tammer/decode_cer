@@ -11,7 +11,7 @@ This document describes how to install both as RPM packages from the openSUSE
 Build Service (OBS) project `devel:languages:perl` instead of building them
 with `cpan`.
 
-Tested on 2026-12-05 with SLES 15 SP7, x86_64, `decode_cer` 1.2.8.
+Tested on 2026-12-05 with SLES 15 SP7, x86_64, `decode_cer` 1.3.0.
 
 > **These specifics are a snapshot.** The RPM versions, the repository
 > signing-key fingerprint and its dates, and the exact dependency version

@@ -550,11 +550,12 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.2.8</span>
+      <span class="pill">v1.3.0</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
     <nav>
+<div class="nav-group"><div class="nav-group-label">[1.3.0] - 2026-12-05</div><a href="#added">Added</a><a href="#config">Config</a></div>
 <div class="nav-group"><div class="nav-group-label">[1.2.8] - 2026-12-05</div><a href="#added">Added</a><a href="#documented">Documented</a></div>
 <div class="nav-group"><div class="nav-group-label">[1.2.7] - 2026-12-05</div><a href="#added">Added</a><a href="#changed">Changed</a><a href="#fixed">Fixed</a><a href="#documented">Documented</a></div>
 <div class="nav-group"><div class="nav-group-label">[1.2.6] - 2026-12-05</div><a href="#added">Added</a><a href="#fixed">Fixed</a><a href="#note">Note</a></div>
@@ -583,8 +584,17 @@
 
     <div class="content">
 
-<section id="128---2026-12-05">
+<section id="130---2026-12-05">
 <div class="section-kicker">01</div>
+<h2>[1.3.0] - 2026-12-05</h2>
+<p>Deepens RFC 5280 path validation. <strong>The trust verdict can change on upgrade:</strong> a chain with a genuine EKU-nesting violation now reports <strong>REJECTED</strong> where it previously read TRUSTED (configurable). No change to decoding or to the three existing path checks.</p>
+<h3 id="added">Added</h3>
+<ul><li><strong>Unknown critical-extension handling (RFC 5280 §6.1.3(f)).</strong> A leaf or intermediate carrying a <em>critical</em> extension the validator does not process is flagged in the Path-validation panel. Default is a <strong>caution</strong> (so an unusual-but-benign critical extension does not flip a chain to REJECTED); set <code>STRICT_CRITICAL_EXT = 1</code> to make it <strong>REJECTED</strong>.</li><li><strong>Extended Key Usage nesting.</strong> When the leaf asserts an EKU, every CA above it that constrains EKU (without <code>anyExtendedKeyUsage</code>) must permit each leaf purpose; a forbidden purpose is <strong>REJECTED</strong> by default (<code>ENFORCE_EKU = 1</code>; set <code>0</code> for a caution). This is the CA/Browser-Forum + Microsoft nesting rule, not core RFC 5280.</li><li><strong>Certificate-policy continuity (display only).</strong> The panel now shows which policy OIDs run contiguously leaf→root (anyPolicy as a wildcard), with the well-known CA/B policies labelled (DV/OV/EV/IV). The full policy tree, mappings and constraints are still not processed; this never rejects a path.</li></ul>
+<h3 id="config">Config</h3>
+<ul><li>New booleans <code>STRICT_CRITICAL_EXT</code> (default <code>0</code>) and <code>ENFORCE_EKU</code> (default <code>1</code>), both documented in <code>decode_cer.cfg.sample</code> and the README.</li></ul>
+</section>
+<section id="128---2026-12-05">
+<div class="section-kicker">02</div>
 <h2>[1.2.8] - 2026-12-05</h2>
 <p>Adds a JWK / JWKS viewer and a friendlier &quot;wrong ecosystem&quot; hint. No change to the existing decode paths or the trust verdict.</p>
 <h3 id="added">Added</h3>
@@ -593,7 +603,7 @@
 <ul><li><strong>Glossary</strong> gains JWK, JWKS, x5c and SPKI TLV entries (in-app and README), and a JWK decode-flow diagram in the README.</li></ul>
 </section>
 <section id="127---2026-12-05">
-<div class="section-kicker">02</div>
+<div class="section-kicker">03</div>
 <h2>[1.2.7] - 2026-12-05</h2>
 <p>OCSP joins the revocation proxy↔direct fallback, completing the resilience work begun in 1.2.6. No change to certificate decoding or the trust verdict.</p>
 <h3 id="added">Added</h3>
@@ -606,7 +616,7 @@
 <ul><li><strong>README glossary.</strong> A glossary, grouped by letter, now defines the abbreviations the tool and its output use (AIA, CRL, OCSP, SAN, SCT, SPKI, STARTTLS, X.509, …) plus the wider PKI/TLS/web-security terms that place them in context (PKI, PKIX, HSTS, ACME, CA/B Forum, JWT, mTLS, …).</li><li><strong>Container hardening: the deferred &quot;S8&quot; audit items.</strong> README <em>Security notes</em> now records which container-audit findings are intentionally <strong>not</strong> applied — a non-root in-image <code>USER</code> and a toolchain-stripping multi-stage build — and why they are a deliberate trade-off (not an escalation path) under the shipped rootless, read-only-root-FS Quadlet, rather than an oversight.</li></ul>
 </section>
 <section id="126---2026-12-05">
-<div class="section-kicker">03</div>
+<div class="section-kicker">04</div>
 <h2>[1.2.6] - 2026-12-05</h2>
 <p>Online-check proxy control and revocation resilience. No change to certificate decoding or the trust verdict.</p>
 <h3 id="added">Added</h3>
@@ -617,14 +627,14 @@
 <ul><li>OCSP uses a distinct openssl-POST fetch path; its proxy↔direct fallback is not yet included (CRL and AIA are), to keep this change bounded.</li></ul>
 </section>
 <section id="125---2026-12-05">
-<div class="section-kicker">04</div>
+<div class="section-kicker">05</div>
 <h2>[1.2.5] - 2026-12-05</h2>
 <p>Container hardening and operational polish. No change to certificate decoding or the trust verdict.</p>
 <h3 id="changed">Changed</h3>
 <ul><li><strong>Read-only root filesystem by default.</strong> The Quadlet unit sets <code>ReadOnly=true</code> with tmpfs for <code>/run</code>, <code>/tmp</code> and <code>/var/log/httpd</code> (the entrypoint recreates <code>/run/httpd</code>). Persistent state stays on the cache volume; Apache logs become ephemeral — use <code>podman logs</code>. <code>ReadOnly=false</code> opts out.</li><li><strong>Automatic base-image digest pinning.</strong> <code>make container</code> / <code>build.sh</code> resolve the ubi9 tag to its current registry digest and build every layer against that snapshot. <code>BASE_IMAGE=…@sha256:&lt;hex&gt;</code> is used verbatim; <code>PIN_BASE=0</code> disables it.</li><li><strong>Read-only-FS probe (admin diagnostic).</strong> An opt-in table on the landing page reports per-path writability, to confirm the read-only mounts. Triple-gated — container + <code>DECODE_CER_RWPROBE=1</code> (default 0) + <code>?rwprobe=1</code> — so it is off in production and inert on a native install. See CONTAINER.install.md 11.1.</li><li><strong>Installer restart hint.</strong> <code>install.sh</code> advises a scope-aware <code>systemctl [--user] restart decode_cer</code> when the service is already running.</li><li><strong>SLES 15 SP7 install guide.</strong> New companion doc <code>INSTALL-additional-Perl-modules-SLES15-SP7.md</code> for installing the two required XS modules from the openSUSE <code>devel:languages:perl</code> repo; linked from README.</li><li><strong>Nav:</strong> the top result-page button row now matches the bottom&#x27;s spacing.</li></ul>
 </section>
 <section id="124---2026-12-04">
-<div class="section-kicker">05</div>
+<div class="section-kicker">06</div>
 <h2>[1.2.4] - 2026-12-04</h2>
 <p>Hardening release: fixes for an external security/consistency audit. No new features and no behavioural change for well-formed certificates; the trust verdict for a compliant chain is unchanged.</p>
 <h3 id="security">Security</h3>
@@ -635,7 +645,7 @@
 <ul><li><strong>Config: every key is now in the sample, and the container config is split.</strong> The seven keys added in 1.2.4 (<code>AIA_MAX_URLS</code>, <code>AIA_MAX_FETCHES</code>, <code>REQ_BUDGET</code>, <code>CSR_MAIL_SENDER_DOMAINS</code>, <code>CSR_MAIL_RECIPIENTS</code>, <code>CSR_MAIL_MAX_RCPT</code>, <code>CSR_MAIL_TOKEN_TTL</code>) were missing from <code>decode_cer.cfg.sample</code>; all keys are now present, each shown at its default. A new optional base-config layer is loaded before <code>/etc/decode_cer.cfg</code> when <code>DECODE_CER_BASE_CFG</code> is set and is overridden by it. The container uses it: image-fixed settings (OpenSSL paths, docroot, cache/trust layout) move to a baked read-only <code>decode_cer.base.cfg</code>, and the mounted <code>decode_cer.cfg.container</code> now lists only admin-tunable keys, each at its default. Documented in README.md and CONTAINER.install.md.</li><li><strong>Navigation: consistent back-links atop result pages.</strong> All &quot;Tools&quot; links use the <code>← Tools</code> (arrow) form, and the decode/PFX/JKS/online result pages now carry both a blue <strong>New query</strong> button and <strong>← Tools</strong> at the top — the same pair shown at the bottom — so starting over or returning to the picker is one click from the top of a result.</li><li><strong>No warning spam when a new numeric config key is left blank.</strong> The new <code>CSR_MAIL_MAX_RCPT</code>, <code>CSR_MAIL_TOKEN_TTL</code>, <code>REQ_BUDGET</code>, <code>AIA_MAX_URLS</code> and <code>AIA_MAX_FETCHES</code> keys fall back to their defaults when set empty, instead of emitting an <code>uninitialized value in numeric gt</code> warning to the error log.</li></ul>
 </section>
 <section id="123---2026-12-04">
-<div class="section-kicker">06</div>
+<div class="section-kicker">07</div>
 <h2>[1.2.3] - 2026-12-04</h2>
 <p>Consolidated release of all work since 1.0.7.</p>
 <h3 id="added">Added</h3>
@@ -648,14 +658,14 @@
 <ul><li>The mail feature is off by default and must stay behind a network ACL: CR/LF stripped from header values, addresses format-checked, attachment re-parsed server-side, SMTP connection per request, and no plaintext fallback.</li></ul>
 </section>
 <section id="107---2026-12-03">
-<div class="section-kicker">07</div>
+<div class="section-kicker">08</div>
 <h2>[1.0.7] - 2026-12-03</h2>
 <p>Feature release: two new read-only browse tools, plus a summary index so their lists do not re-decode every certificate on each view.</p>
 <h3 id="added">Added</h3>
 <ul><li><strong>Trust Store Viewer</strong> (new tool tile). Browses the primed public root stores (Mozilla / Chrome / Microsoft / Apple) and the enterprise CAs in <code>customer-trusted-ca.d</code>, in two tabs. Each public root shows which stores carry it (per-store badges), its trust/distrust status (including the Chrome SCTNotAfter constraint, with distrusted roots behind a toggle), key, expiry and SHA-256. Client-side filter box; click any row for the full decode; per-cert <strong>PEM download</strong>.</li><li><strong>Cached CA Viewer</strong> (new tool tile; shown when the CA cache is enabled). Browses the harvested intermediates/roots used for chain completion - role (Root / Intermediate), issuer, key, expiry, SHA-256 - with the same filter / detail / PEM-download affordances and a clear &quot;caching is not trust&quot; note.</li><li><strong>Per-certificate detail</strong> reuses the full decoder, so &quot;View&quot; shows every field, extension and SCT, not a reduced summary.</li><li><strong>Summary index</strong> so the viewer lists do not re-decode hundreds of certificates on each view: a per-process memo backed by an on-disk index under the cache volume (<code>.viewer_public.idx</code> / <code>.viewer_cache.idx</code> / <code>.viewer_custom.idx</code>), each keyed on a cheap signature of its sources (the trust-bundle mtimes, which change only on prime; the cache / customer dir file-set otherwise) and rebuilt automatically only when that changes. Browser distrust is recomputed per view (it depends on live data), needing no parse.</li></ul>
 </section>
 <section id="106---2026-12-01">
-<div class="section-kicker">08</div>
+<div class="section-kicker">09</div>
 <h2>[1.0.6] - 2026-12-01</h2>
 <p>Feature and packaging release focused on the container deployment path and on removing several deploy-time footguns. No security regressions; the 1.0.5 hardening is carried forward unchanged.</p>
 <h3 id="fixed">Fixed</h3>
@@ -666,7 +676,7 @@
 <ul><li><strong>Configurable container subnet.</strong> Podman&#x27;s default bridge is <code>10.88.0.0/16</code>; on a site that routes that range the container became unreachable. A new <code>decode_cer.network</code> Quadlet unit puts the container on its own network with an editable <code>Subnet=</code> (default <code>10.89.0.0/24</code>), wired into both <code>.container</code> units via <code>Network=</code>. The ctl/<code>podman run</code> path honours <code>SUBNET=</code> / <code>NETWORK=</code> from <code>decode_cer.env</code> (auto-creating the network). <code>container_uninstall</code> lists the leftover <code>podman network rm decode_cer</code>. Documented in §9.1.</li><li><strong>Directory / mount / permission map</strong> (<code>CONTAINER.install.md</code> §4.4): every host and in-volume directory the deployment uses, with owner, mode and read-only vs read-write status - the read-only <code>/etc/decode_cer</code> config tree and the single writable <code>decode_cer-cache</code> volume (<code>cache/</code>, <code>crl/</code>, <code>tmp/</code>, <code>trusted-ca.d/</code>).</li><li><strong><code>make container_uninstall</code> now reports what it did NOT remove.</strong> It prints concrete removal commands for the built images (<code>localhost/decode_cer</code> and the <code>decode_cer-openssl</code> base), any stray container, the optional host-scheduled prime units, and — with <code>PURGE=1</code> — the volume or config dir if they could not be removed, plus a reminder to uninstall the other scope if used.</li><li><strong>The build warns when it omits Java.</strong> <code>make container</code> without <code>WITH_JAVA=1</code> now prints a note that the JKS keystore tab will be absent and how to enable it, so the missing tile is no longer a surprise (JKS needs a JRE in the image; it is a build option, not runtime config, so <code>make container_configure</code> cannot add it).</li><li><strong><code>make container</code> forwards <code>WITH_JAVA</code> / <code>OPENSSL_SHA256</code> / <code>BUILD_FORMAT</code></strong> so it matches the manual build steps.</li><li><strong><code>make container_install</code> / <code>container_uninstall</code> / <code>container_configure</code>.</strong> <code>container_install</code> creates <code>/etc/decode_cer{,/tls,/customer-trusted-ca.d}</code>, installs the Quadlet units and <code>decode_cer-ctl.sh</code>, and prompts before overwriting existing config (backing up to <code>.bak</code>; <code>FORCE=1</code> to overwrite, non-TTY keeps). <code>container_configure</code> runs an interactive editor that writes <code>decode_cer.env</code> + <code>decode_cer.cfg</code> from the templates. All <code>container_*</code> targets refuse to run on non-Linux (e.g. AIX) or without a suitable podman (<code>preflight.sh</code>).</li><li><strong><code>decode_cer.env.container</code> template</strong> (commented, <code>### MUST CHANGE ###</code> on required keys).</li><li><strong><code>ENABLE_ONLINE_CHECK</code> and <code>LOCAL_NETWORK</code></strong> added to the container config template and documented (online-check availability; proxy-exclude list).</li><li><strong>About dialog shows the deployment environment</strong> (Native / Container (Podman|Docker)) via a new <code>_deploy_env()</code>.</li><li><strong>Apache 2.2 and 2.4 <code>certtool.conf</code> samples</strong> (mod_perl, replacing the old fcgid config).</li><li><strong>Container runtime install notes</strong> for SLES 15 SP7 and Rocky/RHEL 10.</li></ul>
 </section>
 <section id="105---2026-11-29">
-<div class="section-kicker">09</div>
+<div class="section-kicker">10</div>
 <h2>[1.0.5] - 2026-11-29</h2>
 <p>Follow-up security release addressing an external re-audit of 1.0.4. Fixes two regressions introduced in 1.0.3/1.0.4 and hardens several residuals. Optional one-time cleanup on upgrade: <code>rm -f /www/certcache/crl/*.idx</code> (see the README).</p>
 <h3 id="fixed-regressions">Fixed (regressions)</h3>
@@ -676,7 +686,7 @@
 <p>Still residual (documented, lower exposure): F2 key-usage / path-length / name- constraint checks, and HTTPS CRL/OCSP connection pinning.</p>
 </section>
 <section id="104---2026-11-29">
-<div class="section-kicker">10</div>
+<div class="section-kicker">11</div>
 <h2>[1.0.4] - 2026-11-29</h2>
 <h3 id="added">Added</h3>
 <ul><li><strong>&quot;Delivered by server&quot; pill.</strong> In the online check, every certificate the host actually sent in its TLS handshake now carries a blue <em>Delivered by server</em> pill, the complement of the grey <em>Cached</em> pill shown on certificates that had to be completed from the local CA cache. This makes the provenance of each chain certificate explicit (served vs. cache-completed). The pill appears only in the online check; pasted/uploaded chains are unaffected.</li><li><strong>Download-TTL countdown.</strong> On the pages that hold a server-side private-key bundle (the generated-CSR key panel and the decoded-certificate conversion panel), a centered <em>Download TTL: hh:mm:ss</em> clock in the title bar counts down how long the download links stay valid before the bundle is reaped (<code>$CONV_BUNDLE_TTL</code>). It is shown only where the TTL really deletes something.</li><li><strong>Test suite can be pointed at a specific <code>openssl</code> (and <code>keytool</code>).</strong> The openssl-backed tests resolve the binary via <code>t/testlib.pl</code> (<code>find_openssl</code> / <code>find_keytool</code>): <code>$DECODE_CER_OPENSSL</code> → <code>$OPENSSL</code> → common locations (<code>/usr/bin</code>, <code>/usr/local/openssl/bin</code>, <code>/opt/freeware/bin</code>, <code>/usr/local/bin</code>) → <code>$PATH</code>. Previously four of them hard-coded <code>/usr/bin/openssl</code> and silently skipped on hosts (such as AIX) where the real build lives elsewhere. Run the suite against a specific build with either form: <code>make test DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl</code> or <code>DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl prove -I. t/</code>.</li></ul>
@@ -686,7 +696,7 @@
 <ul><li><strong>Conversion downloads showed a raw error page.</strong> When a download session had expired (the server-side key bundle was already reaped), or when conversion was requested without HTTPS + &quot;Allow conversion&quot;, the handler returned a <code>text/plain</code> 4xx, which Apache wrapped in its own raw <code>ErrorDocument</code>, dumping HTML source into the browser. Both cases now render a proper, styled page (HTTP 200) with a <em>New query</em> action, matching the rest of the tool.</li><li><strong>Encrypted-key download with no password.</strong> Requesting an AES-256 encrypted private key (<code>key_enc</code> / <code>key_der_enc</code>) without entering a password now shows a styled <em>Password required</em> banner and lets the user enter one, instead of producing an unusable file.</li><li><strong>Proxy mentioned only when one is configured.</strong> The decoding spinner&#x27;s revocation note and the OCSP result note now append &quot;through the proxy&quot; / &quot;(via the proxy)&quot; only when a proxy is active; a direct deployment no longer refers to a proxy that is not there.</li><li><strong>Documentation tables rendered a phantom column.</strong> A table cell containing a literal <code>|</code> inside an inline code span (e.g. the footer example `<code> </code>decode_cer vX.Y.Z | openssl vX.Y.Z<code> </code><code>) was split on that pipe by the Markdown renderer, adding a stray column that shifted the whole table (the </code>$CONTACT_EMAIL<code> row in the configuration table). </code>render-doc.pl<code> now splits table rows only on pipes outside code spans and honours </code>\|`, and normalises every row to the header&#x27;s column count.</li><li><strong>Wide configuration tables overflowed the page.</strong> Long inline-code values (e.g. the <code>$VALIDITY_PERIODE</code> schedule) were set <code>white-space:nowrap</code>, forcing horizontal scrolling. Such values now wrap; the identifier (first) column still stays on one line.</li></ul>
 </section>
 <section id="103---2026-11-29">
-<div class="section-kicker">11</div>
+<div class="section-kicker">12</div>
 <h2>[1.0.3] - 2026-11-29</h2>
 <p>Security release addressing an external audit. Delivered in stages. <strong>Upgrading from 1.0.1 requires a one-time directory/config migration: see &quot;Upgrading from 1.0.1 to 1.0.3&quot; in the README.</strong></p>
 <h3 id="security-trust-anchor-directory-model-l1">Security: trust-anchor directory model (L1)</h3>
@@ -703,13 +713,13 @@
 <ul><li><strong>Legacy PKCS#12 export is off by default (L6).</strong> The container config ships <code>PFX_EXPORT_LEGACY = 0</code>, so exported PFX files use modern AES-256 rather than RC2-40/3DES unless an operator deliberately opts in for an ancient consumer.</li><li><strong>Apache resource limits (L7).</strong> The bundled vhost sets <code>TimeOut</code>, <code>LimitRequestBody</code>, <code>RLimitCPU</code> and <code>RLimitMEM</code>, bounding a single request&#x27;s body size, CPU and memory.</li><li><strong>Helper-script hardening (L8).</strong> <code>prime_trust.pl</code> now checks every write/rename for errors, takes the SMTP password from <code>$CERTCACHE_SMTP_PASSWORD</code> or <code>passwordfile=</code> instead of the command line (where <code>ps</code> would expose it), and uses STARTTLS before authenticating when the server offers it. <code>diag_cache.pl</code> no longer builds shell commands from <code>$ENV{OPENSSL}</code> or a PEM and uses a private <code>File::Temp</code> directory instead of a predictable <code>/tmp</code> name.</li></ul>
 </section>
 <section id="102---2026-11-29">
-<div class="section-kicker">12</div>
+<div class="section-kicker">13</div>
 <h2>[1.0.2] - 2026-11-29</h2>
 <h3 id="changed">Changed</h3>
 <ul><li><code>prime_trust.pl --help</code> now carries an example showing how to override every trust-store source URL (and the Chrome distrust feed) in a single run, with a note that the same per-list names work for <code>--file</code> offline priming.</li></ul>
 </section>
 <section id="101---2026-11-29">
-<div class="section-kicker">13</div>
+<div class="section-kicker">14</div>
 <h2>[1.0.1] - 2026-11-29</h2>
 <h3 id="added">Added</h3>
 <ul><li><strong>Tile-based landing screen.</strong> The home page now opens on a responsive grid of tool tiles (Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore, Check a live server), each with a short description and a &quot;Run tool&quot; button, instead of one long stacked page. Picking a tile opens just that tool&#x27;s form (server-side, via a <code>?tool=</code> selector - no new client-side script, and each tool is bookmarkable). Only the tools the deployment actually has are shown, and the grid reflows from several columns to one with the viewport width.</li><li>A <strong>Tools</strong> button is shown alongside every <strong>New query</strong> button: <em>Tools</em> returns to the tile picker, <em>New query</em> reopens the current tool&#x27;s blank form.</li><li><strong>Live-server routing is now automatic.</strong> Non-local targets are routed through the proxy without any checkbox. The former &quot;Ignore local network (fetch via proxy)&quot; option is replaced by a <strong>Disable proxy</strong> override that forces a direct connection for the target. Revocation (CRL/OCSP) lookups ignore this override and always follow the configured proxy and local-network excludes.</li><li>The <strong>Check a live server</strong> intro now lists the revocation-proxy note and the configured proxy excludes (local network) verbatim as a bullet list, so the routing is visible before a query is run.</li></ul>
@@ -719,7 +729,7 @@
 <ul><li><strong>&quot;Cancel&quot; on the New CSR screen no longer dead-ends.</strong> When the CSR form was primed from a decoded certificate, <em>Cancel</em> used the browser&#x27;s history, but the decoded page is a <code>no-store</code> POST result, so Firefox showed &quot;Document Expired&quot;. This affected every source whose decode is a POST - a live-server check, a PKCS#12/PFX or a Java keystore (both uploaded with a password), and a paste. <em>Cancel</em> now re-decodes the certificate it was primed from via a fresh request, returning to the decoded view. Only the certificate itself (public) is resubmitted - never the private key, the store password, the uploaded file, or a live re-fetch. The returned page carries a styled info banner noting that any private-key or password-protected material from the original source was not carried back.</li><li><strong>Oversized requests now report an error.</strong> A POST larger than <code>MAX_POST</code> (4 MiB) made CGI abort parsing and arrive with no parameters, silently dropping the user back to the landing page. It now shows a clear &quot;Request too large&quot; error page.</li><li><strong>A failed live-server check keeps your input.</strong> A bad <code>host:port</code> or a fetch error now re-renders the online form prefilled (host, StartTLS, Disable-proxy and trace options) so you can correct and resubmit instead of retyping.</li><li><strong>Input length caps.</strong> Every text and password field now carries a <code>maxlength</code> (host 255, keystore/PFX aliases 255, passwords 256, and the CSR subject fields at their RFC 5280 upper bounds), giving immediate feedback on over-long input.</li><li>The <strong>New CSR</strong> page now shows the <strong>Tools</strong> top-nav like every other tool.</li></ul>
 </section>
 <section id="100---2026-11-28">
-<div class="section-kicker">14</div>
+<div class="section-kicker">15</div>
 <h2>[1.0.0] - 2026-11-28</h2>
 <p>First public release. A Perl CGI / mod_perl web tool to decode, analyse, convert and request X.509 certificates, designed to run behind Apache on AIX or Linux with optional OpenSSL 1.0.2–3.x support.</p>
 <h3 id="added">Added</h3>

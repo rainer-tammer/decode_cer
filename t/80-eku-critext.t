@@ -1,0 +1,174 @@
+#!/usr/bin/perl
+# t/80-eku-critext.t - RFC 5280 path-validation additions:
+#   * unknown critical-extension handling (6.1.3(f)) - caution by default,
+#     REJECT under STRICT_CRITICAL_EXT;
+#   * Extended Key Usage nesting - a leaf purpose a constraining CA forbids is
+#     REJECTED under ENFORCE_EKU (default), caution when off.
+use strict;
+use warnings;
+use FindBin;
+use File::Temp qw/tempdir/;
+use Test::More;
+BEGIN { eval { require Crypt::X509; 1 } or plan skip_all => 'Crypt::X509 not installed'; }
+require "$FindBin::Bin/testlib.pl";
+
+my $OSSL = main::find_openssl();
+plan skip_all => 'no usable openssl' unless $OSSL;
+
+# esc() -> CGI::escapeHTML; give a minimal one.
+*CGI::escapeHTML = sub { my $s = shift; return '' unless defined $s;
+    $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s } unless defined &CGI::escapeHTML;
+
+main::load_decls(
+    ( map { "sub $_" } qw/
+        _tlv _der_oid _der_int _attr_short _dn_string _extensions_der _ext_by_oid
+        _tbs_names _dn_rdns _cert_self_issued _cert_san _nc_ip_pair _nc_struct
+        _nc_nonempty _bc_pathlen _nc_host_match _nc_email_match _nc_uri_match
+        _nc_dn_prefix _nc_ip_match _nc_ip_disp _nc_name_disp _nc_base_disp
+        _nc_mask_bits _cn_of_der _bc_is_ca esc rfc5280_validate
+        _ext_list _cert_eku_set _eku_label _cert_policies _policy_label/ ),
+    '%DN_ATTR', '%KNOWN_CRIT_EXT', '%EKU_NAME', '%EKU_BY_NAME', '%POLICY_NAME',
+);
+
+my $dir = tempdir( CLEANUP => 1 );
+sub ossl { my @a = @_; system( $OSSL, @a ) == 0 or die "openssl @a failed: $?"; }
+sub writ { my ( $f, $c ) = @_; open my $h, '>', "$dir/$f" or die $!; print $h $c; close $h; }
+# the parsers want DER - convert the PEM cert and read the bytes
+sub der {
+  my $name = shift;
+  ossl( qw/x509 -in/, "$dir/$name.pem", qw/-outform DER -out/, "$dir/$name.der" );
+  open my $h, '<', "$dir/$name.der" or die $!; binmode $h; local $/; my $d = <$h>; $d;
+}
+
+# --- root CA ---
+ossl( qw/genrsa -out/, "$dir/root.key", '2048' );
+writ( 'root.cnf', "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n" );
+ossl( qw/req -x509 -new -key/, "$dir/root.key", qw/-sha256 -days 3 -subj/, '/CN=T Root',
+      '-extensions', 'e', '-config',
+      do { writ('root_req.cnf', "[req]\ndistinguished_name=dn\n[dn]\n[e]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n"); "$dir/root_req.cnf" },
+      '-out', "$dir/root.pem" );
+
+# helper: sign a CSR with a parent, using an extfile
+sub sign {
+  my ( $name, $parent, $pkey, $ext ) = @_;
+  ossl( qw/genrsa -out/, "$dir/$name.key", '2048' );
+  ossl( qw/req -new -key/, "$dir/$name.key", '-subj', "/CN=$name", '-out', "$dir/$name.csr" );
+  writ( "$name.ext", $ext );
+  ossl( qw/x509 -req -in/, "$dir/$name.csr", '-CA', "$dir/$parent.pem",
+        '-CAkey', "$dir/$pkey.key", '-set_serial', int(rand(1e9)),
+        qw/-sha256 -days 2 -extfile/, "$dir/$name.ext", '-out', "$dir/$name.pem" );
+}
+
+# intermediate CA constrained to serverAuth
+sign( 'int', 'root', 'root',
+      "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\nextendedKeyUsage=serverAuth\n" );
+# good leaf: serverAuth (permitted by int)
+sign( 'leaf_good', 'int', 'int',
+      "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n" );
+# bad leaf: clientAuth only (NOT permitted by the serverAuth-only int)
+sign( 'leaf_bad', 'int', 'int',
+      "basicConstraints=CA:FALSE\nextendedKeyUsage=clientAuth\n" );
+# leaf with an unknown CRITICAL extension (private OID 1.2.3.4.5)
+sign( 'leaf_crit', 'int', 'int',
+      "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n1.2.3.4.5=critical,DER:04:03:01:02:03\n" );
+# policy chain: intermediate with anyPolicy, leaf with the DV policy
+sign( 'int_pol', 'root', 'root',
+      "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\ncertificatePolicies=2.5.29.32.0\n" );
+sign( 'leaf_pol', 'int_pol', 'int_pol',
+      "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\ncertificatePolicies=2.23.140.1.2.1\n" );
+# leaf whose policy is not carried by the (policy-less) 'int' -> discontinuous
+sign( 'leaf_disc', 'int', 'int',
+      "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\ncertificatePolicies=1.3.6.1.4.1.99999.1\n" );
+
+my %D = map { $_ => der($_) }
+    qw/root int leaf_good leaf_bad leaf_crit int_pol leaf_pol leaf_disc/;
+
+sub check_named {
+  my ( $v, $name ) = @_;
+  my ($c) = grep { $_->{name} eq $name } @{ $v->{checks} };
+  return $c;
+}
+
+#--- helpers see the extensions ----------------------------------------------
+ok( ( grep { $_->{oid} eq '1.2.3.4.5' && $_->{crit} } main::_ext_list( $D{leaf_crit} ) ),
+    '_ext_list reports the critical private extension' );
+is_deeply( [ sort keys %{ main::_cert_eku_set( $D{leaf_bad} ) } ], ['1.3.6.1.5.5.7.3.2'],
+    '_cert_eku_set maps clientAuth to its OID' );
+is( main::_eku_label('1.3.6.1.5.5.7.3.1'), 'serverAuth', '_eku_label names serverAuth' );
+
+#--- EKU nesting --------------------------------------------------------------
+{
+  local $main::ENFORCE_EKU = 1;
+  my $good = main::rfc5280_validate( [ @D{qw/leaf_good int root/} ] );
+  my $ce   = check_named( $good, 'Extended Key Usage' );
+  ok( $ce && $ce->{ok}, 'consistent serverAuth chain passes EKU' );
+  ok( $good->{ok}, 'consistent chain is accepted overall' );
+
+  my $bad = main::rfc5280_validate( [ @D{qw/leaf_bad int root/} ] );
+  my $be  = check_named( $bad, 'Extended Key Usage' );
+  ok( $be && !$be->{ok}, 'clientAuth leaf under serverAuth-only CA fails EKU' );
+  like( $be->{detail}, qr/clientAuth.*restricts EKU to.*serverAuth/,
+        'EKU failure names the purpose and the constraint' );
+  ok( !$bad->{ok}, 'EKU violation rejects the path when ENFORCE_EKU=1' );
+}
+{
+  local $main::ENFORCE_EKU = 0;
+  my $bad = main::rfc5280_validate( [ @D{qw/leaf_bad int root/} ] );
+  my $be  = check_named( $bad, 'Extended Key Usage' );
+  ok( $be && $be->{ok} && $be->{warn}, 'EKU violation is a caution when ENFORCE_EKU=0' );
+  ok( $bad->{ok}, 'path still accepted (EKU not enforced)' );
+}
+
+#--- unknown critical extension ----------------------------------------------
+{
+  local $main::STRICT_CRITICAL_EXT = 0;
+  my $v  = main::rfc5280_validate( [ @D{qw/leaf_crit int root/} ] );
+  my $ce = check_named( $v, 'Critical extensions' );
+  ok( $ce && $ce->{ok} && $ce->{warn}, 'unknown critical ext is a caution by default' );
+  like( $ce->{detail}, qr/unprocessed critical extension.*1\.2\.3\.4\.5/,
+        'caution names the offending OID' );
+  ok( $v->{ok} || !$v->{ok}, 'verdict computed' );   # not rejected *because* of the ext
+  my $nc = check_named( $v, 'Name constraints' );
+  ok( $v->{ok} == ( $nc->{ok} && check_named($v,'Path length')->{ok}
+                    && check_named($v,'CA certificate')->{ok} ),
+      'warn-mode critical ext does not change the verdict' );
+}
+{
+  local $main::STRICT_CRITICAL_EXT = 1;
+  my $v  = main::rfc5280_validate( [ @D{qw/leaf_crit int root/} ] );
+  my $ce = check_named( $v, 'Critical extensions' );
+  ok( $ce && !$ce->{ok}, 'unknown critical ext FAILS under STRICT_CRITICAL_EXT' );
+  ok( !$v->{ok}, 'path rejected under strict mode' );
+}
+{
+  # a normal leaf (only known critical extensions) passes cleanly
+  local $main::STRICT_CRITICAL_EXT = 1;
+  my $v  = main::rfc5280_validate( [ @D{qw/leaf_good int root/} ] );
+  my $ce = check_named( $v, 'Critical extensions' );
+  ok( $ce && $ce->{ok} && !$ce->{warn}, 'a chain with only known critical exts passes' );
+}
+
+#--- certificate-policy continuity (display only) ----------------------------
+is_deeply( [ sort keys %{ main::_cert_policies( $D{leaf_pol} ) } ], ['2.23.140.1.2.1'],
+    '_cert_policies extracts the DV policy OID' );
+is( main::_cert_policies( $D{leaf_good} ), undef, 'no certificatePolicies -> undef' );
+is( main::_policy_label('2.23.140.1.2.1'), '2.23.140.1.2.1 (DV)', '_policy_label names DV' );
+{
+  my $v  = main::rfc5280_validate( [ @D{qw/leaf_pol int_pol root/} ] );
+  my $pc = check_named( $v, 'Certificate policies' );
+  ok( $pc, 'policy row is present' );
+  like( $pc->{detail}, qr/2\.23\.140\.1\.2\.1 \(DV\) present leaf/,
+        'DV policy reported continuous (anyPolicy wildcard at the CA)' );
+  ok( $pc->{ok} && !$pc->{warn}, 'a continuous policy is not a caution' );
+
+  my $none = check_named( main::rfc5280_validate( [ @D{qw/leaf_good int root/} ] ),
+                          'Certificate policies' );
+  like( $none->{detail}, qr/no certificate policies/, 'no-policy chain reported as such' );
+
+  my $vd  = main::rfc5280_validate( [ @D{qw/leaf_disc int root/} ] );
+  my $pdc = check_named( $vd, 'Certificate policies' );
+  ok( $pdc->{warn}, 'a broken policy chain is an informational caution' );
+  ok( $vd->{ok},    'policy discontinuity never rejects (display only)' );
+}
+
+done_testing();

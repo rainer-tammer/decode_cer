@@ -7,6 +7,33 @@ the project aims to follow [Semantic Versioning](https://semver.org/).
 The `$VERSION` string in `decode_cer.mpl` is the authoritative build number and
 is stamped into the rendered documentation.
 
+## [1.3.0] - 2026-12-05
+
+Deepens RFC 5280 path validation. **The trust verdict can change on upgrade:** a
+chain with a genuine EKU-nesting violation now reports **REJECTED** where it
+previously read TRUSTED (configurable). No change to decoding or to the three
+existing path checks.
+
+### Added
+- **Unknown critical-extension handling (RFC 5280 §6.1.3(f)).** A leaf or
+  intermediate carrying a *critical* extension the validator does not process is
+  flagged in the Path-validation panel. Default is a **caution** (so an
+  unusual-but-benign critical extension does not flip a chain to REJECTED); set
+  `STRICT_CRITICAL_EXT = 1` to make it **REJECTED**.
+- **Extended Key Usage nesting.** When the leaf asserts an EKU, every CA above it
+  that constrains EKU (without `anyExtendedKeyUsage`) must permit each leaf
+  purpose; a forbidden purpose is **REJECTED** by default (`ENFORCE_EKU = 1`; set
+  `0` for a caution). This is the CA/Browser-Forum + Microsoft nesting rule, not
+  core RFC 5280.
+- **Certificate-policy continuity (display only).** The panel now shows which
+  policy OIDs run contiguously leaf→root (anyPolicy as a wildcard), with the
+  well-known CA/B policies labelled (DV/OV/EV/IV). The full policy tree, mappings
+  and constraints are still not processed; this never rejects a path.
+
+### Config
+- New booleans `STRICT_CRITICAL_EXT` (default `0`) and `ENFORCE_EKU` (default `1`),
+  both documented in `decode_cer.cfg.sample` and the README.
+
 ## [1.2.8] - 2026-12-05
 
 Adds a JWK / JWKS viewer and a friendlier "wrong ecosystem" hint. No change to

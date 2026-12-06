@@ -1,4 +1,4 @@
-decode_cer version 1.2.8
+decode_cer version 1.3.0
 
 decode_cer — Feature Overview
 =============================
@@ -12,7 +12,7 @@ container.
 
     This page lists what the tool can do. For installation, configuration keys
     and security internals, see the README and CONTAINER.install docs that ship
-    with the package. Reflects v1.2.8.
+    with the package. Reflects v1.3.0.
 
 --------------------------------------------------------------------------------
 

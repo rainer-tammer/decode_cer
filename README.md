@@ -10,6 +10,53 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
 
 ---
 
+## Scope and trust model
+
+decode_cer is a **self-hosted inspection toolbox** — **not** a certificate
+authority and **not** a browser. It reads, inspects, converts and cross-checks
+certificates and related PKI objects; it **makes no third-party service calls**
+and **issues no certificates**. Knowing exactly what its trust verdict does — and
+does not — mean keeps it from being mistaken for a browser-grade path validator.
+
+**What the trust verdict means.** For each root store (Mozilla, Chrome, Microsoft,
+Apple, and any customer store) the tool reports **store membership + a
+signature-verified chain + a defined subset of RFC 5280 path validation**:
+
+- the chain is built by **signature-verified** issuer resolution and must **reach
+  an anchor in that store** (matched by fingerprint *or* public key, so a
+  cross-signed root counts) — otherwise **UNTRUSTED**;
+- it is checked for **validity dates**, **name constraints** (permitted/excluded
+  dNSName, iPAddress, rfc822Name, URI, directoryName), **path length**
+  (`pathLenConstraint`) and **CA capability** (`basicConstraints cA:TRUE` with
+  `keyCertSign`) — a violation is **REJECTED**;
+- a store's own **distrust metadata** (e.g. Chrome's SCTNotAfter) can mark an
+  otherwise-member certificate **DISTRUSTED**.
+
+Separately from the verdict it also surfaces a **hostname ⇄ SAN/CN match**,
+**weak-key** and **SHA-1-signature** warnings, revocation via **CRL/OCSP** (a
+lookup that cannot complete is a **warning**, never a silent `good`), and the full
+extension set.
+
+**What it deliberately does *not* do — so a pass is _not_ a browser's verdict:**
+
+- **Browser-specific acceptance policy** — it reports store *membership*, not any
+  single browser's full accept/reject decision.
+- **Certificate Transparency enforcement** — SCTs are displayed and Chrome's
+  SCTNotAfter *distrust* is applied, but SCT signatures are **not** verified
+  against CT logs.
+- **Full certificate-policy-tree processing** — policy OIDs are decoded and their
+  leaf→root continuity is shown, but policy mappings/constraints and the valid-
+  policy-tree are not processed (open item). **EKU nesting** and
+  **unknown-critical-extension** handling *are* now applied in the path check
+  (configurable — see the trust-flow section).
+- **Issuance** (self-sign, sign-a-CSR, ACME) and **private-key storage**
+  (PKCS#11 / HSM).
+
+See **Validation & check flows → Trust verification** below for the exact
+per-verdict rules and the "membership is not a browser verdict" note.
+
+---
+
 ## Features
 
 - **Tile-based landing screen.** The home page opens on a responsive grid of
@@ -113,8 +160,9 @@ Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
   against **every** available store and the result is a per-store table:
   **TRUSTED** (the chain reaches an anchor in that store and passes RFC 5280 path
   validation), **UNTRUSTED** (no anchor reached), **REJECTED** (an anchor is
-  reached but path validation — name constraints, path length, or a CA certificate
-  missing `cA:TRUE`/`keyCertSign` — fails), or **DISTRUSTED** (the anchor *is* in the store but that browser rejects
+  reached but path validation — name constraints, path length, a CA certificate
+  missing `cA:TRUE`/`keyCertSign`, EKU nesting, or a strict critical-extension —
+  fails), or **DISTRUSTED** (the anchor *is* in the store but that browser rejects
   this certificate via distrust metadata, e.g. Chrome's SCTNotAfter, labelled
   "Chrome 153+"). So a Sectigo chain can read TRUSTED under Mozilla/Microsoft/
   Apple yet DISTRUSTED under Chrome for a post-cutoff SCT, all in one view.
@@ -564,9 +612,9 @@ and a **false UNKNOWN**, even for a `good` response.
 A responder that is unreachable or returns a soft `tryLater` / `internalError` is
 retried once (`OCSP_RETRY_DELAY`) and then shown as a **warning**; a hard status
 (`unauthorized`, …) is reported as its own reason. **Model 3 (an explicitly
-trusted VA responder, via OpenSSL's `-VAfile`) is a documented non-goal** — see
-`gaps.md`; it is only needed for an internal responder that is not a delegate of
-the issuing CA and does not chain to a known root.
+trusted VA responder, via OpenSSL's `-VAfile`) is a deliberate non-goal** — it is
+only needed for an internal responder that is not a delegate of the issuing CA and
+does not chain to a known root.
 
 ```mermaid
 flowchart TD
@@ -600,7 +648,7 @@ Each cell is one of three verdicts:
 | **TRUSTED** | The built chain reaches a certificate that is **in that store** (matched by fingerprint *or* public key, so a cross-signed root counts), and every certificate in the chain is within its validity dates. |
 | **UNTRUSTED** | The chain **does not reach any anchor in that store**: the root it ends at is not present (e.g. a brand-new root not yet shipped, or the wrong hierarchy). This is about *store membership*, nothing else. |
 | **DISTRUSTED** | The anchor **is** in the store, so membership passes, **but that browser rejects this specific certificate via distrust metadata** that is not part of the certificate. Today that means Chrome's **SCTNotAfter**: a Sectigo legacy root (USERTrust/COMODO) whose SCTNotAfter date has passed for this leaf's earliest SCT. Labelled **"(Chrome 153+)"** because the constraint is version-gated; older Chrome still trusts it. It is applied **only to the affected store(s)** (SCTNotAfter → Chrome only; a reached full-distrust date → Chrome + Mozilla). |
-| **REJECTED** | A signature path **reaches an anchor in that store, but RFC 5280 path validation fails** — a name-constraint violation, a `pathLenConstraint` overrun, or an issuer whose KeyUsage omits `keyCertSign`. Distinct from UNTRUSTED (which means *no* anchor was reached). The **Path validation** panel (below) names the failing check. |
+| **REJECTED** | A signature path **reaches an anchor in that store, but RFC 5280 path validation fails** — a name-constraint violation, a `pathLenConstraint` overrun, an issuer whose KeyUsage omits `keyCertSign`, an **EKU-nesting** violation (`ENFORCE_EKU`), or a strict unknown-critical-extension (`STRICT_CRITICAL_EXT`). Distinct from UNTRUSTED (which means *no* anchor was reached). The **Path validation** panel (below) names the failing check; policy-continuity and non-strict findings are shown as **cautions** and do not reject. |
 
 A chain that is **expired** or **not yet valid** shows **EXPIRED** / **NOT YET
 VALID** in every cell instead (validity is a property of the certificates, not
@@ -624,9 +672,22 @@ panel under each leaf's table shows all three checks:
 - **CA certificate** — an issuer that does not assert `basicConstraints`
   **cA:TRUE** is rejected (a `keyCertSign` KeyUsage alone is not a CA), and an
   issuer whose KeyUsage is present but omits `keyCertSign` is rejected too.
+- **Critical extensions** (RFC 5280 §6.1.3(f)) — a leaf/intermediate carrying a
+  *critical* extension the validator does not process is flagged. By default this
+  is a **caution** (so an unusual-but-benign critical extension does not flip the
+  chain to REJECTED); set `STRICT_CRITICAL_EXT = 1` to make it **REJECTED**.
+- **Extended Key Usage** — when the leaf asserts an EKU, each CA above it that
+  constrains EKU (without `anyExtendedKeyUsage`) must permit every leaf purpose;
+  a purpose a constraining CA forbids is **REJECTED** (`ENFORCE_EKU = 1`, the
+  default — set `0` to downgrade to a caution). This is the CA/Browser-Forum +
+  Microsoft nesting rule, not core RFC 5280.
+- **Certificate policies** — *informational.* The panel reports which policy OIDs
+  run contiguously leaf→root (anyPolicy acting as a wildcard). The full policy
+  tree, policy mappings and policy constraints are **not** processed, so this
+  never rejects a path.
 
-Certificate-policy processing, EKU chaining and unknown-critical-extension
-rejection are **not** performed (recorded as open items).
+Full certificate-policy-tree processing (mappings, constraints, inhibit-anyPolicy)
+is **not** performed (recorded as an open item).
 
 > **Membership is not a browser verdict.** TRUSTED here means "an anchor for this
 > chain is in that store **and** the path passes the RFC 5280 checks above": it
@@ -640,9 +701,9 @@ flowchart TD
   L["leaf certificate<br/>(or a self-signed root on its own)"] --> ST["for each available trust store:<br/>Mozilla / Chrome / Microsoft / Apple /<br/>configured / Customer-Enterprise"]
   ST --> FP{"chain reaches an anchor<br/>in THIS store?<br/>(fingerprint or SPKI)"}
   FP -->|"no issuer / self-signed<br/>root not in store"| UT["UNTRUSTED"]
-  FP -->|"yes"| PV{"RFC 5280 path validation?<br/>(name constraints / pathlen /<br/>CA cert: cA:TRUE + keyCertSign)"}
-  PV -->|"fails"| RJ["REJECTED"]
-  PV -->|"passes"| DV{"browser distrusts this<br/>cert in this store?<br/>(e.g. Chrome SCTNotAfter)"}
+  FP -->|"yes"| PV{"RFC 5280 path validation?<br/>name constraints / pathlen /<br/>CA cert: cA:TRUE + keyCertSign /<br/>EKU nesting / critical extensions<br/>(policies shown, not enforced)"}
+  PV -->|"fails (or EKU / strict<br/>critical-ext violation)"| RJ["REJECTED"]
+  PV -->|"passes<br/>(cautions do not block)"| DV{"browser distrusts this<br/>cert in this store?<br/>(e.g. Chrome SCTNotAfter)"}
   DV -->|"yes"| DS["DISTRUSTED<br/>(Chrome 153+)"]
   DV -->|"no"| TR["TRUSTED"]
   L --> VD{"chain validity dates ok?"}
@@ -1000,6 +1061,18 @@ Two small operational notes:
 If you deploy the container, just pull the new image: it rebuilds OpenSSL with
 SSLv3 support, lays out `SPOOL_DIR`, and ships the updated Apache config.
 
+## Upgrading from 1.2.8 to 1.3.0
+
+**Read this one before upgrading** — it can change a trust verdict. The RFC 5280
+path check gains three steps shown in the Path-validation panel: unknown
+critical-extension handling, Extended Key Usage nesting, and certificate-policy
+continuity (display only). **`ENFORCE_EKU` defaults to `1`**, so a chain whose
+leaf asserts an EKU that a CA above it does not permit now reports **REJECTED**
+where it previously read TRUSTED; set `ENFORCE_EKU = 0` to keep that a caution.
+Unknown critical extensions are a **caution** by default (`STRICT_CRITICAL_EXT =
+0`). Both switches are documented in `decode_cer.cfg.sample`. Replace the scripts
+(or pull the new container image); nothing else changes.
+
 ## Upgrading from 1.2.7 to 1.2.8
 
 A **drop-in** upgrade — no config change. Adds a **JWK / JWKS** tile (a JSON Web
@@ -1263,6 +1336,8 @@ not):
 | `$MAX_POST`      | `4194304` (4 MiB)               | Max request-body size (`$CGI::POST_MAX`): caps a PFX upload and the total size of a pasted/uploaded certificate list |
 | `$MAX_BLOCKS`    | `64`                            | Max number of PEM blocks accepted per request (independent of the byte cap); a larger input is refused. `0` disables |
 | `$TRUST_FORWARDED_PROTO` | `0`                     | `0` = detect HTTPS only via `$query->https` (this server terminates TLS). `1` = also trust `HTTPS=on` / `X-Forwarded-Proto: https`, **only** behind a trusted TLS-terminating reverse proxy |
+| `$STRICT_CRITICAL_EXT` | `0`                       | `1` = a path whose leaf/intermediate carries a **critical** extension the validator does not process is **REJECTED** (RFC 5280 §6.1.3(f)); `0` = flag it as a caution only |
+| `$ENFORCE_EKU`   | `1`                             | `1` = a leaf Extended Key Usage a constraining CA above it does not permit **REJECTS** the path (EKU nesting); `0` = flag it as a caution only |
 | `$HSTS` | `max-age=63072000; includeSubDomains` | `Strict-Transport-Security` value, sent **only on HTTPS** responses (plain-HTTP intranet use unaffected). `''` disables it. Often set at the Apache vhost instead; the app also sends it as defense-in-depth |
 | `$ENABLE_PROXY`  | `1`                             | Master switch. The proxy is used iff this is true **and** `$PROXY` is non-empty; set `0` to disable a configured proxy quickly |
 | `$PROXY`         | `''`                            | Forward proxy URL (`''` = direct). Used by CRL, OCSP and the online check |
@@ -1804,7 +1879,8 @@ subset with `--only`.
 
 > **Membership is not a browser verdict.** A store-membership pass is a
 > chain-and-dates check plus RFC 5280 path validation (name constraints, path
-> length, CA key usage), not full browser behaviour (no certificate-policy or
+> length, CA key usage, EKU nesting, critical-extension handling), not full
+> browser behaviour (no certificate-policy tree or
 > CT-log enforcement); the DISTRUSTED column and the SCTNotAfter note cover the
 > one browser rejection the tool actually models.
 
