@@ -25,7 +25,7 @@ main::load_decls(
         _tbs_names _dn_rdns _cert_self_issued _cert_san _nc_ip_pair _nc_struct
         _nc_nonempty _bc_pathlen _nc_host_match _nc_email_match _nc_uri_match
         _nc_dn_prefix _nc_ip_match _nc_ip_disp _nc_name_disp _nc_base_disp
-        _nc_mask_bits _cn_of_der _bc_is_ca esc rfc5280_validate
+        _nc_mask_bits _cn_of_der _bc_is_ca esc rfc5280_validate _ku_malformed
         _ext_list _cert_eku_set _eku_label _cert_policies _policy_label/ ),
     '%DN_ATTR', '%KNOWN_CRIT_EXT', '%EKU_NAME', '%EKU_BY_NAME', '%POLICY_NAME',
 );
@@ -92,9 +92,31 @@ sign( 'leaf_pol', 'int_pol', 'int_pol',
 # leaf whose policy is not carried by the (policy-less) 'int' -> discontinuous
 sign( 'leaf_disc', 'int', 'int',
       "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\ncertificatePolicies=1.3.6.1.4.1.99999.1\n" );
+# intermediate with a CRITICAL but MALFORMED nameConstraints (2.5.29.30): the raw
+# value is an OCTET STRING, not the required SEQUENCE, so _nc_struct cannot parse
+# it. It must be caught as an unprocessable critical extension, never silently
+# treated as "no constraint".
+sign( 'int_badnc', 'root', 'root',
+      "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n2.5.29.30=critical,DER:04:03:01:02:03\n" );
+sign( 'leaf_badnc', 'int_badnc', 'int_badnc',
+      "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n" );
+# intermediate with a CRITICAL but MALFORMED keyUsage (2.5.29.15): the raw value
+# is an OCTET STRING, not the required BIT STRING. It must be caught as an
+# unprocessable critical extension, not silently treated as "KeyUsage absent"
+# (which would drop the keyCertSign requirement on this CA).
+sign( 'int_badku', 'root', 'root',
+      "basicConstraints=critical,CA:TRUE\n2.5.29.15=critical,DER:04:03:01:02:03\n" );
+sign( 'leaf_badku', 'int_badku', 'int_badku',
+      "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n" );
+# Intel AMT leaf with a CRITICAL EKU carrying the vendor OID: the EKU extension
+# (2.5.29.37) is a known/processed extension, so STRICT_CRITICAL_EXT must NOT
+# reject it, and the vendor purpose is out of nesting scope.
+sign( 'leaf_amt_crit', 'int', 'int',
+      "basicConstraints=CA:FALSE\nextendedKeyUsage=critical,serverAuth,2.16.840.1.113741.1.2.3\n" );
 
 my %D = map { $_ => der($_) }
-    qw/root int leaf_good leaf_bad leaf_extra leaf_amt leaf_crit int_pol leaf_pol leaf_disc/;
+    qw/root int leaf_good leaf_bad leaf_extra leaf_amt leaf_amt_crit leaf_crit
+       int_pol leaf_pol leaf_disc int_badnc leaf_badnc int_badku leaf_badku/;
 
 sub check_named {
   my ( $v, $name ) = @_;
@@ -178,6 +200,52 @@ is( main::_eku_label('1.3.6.1.5.5.7.3.1'), 'serverAuth', '_eku_label names serve
   my $v  = main::rfc5280_validate( [ @D{qw/leaf_good int root/} ] );
   my $ce = check_named( $v, 'Critical extensions' );
   ok( $ce && $ce->{ok} && !$ce->{warn}, 'a chain with only known critical exts passes' );
+}
+{
+  # Intel AMT cert with a CRITICAL EKU (known ext 2.5.29.37) carrying the vendor
+  # OID: STRICT_CRITICAL_EXT must NOT reject it (the EKU extension is processed),
+  # and the vendor purpose is out of nesting scope.
+  local $main::STRICT_CRITICAL_EXT = 1;
+  local $main::ENFORCE_EKU         = 1;
+  my $v  = main::rfc5280_validate( [ @D{qw/leaf_amt_crit int root/} ] );
+  my $ce = check_named( $v, 'Critical extensions' );
+  ok( $ce && $ce->{ok} && !$ce->{warn},
+      'critical EKU carrying an Intel AMT vendor OID is not an unprocessed critical ext' );
+  ok( $v->{ok}, 'Intel AMT cert passes under STRICT_CRITICAL_EXT=1 + ENFORCE_EKU=1' );
+}
+
+#--- malformed critical nameConstraints fails closed (6.1.3(f)) ---------------
+{
+  local $main::STRICT_CRITICAL_EXT = 0;
+  my $v  = main::rfc5280_validate( [ @D{qw/leaf_badnc int_badnc root/} ] );
+  my $ce = check_named( $v, 'Critical extensions' );
+  ok( $ce && $ce->{ok} && $ce->{warn},
+      'malformed critical nameConstraints is a caution by default (not silently ignored)' );
+  like( $ce->{detail}, qr/nameConstraints/, 'caution names the unparsable extension' );
+}
+{
+  local $main::STRICT_CRITICAL_EXT = 1;
+  my $v  = main::rfc5280_validate( [ @D{qw/leaf_badnc int_badnc root/} ] );
+  my $ce = check_named( $v, 'Critical extensions' );
+  ok( $ce && !$ce->{ok}, 'malformed critical nameConstraints REJECTS under STRICT_CRITICAL_EXT' );
+  ok( !$v->{ok}, 'path rejected when a critical extension cannot be processed' );
+}
+
+#--- malformed critical keyUsage fails closed (6.1.3(f)) ---------------------
+{
+  local $main::STRICT_CRITICAL_EXT = 0;
+  my $v  = main::rfc5280_validate( [ @D{qw/leaf_badku int_badku root/} ] );
+  my $ce = check_named( $v, 'Critical extensions' );
+  ok( $ce && $ce->{ok} && $ce->{warn},
+      'malformed critical keyUsage is a caution by default (not silently ignored)' );
+  like( $ce->{detail}, qr/keyUsage/, 'caution names the unparsable keyUsage' );
+}
+{
+  local $main::STRICT_CRITICAL_EXT = 1;
+  my $v  = main::rfc5280_validate( [ @D{qw/leaf_badku int_badku root/} ] );
+  my $ce = check_named( $v, 'Critical extensions' );
+  ok( $ce && !$ce->{ok}, 'malformed critical keyUsage REJECTS under STRICT_CRITICAL_EXT' );
+  ok( !$v->{ok}, 'path rejected when critical keyUsage cannot be processed' );
 }
 
 #--- certificate-policy continuity (display only) ----------------------------

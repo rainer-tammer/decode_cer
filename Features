@@ -1,4 +1,4 @@
-decode_cer version 1.3.0
+decode_cer version 1.3.1
 
 decode_cer — Feature Overview
 =============================
@@ -19,7 +19,7 @@ as a Podman container.
 
     This page lists what the tool can do. For installation, configuration keys
     and security internals, see the README and CONTAINER.install docs that ship
-    with the package. Reflects v1.3.0.
+    with the package. Reflects v1.3.1.
 
 --------------------------------------------------------------------------------
 
@@ -150,8 +150,11 @@ Validation & checks
   - CA certificate — every issuer asserts basicConstraints cA:TRUE (and
     keyCertSign where KeyUsage is present). (hard)
   - Critical extensions (§6.1.3(f)) — a leaf/intermediate carrying a critical
-    extension the validator does not process is flagged. Caution by default; set
-    STRICT_CRITICAL_EXT = 1 to make it REJECTED.
+    extension the validator cannot process — an unknown OID, or a known one
+    whose value will not parse (e.g. a malformed critical nameConstraints or
+    keyUsage, never silently treated as "no constraint" / "KeyUsage absent") —
+    is flagged. Caution by default; set STRICT_CRITICAL_EXT = 1 to make it
+    REJECTED.
   - Extended Key Usage — EKU nesting (the Microsoft / CA-Browser-Forum rule, not
     core RFC 5280), applied to the standard PKIX id-kp purposes
     (1.3.6.1.5.5.7.3.). A leaf left with no usable standard purpose — every one
@@ -183,8 +186,13 @@ Validation & checks
   distrust constraint (e.g. Chrome SCTNotAfter, affected Sectigo legacy roots),
   compared against the leaf's earliest embedded SCT.
 - Embedded SCTs (Certificate Transparency, RFC 6962) — each leaf SCT shown with
-  millisecond precision. (SCT signatures are displayed, not verified against CT
-  logs — see Scope.)
+  millisecond precision, and (when a CT log list is primed) its signature
+  verified against the log key and the issuing CA, with a per-SCT badge (✓ valid
+  / ✗ invalid / ⚠ not verified) and the log's name. Display only — it never
+  changes the trust verdict and verifies the SCT signature, not the CT policy
+  (count/diversity, log qualification, inclusion proofs stay out of scope).
+  Needs CryptX; prime_trust.pl fetches and signature-checks the list. See Scope
+  and the README.
 - Expiry countdown and hostname ↔ SAN/CN match (RFC 6125; several
   comma-separated names, each reported).
 - Security warnings — weak RSA (< 2048), SHA-1/MD5 signature, self-signed leaf,

@@ -988,7 +988,9 @@ sub inline {
             $seg =~ s{\[([^\]]+)\]\(([^)]+)\)}{
                 my ($t,$u) = ($1,$2);
                 if ($u =~ /^\#/) { $u = '#' . slug(substr($u,1)); }
-                '<a href="' . esc($u) . '">' . $t . '</a>';
+                # open PDF links (e.g. the printable A3 diagrams) in a new tab
+                my $tgt = ($u =~ /\.pdf(?:[?#]|$)/i) ? ' target="_blank" rel="noopener"' : '';
+                '<a href="' . esc($u) . '"' . $tgt . '>' . $t . '</a>';
             }ge;
             $out .= $seg;
         }

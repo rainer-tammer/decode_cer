@@ -106,6 +106,9 @@ COPY app/fonts/                /opt/decode_cer/htdocs/fonts/
 COPY app/README.html           /opt/decode_cer/htdocs/help/README.html
 COPY app/CHANGELOG.html        /opt/decode_cer/htdocs/help/CHANGELOG.html
 COPY app/CONTAINER.install.html        /opt/decode_cer/htdocs/help/CONTAINER.install.html
+COPY app/help-pdf.html         /opt/decode_cer/htdocs/help/help-pdf.html
+# printable A3 diagram PDFs, served next to README.html at /help/*.a3.pdf
+COPY app/help/                 /opt/decode_cer/htdocs/help/
 COPY app/prime_trust.pl        /opt/decode_cer/bin/prime_trust.pl
 COPY app/diag_cache.pl         /opt/decode_cer/bin/diag_cache.pl
 COPY app/jks_probe.pl          /opt/decode_cer/bin/jks_probe.pl

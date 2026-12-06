@@ -41,9 +41,11 @@ extension set.
 
 - **Browser-specific acceptance policy** — it reports store *membership*, not any
   single browser's full accept/reject decision.
-- **Certificate Transparency enforcement** — SCTs are displayed and Chrome's
-  SCTNotAfter *distrust* is applied, but SCT signatures are **not** verified
-  against CT logs.
+- **Certificate Transparency enforcement** — each embedded SCT's **signature is
+  verified** against the CT log list (display only, when primed), and Chrome's
+  SCTNotAfter *distrust* is applied, but the CT **policy** (SCT count/diversity,
+  log qualification, inclusion proofs) is **not** evaluated: the SCT badge says
+  "signature valid", never "CT compliant", and it never changes the trust verdict.
 - **Full certificate-policy-tree processing** — policy OIDs are decoded and their
   leaf→root continuity is shown, but policy mappings/constraints and the valid-
   policy-tree are not processed (open item). **EKU nesting** and
@@ -150,6 +152,19 @@ per-verdict rules and the "membership is not a browser verdict" note.
   **millisecond precision** (`YYYY-MM-DD HH:MM:SS.mmm UTC`), so several SCTs
   logged within the same second are distinguishable. SCTs are embedded in leaf
   certificates only, so roots and intermediates show none.
+- **SCT signature verification** (RFC 6962 §3.2, *display only*). When a CT log
+  list has been primed, each embedded SCT is verified: its log is matched by log
+  ID to a public key, and the signature is checked against the issuing CA key
+  (`issuer_key_hash`) and the log key, over the reconstructed precertificate
+  `TBSCertificate` (the SCT-list extension removed). Each SCT shows a badge —
+  **✓ signature valid**, **✗ signature INVALID**, or **⚠ not verified** (the log
+  is not in the list, or the issuing CA is not in the input) — with the log's
+  name. It needs `CryptX` and a primed list; without them, timestamps are shown as
+  before. This is **display only** and never changes the trust verdict, and it
+  verifies only each SCT's *signature* — not the CT policy (count/diversity, log
+  qualification, inclusion proofs). An unknown log reads *not verified*, never
+  *invalid*, so a stale list under-claims. The list is fetched and processed by
+  `prime_trust.pl`; see **Certificate Transparency** below.
 - **Multi-store trust verification.** Alongside the configured store (`$TRUST_CA`
   / Mozilla), the **Chrome**, **Microsoft** and **Apple** root stores can be
   primed (`prime_trust.pl`), and your own **Customer / Enterprise** roots can be
@@ -515,8 +530,20 @@ per-verdict rules and the "membership is not a browser verdict" note.
 ## Validation & check flows
 
 The diagrams below summarise how input is processed and how the chain,
-revocation and trust checks work. (They render in `README.html`; the plain-text
-`README` keeps the surrounding prose.)
+revocation, Certificate Transparency and trust checks work. (They render in
+`README.html`; the plain-text `README` keeps the surrounding prose.)
+
+**Printable A3 versions.** Each diagram is also shipped as a single-page A3 PDF
+under `help/` (served next to this page), handy for printing:
+[Input pipeline](01-input-pipeline.a3.pdf) ·
+[Chain building](02-chain-building.a3.pdf) ·
+[Revocation — CRL](03-revocation-crl.a3.pdf) ·
+[Revocation — OCSP](04-revocation-ocsp.a3.pdf) ·
+[SCT verification](05-sct-verification.a3.pdf) ·
+[CT log list (prime)](06-ct-log-list-prime.a3.pdf) ·
+[Trust verification](07-trust-verification.a3.pdf) ·
+[JWK / JWKS](08-jwk-jwks-decode.a3.pdf).
+They are generated from this file by `make help-pdf`; see `help-pdf.md`.
 
 **Input pipeline.** Pasted text and uploaded files are normalised to PEM, split
 into blocks, and each block is dispatched by type.
@@ -632,6 +659,58 @@ flowchart TD
   ST -->|"revoked"| RV["REVOKED"]
 ```
 
+**SCT signature verification (Certificate Transparency, RFC 6962).** Each
+embedded SCT is verified against the log that issued it — **display only**, it
+never changes the trust verdict. The check needs `VERIFY_SCT` on, `CryptX`
+present, and a primed CT log list; otherwise the SCTs are listed but not
+verified. An **unknown log** or an **absent issuer** shows *not verified*, never
+*INVALID*, so a stale list under-claims rather than raising a false alarm.
+
+```mermaid
+flowchart TD
+  SC["certificate with embedded SCTs<br/>(ext 1.3.6.1.4.1.11129.2.4.2)"] --> G{"VERIFY_SCT on,<br/>CryptX present,<br/>CT log list primed?"}
+  G -->|"no"| OFF["SCTs listed, not verified<br/>(feature inert)"]
+  G -->|"yes"| EX["parse SignedCertificateTimestampList<br/>&rarr; each SCT: version, log id,<br/>timestamp, signature"]
+  EX --> LM{"log id in<br/>ct-logs.tsv?"}
+  LM -->|"no"| NOLOG["badge: not verified<br/>(unknown log)"]
+  LM -->|"yes"| IS{"issuer certificate<br/>available?"}
+  IS -->|"no"| NOISS["badge: not verified<br/>(issuer absent)"]
+  IS -->|"yes"| RB["rebuild precert TBSCertificate<br/>(SCT-list ext stripped) +<br/>issuer_key_hash = SHA-256(issuer SPKI)"]
+  RB --> BL["assemble the RFC 6962 §3.2<br/>digitally-signed CertificateTimestamp blob"]
+  BL --> VF{"verify with the log's key<br/>(RSA / ECDSA, per the SCT)"}
+  VF -->|"ok"| VAL["badge: signature valid<br/>(+ log name)"]
+  VF -->|"bad"| INV["badge: INVALID"]
+```
+
+**Where the CT log list comes from (`prime_trust.pl`).** The verifier is inert
+until a `log_id → public key` table (`ct-logs.tsv`) has been primed. The primer
+fetches the list and its detached signature, verifies the signature
+**fail-closed** (an invalid signature rejects the download and keeps the previous
+table), and only then rewrites the table — covering both RFC 6962 `logs[]` and
+Static-CT-API `tiled_logs[]`. The signing key is resolved through a fixed ladder,
+and the summary and `--email` report carry its SHA-256 fingerprint so a key
+change is visible.
+
+```mermaid
+flowchart TD
+  ST["prime_trust.pl --config"] --> FJ["fetch CT log list JSON<br/>(Google all_logs_list.json;<br/>optional Apple list unioned in)"]
+  ST --> FS["fetch detached signature<br/>(all_logs_list.sig)"]
+  ST --> RK{"resolve signing key<br/>(first that exists)"}
+  RK -->|"1"| K1["explicit CT_LOG_PUBKEY"]
+  RK -->|"2"| K2["bundled key"]
+  RK -->|"3"| K3["pinned key under the trust dir"]
+  RK -->|"4"| K4["one-time bootstrap-fetch from<br/>CT_LOG_PUBKEY_URL, then pin"]
+  FJ --> VS{"verify list signature<br/>(auto RSA / ECDSA)"}
+  FS --> VS
+  K1 --> VS
+  K2 --> VS
+  K3 --> VS
+  K4 --> VS
+  VS -->|"invalid"| REJ["reject list &mdash; fail-closed<br/>(keep the previous ct-logs.tsv)"]
+  VS -->|"valid"| WR["write ct-logs.tsv<br/>(logs[] + tiled_logs[]:<br/>log_id &rarr; public key)"]
+  WR --> EM["summary + --email report:<br/>log count + signing-key SHA-256 fingerprint"]
+```
+
 **Trust verification (pure Perl).** When the **"Validate trust"** checkbox is
 ticked (default), each end-entity leaf, or, when only self-signed certificates
 were uploaded, each root on its own, is validated against **every** available
@@ -673,9 +752,13 @@ panel under each leaf's table shows all three checks:
   **cA:TRUE** is rejected (a `keyCertSign` KeyUsage alone is not a CA), and an
   issuer whose KeyUsage is present but omits `keyCertSign` is rejected too.
 - **Critical extensions** (RFC 5280 §6.1.3(f)) — a leaf/intermediate carrying a
-  *critical* extension the validator does not process is flagged. By default this
-  is a **caution** (so an unusual-but-benign critical extension does not flip the
-  chain to REJECTED); set `STRICT_CRITICAL_EXT = 1` to make it **REJECTED**.
+  *critical* extension the validator cannot process is flagged: either an unknown
+  OID, **or** a known one whose value will not parse. A malformed critical
+  `nameConstraints` or `keyUsage`, for instance, is treated as unprocessable rather
+  than silently as "no constraint" / "KeyUsage absent" (either of which would drop
+  a real check). By default this is a **caution** (so an unusual-but-benign
+  critical extension does not flip the chain to REJECTED); set
+  `STRICT_CRITICAL_EXT = 1` to make it **REJECTED**.
 - **Extended Key Usage** — EKU *nesting* (the CA/Browser-Forum + Microsoft rule,
   not core RFC 5280), applied to the standard PKIX `id-kp` purposes
   (`1.3.6.1.5.5.7.3.*`: serverAuth, clientAuth, codeSigning, …). The effective EKU
@@ -729,19 +812,32 @@ flowchart TD
   J["JWK or JWKS (JSON)"] --> P{"parse JSON"}
   P -->|"invalid / not a JWK"| ER["error + form again"]
   P -->|"ok"| K["for each key"]
-  K --> SU["type, curve/size, use, alg,<br/>kid, key_ops, RSA exponent"]
-  K --> TP["RFC 7638 thumbprint (SHA-256)"]
-  K --> PV{"private / secret members?<br/>(d / p / q / k)"}
-  PV -->|"yes"| PR["flagged PRIVATE / secret<br/>(never displayed)"]
-  PV -->|"no"| PB["public key"]
-  K --> XC{"x5c present?"}
-  XC -->|"no"| DONE["key summary only"]
-  XC -->|"malformed"| XE["precise reason:<br/>base64url char / non-base64 /<br/>truncated DER"]
-  XC -->|"valid"| CD["decode certificate + trust table<br/>(the certificate path above)"]
-  CD --> BIND{"JWK public key == x5c[0]?"}
-  BIND -->|"no"| MM["binding MISMATCH"]
-  BIND -->|"yes"| OK["binding OK"]
-  CD --> XT["x5t / x5t#S256 verified vs x5c[0]"]
+
+  K --> SU
+  K --> TP
+  K --> PV
+  K --> XC
+
+  subgraph ANALYSE["per-key analysis"]
+    direction TB
+    SU["type, curve/size, use, alg,<br/>kid, key_ops, RSA exponent"]
+    TP["RFC 7638 thumbprint<br/>(SHA-256)"]
+    PV{"private / secret members?<br/>(d / p / q / k)"}
+    PV -->|"yes"| PR["flagged PRIVATE / secret<br/>(never displayed)"]
+    PV -->|"no"| PB["public key"]
+  end
+
+  subgraph X5C["x5c chain &mdash; only when present"]
+    direction TB
+    XC{"x5c present?"}
+    XC -->|"no"| DONE["key summary only"]
+    XC -->|"malformed"| XE["precise reason:<br/>base64url char /<br/>non-base64 / truncated DER"]
+    XC -->|"valid"| CD["decode certificate + trust table<br/>(the certificate path above)"]
+    CD --> BIND{"JWK public key<br/>== x5c[0]?"}
+    BIND -->|"no"| MM["binding MISMATCH"]
+    BIND -->|"yes"| OK["binding OK"]
+    CD --> XT["x5t / x5t#S256<br/>verified vs x5c[0]"]
+  end
 ```
 
 ---
@@ -794,12 +890,57 @@ Perl 5 with the following modules.
 If an optional module is missing, the corresponding feature is disabled
 gracefully and the rest of the tool keeps working.
 
-> **SLES 15 SP7:** the two required modules (`Crypt::OpenSSL::X509`,
-> `Crypt::X509`) are not in the base SLES channels. You can install them as RPMs
-> from the openSUSE `devel:languages:perl` repository instead of building them
-> with `cpan` — see **`INSTALL-additional-Perl-modules-SLES15-SP7.md`** for the
-> full procedure (repository, signing key, the `Convert::ASN1` version quirk,
-> and how to disable the repo again afterwards).
+> **SLES 15 SP7 — required modules.** The two required modules
+> (`Crypt::OpenSSL::X509`, `Crypt::X509`) are not in the base SLES channels. You
+> can install them as RPMs from the openSUSE `devel:languages:perl` repository
+> instead of building them with `cpan` — see
+> **`INSTALL-additional-Perl-modules-SLES15-SP7.md`** for the full procedure
+> (repository, signing key, the `Convert::ASN1` version quirk, and how to disable
+> the repo again afterwards).
+>
+> **SLES 15 SP7 — optional modules.** The optional feature modules are likewise
+> absent from the SLES channels. SUSE does ship **`perl-App-cpanminus`** (in the
+> same `devel:languages:perl` repository), so install `cpanm` from there and pull
+> the optional modules from CPAN:
+>
+> ```sh
+> zypper in perl-App-cpanminus
+> # behind a proxy: export http_proxy/https_proxy first (see the cpan example below)
+> cpanm Crypt::PKCS10 Crypt::X509::CRL
+> ```
+>
+> `Crypt::PKCS10` (CSR decoding) and `Crypt::X509::CRL` (CRL revocation check) are
+> pure Perl and build without a compiler. **`Crypt::OpenSSL::PKCS12`** (PFX
+> upload) is an **XS** module: it fails to build on a stock SLES box because there
+> is no C toolchain or OpenSSL headers. Install those first, then it builds:
+>
+> ```sh
+> zypper in gcc make libopenssl-devel
+> cpanm Crypt::OpenSSL::PKCS12
+> ```
+>
+> On a stock SLES 15 SP7 box `libopenssl-devel` (the OpenSSL **3.x** headers meta)
+> conflicts with the already-installed **`libopenssl-1_1-devel`** (the 1.1.1 dev
+> headers):
+>
+> ```
+> Problem: the installed libopenssl-1_1-devel-1.1.1w conflicts with
+>   'libopenssl-devel > 1.1.1w' provided by libopenssl-devel-3.5.0
+>  Solution 1: deinstallation of libopenssl-1_1-devel
+>  Solution 2: do not install libopenssl-devel-3.5.0
+> ```
+>
+> Take **Solution 1** — build the XS module against the OpenSSL 3.x headers that
+> match the system OpenSSL. Only the 1.1 *dev headers* are removed; the 1.1
+> runtime libraries (`libopenssl1_1`) stay, so nothing that links against 1.1 at
+> run time is affected. (`libopenssl-devel` pulls in `libopenssl-3-devel`, which
+> carries the actual headers.)
+>
+> Each missing optional module only disables its own feature (the per-feature
+> breakdown is above), so install just the ones whose features you need. The same
+> `gcc make libopenssl-devel` prerequisite applies to any XS module built from
+> CPAN, including `Crypt::OpenSSL::X509` if you build it with `cpan` instead of
+> taking the RPM.
 
 ### CPAN distributions
 
@@ -1373,7 +1514,7 @@ not):
 | `$MAX_POST`      | `4194304` (4 MiB)               | Max request-body size (`$CGI::POST_MAX`): caps a PFX upload and the total size of a pasted/uploaded certificate list |
 | `$MAX_BLOCKS`    | `64`                            | Max number of PEM blocks accepted per request (independent of the byte cap); a larger input is refused. `0` disables |
 | `$TRUST_FORWARDED_PROTO` | `0`                     | `0` = detect HTTPS only via `$query->https` (this server terminates TLS). `1` = also trust `HTTPS=on` / `X-Forwarded-Proto: https`, **only** behind a trusted TLS-terminating reverse proxy |
-| `$STRICT_CRITICAL_EXT` | `0`                       | `1` = a path whose leaf/intermediate carries a **critical** extension the validator does not process is **REJECTED** (RFC 5280 §6.1.3(f)); `0` = flag it as a caution only |
+| `$STRICT_CRITICAL_EXT` | `0`                       | `1` = a path whose leaf/intermediate carries a **critical** extension the validator cannot process — an unknown OID, or a known one whose value will not parse (e.g. a malformed critical `nameConstraints` or `keyUsage`) — is **REJECTED** (RFC 5280 §6.1.3(f)); `0` = flag it as a caution only |
 | `$ENFORCE_EKU`   | `1`                             | `1` = an EKU-nested path whose leaf is left with **no** usable standard (PKIX `id-kp`) purpose is **REJECTED**; `0` = caution only. A leaf that keeps a usable purpose while carrying an extra standard one its issuer omits is a caution, never a reject; vendor EKUs (Microsoft, Intel AMT, …) are out of nesting scope |
 | `$HSTS` | `max-age=63072000; includeSubDomains` | `Strict-Transport-Security` value, sent **only on HTTPS** responses (plain-HTTP intranet use unaffected). `''` disables it. Often set at the Apache vhost instead; the app also sends it as defense-in-depth |
 | `$ENABLE_PROXY`  | `1`                             | Master switch. The proxy is used iff this is true **and** `$PROXY` is non-empty; set `0` to disable a configured proxy quickly |
@@ -1416,6 +1557,14 @@ not):
 | `$APPLE_CA`      | `''`                            | PEM bundle of the **Apple** root store (`prime_trust.pl`). When `''`, falls back to `$CA_CACHE/apple_trust.pem`. Validated as its own row when present |
 | `$CUSTOMER_TRUSTED_CA_DIR` | `''`                  | Drop-in **directory** of `*.pem` enterprise roots to trust (e.g. `/etc/decode_cer/customer-trusted-ca.d`). Its own **Customer / Enterprise** column in the trust table, and an extra chain-completion source. A **trust anchor** set, so it must be **admin-owned and read-only to the web user** (dir `0755 root:root`, files `0644 root:root`), never web-writable. `''` = off |
 | `$CHROME_DISTRUST`| `''`                           | Chrome **SCTNotAfter** dates (`sha256_hex → epoch`) from `prime_trust.pl`. When present, these override the hard-coded `%CT_DISTRUST` dates for the flagged roots, so the dates stay current without a code edit. `''` falls back to `$CA_CACHE/chrome_distrust.tsv` |
+| `$VERIFY_SCT`    | `1`                             | `1` = verify each embedded SCT's signature (RFC 6962, **display only** — never the trust verdict) when a CT log list is primed; `0` = show SCT timestamps only. Needs `CryptX`. |
+| `$CT_LOG_LIST`   | `''`                            | Processed `log_id → key` table the decoder reads. `''` = `$TRUSTED_CA_DIR/ct-logs.tsv` (root-owned, written by `prime_trust.pl` beside `chrome_distrust.tsv`) |
+| `$CT_LOG_LIST_URL` | Google v3 `all_logs_list.json` | Where `prime_trust.pl` fetches the CT log list. Editable for an internal mirror or a Google path change |
+| `$CT_LOG_SIG_URL` | Google v3 `all_logs_list.sig`  | Detached signature `prime_trust.pl` verifies over the list (with `$CT_LOG_PUBKEY`). `''` = skip the list-signature check (list still fetched over HTTPS, SCTs still verified) |
+| `$CT_LOG_SIG_ALG` | `auto`                          | Signing-key algorithm for the list signature: `auto` detects RSA vs ECDSA from the key (Google's current key is **RSA**, SHA-256); pin `rsa-sha256` / `ecdsa-sha256` if Google changes the key type |
+| `$CT_LOG_LIST_URL_APPLE` | `''`                    | Optional Apple list to union in (`''` = off). Set to `https://valid.apple.com/ct/log_list/current_log_list.json` |
+| `$CT_LOG_PUBKEY` | `''`                            | Path to the Google log-list **signing key** (PEM) — a **trust anchor** used by `prime_trust.pl` to verify the list signature; **not fetched at verify time**. `''` resolves to: the bundled key, else a previously **pinned** key, else a one-time **bootstrap-fetch** from `$CT_LOG_PUBKEY_URL` pinned under the trust dir. Set a path to pin your own copy. See the *Certificate Transparency* section |
+| `$CT_LOG_PUBKEY_URL` | Google v3 `log_list_pubkey.pem` | Official URL `prime_trust.pl` **bootstrap-fetches** the signing key from when none is configured/bundled/pinned. **Verify the pinned key's fingerprint out-of-band** before relying on list-signature verification |
 | `$URL_BASE`      | `''` (vhost root)               | Common base path for this tool's assets. The asset URLs are built as `$URL_BASE/$CSS_BASE/decode_cer.css`, `$URL_BASE/$JS_BASE/mermaid.min.js` and `$URL_BASE/$HELP_BASE/README.html` (redundant slashes collapsed). Default `''` assumes the tool owns its vhost, so assets resolve at the server root (`/css`, `/js`, `/help`). Set it to a prefix (e.g. `/decode_cer`) only when sharing a docroot with other content |
 | `$CSS_BASE`      | `/css`                          | Stylesheet sub-path, under `$URL_BASE` (`decode_cer.css`) |
 | `$JS_BASE`       | `/js`                           | Mermaid sub-path, under `$URL_BASE` (`mermaid.min.js`) |
@@ -1920,6 +2069,85 @@ subset with `--only`.
 > browser behaviour (no certificate-policy tree or
 > CT-log enforcement); the DISTRUSTED column and the SCTNotAfter note cover the
 > one browser rejection the tool actually models.
+
+---
+
+## Certificate Transparency (SCT signature verification)
+
+Embedded SCTs (RFC 6962) are not just displayed — when a CT **log list** has been
+primed, each SCT's **signature is verified** and the SCT row shows a per-SCT badge
+(**✓ signature valid**, **✗ INVALID**, **⚠ not verified**) with the log's name.
+This is **display only**: it never changes the trust verdict, and it verifies each
+SCT's *signature*, not the CT *policy* (SCT count/diversity, log qualification,
+inclusion proofs stay out of scope). It needs `CryptX`; without a primed list it
+falls back to timestamps only.
+
+**How it verifies.** For each embedded SCT, the log is matched by its 32-byte log
+ID to a public key in the list; the RFC 6962 §3.2 signed structure is rebuilt from
+the issuing CA key (`issuer_key_hash` = SHA-256 of the issuer SPKI) and the
+precertificate `TBSCertificate` (the final certificate's TBS with the SCT-list
+extension removed); and the ECDSA/RSA-SHA256 signature is checked with the log
+key. An unknown log reads **not verified**, never **invalid**, so a stale list
+only ever under-claims; the issuing CA must be in the input or CA cache (otherwise
+**not verified — issuer absent**).
+
+**Priming the list.** `prime_trust.pl` fetches Google's v3 **all-logs** list
+(`$CT_LOG_LIST_URL`, the most complete source for verification), verifies its
+detached signature (`$CT_LOG_SIG_URL`) over the exact file bytes against the
+Google signing key — `$CT_LOG_SIG_ALG` selects the key algorithm, `auto` by
+default (Google's current key is **RSA**/SHA-256; it survives a future switch to
+ECDSA) — and writes a **processed** `log_id → key` table (tab-separated, *not* the
+raw JSON) to `$TRUSTED_CA_DIR/ct-logs.tsv`, beside `chrome_distrust.tsv`. The TSV
+is what the decoder reads (no JSON parser needed at decode time); the raw JSON is
+what gets signature-checked before it is reduced. Both RFC 6962 `logs[]` and the
+newer Static-CT-API `tiled_logs[]` are included, so SCTs from tiled log shards
+verify too. The summary — and the `--email` report — carry the **signing-key
+SHA-256 fingerprint** (identical to `openssl pkey -pubin … -outform DER | openssl
+dgst -sha256`), so you can verify it and spot a key change at a glance. `--no-ct` skips it; an Apple list can be unioned in
+with `$CT_LOG_LIST_URL_APPLE`. New logs appear only a few times a year (annual /
+semi-annual temporal shards), so the nightly prime keeps the list fresh; a log's
+key never rotates, and retired logs keep their keys so old SCTs still verify.
+
+**`CT_LOG_PUBKEY` — the list signing key.** This is the Google log-list signing
+key `prime_trust.pl` uses to verify `$CT_LOG_SIG_URL` over the fetched list, so a
+tampered or mirror-swapped list is rejected (fail-closed) before it is trusted. It
+is a **trust anchor** and is **not fetched at verify time** — fetching the
+verification key over the same channel as the signed data would give no
+protection. `prime_trust.pl` resolves it in this order: an explicit
+`$CT_LOG_PUBKEY`; a key bundled with the package
+(`ct-logs/google-log-list-pubkey.pem`); a key **pinned** by a previous run; and,
+failing all of those, it **bootstrap-fetches** the key once from
+`$CT_LOG_PUBKEY_URL` (the official Google URL, over HTTPS) and pins it under the
+trust dir (`ct-log-pubkey.pem`), so list-signature verification works out of the
+box and the pinned key then detects a later list swap. **Verify the pinned key's
+SHA-256 fingerprint out-of-band** (e.g. against Google's `ct-policy@chromium.org`
+announcement) — `prime_trust.pl` flags the bootstrap in its summary. Set
+`$CT_LOG_PUBKEY` to pin your own copy (e.g. an air-gapped install, or after Google
+rotates the key); set `$CT_LOG_SIG_URL=''` to turn list-signature checking off (the
+list is still fetched over HTTPS and SCTs are still verified).
+
+**Forcing or installing the key.** The bootstrap happens automatically on the next
+`prime_trust.pl` run when no key is present. To **force** a fresh download, pass
+`--ct-refresh-key` (it removes the pinned key first), or delete
+`$TRUSTED_CA_DIR/ct-log-pubkey.pem` and re-run. To install or verify the key by
+hand, download it over a trusted path and check its fingerprint before trusting it:
+
+```sh
+curl -o ct-log-pubkey.pem https://www.gstatic.com/ct/log_list/v3/log_list_pubkey.pem
+openssl pkey -pubin -in ct-log-pubkey.pem -outform DER | openssl dgst -sha256
+```
+
+Compare that SHA-256 against Google's announcement on the `ct-policy@chromium.org`
+list, then put the file where `prime_trust.pl` looks for it: at the path in
+`$CT_LOG_PUBKEY`, or as `ct-log-pubkey.pem` in `$TRUSTED_CA_DIR` (where the
+bootstrap pins it), or bundled beside the script as
+`ct-logs/google-log-list-pubkey.pem`.
+
+> **A note on Google's Acceptable Use Policy.** Google publishes the CT log list
+> so monitors know which logs exist; using it to drive CT *enforcement* in a
+> non-Chrome application is outside that policy. This feature is **monitoring-style
+> signature display only** — it never enforces CT or changes the trust verdict —
+> which is why that line is held deliberately.
 
 ---
 

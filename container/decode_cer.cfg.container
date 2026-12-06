@@ -23,16 +23,23 @@
 #     Server 2008, Java 8 < 8u301, some appliances).
 PFX_EXPORT_LEGACY = 0
 
-# --- optional features (all off by default) ---------------------------------
+# --- optional outbound features (ON by default in this image) ---------------
+# These open outbound connections; all egress goes via the proxy when
+# ENABLE_PROXY = 1, and is SSRF-guarded and bounded (see below). Set any to 0 to
+# hide the corresponding control.
+#
 # Online TLS inspector - the "Check a live server" tab. Opens outbound TLS
 # connections (egress via the proxy when ENABLE_PROXY = 1; RFC1918 targets
-# allowed). 0 -> 1 to show the tab.
-ENABLE_ONLINE_CHECK = 0
+# allowed per LOCAL_NETWORK). Set 0 to hide the tab.
+ENABLE_ONLINE_CHECK = 1
 
-# AIA chasing - a "Fetch missing issuers via AIA (caIssuers)" checkbox. Fetches a
-# missing intermediate from the certificate's AIA URL (outbound; same proxy/SSRF
-# rules and bounds as CRL/OCSP). Needs the CA cache (enabled in this image).
-ENABLE_AIA_FETCH = 0
+# AIA chasing - shows the "Fetch missing issuers via AIA (caIssuers)" checkbox,
+# which completes a chain from the certificate's AIA caIssuers URL (and so also
+# supplies the issuer needed to verify a pasted leaf's SCTs). ON by default here:
+# it only makes the checkbox AVAILABLE - a fetch happens per request, only when
+# the box is ticked, and uses the same proxy/SSRF rules and bounds as CRL/OCSP.
+# Set 0 to hide it entirely. Needs the CA cache (enabled in this image).
+ENABLE_AIA_FETCH = 1
 
 # Bounds on AIA chasing and on a request's total outbound work, so a hostile
 # certificate cannot turn one request into a long series of slow fetches.

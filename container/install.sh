@@ -52,6 +52,7 @@ do_install() {
     # 1. config tree - never clobber existing user data
     install -d -m 0755 "$CONF_DIR" "$CONF_DIR/customer-trusted-ca.d"
     install -d -m 0700 "$CONF_DIR/tls"
+    ts=$(date +%Y%m%d_%H-%M-%S)
     for pair in decode_cer.cfg.container:decode_cer.cfg decode_cer.env.container:decode_cer.env; do
         src="${pair%%:*}"; dst="${pair#*:}"; tgt="$CONF_DIR/$dst"
         if [ ! -f "$tgt" ]; then
@@ -66,14 +67,28 @@ do_install() {
         elif [ -t 0 ]; then
             printf '>> %s exists - overwrite with the template? [y/N]: ' "$tgt"
             if IFS= read -r a && echo "$a" | grep -qiE '^y'; then ovw=yes; fi
-        else
-            info "kept existing $tgt (non-interactive; FORCE=1 to overwrite)"
         fi
         if [ "$ovw" = yes ]; then
-            cp "$tgt" "$tgt.bak"; cp "$HERE/$src" "$tgt"; chmod 0644 "$tgt"
-            info "overwrote $tgt (backup: $tgt.bak)"
-        elif [ -t 0 ] && [ "${FORCE:-0}" != 1 ]; then
-            info "kept $tgt"
+            # Overwrite: keep the old file as a timestamped backup, and drop any
+            # stale .new (the live file now equals the shipped template).
+            cp "$tgt" "$tgt.$ts"; cp "$HERE/$src" "$tgt"; chmod 0644 "$tgt"
+            rm -f "$tgt.new"
+            info "overwrote $tgt (backup: $tgt.$ts)"
+        else
+            # Kept: if the shipped template differs from the live file, leave it
+            # alongside as <file>.new so the admin can diff it and pick up new keys
+            # (e.g. ENABLE_AIA_FETCH). If they already match, remove any stale .new.
+            if cmp -s "$HERE/$src" "$tgt"; then
+                rm -f "$tgt.new"
+                info "kept $tgt (matches the shipped template)"
+            else
+                cp "$HERE/$src" "$tgt.new"; chmod 0644 "$tgt.new"
+                if [ -t 0 ]; then
+                    info "kept $tgt; shipped template saved as $tgt.new (diff for new keys)"
+                else
+                    info "kept $tgt; shipped template saved as $tgt.new (non-interactive; diff for new keys, FORCE=1 to overwrite)"
+                fi
+            fi
         fi
     done
 

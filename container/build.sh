@@ -101,10 +101,14 @@ done
 
 echo ">> staging application files"
 for f in decode_cer.mpl decode_cer.css README.html CHANGELOG.html \
-         CONTAINER.install.html prime_trust.pl diag_cache.pl jks_probe.pl; do
+         CONTAINER.install.html help-pdf.html prime_trust.pl diag_cache.pl jks_probe.pl; do
     cp -f "$PKG/$f" "$BUILD/app/$f"
 done
 cp -f "$PKG/js/mermaid.min.js" "$BUILD/app/mermaid.min.js"
+echo ">> staging printable A3 diagram PDFs (help/)"
+rm -rf "$BUILD/app/help"
+mkdir -p "$BUILD/app/help"
+cp -f "$PKG/help/"*.a3.pdf "$BUILD/app/help/"
 echo ">> staging IBM Plex web fonts"
 rm -rf "$BUILD/app/fonts"
 cp -R "$PKG/fonts" "$BUILD/app/fonts"

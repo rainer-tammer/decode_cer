@@ -170,6 +170,15 @@ doc ::
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CONTAINER.install.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer Features.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer INSTALL-additional-Perl-modules-SLES15-SP7.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer help-pdf.md
+
+# Optional: regenerate the printable A3 diagram PDFs under ./help from the
+# mermaid blocks in README.md. Guarded - needs mermaid-cli (mmdc) + a Chrome
+# binary on the build host (NOT on AIX/SLES or the container runtime); it is
+# skipped with a notice otherwise. The committed ./help/*.pdf are shipped as-is;
+# run this only after changing the README diagrams. See help-pdf.md.
+help-pdf ::
+	sh tools/gen-help-pdf.sh
 MAKE
 
     # The container build/deploy targets are Linux + podman only (preflight.sh

@@ -550,7 +550,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.3.0</span>
+      <span class="pill">v1.3.1</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -734,7 +734,7 @@ chcon -Rt container_file_t /etc/decode_cer/customer-trusted-ca.d  # SELinux host
 <section id="7-the-trust-store-downloader--cache-primer">
 <div class="section-kicker">07</div>
 <h2>7. The trust-store downloader / cache primer</h2>
-<p><code>prime_trust.pl</code> refreshes the public trust stores (Mozilla, Chrome, Microsoft, Apple) into the cache volume. It runs <strong>as root</strong> inside the container (so it can write the root-owned <code>trusted-ca.d/</code> bundle dir) and reads <code>CA_CACHE</code>, <code>TRUSTED_CA_DIR</code> and the proxy straight from the mounted <code>decode_cer.cfg</code> (via <code>prime_trust.pl --config</code>), so the downloader and the web app can never drift onto different paths or proxy. The primed <strong>bundles</strong> land in the root-owned <code>/www/certcache/trusted-ca.d</code> (read-only to the web user); the per-cert <strong>completion cache</strong> lands in the web-writable <code>/www/certcache/cache</code> (the entrypoint chowns it to the web user afterwards). It <strong>never</strong> touches your internal (customer) trust anchors.</p>
+<p><code>prime_trust.pl</code> refreshes the public trust stores (Mozilla, Chrome, Microsoft, Apple) into the cache volume, and also fetches the <strong>Certificate Transparency log list</strong> (<code>ct-logs.tsv</code>, for SCT signature verification — bootstrap-fetching and pinning the Google signing key on first run; <code>--no-ct</code> / <code>--ct-refresh-key</code> control it). The image ships <code>CryptX</code>, so SCT verification works. It runs <strong>as root</strong> inside the container (so it can write the root-owned <code>trusted-ca.d/</code> bundle dir) and reads <code>CA_CACHE</code>, <code>TRUSTED_CA_DIR</code>, the proxy and the <code>CT_LOG_*</code> settings straight from the mounted <code>decode_cer.cfg</code> (via <code>prime_trust.pl --config</code>), so the downloader and the web app can never drift onto different paths or proxy. The primed <strong>bundles</strong> land in the root-owned <code>/www/certcache/trusted-ca.d</code> (read-only to the web user); the per-cert <strong>completion cache</strong> lands in the web-writable <code>/www/certcache/cache</code> (the entrypoint chowns it to the web user afterwards). It <strong>never</strong> touches your internal (customer) trust anchors.</p>
 <h3 id="71-enabling--changing-the-schedule">7.1 Enabling / changing the schedule</h3>
 <p>Two mechanisms: use one:</p>
 <p><strong>In-container schedule</strong> (simplest; the time lives wherever you set the env):</p>

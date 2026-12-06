@@ -57,6 +57,8 @@ is( _current_tool( MockQ->new({ p_pfxbtn => 1 }) ),    'pfx',    'pfx inferred' 
 is( _current_tool( MockQ->new({ p_jksbtn => 1 }) ),    'jks',    'jks inferred' );
 is( _current_tool( MockQ->new({ p_cms => 1 }) ),       'cms',    'cms inferred' );
 is( _current_tool( MockQ->new({ p_csr_new => 1 }) ),   'csr',    'csr inferred' );
+is( _current_tool( MockQ->new({ p_mail => 'preview' }) ), 'csr', 'csr e-mail flow maps to the CSR tool (New query -> CSR form)' );
+is( _current_tool( MockQ->new({ p_mail_csr => 'x' }) ),   'csr', 'csr e-mail flow inferred from the carried CSR too' );
 is( _current_tool( MockQ->new({ p_query => 1 }) ),     'decode', 'decode inferred' );
 is( _current_tool( MockQ->new({ tool => 'online' }) ), 'online', 'tool param used on a form page' );
 is( _current_tool( MockQ->new({}) ),                   '',       'nothing selected -> empty' );

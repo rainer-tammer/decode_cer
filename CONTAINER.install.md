@@ -430,11 +430,14 @@ decided against the trust-anchor stores in section 5.
 ## 7. The trust-store downloader / cache primer
 
 `prime_trust.pl` refreshes the public trust stores (Mozilla, Chrome, Microsoft,
-Apple) into the cache volume. It runs **as root** inside the container (so it can
-write the root-owned `trusted-ca.d/` bundle dir) and reads `CA_CACHE`,
-`TRUSTED_CA_DIR` and the proxy straight from the mounted `decode_cer.cfg` (via
-`prime_trust.pl --config`), so the downloader and the web app can never drift
-onto different paths or proxy. The primed **bundles** land in the root-owned
+Apple) into the cache volume, and also fetches the **Certificate Transparency log
+list** (`ct-logs.tsv`, for SCT signature verification — bootstrap-fetching and
+pinning the Google signing key on first run; `--no-ct` / `--ct-refresh-key`
+control it). The image ships `CryptX`, so SCT verification works. It runs **as
+root** inside the container (so it can write the root-owned `trusted-ca.d/` bundle
+dir) and reads `CA_CACHE`, `TRUSTED_CA_DIR`, the proxy and the `CT_LOG_*` settings
+straight from the mounted `decode_cer.cfg` (via `prime_trust.pl --config`), so the
+downloader and the web app can never drift onto different paths or proxy. The primed **bundles** land in the root-owned
 `/www/certcache/trusted-ca.d` (read-only to the web user); the per-cert
 **completion cache** lands in the web-writable `/www/certcache/cache` (the
 entrypoint chowns it to the web user afterwards). It **never** touches your

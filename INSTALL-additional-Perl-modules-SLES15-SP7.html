@@ -550,7 +550,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.3.0</span>
+      <span class="pill">v1.3.1</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -716,6 +716,7 @@ zypper rr devel_languages_perl</code></pre>
 <span class="file-label">code</span>
 <pre><code>zypper in gcc make libopenssl-devel
 cpan Crypt::OpenSSL::X509</code></pre>
+<p>On a stock SLES 15 SP7 box <code>libopenssl-devel</code> (OpenSSL 3.x headers) conflicts with the already-installed <code>libopenssl-1_1-devel</code>. Accept the removal of <code>libopenssl-1_1-devel</code> (zypper &quot;Solution 1&quot;): only the 1.1 dev headers go, the 1.1 runtime libraries stay, and the XS module then builds against the 3.x headers that match the system OpenSSL. The same prerequisite covers the optional XS module <code>Crypt::OpenSSL::PKCS12</code>; see the SLES notes in <code>README.md</code>.</p>
 </section>
 
     </div>

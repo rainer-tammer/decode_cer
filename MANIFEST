@@ -50,6 +50,17 @@ fonts/IBMPlexSans-Regular.woff2
 fonts/IBMPlexSans-SemiBold.woff
 fonts/IBMPlexSans-SemiBold.woff2
 fonts/OFL.txt
+help-pdf
+help-pdf.html
+help-pdf.md
+help/01-input-pipeline.a3.pdf
+help/02-chain-building.a3.pdf
+help/03-revocation-crl.a3.pdf
+help/04-revocation-ocsp.a3.pdf
+help/05-sct-verification.a3.pdf
+help/06-ct-log-list-prime.a3.pdf
+help/07-trust-verification.a3.pdf
+help/08-jwk-jwks-decode.a3.pdf
 imageconvert.pl
 INSTALL
 INSTALL-additional-Perl-modules-SLES15-SP7
@@ -151,6 +162,9 @@ t/77-glossary.t
 t/78-ssh-hint.t
 t/79-jwk.t
 t/80-eku-critext.t
+t/81-ct-loglist.t
+t/82-sct-issuer-source.t
 t/testlib.pl
+tools/gen-help-pdf.sh
 META.yml                                 Module YAML meta-data (added by MakeMaker)
 META.json                                Module JSON meta-data (added by MakeMaker)

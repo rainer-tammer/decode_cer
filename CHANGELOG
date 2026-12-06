@@ -1,4 +1,4 @@
-decode_cer version 1.3.0
+decode_cer version 1.3.1
 
 Changelog
 =========
@@ -9,6 +9,117 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.3.1] - 2026-12-06
+====================
+
+Adds Certificate Transparency SCT signature verification (display only) and a
+small navigation fix. No change to the trust verdict.
+
+Added
+-----
+
+- SCT signature verification (RFC 6962). Each embedded SCT is now verified: its
+  log is matched by log ID to a public key from the CT log list, and the
+  signature is checked against the issuing CA key (issuer_key_hash) and the
+  log's key, reconstructing the precertificate TBSCertificate (the SCT-list
+  extension removed) per RFC 6962 §3.2. The SCT row shows a per-SCT badge —
+  signature valid / INVALID / not verified (unknown log or issuer absent) — with
+  the log's name. This is display only: it never changes the trust verdict, and
+  it needs CryptX plus a CT log list (so it is inert until primed). An unknown
+  log shows not verified, never invalid, so a stale list under-claims. Full CT
+  policy (SCT count/diversity, log qualification, inclusion proofs) remains out
+  of scope — the badge says "signature valid", never "CT compliant".
+- prime_trust.pl fetches the CT log list. It downloads Google's v3
+  all_logs_list.json (the most complete source), verifies its detached signature
+  against the Google signing key (fail-closed: an invalid signature rejects the
+  list), and writes a processed log_id → public key table (ct-logs.tsv) next to
+  chrome_distrust.tsv. --no-ct skips it; an optional Apple list can be unioned
+  in. The signing key resolves to an explicit CT_LOG_PUBKEY, else a bundled key,
+  else a previously pinned key, else a one-time bootstrap-fetch from the
+  official URL pinned under the trust dir — so list-signature verification works
+  out of the box (verify the pinned key's fingerprint out-of-band; the summary
+  flags it). The summary — and the --email report — now include the signing-key
+  SHA-256 fingerprint (identical to openssl pkey -pubin … -outform DER | openssl
+  dgst -sha256), so the admin can verify it and notice a key change. Both RFC
+  6962 logs[] and the newer Static-CT-API tiled_logs[] are parsed, so SCTs from
+  tiled 2027+ log shards verify too.
+- prime_trust.pl auto-discovers the config. When --config is omitted it now
+  reads $DECODE_CER_CFG then /etc/decode_cer.cfg — the same file the web app
+  reads — so the proxy, cache dir and CT settings are picked up by default (a
+  bare run on a proxy-only host no longer fails to connect). CLI flags still
+  override; --config='' opts out.
+
+Config
+------
+
+- New keys, all with the current Google URLs as defaults so an untouched install
+  just works: VERIFY_SCT, CT_LOG_LIST, CT_LOG_LIST_URL, CT_LOG_SIG_URL,
+  CT_LOG_SIG_ALG, CT_LOG_LIST_URL_APPLE, CT_LOG_PUBKEY, CT_LOG_PUBKEY_URL. All
+  fetch endpoints are configurable (internal mirror / Google path change)
+  without a code edit. CT_LOG_SIG_ALG selects the list-signing-key algorithm:
+  auto (default) detects RSA vs ECDSA — Google's log-list key is RSA, so the
+  list signature now verifies (an earlier build hardcoded ECDSA and rejected
+  it); pin rsa-sha256 / ecdsa-sha256 if Google changes the key type.
+  CT_LOG_PUBKEY is a trust anchor shipped with the package, documented in
+  decode_cer.cfg.sample and the README Certificate Transparency section.
+
+Fixed
+-----
+
+- SCT signature verification now resolves the issuer from the submission. The
+  SCT check (and the CRL issuer lookup) previously searched only the persistent
+  CA cache for the issuer whose key a precert SCT is signed under. That cache is
+  cold on a fresh container and is written only on a same-origin POST
+  ($REQ_WRITE_OK), so a pasted leaf+chain showed not verified (issuer absent) in
+  a container even though the issuer was supplied — while a warm cache on a
+  long-running native install hid it. The issuer is now resolved from a
+  request-scoped set of the certificates in the current paste/upload
+  (@REQ_CERT_DERS), unioned with the CA cache and customer roots, so it no
+  longer depends on cache warmth, AIA, or the same-origin write gate. Still
+  display-only; issuer absent now means the issuer was genuinely not supplied
+  and is not cached.
+- On the CSR e-mail pages (compose / preview / send), the top "New query" button
+  returned to the tile picker instead of the CSR entry form; _current_tool now
+  attributes the mail flow to the CSR tool. "← Tools" still goes to the picker.
+
+Container
+---------
+
+- The shipped admin profile (decode_cer.cfg.container) now enables the optional
+  outbound features by default: ENABLE_ONLINE_CHECK = 1 (the live-server tab)
+  and ENABLE_AIA_FETCH = 1 (the "Fetch missing issuers via AIA" checkbox). Both
+  only make the control available — a fetch still happens per request and under
+  the existing proxy/SSRF rules and budget — and AIA also supplies the issuer
+  needed to verify a pasted leaf's SCTs. make container_configure now also
+  prompts for ENABLE_AIA_FETCH. Set either to 0 to hide its control.
+- install.sh no longer silently skips an existing decode_cer.cfg /
+  decode_cer.env: when it keeps your file it now drops the shipped template
+  beside it as <file>.new (only when they differ) so you can diff it and pick up
+  new keys; when it overwrites (FORCE=1 or an interactive yes) it saves the old
+  file as <file>.YYYYMMDD_HH-MM-SS instead of a single .bak.
+
+Diagrams
+--------
+
+- The Validation & check flows diagrams now include SCT signature verification
+  and CT log list acquisition (prime_trust.pl), and the JWK / JWKS flow was
+  regrouped (per-key analysis vs. the x5c chain) for legibility.
+- Each diagram is also shipped as a single-page A3 PDF under help/, linked from
+  the rendered README.html (the Help page) and served alongside it; the PDF
+  links open in a new tab (render-doc.pl adds target="_blank" to .pdf links). A
+  guarded generator — tools/gen-help-pdf.sh / make help-pdf — rebuilds them from
+  the README mermaid blocks on a host that has mmdc + Chrome; see help-pdf.md.
+  README.md stays the single source of truth.
+
+Documented
+----------
+
+- README SLES 15 SP7 notes now also cover the optional modules: install cpanm
+  from the openSUSE devel:languages:perl repo, then pull Crypt::PKCS10 and
+  Crypt::X509::CRL (pure Perl) from CPAN; Crypt::OpenSSL::PKCS12 is XS and needs
+  gcc make libopenssl-devel first — including the libopenssl-1_1-devel →
+  libopenssl-devel (OpenSSL 3.x) conflict and its resolution.
 
 [1.3.0] - 2026-12-05
 ====================
@@ -21,11 +132,15 @@ existing path checks.
 Added
 -----
 
-- Unknown critical-extension handling (RFC 5280 §6.1.3(f)). A leaf or
-  intermediate carrying a critical extension the validator does not process is
-  flagged in the Path-validation panel. Default is a caution (so an
-  unusual-but-benign critical extension does not flip a chain to REJECTED); set
-  STRICT_CRITICAL_EXT = 1 to make it REJECTED.
+- Unprocessable critical-extension handling (RFC 5280 §6.1.3(f)). A leaf or
+  intermediate carrying a critical extension the validator cannot process is
+  flagged in the Path-validation panel — both an unknown OID and a known one
+  whose value will not parse. In particular a malformed critical nameConstraints
+  or keyUsage is treated as unprocessable rather than silently as "no
+  constraint" / "KeyUsage absent" (either of which would have dropped a real
+  check). Default is a caution (so an unusual-but-benign critical extension does
+  not flip a chain to REJECTED); set STRICT_CRITICAL_EXT = 1 to make it
+  REJECTED.
 - Extended Key Usage nesting. Applied to the standard PKIX id-kp purposes
   (1.3.6.1.5.5.7.3.): the effective EKU is the leaf's standard purposes
   intersected with every CA above it that constrains EKU (anyExtendedKeyUsage,

@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.3.0';
+our $VERSION = '1.3.1';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -465,10 +465,42 @@ B64
 # %CT_DISTRUST for the roots we flag, so the SCTNotAfter dates stay current    #
 # without editing the script. '' falls back to $TRUSTED_CA_DIR/chrome_distrust.tsv.
 our $CHROME_DISTRUST = '';             # e.g. '/www/certcache/trusted-ca.d/chrome_distrust.tsv'
+
+# Certificate Transparency SCT signature verification (RFC 6962, display only -
+# it never changes the trust verdict). prime_trust.pl fetches the CT log list and
+# writes a processed table of  log_id(hex) -> public key  that the decoder reads
+# to verify each embedded SCT's signature. All endpoints are configurable so a
+# mirror can be used or Google can move a path without a code change.
+our $VERIFY_SCT          = 1;          # 0 = show SCT timestamps only (no signature check)
+our $CT_LOG_LIST         = '';         # processed log table; '' = $TRUSTED_CA_DIR/ct-logs.tsv
+our $CT_LOG_LIST_URL     = 'https://www.gstatic.com/ct/log_list/v3/all_logs_list.json';
+our $CT_LOG_SIG_URL      = 'https://www.gstatic.com/ct/log_list/v3/all_logs_list.sig';
+# Signature algorithm of the CT log-list signing key (prime_trust.pl only).
+# 'auto' (default) detects RSA vs ECDSA from the key; Google's current key is RSA
+# (verified with SHA-256, as `openssl dgst -sha256 -verify` does). Set 'rsa-sha256'
+# or 'ecdsa-sha256' to pin it if Google changes the key type.
+our $CT_LOG_SIG_ALG      = 'auto';
+our $CT_LOG_LIST_URL_APPLE = '';       # '' = Apple off; set to Apple's current_log_list.json to union
+# CT_LOG_PUBKEY is the Google log-list SIGNING key, used by prime_trust.pl to
+# verify CT_LOG_SIG_URL over the fetched list. It is a TRUST ANCHOR, so it ships
+# with the package (not fetched at verify time); point it at your own copy to
+# override. '' = the bundled key (ct-logs/google-log-list-pubkey.pem next to the
+# script). See the README "Certificate Transparency" section. CT_LOG_PUBKEY_URL
+# lets prime_trust.pl BOOTSTRAP-fetch the key once if it is missing - verify its
+# fingerprint out-of-band before relying on list-signature verification.
+our $CT_LOG_PUBKEY       = '';         # path to the Google log-list signing key (PEM); '' = bundled
+our $CT_LOG_PUBKEY_URL   = 'https://www.gstatic.com/ct/log_list/v3/log_list_pubkey.pem';
+
 our $CHECK_HOST     = '';              # request-scoped: hostname to match vs SAN/CN
 our $VALIDATE_TRUST = 1;               # request-scoped: "Validate trust" checkbox (default on)
 our $REQ_TOOL       = '';              # request-scoped: the tool this request belongs to
 our $REQ_WRITE_OK   = 0;               # request-scoped: same-origin POST (F6 state-write gate)
+our @REQ_CERT_DERS;                    # request-scoped: all certificate DERs in THIS submission.
+                                       # Lets per-cert checks that run with an empty $known (the
+                                       # SCT and CRL issuer lookups) resolve an issuer supplied in
+                                       # the same paste/upload, independent of the persistent CA
+                                       # cache - which only fills on a same-origin POST
+                                       # ($REQ_WRITE_OK) and may be cold (e.g. a fresh container).
 
 # --- asset base URLs -----------------------------------------------------    #
 # $URL_BASE is the common base path under which this tool's static assets are
@@ -761,6 +793,14 @@ our %CFG_TYPE = (
   MICROSOFT_CA            => 's',
   APPLE_CA                => 's',
   CHROME_DISTRUST         => 's',
+  VERIFY_SCT              => 'b',
+  CT_LOG_LIST             => 's',
+  CT_LOG_LIST_URL         => 's',
+  CT_LOG_SIG_URL          => 's',
+  CT_LOG_SIG_ALG          => 's',
+  CT_LOG_LIST_URL_APPLE   => 's',
+  CT_LOG_PUBKEY           => 's',
+  CT_LOG_PUBKEY_URL       => 's',
   CUSTOMER_TRUSTED_CA_DIR => 's',
   ALLOW_CSR_MAIL          => 'b',
   CSR_MAIL_SENDER_DOMAINS => 's',
@@ -1153,7 +1193,7 @@ sub _openssl_child_env
 my $query = CGI->new;
 $REQ_TOOL = _current_tool($query);   # which tool's result/form this is (for New query / Tools)
 $REQ_WRITE_OK = _same_origin_post($query);   # F6: gate state-writing actions
-
+@REQ_CERT_DERS = ();                  # reset the per-submission certificate set
 
 #------------------------------------------------------------------------------#
 # helper: HTML escape (never emit raw certificate-derived text)                #
@@ -1598,6 +1638,211 @@ sub _sct_timestamps
   my ( $it, $ih, $il ) = _tlv( $extn, 0 );              # extnValue wraps an OCTET STRING
   return () unless $it == 0x04;
   return _parse_sct_list( substr( $extn, $ih, $il ) );
+}
+
+#------------------------------------------------------------------------------#
+# SCT signature verification (RFC 6962 3.2) - DISPLAY ONLY, never the verdict.  #
+# Each embedded SCT is checked against the issuing CA key (issuer_key_hash) and #
+# the log's public key from the primed CT log list.                            #
+#------------------------------------------------------------------------------#
+
+# Raw SignedCertificateTimestampList bytes from a cert DER, or undef.
+sub _sct_list_bytes
+{
+  my $der  = shift;
+  my $exts = _extensions_der($der);
+  return undef unless defined $exts;
+  my $oid = pack( 'H*', '060A2B06010401D679020402' );   # 1.3.6.1.4.1.11129.2.4.2
+  my ( $p, $elen ) = ( 0, length $exts );
+  while ( $p < $elen )
+  {
+    my ( $t, $hl, $len, $tot ) = _tlv( $exts, $p );
+    last unless $t == 0x30;
+    my $ec = $p + $hl;
+    my ( $ot, $oh, $ol, $otot ) = _tlv( $exts, $ec );
+    if ( $ot == 0x06 && substr( $exts, $ec, $otot ) eq $oid )
+    {
+      my $q = $ec + $otot;
+      my ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q );
+      if ( $ct == 0x01 ) { $q += $ctot; ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q ); }  # skip critical
+      if ( $ct == 0x04 )                                  # extnValue OCTET STRING
+      {
+        my $inner = substr( $exts, $q + $ch, $cl );
+        my ( $it, $ih, $il ) = _tlv( $inner, 0 );         # wraps another OCTET STRING
+        return $it == 0x04 ? substr( $inner, $ih, $il ) : undef;
+      }
+    }
+    $p += $tot;
+  }
+  return undef;
+}
+
+# Parse a SignedCertificateTimestampList into full SCT structs:
+# { version, log_id(32 raw), log_id_hex, timestamp(ms), ext(raw),
+#   hash_alg, sig_alg, signature(raw DER) }.
+sub _sct_entries
+{
+  my $s = shift;
+  return () unless defined $s && length $s >= 2;
+  my $total = unpack( 'n', substr( $s, 0, 2 ) );
+  my $pos   = 2;
+  my $limit = 2 + $total;  $limit = length $s if $limit > length $s;
+  my @out;
+  while ( $pos + 2 <= $limit )
+  {
+    my $slen = unpack( 'n', substr( $s, $pos, 2 ) ); $pos += 2;
+    last if $pos + $slen > $limit;
+    my $sct = substr( $s, $pos, $slen ); $pos += $slen;
+    next if length $sct < 43;                             # v(1)+logid(32)+ts(8)+extlen(2)
+    my $o   = 1;                                          # skip version
+    my $lid = substr( $sct, $o, 32 ); $o += 32;
+    my $hi  = unpack( 'N', substr( $sct, $o, 4 ) );
+    my $lo  = unpack( 'N', substr( $sct, $o + 4, 4 ) ); $o += 8;
+    my $elen = unpack( 'n', substr( $sct, $o, 2 ) ); $o += 2;
+    last if $o + $elen + 4 > length $sct;                 # ext + hash(1)+sig(1)+siglen(2)
+    my $ext = substr( $sct, $o, $elen ); $o += $elen;
+    my $ha  = ord substr( $sct, $o, 1 ); $o += 1;
+    my $sa  = ord substr( $sct, $o, 1 ); $o += 1;
+    my $sl  = unpack( 'n', substr( $sct, $o, 2 ) ); $o += 2;
+    last if $o + $sl > length $sct;
+    push @out, {
+      version => ord( substr( $sct, 0, 1 ) ), log_id => $lid,
+      log_id_hex => unpack( 'H*', $lid ), timestamp => $hi * 4294967296 + $lo,
+      ext => $ext, hash_alg => $ha, sig_alg => $sa, signature => substr( $sct, $o, $sl ),
+    };
+  }
+  return @out;
+}
+
+sub _sct_entries_of
+{
+  my $b = _sct_list_bytes(shift);
+  return defined $b ? _sct_entries($b) : ();
+}
+
+# Processed CT log table: log_id(hex) -> { key(base64 SPKI), state, desc }.
+# prime_trust.pl writes it as TSV:  logid_hex \t base64key \t state \t description.
+our %CT_LOGS_MEM;
+our $CT_LOGS_LOADED = 0;
+sub _ct_log_file { length $CT_LOG_LIST ? $CT_LOG_LIST : ( length $TRUSTED_CA_DIR ? "$TRUSTED_CA_DIR/ct-logs.tsv" : '' ) }
+sub _ct_logs
+{
+  return \%CT_LOGS_MEM if $CT_LOGS_LOADED;
+  $CT_LOGS_LOADED = 1;
+  my $f = _ct_log_file();
+  return \%CT_LOGS_MEM unless length $f && -r $f;
+  open my $fh, '<', $f or return \%CT_LOGS_MEM;
+  while ( my $ln = <$fh> )
+  {
+    chomp $ln;
+    next if $ln =~ /^\s*(?:#|$)/;
+    my ( $id, $key, $state, $desc ) = split /\t/, $ln, 4;
+    next unless defined $id && defined $key && $id =~ /^[0-9a-fA-F]{64}$/ && length $key;
+    $CT_LOGS_MEM{ lc $id } = { key => $key, state => ( $state // '' ), desc => ( $desc // '' ) };
+  }
+  close $fh;
+  return \%CT_LOGS_MEM;
+}
+
+# The leaf TBSCertificate with the SCT-list extension (1.3.6.1.4.1.11129.2.4.2)
+# removed - the precert TBSCertificate the log signed (RFC 6962 3.2). undef when
+# the structure cannot be parsed.
+sub _tbs_without_sct
+{
+  my $d = shift;
+  my ( $t, $hl ) = _tlv( $d, 0 );          return undef unless defined $t && $t == 0x30;   # Certificate
+  my ( $tt, $th, $tl ) = _tlv( $d, $hl );  return undef unless defined $tt && $tt == 0x30; # TBSCertificate
+  my $cstart = $hl + $th;
+  my $cend   = $cstart + $tl;
+  my $p  = $cstart;
+  my $a3;                                               # offset of the [3] extensions element
+  while ( $p < $cend )
+  {
+    my ( $et, $eh, $el, $etot ) = _tlv( $d, $p );
+    last unless defined $etot && $etot > 0;
+    if ( $et == 0xA3 ) { $a3 = $p; last; }
+    $p += $etot;
+  }
+  return undef unless defined $a3;
+  my ( $at, $ah ) = _tlv( $d, $a3 );                             # [3]
+  my ( $st, $sh, $sl ) = _tlv( $d, $a3 + $ah );                  # SEQUENCE OF Extension
+  return undef unless defined $st && $st == 0x30;
+  my $xs = $a3 + $ah + $sh;
+  my $xe = $xs + $sl;
+  my $sctoid = pack( 'H*', '060A2B06010401D679020402' );
+  my $newexts = '';
+  my $q = $xs;
+  while ( $q < $xe )
+  {
+    my ( $xt, $xh, $xl, $xtot ) = _tlv( $d, $q );
+    last unless defined $xtot && $xtot > 0;
+    my ( $ot, $oh, $ol, $otot ) = _tlv( $d, $q + $xh );
+    my $is_sct = ( defined $ot && $ot == 0x06 && substr( $d, $q + $xh, $otot ) eq $sctoid );
+    $newexts .= substr( $d, $q, $xtot ) unless $is_sct;
+    $q += $xtot;
+  }
+  my $seq    = pack( 'H*', '30' . _der_len( length $newexts ) ) . $newexts;
+  my $wrap   = pack( 'H*', 'A3' . _der_len( length $seq ) ) . $seq;
+  my $prefix = substr( $d, $cstart, $a3 - $cstart );
+  my $tbsc   = $prefix . $wrap;
+  return pack( 'H*', '30' . _der_len( length $tbsc ) ) . $tbsc;
+}
+
+# RFC 6962 3.2 digitally-signed CertificateTimestamp blob for an embedded SCT.
+sub _sct_signed_blob
+{
+  my ( $leaf_der, $issuer_der, $e ) = @_;
+  my $tbs  = _tbs_without_sct($leaf_der);                return undef unless defined $tbs;
+  my $spki = eval { _spki_from_cert_der($issuer_der) };  return undef unless defined $spki && length $spki;
+  my $ikh  = Digest::SHA::sha256($spki);                 # 32-byte issuer_key_hash
+  my ( $hi, $lo ) = ( int( $e->{timestamp} / 4294967296 ), $e->{timestamp} % 4294967296 );
+  my $len   = length $tbs;
+  my $len24 = pack( 'C3', ( $len >> 16 ) & 0xFF, ( $len >> 8 ) & 0xFF, $len & 0xFF );
+  my $ext   = defined $e->{ext} ? $e->{ext} : '';
+  return "\x00"                      # version v1(0)
+       . "\x00"                      # signature_type certificate_timestamp(0)
+       . pack( 'N2', $hi, $lo )      # timestamp (uint64 ms)
+       . "\x00\x01"                  # entry_type precert_entry(1)
+       . $ikh . $len24 . $tbs        # PreCert { issuer_key_hash, tbs_certificate }
+       . pack( 'n', length $ext ) . $ext;   # CtExtensions
+}
+
+# Verify one embedded SCT. Returns: valid | invalid | nolog | noissuer | error |
+# off. DISPLAY ONLY - callers never change the trust verdict on this.
+sub _sct_verify
+{
+  my ( $e, $leaf_der, $issuer_der ) = @_;
+  return 'off'      unless $VERIFY_SCT && $HAVE_PK;
+  my $log = _ct_logs()->{ $e->{log_id_hex} };
+  return 'nolog'    unless $log;
+  return 'noissuer' unless defined $issuer_der && length $issuer_der;
+  my $blob = _sct_signed_blob( $leaf_der, $issuer_der, $e );
+  return 'error'    unless defined $blob;
+  my $keyder = eval { MIME::Base64::decode_base64( $log->{key} ) };
+  return 'error'    unless defined $keyder && length $keyder;
+  my $hash = { 4 => 'SHA256', 5 => 'SHA384', 6 => 'SHA512' }->{ $e->{hash_alg} } || 'SHA256';
+  my $ok = eval {
+      if ( $e->{sig_alg} == 3 ) {                          # ECDSA
+        Crypt::PK::ECC->new( \$keyder )->verify_message( $e->{signature}, $blob, $hash );
+      }
+      elsif ( $e->{sig_alg} == 1 ) {                       # RSA PKCS#1 v1.5
+        Crypt::PK::RSA->new( \$keyder )->verify_message( $e->{signature}, $blob, $hash, 'v1.5' );
+      }
+      else { 0 }
+  };
+  return 'error' if $@;
+  return $ok ? 'valid' : 'invalid';
+}
+
+# ( css-class, label ) for an SCT verification state.
+sub _sct_badge
+{
+  my $st = shift;
+  return ( 'st-success',  '&#10003; signature valid' )            if $st eq 'valid';
+  return ( 'st-failed',   '&#10007; signature INVALID' )          if $st eq 'invalid';
+  return ( 'rev-unknown', '&#9888; not verified (unknown log)' )  if $st eq 'nolog';
+  return ( 'rev-unknown', '&#9888; not verified (issuer absent)') if $st eq 'noissuer';
+  return ( 'rev-unknown', '&#9888; not verified' );               # error / off
 }
 
 #==============================================================================#
@@ -4152,7 +4397,9 @@ sub _current_tool
   return 'jks'    if defined $query->param('p_jksbtn');
   return 'csr'    if defined $query->param('p_csr_go')
                   || defined $query->param('p_csr_cert')
-                  || defined $query->param('p_csr_new');
+                  || defined $query->param('p_csr_new')
+                  || defined $query->param('p_mail')          # the CSR e-mail flow
+                  || defined $query->param('p_mail_csr');     #   belongs to the CSR tool
   return 'decode' if defined $query->param('p_query');
   return _norm_tool( scalar $query->param('tool') );
 }
@@ -5869,15 +6116,37 @@ sub decode_one
 
   #--- Certificate Transparency SCTs (present on CT-logged leaf certs) -------
   {
-    my @sct = sort { $a <=> $b } _sct_timestamps($der);   # epoch milliseconds
-    if (@sct)
+    my @e = sort { $a->{timestamp} <=> $b->{timestamp} } _sct_entries_of($der);
+    if (@e)
     {
-      my $list = join( '<br>', map { esc( _fmt_utc_ms($_) ) } @sct );
-      my $n    = scalar @sct;
+      # Verify each SCT's signature (RFC 6962) only when a CT log list is present
+      # (prime_trust.pl writes it); otherwise show timestamps only, as before.
+      # DISPLAY ONLY - this never changes the trust verdict.
+      my $verify = $VERIFY_SCT && $HAVE_PK && %{ _ct_logs() };
+      # Resolve the issuer from THIS submission's certs first (a pasted/uploaded
+      # chain), then the CA cache + customer roots inside find_issuer_der. Without
+      # the submission set a precert SCT could not be verified from a cold cache
+      # (fresh container) or when the harvest write was gated off ($REQ_WRITE_OK).
+      my $issuer = $verify ? find_issuer_der( $der, \@REQ_CERT_DERS ) : undef;
+      my @lines;
+      for my $e (@e)
+      {
+        my $when = qq{<span class="v-mono">} . esc( _fmt_utc_ms( $e->{timestamp} ) ) . qq{</span>};
+        if ($verify)
+        {
+          my ( $cls, $lbl ) = _sct_badge( _sct_verify( $e, $der, $issuer ) );
+          my $log  = _ct_logs()->{ $e->{log_id_hex} };
+          my $desc = ( $log && length $log->{desc} ) ? ' <span class="rev-detail">&ndash; '
+                   . esc( $log->{desc} ) . '</span>' : '';
+          push @lines, qq{$when <span class="$cls">$lbl</span>$desc};
+        }
+        else { push @lines, $when; }
+      }
+      my $n = scalar @e;
       $out .= row( 'SCT timestamps',
-          qq{<span class="v-mono">$list</span> }
-        . qq{<span class="rev-detail">($n embedded; earliest }
-        . esc( _fmt_utc_ms( $sct[0] ) ) . qq{)</span>} );
+          join( '<br>', @lines )
+        . qq{ <span class="rev-detail">($n embedded; earliest }
+        . esc( _fmt_utc_ms( $e[0]{timestamp} ) ) . qq{)</span>} );
     }
   }
 
@@ -5931,7 +6200,7 @@ sub decode_one
     my $t0 = _now();
     # F3: locate the issuer (from the chain + CA cache) so the CRL signature can
     # be verified before its contents are trusted.
-    my $crl_issuer = find_issuer_der( $der, [] );
+    my $crl_issuer = find_issuer_der( $der, \@REQ_CERT_DERS );
     my ( $rstate, $rdetail ) = crl_status( $crl_issuer, $decoded->serial, @urls );
     $CRL_TIME += _now() - $t0;
     $CRL_COUNT++ if @urls;
@@ -8208,6 +8477,7 @@ sub decode_chain_section
   {
     next unless defined $d && length $d;
     ca_cache_harvest($d);
+    push @REQ_CERT_DERS, $d;      # submission set: issuer source for SCT/CRL checks
     next if $seen{ _fp($d) }++;
     push @pairs, [ $d, 0 ];
   }
@@ -8679,6 +8949,12 @@ sub decode_pfx
   $out .= "</table>\n</div>\n";
 
   #--- certificates (reuse decode_one; collect chain meta) ------------------
+  # Submission set first (issuer source for the SCT/CRL checks inside decode_one).
+  for my $b (@blocks)
+  {
+    my $der = eval { MIME::Base64::decode_base64( $b->[1] ) };
+    push @REQ_CERT_DERS, $der if defined $der && length $der;
+  }
   my $cert_n = 0;
   for my $b (@blocks)
   {
@@ -9736,6 +10012,17 @@ sub decode_jks
       # to a flat list if the grouping could not be parsed.
       my $cert_n = 0;
       my $show_slots = ( $entries && @$entries ) ? 1 : 0;
+      # Submission set first (issuer source for the SCT/CRL checks in decode_one).
+      {
+        my @sub_blocks = $show_slots
+          ? map { extract_blocks($_) } map { @{ $_->{certs} } } @$entries
+          : extract_blocks( join( "\n", @$certs ) );
+        for my $b (@sub_blocks)
+        {
+          my $der = eval { MIME::Base64::decode_base64( $b->[1] ) };
+          push @REQ_CERT_DERS, $der if defined $der && length $der;
+        }
+      }
       if ($show_slots)
       {
         for my $ent (@$entries)
@@ -13789,7 +14076,7 @@ sub _nc_struct
             permitted => { dns=>[], email=>[], uri=>[], ip=>[], dn=>[] },
             excluded  => { dns=>[], email=>[], uri=>[], ip=>[], dn=>[] } );
   my ( $t, $hl, $len ) = _tlv( $val, 0 );
-  return \%r unless $t == 0x30;
+  return { %r, malformed => 1 } unless $t == 0x30;        # value is not a SEQUENCE
   my ( $p, $end ) = ( $hl, $hl + $len );
   while ( $p < $end )
   {
@@ -13814,6 +14101,9 @@ sub _nc_struct
     }
     $p += $tot;
   }
+  # RFC 5280: a nameConstraints MUST carry at least one of permitted/excluded; a
+  # present extension that yields neither could not be processed.
+  $r{malformed} = 1 unless _nc_nonempty( $r{permitted} ) || _nc_nonempty( $r{excluded} );
   return \%r;
 }
 
@@ -13822,6 +14112,19 @@ sub _nc_nonempty
   my $h = shift;
   for (qw/dns email uri ip dn/) { return 1 if @{ $h->{$_} }; }
   return 0;
+}
+
+# keyUsage (2.5.29.15) must decode to a non-empty BIT STRING. Returns 1 when the
+# extension is present but its value is not one, so a malformed critical keyUsage
+# is treated as unprocessable (6.1.3(f)) instead of silently as "KeyUsage absent"
+# - which would otherwise drop the keyCertSign requirement on a CA certificate.
+sub _ku_malformed
+{
+  my $der = shift;
+  my ( undef, $val ) = _ext_by_oid( $der, '0603551D0F' );
+  return 0 unless defined $val;                          # absent -> not malformed
+  my ( $t, $hl, $len ) = _tlv( $val, 0 );
+  return ( $t == 0x03 && $len >= 2 ) ? 0 : 1;            # BIT STRING: unused-bits + data
 }
 
 # basicConstraints pathLenConstraint INTEGER (2.5.29.19), or undef.
@@ -13930,8 +14233,10 @@ sub _nc_base_disp
 sub _nc_mask_bits { return unpack( '%32b*', $_[0] ); }
 
 # Validate a leaf..anchor chain ([0]=leaf, [-1]=anchor). Returns
-# { ok, checks => [ {name,ok,detail} x3 ] } for name constraints, path length
-# and CA key usage. Never dies - a parse hiccup leaves the affected check "ok".
+# { ok, checks => [...] }. Never dies; a parse hiccup in a NON-critical input
+# leaves that check "ok", but a *critical* extension that cannot be processed
+# (unknown OID, or a known one whose value did not parse) fails closed via the
+# critical-extensions check (caution by default, REJECT under STRICT_CRITICAL_EXT).
 sub rfc5280_validate
 {
   my $chain = shift;
@@ -14047,19 +14352,37 @@ sub rfc5280_validate
     }
   }
 
-  #--- unknown critical extensions (RFC 5280 6.1.3(f)) ----------------------
-  # Leaf + intermediates; the self-signed anchor is trusted by membership and its
-  # extensions are the store's business (as the name-constraint pass treats it).
+  #--- unprocessed critical extensions (RFC 5280 6.1.3(f)) ------------------
+  # A *critical* extension the validator cannot process must fail closed - both an
+  # extension whose OID we do not handle at all, AND one whose OID we DO handle but
+  # whose value did not parse. In particular a malformed critical nameConstraints
+  # must NOT be silently treated as "no constraint" (which would drop a real
+  # restriction). Leaf + intermediates; the self-signed anchor is trusted by
+  # membership and its extensions are the store's business.
   my $uce;
-  for my $i ( 0 .. $n - 2 )
+  CERT: for my $i ( 0 .. $n - 2 )
   {
-    for my $e ( _ext_list( $chain->[$i] ) )
+    my $der = $chain->[$i];
+    for my $e ( _ext_list($der) )
     {
-      next unless $e->{crit} && !$KNOWN_CRIT_EXT{ $e->{oid} };
-      $uce = { cn => _cn_of_der( $chain->[$i] ), oid => $e->{oid} };
-      last;
+      next unless $e->{crit};
+      if ( !$KNOWN_CRIT_EXT{ $e->{oid} } )                 # OID not handled at all
+      {
+        $uce = { cn => _cn_of_der($der), oid => $e->{oid} };
+        last CERT;
+      }
+      if ( $e->{oid} eq '2.5.29.30'                        # nameConstraints, but
+           && _nc_struct($der)->{malformed} )              #   its value did not parse
+      {
+        $uce = { cn => _cn_of_der($der), oid => $e->{oid}, why => 'nameConstraints' };
+        last CERT;
+      }
+      if ( $e->{oid} eq '2.5.29.15' && _ku_malformed($der) ) # keyUsage, but unparsable
+      {
+        $uce = { cn => _cn_of_der($der), oid => $e->{oid}, why => 'keyUsage' };
+        last CERT;
+      }
     }
-    last if $uce;
   }
 
   #--- Extended Key Usage nesting (opt-in) ----------------------------------
@@ -14189,8 +14512,10 @@ sub rfc5280_validate
       ok   => ( $uce && $ce_strict ) ? 0 : 1,
       warn => ( $uce && !$ce_strict ) ? 1 : 0,
       detail => $uce
-          ? ( 'unprocessed critical extension <code>' . esc( $uce->{oid} )
-            . '</code> in &laquo;' . esc( $uce->{cn} ) . '&raquo;'
+          ? ( ( $uce->{why}
+                  ? 'unparsable critical ' . esc( $uce->{why} ) . ' extension <code>'
+                  : 'unprocessed critical extension <code>' )
+            . esc( $uce->{oid} ) . '</code> in &laquo;' . esc( $uce->{cn} ) . '&raquo;'
             . ( $ce_strict ? '' : ' &ndash; not enforced (set STRICT_CRITICAL_EXT=1 to reject)' ) )
           : 'every critical extension in the path is recognized' },
     { name => 'Certificate policies', ok => 1, warn => ( $pol_warn ? 1 : 0 ),
@@ -15078,7 +15403,9 @@ elsif ( defined $cert_in && length $cert_in )
       my ( $label, $body ) = @{$b};
       next if $label =~ /REQUEST/;
       my $der = eval { MIME::Base64::decode_base64($body) };
-      ca_cache_harvest($der) if defined $der && length $der;
+      next unless defined $der && length $der;
+      ca_cache_harvest($der);
+      push @REQ_CERT_DERS, $der;      # submission set: issuer source for SCT/CRL checks
     }
 
     # --- certificates: decode in CHAIN order (leaf -> intermediate -> root) ---

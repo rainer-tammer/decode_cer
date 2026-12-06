@@ -32,7 +32,7 @@ like( $src, qr/sub crl_status\b[\s\S]{0,500}unless defined \$issuer_der && lengt
 like( $src, qr/\$crl eq 'UNVERIFIED'/, 'UNVERIFIED surfaces as "unknown" to the user' );
 like( $src, qr/\$idx->\{exp\} = \( defined \$idx->\{nu\} && \$idx->\{nu\} < \$cap \)/,
       'the CRL cache lifetime is capped at min(nextUpdate, now + 7 days)' );
-like( $src, qr/find_issuer_der\( \$der, \[\] \);[\s\S]{0,120}crl_status\( \$crl_issuer/,
-      'decode_one resolves the issuer and passes it to crl_status' );
+like( $src, qr/find_issuer_der\( \$der, \\\@REQ_CERT_DERS \);[\s\S]{0,120}crl_status\( \$crl_issuer/,
+      'decode_one resolves the issuer (submission set + cache) and passes it to crl_status' );
 
 done_testing();

@@ -200,6 +200,56 @@
                                #   read-only to the web user (dir 0755 root:root, *.pem 0644
                                #   root:root). Never web-writable. '' = off.
 
+# --- Certificate Transparency: SCT signature verification -----------------
+# Embedded SCTs (RFC 6962) are verified against the CT log list that
+# prime_trust.pl fetches and processes into a local  log_id -> public key  table.
+# This is DISPLAY ONLY: a valid / invalid / not-verified badge next to each SCT
+# timestamp. It NEVER changes the trust verdict (that stays chain membership +
+# RFC 5280 + the Chrome SCTNotAfter distrust above). A log the table does not
+# know shows "not verified", never "invalid", so a stale list under-claims.
+#
+#VERIFY_SCT = 1                 # 0 = show SCT timestamps only (no signature check)
+#CT_LOG_LIST =                  # processed log table; '' = $TRUSTED_CA_DIR/ct-logs.tsv
+                               #   (root-owned, written by prime_trust.pl, like
+                               #   chrome_distrust.tsv)
+# Fetch endpoints (used only by prime_trust.pl) - editable so you can point at an
+# internal mirror or follow a Google path change WITHOUT a code change. Defaults
+# are the current Google v3 "all known logs" list (the most complete source for
+# verification) and its detached signature:
+#CT_LOG_LIST_URL = https://www.gstatic.com/ct/log_list/v3/all_logs_list.json
+#CT_LOG_SIG_URL  = https://www.gstatic.com/ct/log_list/v3/all_logs_list.sig
+                               #   '' = skip the list-signature check (the list is
+                               #   still fetched over HTTPS and SCTs still verified)
+#CT_LOG_SIG_ALG  = auto         # signing-key algorithm: auto (default; detects RSA
+                               #   vs ECDSA), or pin rsa-sha256 / ecdsa-sha256.
+                               #   Google's current log-list key is RSA (SHA-256).
+#CT_LOG_LIST_URL_APPLE =        # '' = Apple off. Set to Apple's list to union it in:
+                               #   https://valid.apple.com/ct/log_list/current_log_list.json
+#
+# CT_LOG_PUBKEY - the Google log-list SIGNING key (PEM). prime_trust.pl uses it
+# to verify CT_LOG_SIG_URL over the fetched list, so a tampered or mirror-swapped
+# list is rejected before it is trusted. It is a TRUST ANCHOR, so it ships WITH
+# the package (ct-logs/google-log-list-pubkey.pem next to the script) and is NOT
+# fetched at verify time - fetching the verification key over the same channel as
+# the signed data would give no protection. Resolution order when empty: a bundled
+# key (ct-logs/google-log-list-pubkey.pem), else a previously pinned key, else a
+# one-time BOOTSTRAP-FETCH from CT_LOG_PUBKEY_URL pinned under the trust dir as
+# ct-log-pubkey.pem - so verification works out of the box. Set an absolute path
+# to pin your own copy (air-gapped install, or after Google rotates the key).
+#   * VERIFY the pinned key's fingerprint out-of-band; prime_trust.pl flags the
+#     bootstrap in its summary. Set CT_LOG_SIG_URL='' to turn the check off (the
+#     list is still fetched over HTTPS and SCTs are still verified).
+#   * To obtain/update the key:  the current key is published at
+#     https://www.gstatic.com/ct/log_list/v3/log_list_pubkey.pem . Download it
+#     over a trusted path and VERIFY its SHA-256 fingerprint out-of-band (e.g.
+#     against Google's announcement on the ct-policy@chromium.org list) before
+#     relying on list-signature verification.
+#CT_LOG_PUBKEY =                # '' = bundled ct-logs/google-log-list-pubkey.pem
+#CT_LOG_PUBKEY_URL = https://www.gstatic.com/ct/log_list/v3/log_list_pubkey.pem
+                               #   prime_trust.pl may BOOTSTRAP-fetch the key here
+                               #   if CT_LOG_PUBKEY is unset and no bundled key is
+                               #   present; verify its fingerprint out-of-band.
+
 # --- conversion / download temp files -------------------------------------
 #CONV_TMP        = /www/certcache/tmp   # 0700 web-user dir for the brief 0600 key/PFX/pw temps
                                #   and the encrypted key-download bundle. '' = system temp

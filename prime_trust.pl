@@ -150,6 +150,9 @@ my $proxy    = $ENV{https_proxy} || $ENV{HTTPS_PROXY}
 my $only     = '';
 my $do_cache = 1;
 my $do_dist  = 1;
+my $do_ct    = 1;                      # also fetch + process the CT log list
+my $ct_refresh_key = 0;                # force a re-download of the pinned CT signing key
+my %CTCFG;                             # CT_LOG_* keys read from --config
 my $email    = '';
 my $timeout  = 60;
 my $dry      = 0;
@@ -170,11 +173,29 @@ for ( my $i = 0 ; $i < @ARGV ; $i++ )
     if    ( $ARGV[$i] =~ /^--config=(.*)/s ) { $config = $1; }
     elsif ( $ARGV[$i] eq '--config' && $i + 1 < @ARGV ) { $config = $ARGV[ $i + 1 ]; }
 }
+# Auto-discover the admin config when --config was not given, so the proxy,
+# CA_CACHE and CT settings are picked up by default (the same file the CGI reads:
+# $DECODE_CER_CFG, then /etc/decode_cer.cfg). This is why a bare `prime_trust.pl`
+# can reach the network on a proxy-only host without an explicit --config. CLI
+# flags (--proxy, --dir, ...) still override, and --config='' opts out.
+my $config_auto = 0;
+if ( !length $config && !grep { /^--config(=|$)/ } @ARGV )
+{
+    for my $cand ( ( $ENV{DECODE_CER_CFG} // '' ), '/etc/decode_cer.cfg' )
+    {
+        next unless length $cand && -r $cand;
+        $config = $cand; $config_auto = 1; last;
+    }
+}
 if ( length $config )
 {
     my %c = _read_cfg($config);
     $dir       = $c{CA_CACHE}       if defined $c{CA_CACHE}       && length $c{CA_CACHE};
     $trust_dir = $c{TRUSTED_CA_DIR} if defined $c{TRUSTED_CA_DIR} && length $c{TRUSTED_CA_DIR};
+    for my $k (qw/CT_LOG_LIST CT_LOG_LIST_URL CT_LOG_SIG_URL CT_LOG_SIG_ALG
+                  CT_LOG_LIST_URL_APPLE CT_LOG_PUBKEY CT_LOG_PUBKEY_URL VERIFY_SCT/) {
+        $CTCFG{$k} = $c{$k} if defined $c{$k} && length $c{$k};
+    }
     if ( defined $c{ENABLE_PROXY} && $c{ENABLE_PROXY} =~ /^(?:0|off|false|no)$/i )
     {
         $proxy = '';                                   # proxy disabled in cfg
@@ -190,6 +211,8 @@ if ( length $config )
         $proxy = $p;
     }
 }
+warn "prime_trust: using auto-discovered config $config (pass --config to override, --config='' to skip)\n"
+    if $config_auto;
 
 my $argc = scalar @ARGV;               # remember if we were started bare
 
@@ -203,6 +226,8 @@ GetOptions(
     'file=s%'    => \%file_override,    # --file mozilla=PATH   (per store; offline)
     'cache!'     => \$do_cache,
     'distrust!'  => \$do_dist,
+    'ct!'        => \$do_ct,
+    'ct-refresh-key' => \$ct_refresh_key,
     'email=s'    => \$email,
     'timeout=i'  => \$timeout,
     'dry-run'    => \$dry,
@@ -229,15 +254,21 @@ Usage: perl $0 [options]
                     only the per-cert completion cache goes in --dir. Run this
                     tool as root so it can write the root-owned --trust-dir.
   --proxy=URL       forward proxy, e.g. http://proxy.acme.com:3128
-  --config=FILE     read CA_CACHE (-> --dir), TRUSTED_CA_DIR (-> --trust-dir)
-                    and the proxy from decode_cer.cfg so the downloader shares
-                    them with the web app; explicit flags still override
+  --config=FILE     read CA_CACHE (-> --dir), TRUSTED_CA_DIR (-> --trust-dir),
+                    the proxy and the CT_LOG_* settings from decode_cer.cfg so the
+                    downloader shares them with the web app; explicit flags still
+                    override. When omitted, \$DECODE_CER_CFG then /etc/decode_cer.cfg
+                    are auto-discovered (so the proxy works without --config);
+                    pass --config='' to skip that.
   --only=LIST       comma-separated subset of: @ORDER (default: all)
   --url name=URL    override a store's source URL (repeatable)
   --file name=PATH  prime a store from a local file instead of fetching
                     (name 'chrome-distrust' feeds the Chrome textproto)
   --no-cache        skip the per-cert CA-cache entries (all stores)
   --no-distrust     skip chrome_distrust.tsv
+  --no-ct           skip the CT log list (ct-logs.tsv for SCT verification)
+  --ct-refresh-key  force a re-download of the pinned CT log-list signing key
+                    (removes \$TRUSTED_CA_DIR/ct-log-pubkey.pem, then re-bootstraps)
   --email "from=..,to=..,smtp=..[,user=..,tls=auto|require|off]"
                     e-mail a summary table (fetchconfig style); omit to print only
                     With user=, supply the password via \$CERTCACHE_SMTP_PASSWORD
@@ -513,12 +544,33 @@ for my $name (@sel)
     push @report, $rec;
 }
 
+# ---- Certificate Transparency log list (for SCT signature verification) ----
+# Fetch the CT log list, optionally verify its detached signature, and write the
+# processed  log_id(hex) -> key  table the decoder reads. Display-only feature;
+# a failure here never affects the trust bundles above.
+if ($do_ct)
+{
+    my $ct = prime_ct_logs($trust_dir);
+    if ( $ct->{status} eq 'ok' )
+    {
+        push @report, {
+            name => 'ct-logs', status => 'ok', unit => 'logs',
+            roots => $ct->{count}, changed => $ct->{changed},
+            extra => $ct->{note} };
+    }
+    else
+    {
+        push @report, { name => 'ct-logs', status => 'FAILED', roots => 0,
+                        error => $ct->{error} };
+    }
+}
+
 # ---- console summary -------------------------------------------------------
 for my $r (@report)
 {
     printf "%s%-10s %-20s %s\n", ( $dry ? '[dry-run] ' : '' ), $r->{name},
         ( $r->{status} eq 'ok'
-            ? "$r->{roots} roots" . ( $r->{changed} ? ' (changed)' : ' (unchanged)' )
+            ? "$r->{roots} " . ( $r->{unit} // 'roots' ) . ( $r->{changed} ? ' (changed)' : ' (unchanged)' )
             : 'FAILED' ),
         ( $r->{status} eq 'ok' ? $r->{extra} : $r->{error} );
 }
@@ -750,4 +802,184 @@ sub email_text
          . "$when\r\n\r\n"
          . "$subject\r\n\r\n"
          . "This is an HTML message; please view it in an HTML-capable mail client.\r\n";
+}
+
+# ---- Certificate Transparency log list ------------------------------------
+# For the decoder's SCT signature verification: fetch the CT log list, optionally
+# verify its detached signature, and write a processed  log_id(hex) -> key  table.
+
+# Resolve the Google log-list signing key (trust anchor): CT_LOG_PUBKEY, else the
+# key bundled next to this script. '' when neither is present.
+# Resolve the Google log-list signing key (trust anchor). Order: explicit
+# CT_LOG_PUBKEY, a key bundled with the package, a key pinned by a previous
+# bootstrap, else bootstrap-fetch it ONCE from the official URL and pin it under
+# the (root-owned) trust dir. Returns ( path, note ); the note is set only on a
+# fresh bootstrap so the summary can tell the admin to verify its fingerprint.
+sub _ct_resolve_pubkey
+{
+    return ( $CTCFG{CT_LOG_PUBKEY}, '' )
+        if defined $CTCFG{CT_LOG_PUBKEY} && length $CTCFG{CT_LOG_PUBKEY} && -r $CTCFG{CT_LOG_PUBKEY};
+    my $bundled = File::Basename::dirname($0) . '/ct-logs/google-log-list-pubkey.pem';
+    return ( $bundled, '' ) if -r $bundled;
+    my $pinned = "$trust_dir/ct-log-pubkey.pem";
+    return ( $pinned, '' ) if -r $pinned;                 # pinned by a prior run
+    my $url = ( defined $CTCFG{CT_LOG_PUBKEY_URL} && length $CTCFG{CT_LOG_PUBKEY_URL} )
+            ? $CTCFG{CT_LOG_PUBKEY_URL}
+            : 'https://www.gstatic.com/ct/log_list/v3/log_list_pubkey.pem';
+    return ( '', '' ) unless length $url;
+    my $pem = eval { fetch($url) };
+    return ( '', '' ) if $@ || !defined $pem || $pem !~ /-----BEGIN [A-Z ]*PUBLIC KEY-----/;
+    return ( '', '' ) if $dry;                            # dry-run: never write
+    write_file( $pinned, $pem, 0644 );
+    return ( $pinned, "key bootstrap-fetched from $url to $pinned - VERIFY its fingerprint out-of-band" );
+}
+
+# Parse a Google v3 CT log list (JSON) into TSV lines:
+#   logid_hex \t base64-SPKI-key \t state \t description
+sub _ct_json_to_tsv
+{
+    my ($json) = @_;
+    require JSON::PP;
+    require MIME::Base64;
+    my $data = JSON::PP->new->utf8->decode($json);
+    my ( @lines, %seen );
+    for my $op ( @{ $data->{operators} || [] } )
+    {
+        # RFC 6962 logs AND Static-CT-API "tiled" logs - both carry key + log_id
+        # and their SCTs verify identically.
+        for my $log ( @{ $op->{logs} || [] }, @{ $op->{tiled_logs} || [] } )
+        {
+            my $lid = $log->{log_id};
+            ( my $key = $log->{key} // '' ) =~ s/\s+//g;
+            next unless defined $lid && length $lid && length $key;
+            my $raw = MIME::Base64::decode_base64($lid);
+            next unless length($raw) == 32;                       # log_id = SHA-256(key)
+            my $hex = unpack( 'H*', $raw );
+            next if $seen{$hex}++;
+            my $state = ref $log->{state} eq 'HASH' ? ( ( sort keys %{ $log->{state} } )[0] // '' ) : '';
+            ( my $desc = $log->{description} // '' ) =~ s/[\t\r\n]+/ /g;
+            push @lines, join( "\t", $hex, $key, $state, $desc );
+        }
+    }
+    return @lines;
+}
+
+# Verify the detached signature over the raw list bytes with the Google key.
+# Returns ( checked, ok, note ).
+# SHA-256 of a PEM public key's SubjectPublicKeyInfo DER - identical to
+#   openssl pkey -pubin -in KEY.pem -outform DER | openssl dgst -sha256
+# (the "PUBLIC KEY" PEM body IS the base64 of the SPKI DER). Lets the summary /
+# e-mail carry the signing-key fingerprint so the admin can spot a key change.
+sub _ct_pubkey_fingerprint
+{
+    my $path = shift;
+    return '' unless defined $path && length $path && -r $path;
+    open my $fh, '<', $path or return '';
+    local $/; my $pem = <$fh>; close $fh;
+    return '' unless $pem =~ /-----BEGIN [A-Z ]*PUBLIC KEY-----(.+?)-----END/s;
+    require MIME::Base64; require Digest::SHA;
+    return Digest::SHA::sha256_hex( MIME::Base64::decode_base64($1) );
+}
+
+# Verify a detached signature over $data with the PEM public key at $pub. The
+# algorithm follows CT_LOG_SIG_ALG: 'auto' (default) detects RSA vs ECDSA from the
+# key (Google's current key is RSA, verified with SHA-256 as `openssl dgst
+# -sha256 -verify` does); 'rsa[-sha256]' / 'ecdsa[-sha256]' pin it. Returns 1
+# (verified), 0 (loaded but signature invalid / wrong pinned type).
+sub _ct_verify_sig_with_key
+{
+    my ( $pub, $sig, $data ) = @_;
+    my $alg = lc( $CTCFG{CT_LOG_SIG_ALG} // 'auto' );
+    $alg = 'auto' unless length $alg;
+    my $try_rsa = sub {
+        eval { require Crypt::PK::RSA; 1 } or return undef;
+        my $k = eval { Crypt::PK::RSA->new($pub) };
+        return undef unless $k;                       # not an RSA key
+        my $ok = eval { $k->verify_message( $sig, $data, 'SHA256', 'v1.5' ) };
+        return $@ ? 0 : ( $ok ? 1 : 0 );
+    };
+    my $try_ecc = sub {
+        eval { require Crypt::PK::ECC; 1 } or return undef;
+        my $k = eval { Crypt::PK::ECC->new($pub) };
+        return undef unless $k;                       # not an EC key
+        my $ok = eval { $k->verify_message( $sig, $data, 'SHA256' ) };
+        return $@ ? 0 : ( $ok ? 1 : 0 );
+    };
+    if    ( $alg =~ /^rsa/ )   { my $r = $try_rsa->(); return defined $r ? $r : 0; }
+    elsif ( $alg =~ /^ec/ )    { my $r = $try_ecc->(); return defined $r ? $r : 0; }
+    else {                                            # auto: whichever class loads the key
+        my $r = $try_rsa->();  return $r if defined $r;
+        my $e = $try_ecc->();  return defined $e ? $e : 0;
+    }
+}
+
+sub _ct_verify_list_sig
+{
+    my ($jsonref) = @_;
+    my $sigurl = exists $CTCFG{CT_LOG_SIG_URL} ? $CTCFG{CT_LOG_SIG_URL}
+               : 'https://www.gstatic.com/ct/log_list/v3/all_logs_list.sig';
+    return ( 0, 0, 'list signature not checked (CT_LOG_SIG_URL empty)' ) unless length $sigurl;
+    return ( 0, 0, 'list signature not checked (CryptX not installed)' )
+        unless eval { require Crypt::PK::ECC; 1 };
+    my ( $pub, $keynote ) = _ct_resolve_pubkey();
+    return ( 0, 0, 'list signature not checked (no signing key; set CT_LOG_PUBKEY)' )
+        unless length $pub && -r $pub;
+    my $sig = eval { fetch($sigurl) };
+    return ( 0, 0, 'list signature not checked (signature fetch failed)' )
+        if $@ || !defined $sig || !length $sig;
+    # Verify over the EXACT file bytes: downgrade a decoded (utf8-flagged) string
+    # back to its byte form so the SHA-256 matches what Google signed.
+    my $data = ${$jsonref}; utf8::encode($data) if utf8::is_utf8($data);
+    my $ok = _ct_verify_sig_with_key( $pub, $sig, $data );
+    return ( 1, 0, 'list SIGNATURE INVALID - list rejected' ) unless $ok;
+    my $fp = _ct_pubkey_fingerprint($pub);
+    return ( 1, 1, 'list signature verified'
+                 . ( length $fp ? "; signing-key SHA-256=$fp" : '' )
+                 . ( length $keynote ? " ($keynote)" : '' ) );
+}
+
+sub prime_ct_logs
+{
+    my ($outdir) = @_;
+    my $url = ( defined $CTCFG{CT_LOG_LIST_URL} && length $CTCFG{CT_LOG_LIST_URL} )
+            ? $CTCFG{CT_LOG_LIST_URL}
+            : 'https://www.gstatic.com/ct/log_list/v3/all_logs_list.json';
+    my $out = ( defined $CTCFG{CT_LOG_LIST} && length $CTCFG{CT_LOG_LIST} )
+            ? $CTCFG{CT_LOG_LIST} : "$outdir/ct-logs.tsv";
+
+    # --ct-refresh-key: drop the pinned signing key so it is bootstrap-fetched anew
+    unlink "$trust_dir/ct-log-pubkey.pem" if $ct_refresh_key && !$dry;
+
+    my $json = eval { fetch($url) };
+    return { status => 'FAILED', error => "fetch $url: " . ( $@ || 'empty' ) }
+        if $@ || !defined $json || !length $json;
+
+    my ( $checked, $sigok, $signote ) = _ct_verify_list_sig( \$json );
+    return { status => 'FAILED', error => $signote } if $checked && !$sigok;
+
+    my @lines = eval { _ct_json_to_tsv($json) };
+    return { status => 'FAILED', error => "parse log list: $@" } if $@;
+    return { status => 'FAILED', error => 'log list parsed to 0 logs' } unless @lines;
+
+    my $applied = 0;                                           # optional Apple union
+    my $apple = $CTCFG{CT_LOG_LIST_URL_APPLE} // '';
+    if ( length $apple )
+    {
+        my $aj = eval { fetch($apple) };
+        if ( !$@ && defined $aj && length $aj )
+        {
+            my %have = map { ( split /\t/, $_ )[0] => 1 } @lines;
+            for my $ln ( eval { _ct_json_to_tsv($aj) } )
+            {
+                my $id = ( split /\t/, $ln )[0];
+                next if $have{$id}++;
+                push @lines, $ln; $applied++;
+            }
+        }
+    }
+
+    my $content = join( "\n", @lines ) . "\n";
+    my $changed = $dry ? 0 : write_file( $out, $content, 0644 );
+    my $note = $signote . ( $applied ? "; +$applied Apple" : '' ) . " -> $out";
+    return { status => 'ok', count => scalar @lines, changed => $changed, note => $note };
 }
