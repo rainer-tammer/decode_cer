@@ -384,7 +384,9 @@ table.list .exp-soon{color:var(--color-danger);font-weight:600;}
 .ts-stat b{color:var(--color-heading);font-size:1.15em;display:block;line-height:1.1;}
 .ts-stat span{color:var(--color-muted);}
 .ts-stat .sub{color:var(--color-danger);font-weight:600;}
-.ts-tabs{display:flex;gap:0.4em;margin-bottom:1em;flex-wrap:wrap;}
+/* top margin: this panel (.sub-section) has padding-top:0 for title-bar panels,
+   but the Trust Store Viewer opens straight into the tabs, so add the gap here. */
+.ts-tabs{display:flex;gap:0.4em;margin:0.9em 0 1em;flex-wrap:wrap;}
 .ts-tabs button{font-family:inherit;font-size:0.92em;font-weight:600;padding:0.4em 1em;border:1px solid #b6d4f0;background:#fff;color:#154a8f;border-radius:999px;cursor:pointer;}
 .ts-tabs button.on{background:#cfe3f7;border-color:#9ec4ec;color:#113f78;}
 .ts-toolbar{display:flex;flex-wrap:wrap;gap:0.6em;align-items:center;margin-bottom:0.8em;}

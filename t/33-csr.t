@@ -35,8 +35,8 @@ is_deeply( _csr_defaults(), { alg => 'ec', bits => 4096, curve => 'P-521', diges
 
 ( $CSR_DEFAULT_KEY_ALG, $CSR_DEFAULT_RSA_BITS, $CSR_DEFAULT_EC_CURVE, $CSR_DEFAULT_DIGEST )
     = ( 'nonsense', 1234, 'P-999', 'md5' );
-is_deeply( _csr_defaults(), { alg => 'rsa', bits => 2048, curve => 'P-256', digest => 'sha256' },
-    'out-of-range CSR config falls back to safe defaults' );
+is_deeply( _csr_defaults(), { alg => 'rsa', bits => 3072, curve => 'P-384', digest => 'sha256' },
+    'out-of-range CSR config falls back to safe defaults (3072 / P-384, matching the shipped default)' );
 
 is( _csr_pick( 'sha384', { sha256 => 1, sha384 => 1 }, 'sha256' ), 'sha384', 'pick keeps allowed value' );
 is( _csr_pick( 'evil',   { sha256 => 1 },              'sha256' ), 'sha256', 'pick rejects disallowed value' );

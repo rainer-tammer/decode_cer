@@ -169,5 +169,10 @@ t/83-cipher-rating.t
 t/84-ocsp-order.t
 t/85-chain-backfill.t
 t/86-online-cert-scrape.t
+t/87-eku-advisory.t
+t/88-leaf-hygiene.t
+t/89-e2e-cgi.t
 t/testlib.pl
 tools/gen-help-pdf.sh
+META.yml                                 Module YAML meta-data (added by MakeMaker)
+META.json                                Module JSON meta-data (added by MakeMaker)

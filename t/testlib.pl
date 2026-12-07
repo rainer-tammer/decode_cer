@@ -61,12 +61,16 @@ sub grab
 # /usr/local/openssl 3.5.x rather than a system openssl):
 #     make test DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl
 #     DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl prove -I. t/
-# Order: $DECODE_CER_OPENSSL, $OPENSSL, common locations, then $PATH. Returns ''
-# when none is usable so callers can `plan skip_all`.
+# Order: $DECODE_CER_OPENSSL, $OPENSSL, the private 3.x build, common locations,
+# then $PATH. /usr/local/openssl/bin/openssl (the recommended AIX 3.x install
+# location) is tried BEFORE /usr/bin/openssl so platforms whose system openssl is
+# old (AIX 7.2 ships 1.0.2, which lacks -addext) auto-pick the modern build and
+# the fixture-generating tests run without needing DECODE_CER_OPENSSL forced.
+# Returns '' when none is usable so callers can `plan skip_all`.
 sub find_openssl
 {
     for my $c ( $ENV{DECODE_CER_OPENSSL}, $ENV{OPENSSL},
-                '/usr/bin/openssl', '/usr/local/openssl/bin/openssl',
+                '/usr/local/openssl/bin/openssl', '/usr/bin/openssl',
                 '/opt/freeware/bin/openssl', '/usr/local/bin/openssl' )
     {
         return $c if defined $c && length $c && -x $c;

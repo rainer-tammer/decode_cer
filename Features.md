@@ -16,7 +16,7 @@ Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.0**.
+> the package. Reflects **v1.4.1**.
 
 ---
 

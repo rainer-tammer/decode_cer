@@ -141,6 +141,76 @@ if ( $^O eq 'linux' ) {
     }
 }
 
+# --- openssl probe (advisory) ----------------------------------------------
+# Report which openssl the test suite will resolve, and - when it is old - nudge
+# the admin to install a modern build at the recommended AIX location. This is
+# purely informational: the suite still runs on an old openssl via its portable
+# fixtures (CSR + `x509 -req -extfile`), and the runtime resolver in
+# t/testlib.pl auto-picks /usr/local/openssl/bin/openssl ahead of the system
+# binary, so this never changes how tests find openssl - it only advises. The
+# recommended build is OpenSSL >= 3.5.9 at /usr/local/openssl (see the README
+# "Building a private OpenSSL 3.x on AIX" chapter); `-addext`, tlsfeature names
+# and the 3.x provider model need >= 1.1.1 / 3.x, and AIX 7.2 ships only 1.0.2.
+{
+    my ($REC_MAJ, $REC_MIN, $REC_PATCH) = (3, 5, 9);   # recommended minimum
+    # Resolve the same order as t/testlib.pl find_openssl(), private build first.
+    my $bin = '';
+    for my $c ( $ENV{DECODE_CER_OPENSSL}, $ENV{OPENSSL},
+                '/usr/local/openssl/bin/openssl', '/usr/bin/openssl',
+                '/opt/freeware/bin/openssl', '/usr/local/bin/openssl' ) {
+        next unless defined $c && length $c && -x $c;
+        $bin = $c; last;
+    }
+    if ( !$bin ) {
+        my $w = `which openssl 2>/dev/null`;
+        $bin = $1 if defined $w && $w =~ /(\S+)/ && -x $1;
+    }
+
+    my ( $ver, $maj, $min, $patch );
+    if ( $bin ) {
+        my $v = `"$bin" version 2>/dev/null`;
+        if ( defined $v && $v =~ /OpenSSL\s+(\d+)\.(\d+)\.(\d+)/ ) {
+            ( $maj, $min, $patch ) = ( $1, $2, $3 );
+            $ver = "$1.$2.$3";
+        }
+    }
+
+    # Two tiers. A build older than 1.1.1 (AIX 7.2's 1.0.2) cannot do -addext /
+    # tlsfeature at all - the real problem, worth a loud block. A modern build
+    # that is merely older than the deployed 3.5.9 only gets a one-line parity
+    # note; >= 3.5.9 (or anything new enough) is confirmed quietly.
+    my $cmp = sub { my ($a,$b,$c,$x,$y,$z)=@_; $a<=>$x || $b<=>$y || $c<=>$z };
+    my $too_old = defined $maj ? $cmp->($maj,$min,$patch, 1,1,1) < 0 : 1;  # < 1.1.1 or unknown
+    my $below_rec = defined $maj
+                  ? $cmp->($maj,$min,$patch, $REC_MAJ,$REC_MIN,$REC_PATCH) < 0 : 1;
+    my $rec = "$REC_MAJ.$REC_MIN.$REC_PATCH";
+
+    if ( $too_old ) {
+        my $bar  = '-' x 70;
+        my $have = $bin ? ( $ver ? "$ver at $bin" : "an unrecognised build at $bin" )
+                        : 'none found on this host';
+        print "\n$bar\n";
+        print "decode_cer: no modern openssl for the test suite (have: $have)\n";
+        print "$bar\n";
+        print "Recommended: install OpenSSL >= $rec to /usr/local/openssl\n";
+        print "(AIX 7.2 ships only 1.0.2, which lacks -addext / tlsfeature; see the README\n";
+        print "\"Building a private OpenSSL 3.x on AIX\" chapter). The runtime resolver prefers\n";
+        print "/usr/local/openssl/bin/openssl automatically once it is installed.\n";
+        print "The test suite still passes on 1.0.2 (it uses portable fixtures), but some\n";
+        print "version-sensitive checks have reduced fidelity. You can also point the suite\n";
+        print "at a specific build:\n";
+        print "    make test DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl\n";
+        print "$bar\n\n";
+    }
+    elsif ( $below_rec ) {
+        print "decode_cer: test openssl is $ver at $bin; deployment uses >= $rec - installing\n";
+        print "that to /usr/local/openssl gives the test suite the same openssl as production.\n\n";
+    }
+    else {
+        print "decode_cer: test openssl is $ver at $bin (>= $rec).\n\n";
+    }
+}
+
 # Forward the DECODE_CER_OPENSSL / DECODE_CER_KEYTOOL make-macros into the
 # environment of the test harness, so `make test DECODE_CER_OPENSSL=/path` runs
 # the openssl-backed tests against that binary. Empty values are harmless (the
@@ -215,9 +285,23 @@ BASE_IMAGE     ?=
 PIN_BASE       ?=
 SCOPE          ?=
 PURGE          ?=
+IMAGE          ?= decode_cer
+CONTAINER_ENGINE ?= podman
 
 container ::
 	cd container && TAG=$(VERSION) WITH_JAVA=$(WITH_JAVA) OPENSSL_SHA256='$(OPENSSL_SHA256)' BUILD_FORMAT=$(BUILD_FORMAT) BASE_IMAGE='$(BASE_IMAGE)' PIN_BASE='$(PIN_BASE)' ./build.sh
+
+# Run the full test suite INSIDE the built image, against the real runtime it
+# ships (the Perl modules linked as deployed, OpenSSL 3.5.x, perl-core's prove).
+# This is where the end-to-end tests that need Crypt::OpenSSL::X509 (t/89) and the
+# live decode pipeline actually exercise - `make test` on a build host only runs
+# the module-free checks. Build the image first (`make container`). The source
+# tree is mounted at /src; nothing in the image is modified. On SELinux hosts add
+# :Z to the mount if the bind is denied. Override the image/engine if needed:
+#     make container_test IMAGE=decode_cer CONTAINER_ENGINE=podman
+container_test ::
+	$(CONTAINER_ENGINE) run --rm -v "$(CURDIR)":/src -w /src --entrypoint /bin/sh \
+	  $(IMAGE):$(VERSION) -c 'PATH=/usr/local/openssl/bin:$$PATH exec prove -Ilib t/'
 
 # Deploy the container service: create /etc/decode_cer (config + env, kept if
 # already present), install the Quadlet units + the control script, daemon-reload.

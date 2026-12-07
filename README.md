@@ -862,6 +862,90 @@ flowchart TD
 
 ---
 
+## Key usage, EKU, and the clientAuth sunset
+
+Two different X.509 extensions constrain what a certificate may be used for, and
+they are **independent** of each other. The decoder reports both and flags one
+EKU combination that is being phased out of the public web PKI.
+
+### KeyUsage (KU) vs. Extended Key Usage (EKU)
+
+**KeyUsage** is a bit-field over the *key operation* — what the key is allowed to
+do cryptographically. For TLS it is typically:
+
+| Role | Usual KeyUsage |
+|------|----------------|
+| RSA leaf | `digitalSignature`, `keyEncipherment` |
+| ECDSA leaf | `digitalSignature` only (no `keyEncipherment` — ECDHE signs, it does not encipher) |
+| CA (intermediate or root) | `digitalSignature`, `keyCertSign`, `cRLSign` |
+
+`keyEncipherment` on an RSA leaf is normal and still issued — Let's Encrypt, for
+example, issues RSA leaves with `digitalSignature, keyEncipherment`. KU is not
+affected by the sunset described below.
+
+**Extended Key Usage** names the *purposes* the certificate is approved for, by
+OID. The two that matter for TLS are:
+
+| OID | Name | Meaning |
+|-----|------|---------|
+| `1.3.6.1.5.5.7.3.1` | `serverAuth` | TLS Web **Server** Authentication |
+| `1.3.6.1.5.5.7.3.2` | `clientAuth` | TLS Web **Client** Authentication |
+
+A browser validating a web server presents the leaf for `serverAuth`; it never
+uses `clientAuth` on a server certificate. `clientAuth` is for the *other*
+direction — mutual TLS, where the connecting party authenticates itself.
+
+The two extensions are orthogonal: the clientAuth sunset is an **EKU** rule and
+says nothing about KeyUsage. A leaf keeps `digitalSignature, keyEncipherment` in
+its KU whether or not it drops `clientAuth` from its EKU.
+
+### The clientAuth sunset (CA/Browser Forum SC-081)
+
+Historically, public CAs issued TLS leaves with **both** `serverAuth` and
+`clientAuth` by default — "dual-use" certificates — even though the server side
+only ever needs `serverAuth`. Ballot **SC-081** and the Chrome Root Program are
+removing `clientAuth` from publicly-trusted TLS server certificates:
+
+- **2025-06-15** — intermediates in the TLS server-auth hierarchy must be
+  single-purpose (`serverAuth` only); the dedicated multi-purpose root policy
+  takes effect.
+- **2026-06-15** — single-purpose root policy milestone.
+- **2027-03-15** — a publicly-trusted TLS **leaf** issued on or after this date
+  must assert `serverAuth` only. Chrome rejects a leaf issued on/after this date
+  that still carries `clientAuth`.
+
+This affects only the **public** web PKI. `clientAuth` on an **internal**
+certificate — one anchored in a private/enterprise CA, not in a browser root
+store — is legitimate and unaffected; mutual TLS inside an organisation relies on
+it. If you need both server and client authentication publicly, use two separate
+certificates: a `serverAuth`-only leaf from the browser-trusted hierarchy, and a
+`clientAuth` certificate from a non-browser (private) hierarchy.
+
+### What the tool flags
+
+In the trust table, for a leaf that is **publicly anchored** (a path reaches a
+browser root store) and carries both `serverAuth` and `clientAuth`, the decoder
+emits a **Dual-use EKU** note. The wording is date-aware against the leaf's
+`notBefore`:
+
+- **Issued on or after 2027-03-15** — a present-tense warning: Chrome rejects a
+  publicly-trusted leaf issued on/after that date that still carries `clientAuth`;
+  reissue it `serverAuth`-only.
+- **Issued before 2027-03-15** — a forward-looking advisory: the certificate is
+  valid today, but a future reissue will have to drop `clientAuth`.
+
+The note is **not** shown for:
+
+- a `serverAuth`-only leaf (already compliant);
+- a leaf that is not publicly anchored (internal mTLS — `clientAuth` is fine);
+- a CA certificate (the note is about end-entity leaves).
+
+This is distinct from the **multi-purpose / single-purpose-root** advisory, which
+fires on EKUs *beyond* the TLS pair (e.g. an Intel AMT provisioning OID appearing
+alongside `serverAuth`) and ties the finding to the single-purpose-root policy.
+
+---
+
 ## Cipher-suite rating (online check)
 
 When the **"Rate cipher suites (Mozilla SST)"** box is ticked on the online check,
@@ -1633,8 +1717,8 @@ not):
 | `$OPENSSL_VER`   | `''` (auto-detect)              | Normally the version is auto-detected from `openssl version` and drives the capability model (provider env, `-legacy`, export encryption). Set this (`1`, `3`, `3.5.9`) **only** to override a misreporting/patched build; a value disagreeing with the detected major version is honoured but logged |
 | `$PFX_EXPORT_LEGACY` | `0`                         | `1` builds the **download** PFX with the old RC2-40/3DES + SHA-1-MAC scheme (adds `-legacy`; 3.x only, ignored on 1.0.2) for ancient consumers (legacy Windows import, old keytool). 3.x otherwise emits AES-256/PBKDF2/SHA-256-MAC. *Reading* old PFX is unaffected, that is handled by the legacy provider |
 | `$CSR_DEFAULT_KEY_ALG` | `rsa`                     | CSR generator: pre-selected key algorithm (`rsa` or `ec`). Out-of-range → `rsa` |
-| `$CSR_DEFAULT_RSA_BITS` | `2048`                   | CSR generator: pre-selected RSA size (`2048` / `3072` / `4096`). Out-of-range → `2048` |
-| `$CSR_DEFAULT_EC_CURVE` | `P-256`                  | CSR generator: pre-selected EC curve (`P-256` / `P-384` / `P-521`). Out-of-range → `P-256` |
+| `$CSR_DEFAULT_RSA_BITS` | `3072`                   | CSR generator: pre-selected RSA size (`2048` / `3072` / `4096`). Out-of-range → `3072`. (3072 = 128-bit security / CNSA 1.0, ahead of the 2030 RSA-2048 deprecation; set `2048` for maximum legacy reach) |
+| `$CSR_DEFAULT_EC_CURVE` | `P-384`                  | CSR generator: pre-selected EC curve (`P-256` / `P-384` / `P-521`). Out-of-range → `P-384`. (P-384 = CNSA 1.0 floor, ahead of the 2030 P-256 deprecation; set `P-256` for maximum legacy reach) |
 | `$CSR_DEFAULT_DIGEST`  | `sha256`                  | CSR generator: pre-selected signature digest (`sha256` / `sha384` / `sha512`). Out-of-range → `sha256`. These are only the form's defaults; the user can change them per request |
 | `$KEYTOOL`       | `''` (auto-discover)            | `keytool` binary (JDK/JRE) for Java KeyStore (`.jks`/`.jceks`) import and output. `''` auto-discovers (`$PATH`, then Linux `/usr/lib/jvm/*`, Oracle `/usr/java/*`, AIX `/usr/java*`); an explicit absolute path wins. JKS features are hidden when none is found |
 | `$CONV_TMP`      | `''`                            | Dir for the brief `0600` PKCS#12 / keystore / token-bundle temp files (`''` = system temp). Keep it private (`0700`, web-user-owned)|

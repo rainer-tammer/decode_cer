@@ -267,9 +267,11 @@ SKIP: {
 
     my $mk = slurp("$dir/Makefile");
     SKIP: {
-        skip 'no Makefile', 1 unless defined $mk;
+        skip 'no Makefile', 2 unless defined $mk;
         like( $mk, qr/container ::[\s\S]{0,400}BASE_IMAGE=.*PIN_BASE=/,
               'make container forwards BASE_IMAGE and PIN_BASE to build.sh' );
+        like( $mk, qr/container_test ::[\s\S]{0,300}prove -Ilib/,
+              'make container_test runs the suite inside the image with prove' );
     }
 
     # install.sh: after an update over a RUNNING service, the "Next" steps must

@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.0';
+our $VERSION = '1.4.1';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -725,8 +725,8 @@ our $CONV_BUNDLE_TTL = 600;            # seconds: a conversion token bundle stay
 # Pre-selected values in the key/signature select boxes; the user can change   #
 # them per request. Out-of-range values fall back to the built-in default.     #
 our $CSR_DEFAULT_KEY_ALG = 'rsa';      # rsa | ec
-our $CSR_DEFAULT_RSA_BITS = 2048;      # 2048 | 3072 | 4096
-our $CSR_DEFAULT_EC_CURVE = 'P-256';   # P-256 | P-384 | P-521
+our $CSR_DEFAULT_RSA_BITS = 3072;      # 2048 | 3072 | 4096 (3072 = 128-bit / CNSA 1.0, ahead of the 2030 RSA-2048 deprecation)
+our $CSR_DEFAULT_EC_CURVE = 'P-384';   # P-256 | P-384 | P-521 (P-384 = CNSA 1.0 floor, ahead of the 2030 P-256 deprecation)
 our $CSR_DEFAULT_DIGEST   = 'sha256';  # sha256 | sha384 | sha512
 
 # keytool - produces/reads Java KeyStores (.jks/.jceks). Leave '' to auto-discover
@@ -1669,6 +1669,50 @@ sub _sct_timestamps
   return _parse_sct_list( substr( $extn, $ih, $il ) );
 }
 
+# True if the certificate carries the RFC 7633 TLS Feature extension
+# (1.3.6.1.5.5.7.1.24) asserting status_request (feature value 5) - i.e. OCSP
+# must-staple: the server must deliver a stapled OCSP response or enforcing
+# clients hard-fail the connection.
+sub _must_staple
+{
+  my $der  = shift;
+  my $exts = _extensions_der($der);
+  return 0 unless defined $exts;
+  my $oid = pack( 'H*', '06082B06010505070118' );       # 1.3.6.1.5.5.7.1.24
+  my ( $p, $elen ) = ( 0, length $exts );
+  while ( $p < $elen )
+  {
+    my ( $t, $hl, $len, $tot ) = _tlv( $exts, $p );
+    last unless $t == 0x30;
+    my $ec = $p + $hl;
+    my ( $ot, $oh, $ol, $otot ) = _tlv( $exts, $ec );
+    if ( $ot == 0x06 && substr( $exts, $ec, $otot ) eq $oid )
+    {
+      my $q = $ec + $otot;
+      my ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q );
+      if ( $ct == 0x01 ) { $q += $ctot; ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q ); }  # skip critical
+      return 0 unless $ct == 0x04;                        # extnValue OCTET STRING
+      my $val = substr( $exts, $q + $ch, $cl );
+      my ( $st, $sh2, $sl ) = _tlv( $val, 0 );
+      return 0 unless $st == 0x30;                         # SEQUENCE OF INTEGER
+      my $r = $sh2;
+      while ( $r < $sh2 + $sl )
+      {
+        my ( $vt, $vh, $vl, $vtot ) = _tlv( $val, $r );
+        if ( $vt == 0x02 && $vl >= 1 )                     # INTEGER
+        {
+          my $n = 0; $n = ( $n << 8 ) | ord( substr( $val, $r + $vh + $_, 1 ) ) for 0 .. $vl - 1;
+          return 1 if $n == 5;                             # status_request
+        }
+        $r += $vtot;
+      }
+      return 0;
+    }
+    $p += $tot;
+  }
+  return 0;
+}
+
 #------------------------------------------------------------------------------#
 # SCT signature verification (RFC 6962 3.2) - DISPLAY ONLY, never the verdict.  #
 # Each embedded SCT is checked against the issuing CA key (issuer_key_hash) and #
@@ -1975,6 +2019,70 @@ sub _cert_eku_set
     $set{$oid} = 1;
   }
   return keys %set ? \%set : undef;
+}
+
+# The Chrome Root Program / CA-Browser Forum SC-081 sunset of the clientAuth EKU on
+# publicly-trusted TLS SERVER certificates: a leaf issued on or after this date must
+# assert serverAuth only (no clientAuth) or Chrome rejects it. Before it, a dual-use
+# leaf is still trusted but deprecated. (Intermediates with mixed EKU have been
+# untrusted for new hierarchies since 2025-06-15.) This is an EKU rule only - it does
+# not touch KeyUsage. Keyed on the leaf's issue date, like VALIDITY_PERIODE.
+our $CLIENTAUTH_SUNSET = '2027-03-15';
+
+# Standard PKIX EKU purposes other than serverAuth / anyEKU. Anything on a TLS
+# server leaf outside this set is a vendor / application purpose (e.g. Intel AMT).
+our %STD_EKU_PURPOSE = (
+  '1.3.6.1.5.5.7.3.2' => 'clientAuth',
+  '1.3.6.1.5.5.7.3.3' => 'codeSigning',
+  '1.3.6.1.5.5.7.3.4' => 'emailProtection',
+  '1.3.6.1.5.5.7.3.8' => 'timeStamping',
+  '1.3.6.1.5.5.7.3.9' => 'OCSPSigning',
+);
+
+# Readable purpose label for the advisory (prefer the long description).
+sub _eku_desc
+{
+  my $oid = shift;
+  return $EKU_NAME{$oid}[1] if exists $EKU_NAME{$oid} && defined $EKU_NAME{$oid}[1];
+  return _eku_label($oid);
+}
+
+# Advisory when a publicly-trusted TLS server leaf is MULTI-PURPOSE: it asserts
+# serverAuth plus clientAuth and/or a vendor/application EKU (e.g. Intel AMT).
+# Chrome's single-purpose-root policy makes publicly-trusted TLS roots
+# serverAuth-only, so such a leaf cannot be issued from a modern single-purpose
+# root and comes from a legacy multi-purpose hierarchy that is being distrusted.
+#   $dinfo : the chain_distrust_info() hashref for this leaf's built chain.
+# Returns the note text, or '' when the cert is serverAuth-only / not a TLS leaf.
+sub _multipurpose_eku_note
+{
+  my ( $leaf_der, $dinfo ) = @_;
+  my $set = _cert_eku_set($leaf_der);
+  return '' unless $set && $set->{'1.3.6.1.5.5.7.3.1'};      # must assert serverAuth
+  my @extra = grep { $_ ne '1.3.6.1.5.5.7.3.1' && $_ ne '2.5.29.37.0' } keys %$set;
+  return '' unless @extra;                                   # serverAuth-only -> clean
+  # "unusual" = any extra that is not plain clientAuth (vendor, or another
+  # standard purpose like codeSigning). serverAuth+clientAuth alone is common, so
+  # it does not by itself trigger the forward-looking advisory.
+  my $unusual = grep { !( $STD_EKU_PURPOSE{$_} && $STD_EKU_PURPOSE{$_} eq 'clientAuth' ) } @extra;
+  my $extras  = join( ', ', sort map { _eku_desc($_) } @extra );
+  my $at_sp_root = ( $dinfo && length( $dinfo->{msg} // '' ) ) ? 1 : 0;
+
+  return "This certificate is multi-purpose (serverAuth plus $extras). Chrome's "
+       . 'single-purpose-root policy requires publicly-trusted TLS roots to be '
+       . 'serverAuth-only, so a certificate like this cannot be issued from a '
+       . 'modern single-purpose TLS root and is instead anchored at a legacy '
+       . 'multi-purpose root that Chrome distrusts. For public web use, reissue as '
+       . 'a serverAuth-only certificate from a single-purpose TLS root.'
+      if $at_sp_root;                                        # cause + fix (at a distrusted root)
+
+  return '' unless $unusual;                                 # avoid noise on serverAuth+clientAuth
+  return "This certificate is multi-purpose (serverAuth plus $extras). Under "
+       . "Chrome's single-purpose-root policy, publicly-trusted TLS roots are "
+       . 'becoming serverAuth-only and multi-purpose certificates are issued from '
+       . 'legacy hierarchies that are being distrusted. If this is used as a public '
+       . 'web-server certificate, prefer a serverAuth-only certificate from a '
+       . 'single-purpose TLS root.';                         # forward-looking advisory
 }
 
 # Well-known certificate-policy OIDs, for a readable label in the policy row.
@@ -6292,8 +6400,42 @@ sub decode_one
           if defined $mbits && $mbits < 2048;
     }
     push @warn, 'MD5 signature (broken)'          if $sh =~ /^MD5$/;
-    push @warn, 'SHA-1 signature (deprecated)'    if $sh =~ /^SHA-?1$/;
+    # SHA-1 is position-aware: a SHA-1-signed leaf or intermediate is hard-rejected
+    # by modern browsers, but a SHA-1 self-signed ROOT is fine (the signature is not
+    # checked - the root is trusted by key), which is also why AMT firmware once
+    # accepted SHA-1 roots. Flag the rejecting case specifically.
+    if ( $sh =~ /^SHA-?1$/ )
+    {
+      push @warn, $selfsigned
+          ? 'SHA-1 self-signature (acceptable only because this is a self-signed root; not valid for a leaf or intermediate)'
+          : 'SHA-1 signature - rejected by modern browsers (SHA-1 is not accepted on a leaf or intermediate certificate)';
+    }
     push @warn, 'self-signed end-entity certificate' if $selfsigned && !$is_ca;
+    # No SubjectAltName on an end-entity cert: modern browsers match the hostname
+    # against the SAN only and ignore the CN, so a CN-only leaf is rejected.
+    if ( !$is_ca )
+    {
+      my $san = $decoded->SubjectAltName;
+      push @warn, 'no SubjectAltName - rejected by modern browsers (the CN is not used for hostname matching)'
+          unless $san && grep { /^(?:dNSName|iPAddress)=/i } @$san;
+    }
+    # Chrome CT count policy: a publicly-trusted leaf needs enough SCTs from
+    # qualified logs for its lifetime (2 for <=180 days, otherwise 3). We only flag
+    # a cert that WAS CT-logged (>=1 embedded SCT) but carries too few - a cert with
+    # none may be internal, or may receive SCTs via OCSP stapling / the TLS handshake.
+    if ( !$is_ca && defined $nb && defined $na && $na > $nb )
+    {
+      my $nsct = scalar _sct_entries_of($der);
+      my $life = int( ( $na - $nb ) / 86400 );
+      my $need = ( $life <= 180 ) ? 2 : 3;
+      push @warn, "only $nsct embedded SCT(s); Chrome's CT policy expects $need for a "
+                . "$life-day certificate (unless more are delivered via OCSP stapling or the TLS handshake)"
+          if $nsct >= 1 && $nsct < $need;
+    }
+    # OCSP must-staple (RFC 7633): the cert hard-requires a stapled OCSP response.
+    # Shown here as a property; the online check cross-checks actual stapling.
+    push @warn, 'OCSP must-staple set (RFC 7633): the server must staple a valid OCSP response or enforcing clients fail the connection'
+        if !$is_ca && _must_staple($der);
     # Over-length validity: the cap depends on the issue date (VALIDITY_PERIODE).
     # When trust validation will run (stores present), the check moves to the
     # trust section, which also knows whether the cert is publicly anchored and
@@ -7119,7 +7261,23 @@ sub render_chain
   $is_parent{$_}++ for values %parent;
 
   #--- Mermaid graph (plain text, single-line labels, no '<' or '#') -------
-  my ( @nodes, @edges, @roots, @leaves_id, @miss, @cache_id );
+  # For the per-root browser-distrust badge: the leaf's earliest SCT is what
+  # Chrome's SCTNotAfter comparison keys off. With a cross-signed fork (one path
+  # to a trusted modern root, one to a distrusted legacy root) this marks each
+  # terminal root with its own status, so "both chains" read at a glance.
+  my $today = _ymd( time );
+  my $leaf_sct;
+  {
+    my ($leaf) = grep { $_->{der} && !$_->{selfsigned} && !cert_is_ca( $_->{der} ) } @c;
+    if ($leaf)
+    {
+      my @s = sort { $a <=> $b } _sct_timestamps( $leaf->{der} );
+      $leaf_sct = int( $s[0] / 1000 ) if @s;
+    }
+  }
+  load_chrome_distrust();                            # authoritative dates if primed
+
+  my ( @nodes, @edges, @roots, @leaves_id, @miss, @cache_id, @dis_id );
   for my $m (@c)
   {
     my $idx = $m->{idx};
@@ -7130,6 +7288,19 @@ sub render_chain
             : ( $m->{is_ca}    ? 'intermediate CA' : 'end-entity' );
     $tag .= $m->{from_aia} ? ', fetched via AIA'
           : $m->{from_cache} ? ', from cache' : '';
+    # Terminal-root distrust badge: this anchor's own status (Chrome SCTNotAfter /
+    # full distrust), judged with the leaf's SCT. Only shown when distrusted.
+    if ( $m->{selfsigned} && $m->{der} )
+    {
+      my $di = _distrust_info( $m->{cn}, $today, $leaf_sct, _fp( $m->{der} ) );
+      if ( $di->{active} )
+      {
+        my @br  = sort keys %{ $di->{stores} || {} };
+        my $who = @br ? join( '/', map { ucfirst } @br ) : 'browsers';
+        $tag .= ", distrusted $who";
+        push @dis_id, "c$idx";
+      }
+    }
     push @nodes, sprintf( '  c%d["%d: %s (%s)"]',
         $idx, $idx, chain_label( $m->{cn} ), $tag );
     push @roots,     "c$idx" if $m->{selfsigned};
@@ -7162,6 +7333,13 @@ sub render_chain
   push @mm, '  class ' . join( ',', @roots )     . ' root;'    if @roots;
   push @mm, '  class ' . join( ',', @leaves_id ) . ' leaf;'    if @leaves_id;
   push @mm, '  class ' . join( ',', @miss )      . ' missing;' if @miss;
+  # A distrusted terminal root is tinted red over its root fill (class applied
+  # after 'root', so it wins), matching the "distrusted <browser>" label badge.
+  if (@dis_id)
+  {
+    push @mm, '  classDef distrust fill:#ffddd6,stroke:#c0362c,color:#7a1c14;';
+    push @mm, '  class ' . join( ',', @dis_id ) . ' distrust;';
+  }
   # cache-completed nodes (dashed) override the role colour
   if (@cache_id)
   {
@@ -10765,9 +10943,9 @@ sub _csr_defaults
   my %d;
   $d{alg}    = ( lc( $CSR_DEFAULT_KEY_ALG // '' ) eq 'ec' ) ? 'ec' : 'rsa';
   $d{bits}   = ( { 2048 => 1, 3072 => 1, 4096 => 1 }->{ $CSR_DEFAULT_RSA_BITS || 0 } )
-             ? ( $CSR_DEFAULT_RSA_BITS + 0 ) : 2048;
+             ? ( $CSR_DEFAULT_RSA_BITS + 0 ) : 3072;
   $d{curve}  = ( { 'P-256' => 1, 'P-384' => 1, 'P-521' => 1 }->{ $CSR_DEFAULT_EC_CURVE // '' } )
-             ? $CSR_DEFAULT_EC_CURVE : 'P-256';
+             ? $CSR_DEFAULT_EC_CURVE : 'P-384';
   $d{digest} = ( { sha256 => 1, sha384 => 1, sha512 => 1 }->{ lc( $CSR_DEFAULT_DIGEST // '' ) } )
              ? lc($CSR_DEFAULT_DIGEST) : 'sha256';
   return \%d;
@@ -14224,6 +14402,11 @@ our %CT_DISTRUST = (
   'AAA Certificate Services'              => { off => '2025-04-15' },
 );
 
+# Last manual review of the built-in dates above. Surfaced in the distrust note
+# when a verdict relies on this curated fallback rather than the primed
+# chrome_distrust.tsv, so a stale built-in date cannot silently mislabel a cert.
+our $CT_DISTRUST_ASOF = '2026-11';
+
 sub _ymd { my @t = gmtime( $_[0] ); sprintf( '%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3] ) }
 
 # Authoritative Chrome SCTNotAfter data (sha256_hex -> epoch seconds, and the
@@ -14274,10 +14457,11 @@ sub _distrust_entry
   my $cur = $CT_DISTRUST{$cn};
   return undef unless $cur;
   my %e = %$cur;
+  $e{sct_src} = 'builtin' if defined $e{sct};        # provenance: curated fallback
   if ( defined $fp && length $fp )
   {
     my $ep = $CHROME_SCT_NA{ lc $fp };
-    $e{sct} = _ymd($ep) if defined $ep;    # authoritative, self-updating
+    if ( defined $ep ) { $e{sct} = _ymd($ep); $e{sct_src} = 'primed'; }   # authoritative, self-updating
     my $v = $CHROME_SCT_VER{ lc $fp };
     $e{sct_ver} = $v if defined $v && length $v;   # Chrome major version gating it
   }
@@ -14318,19 +14502,20 @@ sub _distrust_info
     my $vmaj  = ( defined $e->{sct_ver} && length $e->{sct_ver} ) ? $e->{sct_ver} : '';
     my $clabel = $vmaj ? "Chrome $vmaj+" : 'newer Chrome';   # cell label suffix
     my $cnote  = $vmaj ? "Chrome $vmaj+" : 'Chrome';         # note phrasing (no doubling)
+    my $bi = ( ( $e->{sct_src} // '' ) eq 'builtin' ) ? 1 : 0;   # fallback date in use
     if ( defined $sct_epoch )            # precise: compare this cert's earliest SCT
     {
       my $sd = _ymd($sct_epoch);
       return ( $sd gt $cut )
-        ? { active => 1, label => "DISTRUSTED ($clabel)", stores => { chrome => 1 },
+        ? { active => 1, label => "DISTRUSTED ($clabel)", stores => { chrome => 1 }, builtin => $bi,
             msg => qq{$base; this certificate's earliest SCT ($sd) is after it, so it is distrusted in $cnote$offs} }
-        : { active => 0, stores => {},
+        : { active => 0, stores => {}, builtin => $bi,
             msg => qq{$base; this certificate's earliest SCT ($sd) is before it, so it is still accepted in Chrome$offs} };
     }
     return ( $today ge $cut )            # no SCT seen: date-based heuristic
-      ? { active => 1, label => "DISTRUSTED? ($clabel)", stores => { chrome => 1 },
+      ? { active => 1, label => "DISTRUSTED? ($clabel)", stores => { chrome => 1 }, builtin => $bi,
           msg => qq{$base: TLS certificates whose earliest SCT is after that date are distrusted in $cnote$offs} }
-      : { active => 0, stores => {}, msg => qq{$base$offs} };
+      : { active => 0, stores => {}, builtin => $bi, msg => qq{$base$offs} };
   }
   return { active => 0, stores => {}, msg => qq{"$cn" is scheduled for full TLS distrust on $e->{off}} }
       if $e->{off};
@@ -15291,21 +15476,66 @@ sub trust_section
     my @leaf_sct = sort { $a <=> $b } _sct_timestamps( $leaf->{der} );   # ms
     my $sct_epoch = @leaf_sct ? int( $leaf_sct[0] / 1000 ) : undef;
 
-    my %allchain;                                   # union of every store's chain
+    my %allchain;                                   # union of every store's chain (diagram)
     my @results;
     for my $st (@stores)
     {
       my ( $reached, $chain, $vinfo ) =
           verify_trust_store( $leaf->{der}, \@others, trust_store_ders( $st->{path} ) );
       $allchain{ _fp($_) } = $_ for @$chain;
+      # Browser distrust is judged against THIS store's OWN built path (its best
+      # path to an anchor), never the union of all stores: a store that reaches a
+      # trusted modern root must not be marked distrusted because a distrusted
+      # legacy root appears only in another store's path or in the cache - the
+      # cross-sign case (e.g. a leaf that validates via Sectigo R46 but also has a
+      # cross-signed path to USERTrust RSA). SCTNotAfter is Chrome-only and full
+      # 'off' distrust hits Chrome+Mozilla; dinfo->{stores} says which, and the row
+      # below also checks that THIS store's browser is among them.
+      my $sdi = chain_distrust_info( $chain, $sct_epoch );
       # A defined $vinfo with reached=0 means a signature path reached an anchor
       # but RFC 5280 path validation rejected it (REJECTED, not UNTRUSTED).
       push @results, { key => $st->{key}, label => $st->{label}, reached => $reached,
-                       rejected => ( !$reached && $vinfo ) ? 1 : 0, vinfo => $vinfo };
+                       rejected => ( !$reached && $vinfo ) ? 1 : 0, vinfo => $vinfo,
+                       chain => $chain, dinfo => $sdi };
     }
     my $validity = chain_validity( [ values %allchain ] );
-    my $dinfo    = chain_distrust_info( [ values %allchain ], $sct_epoch );
+    # The distrust note and the multi-purpose advisory speak for whichever store
+    # actually hit a distrust-listed root (if any), so a genuinely-distrusted path
+    # is still explained while a cert that validates cleanly everywhere stays quiet.
+    my ($da)   = grep { $_->{dinfo}{active} } @results;
+    my ($dany) = grep { length( $_->{dinfo}{msg} // '' ) } @results;
+    my $dinfo  = $da ? $da->{dinfo} : ( $dany ? $dany->{dinfo} : { active => 0, stores => {}, msg => '' } );
     my $dnote    = $dinfo->{msg};
+    # Provenance: when the verdict used the built-in fallback date rather than the
+    # primed chrome_distrust.tsv, say so (a stale fallback must not pass silently).
+    $dnote .= qq{ (built-in distrust date, as of $CT_DISTRUST_ASOF; prime chrome_distrust.tsv for the authoritative value)}
+        if length $dnote && $dinfo->{builtin};
+    # Multi-purpose / single-purpose-root advisory for a TLS server leaf.
+    my $mpnote   = _multipurpose_eku_note( $leaf->{der}, $dinfo );
+
+    # Cross-sign fork advisory: the stores' paths end at MORE THAN ONE distinct
+    # terminal root (leaf..root order, so the last cert is the anchor) and at
+    # least one of those roots is distrusted. A client's verdict then depends on
+    # which path it builds, so the server should serve the chain that reaches the
+    # trusted root. Gated on >=2 distinct roots so a single distrusted-root cert
+    # (no trusted alternative, e.g. a USERTrust-only vPro cert) is NOT told to
+    # "serve the modern chain" - it has none and must be reissued instead.
+    my $forknote = '';
+    {
+      my %roots_seen;
+      for my $r (@results)
+      {
+        next unless $r->{reached} && $r->{chain} && @{ $r->{chain} };
+        $roots_seen{ _fp( $r->{chain}[-1] ) } = 1;
+      }
+      my $has_distrust_path = grep { length( $_->{dinfo}{msg} // '' ) } @results;
+      $forknote = 'This certificate has more than one trust path, ending at '
+                . 'different roots (see the chain diagram), and their browser-trust '
+                . 'status differs. Which result a client gets depends on the path it '
+                . 'builds, so serve the intermediate chain that leads to the trusted '
+                . 'root to stop clients falling back to a distrusted path.'
+          if !length($validity) && ( keys %roots_seen ) >= 2 && $has_distrust_path;
+    }
 
     my $rows = qq{<tr><th>Trust store</th><th>Result</th></tr>\n};
     for my $r (@results)
@@ -15323,11 +15553,12 @@ sub trust_section
       {
         ( $text, $cl ) = ( 'UNTRUSTED', $cls{untrusted} );
       }
-      elsif ( $dinfo->{active} && $dinfo->{stores}{ $r->{key} } )
+      elsif ( $r->{dinfo}{active} && $r->{dinfo}{stores}{ $r->{key} } )
       {
-        # anchor IS in this store, but this browser distrusts the certificate
-        # (e.g. Chrome's SCTNotAfter) - distinct from "not in the store".
-        ( $text, $cl ) = ( $dinfo->{label} || 'DISTRUSTED', 'st-failed' );
+        # THIS store's own path reaches an anchor, but this browser distrusts the
+        # certificate (e.g. Chrome's SCTNotAfter) - distinct from "not in the
+        # store", and judged on this store's path, not the union.
+        ( $text, $cl ) = ( $r->{dinfo}{label} || 'DISTRUSTED', 'st-failed' );
       }
       else                                           # reaches an anchor, trusted
       {
@@ -15343,6 +15574,10 @@ sub trust_section
         if length $validity;
     $notes .= qq{<div class="conv-caution">Browser distrust: } . esc($dnote) . qq{.</div>}
         if length $dnote;
+    $notes .= qq{<div class="conv-caution">&#9888; } . esc($mpnote) . qq{</div>}
+        if length $mpnote;
+    $notes .= qq{<div class="conv-caution">&#9888; } . esc($forknote) . qq{</div>}
+        if length $forknote;
 
     # Path validation (RFC 5280): one panel per leaf over the path that was built.
     # Prefer a failing result (so a rejection is explained); else the passing one.
@@ -15409,6 +15644,36 @@ sub trust_section
           $notes .= qq{<div class="rev-detail">No CA found in the public trust }
                   . qq{stores &ndash; considered internal; validity-period check }
                   . qq{skipped.</div>};
+        }
+      }
+
+      # Dual-use EKU: serverAuth + clientAuth on a publicly-anchored leaf. The
+      # Chrome Root Program / CA-Browser Forum SC-081 are removing clientAuth from
+      # public TLS server certificates - a leaf issued on/after $CLIENTAUTH_SUNSET
+      # must be serverAuth-only or Chrome rejects it. Only flagged when publicly
+      # anchored: clientAuth on an internal cert (e.g. for mTLS) is legitimate.
+      # This is an EKU rule; KeyUsage (digitalSignature/keyEncipherment) is unrelated.
+      if ( !$leaf->{is_ca} && $pub )
+      {
+        my $eset = _cert_eku_set( $leaf->{der} );
+        if ( $eset && $eset->{'1.3.6.1.5.5.7.3.1'} && $eset->{'1.3.6.1.5.5.7.3.2'} )
+        {
+          my $after = ( defined $nb && _ymd($nb) ge $CLIENTAUTH_SUNSET ) ? 1 : 0;
+          $notes .= qq{<div class="conv-caution">&#9888; } . esc(
+              $after
+              ? "Dual-use EKU: this certificate asserts both serverAuth and clientAuth and "
+              . "was issued on or after $CLIENTAUTH_SUNSET. The Chrome Root Program (CA/Browser "
+              . "Forum SC-081) requires a publicly-trusted TLS server certificate issued on or "
+              . "after that date to assert serverAuth only, so Chrome rejects one that still "
+              . "carries clientAuth. Reissue it serverAuth-only; use a separate certificate from "
+              . "a non-browser hierarchy if you need clientAuth for mutual TLS."
+              : "Dual-use EKU: this certificate asserts both serverAuth and clientAuth. clientAuth "
+              . "is being removed from publicly-trusted TLS server certificates (CA/Browser Forum "
+              . "SC-081 / Chrome Root Program); a leaf issued on or after $CLIENTAUTH_SUNSET must "
+              . "be serverAuth-only, so a future reissue will drop clientAuth. Browsers do not use "
+              . "clientAuth on a server certificate; if you rely on it for mutual TLS, plan a "
+              . "separate certificate from a non-browser hierarchy."
+            ) . qq{.</div>};
         }
       }
     }
@@ -15867,6 +16132,15 @@ elsif ( length( $query->param('p_host') // '' ) )
             present => 'stapled',
           );
           print row_text( 'OCSP stapling', $lab{ $info->{staple} } || 'stapled' );
+          # Must-staple cross-check: a leaf carrying the RFC 7633 TLS Feature
+          # requires a stapled OCSP response; if none was stapled, enforcing
+          # clients hard-fail the connection.
+          if ( $info->{staple} eq 'none' && $ders && @$ders && _must_staple( $ders->[0] ) )
+          {
+            print row( 'Must-staple',
+                '<span class="v-warn">set, but the server stapled no OCSP response '
+              . '&ndash; enforcing clients will fail the connection</span>' );
+          }
         }
         print row_text( 'Handshake + fetch', _fmt_secs($ONLINE_FETCH_TIME) )
             if $ONLINE_FETCH_TIME > 0;

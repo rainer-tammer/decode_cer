@@ -45,4 +45,9 @@ like( _distrust_msg( 'USERTrust RSA Certification Authority', '2026-11-25', 1795
 like( _distrust_msg( 'USERTrust RSA Certification Authority', '2026-11-25', 1700000000 ),
       qr/is before it, so it is still accepted/, 'SCT before cutoff -> accepted' );
 
+# provenance: a verdict from the curated fallback table (no primed fingerprint)
+# is flagged builtin, so the UI can caveat a possibly-stale fallback date.
+is( _distrust_info( 'USERTrust RSA Certification Authority', '2026-11-25', 1795000000 )->{builtin},
+    1, 'curated-fallback verdict is flagged builtin' );
+
 done_testing();
