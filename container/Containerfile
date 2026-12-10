@@ -34,10 +34,21 @@ LABEL org.opencontainers.image.title="decode_cer" \
 RUN dnf -y --setopt=install_weak_deps=0 install \
         gcc make tar gzip findutils procps-ng shadow-utils \
         perl perl-devel perl-core \
-        openssl openssl-devel openssl-libs zlib-devel ca-certificates \
+        zlib-devel ca-certificates \
         httpd mod_ssl \
  && if [ "${WITH_JAVA}" = "1" ]; then dnf -y install java-17-openjdk-headless; fi \
  && dnf clean all
+
+# NOTE: no system openssl-devel is installed. The base image already carries
+# openssl-libs (httpd/mod_ssl link it for the HTTPS front door), and the Perl XS
+# modules that need OpenSSL headers (Net::SSLeay, Crypt::OpenSSL::*) are built
+# below against the app's PRIVATE /usr/local/openssl (via OPENSSL_PREFIX) instead
+# of the distro headers. This keeps the build independent of the distro's OpenSSL
+# packaging: UBI periodically ships a base whose openssl-libs is newer than the
+# openssl-devel in its repos, and because openssl-devel pins the exact libs
+# version, a plain `dnf install openssl-devel` then fails with "cannot install
+# both openssl-libs-<new> ... and openssl-libs-<old>". Building against the private
+# tree sidesteps that entirely (and never downgrades the base's openssl-libs).
 
 #--- OpenSSL 3.5.9 (CLI + legacy provider) ------------------------------------#
 # PREBUILT: the OpenSSL tree is copied in from a separate base image that
@@ -58,8 +69,15 @@ COPY openssl-tls-enum.cnf /usr/local/openssl/ssl/openssl-tls-enum.cnf
 #--- Perl dependencies (from CPAN) --------------------------------------------#
 # cpanm is staged by build.sh (bootstrapped from https://cpanmin.us).          #
 COPY cpanm /usr/local/bin/cpanm
+# OPENSSL_PREFIX points the XS builds (Net::SSLeay, Crypt::OpenSSL::*, via
+# Crypt::OpenSSL::Guess) at the private /usr/local/openssl copied in above, so no
+# system openssl-devel is needed. LD_RUN_PATH bakes that lib dir into each XS .so
+# as an rpath, so they load the private libssl/libcrypto at runtime without
+# touching the system linker config (httpd/mod_ssl keep using the base openssl-libs).
 RUN chmod 0755 /usr/local/bin/cpanm \
- && cpanm -n --no-man-pages \
+ && OPENSSL_PREFIX=/usr/local/openssl \
+    LD_RUN_PATH=/usr/local/openssl/lib \
+    cpanm -n --no-man-pages \
         CGI \
         Convert::ASN1 \
         Crypt::X509 \

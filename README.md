@@ -32,8 +32,9 @@ signature-verified chain + a defined subset of RFC 5280 path validation**:
 - a store's own **distrust metadata** (e.g. Chrome's SCTNotAfter) can mark an
   otherwise-member certificate **DISTRUSTED**.
 
-Separately from the verdict it also surfaces a **hostname ⇄ SAN/CN match**,
-**weak-key** and **SHA-1-signature** warnings, revocation via **CRL/OCSP** (a
+Separately from the verdict it also surfaces a **service-identity match**
+(DNS/IP SAN, RFC 9525, with an optional strict SAN-only mode) and an optional
+**purpose-suitability** verdict, **weak-key** and **SHA-1-signature** warnings, revocation via **CRL/OCSP** (a
 lookup that cannot complete is a **warning**, never a silent `good`), and the full
 extension set.
 
@@ -106,13 +107,27 @@ per-verdict rules and the "membership is not a browser verdict" note.
   fixed maximum and is exempted with a note saying so (see *Internal
   certificates* below).
 - **CRL decoder**: paste or upload an X.509 CRL (`-----BEGIN X509 CRL-----` or
-  DER) to see its issuer, this/next-update, current-or-superseded status, the
-  revoked count and a sample of revoked serials.
+  binary DER; `.crl` is in the file picker) to see its issuer, this/next-update,
+  current-or-superseded status, the revoked count and the first 50 revoked serials.
+  A **Download CSV (N entries)** link exports the full revoked list
+  (`serial_hex, serial_dec, revocation_date_utc, reason`).
 - **Expiry countdown** ("valid (expires in N days)", amber within 30 days, red
-  with "N days ago" once expired) and an optional **hostname ↔ SAN/CN match**
-  (RFC 6125 single-label wildcards). The hostname field accepts several
-  comma-separated names, each checked and reported on its own line, and the
-  match is shown only for end-entity (leaf) certificates.
+  with "N days ago" once expired).
+- **Service-identity match (RFC 9525 / RFC 6125)**: an optional check of one or
+  more comma-separated **DNS names or IP addresses** against the leaf SAN. DNS
+  names match `dNSName` SANs (single-label `*.` wildcard); **IP addresses match
+  `iPAddress` SANs** (IPv4/IPv6, compared by packed form); an IP never matches a
+  DNS SAN or the CN. Each result shows the **basis** of the match (DNS SAN / IP
+  SAN / legacy CN). A **Strict identity** checkbox drops the Common-Name fallback
+  (SAN-only per RFC 9525); otherwise a CN-only match is shown but flagged as
+  legacy. The check is pure string/byte comparison and does **no DNS resolution**.
+  Shown only for end-entity (leaf) certificates.
+- **Purpose-aware validation**: optionally select an application purpose
+  (`serverAuth`, `clientAuth`, `codeSigning`, `emailProtection`, `timeStamping`,
+  `OCSPSigning`) for an explicit **"Suitable for *purpose*"** verdict — the leaf
+  EKU must assert it (or be EKU-unrestricted) and the leaf KeyUsage must be
+  compatible. This is leaf *suitability* for a requested use, distinct from EKU
+  nesting (does a purpose survive the chain) and from certificate-policy processing.
 - **SPKI pin** (`pin-sha256`, base64) shown per certificate, alongside the
   MD5/SHA-1/SHA-256 fingerprints.
 - **Trust verification** (pure Perl, **no** `openssl verify`): when the
@@ -120,8 +135,9 @@ per-verdict rules and the "membership is not a browser verdict" note.
   root uploaded on its own, is checked for *membership* against **every**
   available trust store (full detail under **Multi-store trust verification**
   below), reporting *trusted / untrusted / distrusted / expired / rejected*. It
-  validates the chain, validity dates and RFC 5280 name constraints, path length
-  and CA key usage (not certificate policies or EKU chaining), and is deliberately
+  validates the chain, validity dates and RFC 5280 name constraints, path length,
+  CA key usage and **EKU nesting** (certificate policies are shown but not fully
+  processed — see *Scope*), and is deliberately
   **distinct from cache completion**: the individual `$CA_CACHE` entries are a
   completion aid and are **never** used as trust anchors, only the trust stores
   and `$CUSTOMER_TRUSTED_CA_DIR` decide trust. The section is shown only when at
@@ -160,11 +176,22 @@ per-verdict rules and the "membership is not a browser verdict" note.
   **✓ signature valid**, **✗ signature INVALID**, or **⚠ not verified** (the log
   is not in the list, or the issuing CA is not in the input) — with the log's
   name. It needs `CryptX` and a primed list; without them, timestamps are shown as
-  before. This is **display only** and never changes the trust verdict, and it
-  verifies only each SCT's *signature* — not the CT policy (count/diversity, log
-  qualification, inclusion proofs). An unknown log reads *not verified*, never
-  *invalid*, so a stale list under-claims. The list is fetched and processed by
-  `prime_trust.pl`; see **Certificate Transparency** below.
+  before. This is **display only** and never changes the trust verdict. An unknown
+  log reads *not verified*, never *invalid*, so a stale list under-claims. The list
+  is fetched and processed by `prime_trust.pl`; see **Certificate Transparency**
+  below.
+- **CT policy verdict** (RFC 6962 / browser CT policy, *display only*). Separate
+  from per-SCT signature validity, a leaf-level **CT policy** row reports
+  **compliant / not-compliant / indeterminate**: the signature-valid SCTs that come
+  from a **currently-qualified** log (usable/qualified/readonly; retired/rejected
+  excluded) must meet the Chrome **count-by-lifetime** threshold (2 for ≤180-day
+  leaves, otherwise 3) **and** span **≥2 distinct log operators** (from the log
+  list's operator column). It never changes the trust verdict, and degrades to
+  **indeterminate** — never a false fail — when the list isn't primed, lacks the
+  operator column (re-run `prime_trust.pl`), or the leaf carries no embedded SCTs.
+  SCTs delivered via the **TLS handshake** or **OCSP stapling**, and
+  **inclusion-proof** verification, remain out of scope (a later increment), so a
+  cert that relies on those channels reads *indeterminate*, not *not-compliant*.
 - **Multi-store trust verification.** Alongside the configured store (`$TRUST_CA`
   / Mozilla), the **Chrome**, **Microsoft** and **Apple** root stores can be
   primed (`prime_trust.pl`), and your own **Customer / Enterprise** roots can be
@@ -700,7 +727,23 @@ flowchart TD
   BL --> VF{"verify with the log's key<br/>(RSA / ECDSA, per the SCT)"}
   VF -->|"ok"| VAL["badge: signature valid<br/>(+ log name)"]
   VF -->|"bad"| INV["badge: INVALID"]
+
+  VAL --> AGG
+  INV --> AGG
+  NOLOG --> AGG
+  NOISS --> AGG
+  AGG["ct_policy_verdict():<br/>classify each SCT as valid-qualified /<br/>invalid / unverifiable, using the log's<br/>state (usable, qualified, readonly =<br/>qualified; retired, rejected = not)"] --> LF{"leaf certificate?<br/>(policy verdict is leaf-only)"}
+  LF -->|"no"| SKIP["no CT policy row<br/>(intermediate / root)"]
+  LF -->|"yes"| NEED["needed SCT count by lifetime<br/>(2 if &le; 180 days else 3);<br/>distinct qualified operators &ge; 2"]
+  NEED --> VB{"policy outcome"}
+  VB -->|"enough qualified SCTs<br/>+ operator diversity"| COMP["badge: CT-compliant"]
+  VB -->|"fails even if every<br/>unverifiable SCT is credited"| NONC["badge: not CT-compliant"]
+  VB -->|"would pass only if the<br/>unverifiable SCTs counted"| INDET["badge: indeterminate"]
 ```
+
+The per-SCT verification (badges above) runs for every certificate that carries
+SCTs; the aggregate **CT policy** verdict is computed for the leaf only and, like
+the per-SCT check, is **display only** and never changes the trust verdict.
 
 **Where the CT log list comes from (`prime_trust.pl`).** The verifier is inert
 until a `log_id → public key` table (`ct-logs.tsv`) has been primed. The primer
@@ -727,7 +770,7 @@ flowchart TD
   K3 --> VS
   K4 --> VS
   VS -->|"invalid"| REJ["reject list &mdash; fail-closed<br/>(keep the previous ct-logs.tsv)"]
-  VS -->|"valid"| WR["write ct-logs.tsv<br/>(logs[] + tiled_logs[]:<br/>log_id &rarr; public key)"]
+  VS -->|"valid"| WR["write ct-logs.tsv<br/>(logs[] + tiled_logs[], one row per log:<br/>log_id &rarr; public key, state, description,<br/>operator name &mdash; the 5th column feeds<br/>CT-policy operator diversity)"]
   WR --> EM["summary + --email report:<br/>log count + signing-key SHA-256 fingerprint"]
 ```
 
@@ -799,12 +842,15 @@ panel under each leaf's table shows all three checks:
   never rejects a path.
 
 Full certificate-policy-tree processing (mappings, constraints, inhibit-anyPolicy)
-is **not** performed (recorded as an open item).
+is **not** performed — a deliberate scope decision, explained under
+**[Certificate policies: why the full RFC 5280 §6.1 tree is not implemented](#certificate-policies-why-the-full-rfc-5280-61-tree-is-not-implemented)**.
 
 > **Membership is not a browser verdict.** TRUSTED here means "an anchor for this
-> chain is in that store **and** the path passes the RFC 5280 checks above": it
-> does **not** perform hostname validation, certificate-policy processing or
-> CT-log enforcement. DISTRUSTED is the one case where the tool *does* fold in a
+> chain is in that store **and** the path passes the RFC 5280 checks above": the
+> membership verdict itself does **not** fold in service-identity matching,
+> purpose suitability, certificate-policy processing or CT-log enforcement
+> (service-identity and purpose are surfaced as their own separate checks).
+> DISTRUSTED is the one case where the tool *does* fold in a
 > known browser rejection, from its curated/primed distrust data. Treat the table
 > as a strong indicator, and the DISTRUSTED/REJECTED notes as the actionable ones.
 
@@ -859,6 +905,66 @@ flowchart TD
     CD --> XT["x5t / x5t#S256<br/>verified vs x5c[0]"]
   end
 ```
+
+---
+
+## Certificate policies: why the full RFC 5280 §6.1 tree is not implemented
+
+The certificate-policies verdict is **informational by design**. This section
+explains what the check does, what the full RFC 5280 §6.1 algorithm would add,
+and why that algorithm is deliberately left out.
+
+**What the tool does.** For every leaf→anchor chain the path-validation walk
+reports which `certificatePolicies` OIDs run contiguously from leaf to root, with
+`anyPolicy` (`2.5.29.32.0`) acting as a wildcard that satisfies any policy below
+it. The per-certificate display additionally decodes and shows the raw
+`certificatePolicies`, `policyConstraints`, `inhibitAnyPolicy` and `policyMappings`
+extension values. This answers the practical question — *does this chain assert a
+coherent policy, and what does each certificate claim?* — and it never rejects a
+path.
+
+**What the full algorithm is.** RFC 5280 §6.1.2–6.1.5 defines a stateful
+**policy-tree** processor: a `valid_policy_tree` grown and pruned at every
+certificate, three counters (`explicit_policy`, `policy_mapping`,
+`inhibit_anyPolicy`), a `user-initial-policy-set` supplied by the relying party,
+`policyMappings` that rewrite one CA's policy OID into another's, and
+`policyConstraints` (`requireExplicitPolicy` / `inhibitPolicyMapping`) that can
+make an *absent* policy a hard failure. The output is an authority-constrained
+policy set, and when `requireExplicitPolicy` is in force an empty set means the
+path is **invalid**.
+
+**Why it is not implemented.**
+
+- **It almost never fires on real certificates.** Policy mappings and policy
+  constraints exist essentially only in federal bridge PKIs (US FPKI, defence,
+  cross-certified government CAs). Commercial and private CAs — public web certs,
+  inhouse CAs, device/MDM CAs — assert a single DV/OV/EV policy OID with no
+  mapping and no constraints. The hard parts of the engine would sit unexercised
+  on every certificate this tool is realistically pointed at.
+- **The existing informational check already covers that reality.** Leaf→root
+  continuity plus the decoded extension values give full visibility into what a
+  certificate claims. A policy tree adds correctness only for the mapping /
+  constraint interactions that the tool's certificate population does not contain.
+- **It is the highest-cost, highest-risk item for the least benefit.** The §6.1
+  state machine is the most intricate algorithm in RFC 5280 (self-issued-certificate
+  counter handling, `anyPolicy` gating, mapping inhibition), it is only meaningfully
+  validatable against the NIST PKITS §4.8–4.12 vectors, and its payoff — turning a
+  chain **REJECTED** — only materialises in an enforcing mode, which is exactly
+  where a subtle bug would produce a wrong verdict on an otherwise good certificate.
+- **The tool is a decoder with validation, not a path-validation authority.** The
+  trust-store verdict is explicitly a *membership + core-RFC-5280* check and does
+  not fold in policy processing (see the membership note above). Surfacing the
+  policy extensions clearly serves the decoder's purpose; adjudicating a policy
+  tree does not.
+
+By contrast, CT policy (RFC 6962 / browser policy) **is** enforced as a separate
+verdict, because embedded SCTs appear on essentially every publicly issued
+certificate — the opposite of the policy-mapping case.
+
+If a future deployment genuinely needs policy-tree adjudication, the smaller step
+is a *display* enhancement (fully decode and label mappings/constraints and print
+the effective policy set) rather than a verdict-changing enforcement engine. Full
+§6.1 enforcement remains intentionally out of scope.
 
 ---
 
@@ -1342,8 +1448,10 @@ fallback, so leave it empty unless you point it at a separate bundle.
 `trusted-ca.d` and the completion cache to `cache/`):
 
 ```sh
-sudo perl prime_trust.pl --config /etc/decode_cer.cfg
-# or override paths explicitly:
+sudo perl prime_trust.pl --run --config /etc/decode_cer.cfg
+# --run performs the work; a bare `prime_trust.pl` just prints help, and
+# --dry-run fetches + verifies but writes nothing (a safe preview).
+# Paths come from the config; override explicitly only if you must:
 #   --trust-dir=/www/certcache/trusted-ca.d --dir=/www/certcache/cache
 # prime_trust.pl writes each cache file as the web user itself, so no recursive
 # chown is needed afterwards; just ensure the cache dir is web-owned once.
@@ -1674,6 +1782,29 @@ in `/opt/decode_cer/etc/decode_cer.base.cfg` (shipped as
 tunable keys — see CONTAINER.install.md §4. On an ordinary install the variable
 is unset and nothing changes.
 
+**Inspecting the live configuration.** With `ALLOW_CONFIG_DISPLAY = 1` (default
+`0`), a read-only viewer is served at `?config` (e.g.
+`/cgi-bin/decode_cer.mpl?config`). It lists every whitelisted variable with its
+current value, the compiled-in **default**, the allowed values/type, and whether
+the value came from the config or the default — handy for confirming what the
+running instance actually uses (for example that `CRL_CACHE` matches the primer).
+Secret values are redacted (passwords shown as `***`, proxy `user:pass@` stripped
+to `***@`) and nothing can be changed through it. When the flag is off, `?config`
+shows only a short "disabled" notice. Enable it only where exposing the
+(non-secret) configuration to whoever can reach the page is acceptable.
+
+**Checking file-system permissions.** With `ALLOW_RWPROBE = 1` (default `0`), an
+admin probe is served at `?rwprobe=1`. It writes a test file **as the web user**
+into each cache and trust path and reports the owner, whether it is writable, and
+a verdict: the caches (`CA_CACHE`, `CRL_CACHE`, `CONV_TMP`, the mail spool) must be
+web-user-writable, and the root-seeded trust stores (`TRUSTED_CA_DIR`,
+`CUSTOMER_TRUSTED_CA_DIR`) must stay read-only to it — so it catches exactly the
+ownership mistakes that stop the web app updating its caches, or that would let it
+rewrite the trust anchors. It works on a native AIX/Linux install and inside a
+container (where it also doubles as the read-only-root-FS check, and the container
+image honours the `DECODE_CER_RWPROBE` env switch as well). No secrets or file
+contents are shown; when enabled, the **About** dialog links to it.
+
 > **Renamed in this release.** The proxy keys are now `PROXY`, `ENABLE_PROXY`,
 > `PROXY_USER`, `PROXY_PASSWD` (previously `CRL_PROXY`, `enable_proxy`,
 > `proxy_user`, `proxy_pass`), and the OpenSSL binary key is now `OPENSSL_BIN`
@@ -1756,6 +1887,7 @@ not):
 | `$SMTP_PASSWORD` | `''`                            | `AUTH LOGIN` password (inline). Used only with `SMTP_USER`. `AUTH LOGIN` sends the password base64-encoded (not encrypted), so set `SMTP_TLS` whenever the relay is off a trusted network |
 | `$SMTP_PASSWORD_FILE` | `''`                       | Read the `AUTH` password from this file (store it `0600`). **Wins over** `SMTP_PASSWORD`; keeps the secret out of a world-readable config. A single trailing newline is stripped; inner characters are kept verbatim |
 | `$SMTP_REPLY_TO` | `from`                          | `Reply-To:` policy: `from` (the requester — replies reach the human) or `envelope` (the service mailbox). The requester is always **Cc'd** regardless |
+| `$PRIMER_EMAIL_TO` | `''`                          | Used by `prime_trust.pl` only: the default summary recipient, so a nightly run can be a bare `prime_trust.pl --run --email` (with `from=`/`smtp=` from `SMTP_ENVELOPE_FROM`/`SMTP_SERVER`). Not used by the web app |
 | `$CSR_MAIL_SENDER_DOMAINS` | `''`                  | Comma-separated allow-list of sender (**From:**) domains. When set, the composer no longer takes a free-form From: the user types only the local part and picks a domain from this list, and the server rebuilds `From` as `localpart@domain`, so the sender domain can never be an arbitrary one. Empty = free-form From (legacy) |
 | `$CSR_MAIL_RECIPIENTS` | `''`                       | Comma-separated recipient allow-list: fixed addresses (`pki@acme.com`) and/or domains (`acme.com` or `@acme.com`). When set, every **To:** recipient must match an entry. Empty = unrestricted (legacy) |
 | `$CSR_MAIL_MAX_RCPT` | `5`                          | Maximum number of **To:** recipients accepted per message |
@@ -2163,7 +2295,13 @@ verification needs. It merges the former `prime_cacache.pl`, `prime_chrome.pl`
 and `prime_store.pl` into one nightly job, with a shared proxy fetch
 (retry/backoff on transient 429/5xx) and an optional e-mail summary.
 
-In one run it writes, under `$CA_CACHE` (`--dir`):
+**Pass `--run`** to do the work (or `--dry-run` for a no-write preview); a bare
+`prime_trust.pl` only prints the help, so an accidental run never touches the
+network or the cache. All paths and the proxy come from the auto-discovered
+`/etc/decode_cer.cfg`, so a normal line is just `prime_trust.pl --run` (plus
+`--email` to mail a summary). The full option list is the table below.
+
+In one run it writes, under the CA cache (`CA_CACHE`):
 
 | Store | Output | Extra |
 |---|---|---|
@@ -2188,32 +2326,115 @@ one program ships (e.g. a Microsoft- or Apple-only root). This cache is
 trust anchor; the TRUSTED/UNTRUSTED/REJECTED/DISTRUSTED verdict is decided
 separately against the `<name>_trust.pem` bundles.
 
-Run it **as the web user**, nightly, through the proxy:
+**CRL priming (opt-in).** With `PRIME_CRL=1` in the config (or `--crl`), the same
+nightly run also pre-fetches, **signature-verifies** and indexes CRLs into
+`$CRL_CACHE`, so a request never pays the cold-fetch + first-parse cost of a large
+revocation list. It writes the *exact* Storable serial index the web tool's
+`_crl_load()` reads (`<md5(url)>.idx`), caps each index's lifetime at the CRL's own
+`nextUpdate` (a still-fresh index is skipped on the next run; `--force-crl`
+overrides), and clears any `.toobig` marker so even an oversized CRL the request
+path would skip becomes usable once indexed. The `openssl` used for the verify
+(`crl -CAfile`) and the index (`crl -text`) is the configured one (`OPENSSL_BIN` /
+`--openssl`, else `/usr/local/openssl`, else `PATH`). A failure here never affects
+the trust bundles; each skipped CRL prints its reason (fetch / unverified / parse /
+write).
 
-```sh
-37 2 * * *  su - nobody -c '/usr/bin/perl /path/prime_trust.pl \
-    --dir=/www/certcache --proxy=http://proxy.acme.com:3128 \
-    --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com"'
+```mermaid
+flowchart TD
+  H["harvest CRL DP URLs"] --> HA["CDPs of the cached CA certs<br/>(intermediates): openssl x509 -ext"]
+  H --> HB["CRL_URL_MANIFEST<br/>(URLs the web tool saw on submitted certs)"]
+  H --> HC["PRIME_CRL_URLS<br/>(static list)"]
+  HA --> U{"for each unique http(s) URL"}
+  HB --> U
+  HC --> U
+  U --> FR{"cached &lt;md5(url)&gt;.idx<br/>still fresh (&le; nextUpdate)?"}
+  FR -->|"yes (no --force-crl)"| SK["skip (fresh)"]
+  FR -->|"no"| FE["fetch (proxy-aware, 25 MB cap)"]
+  FE --> VF{"verify signature<br/>openssl crl -CAfile &lt;CA cache + trust bundles&gt;"}
+  VF -->|"not verify OK"| UV["skip: unverified<br/>(issuer not in the bundle)"]
+  VF -->|"verify OK"| IX["index: openssl crl -text &rarr;<br/>{ nu, list: HEXSERIAL &rarr; revDate, fmt=hex }"]
+  IX --> WR["write &lt;md5(url)&gt;.idx (v=1,<br/>exp = min(nextUpdate, now+7d));<br/>clear .toobig marker"]
+  WR --> RD["request-time _crl_load() now hits<br/>the warm, pre-indexed cache"]
 ```
 
-> **AIX note.** AIX `su` has **no `-s` flag**: its syntax is `su [-] Name [args…]`,
-> and the args are passed to the target user's *login shell*. Use `su - nobody -c '…'`
-> (the leading `-` sets up `nobody`'s login environment); do **not** write
-> `su -s /bin/sh nobody …` as on Linux. If `nobody` has a nologin shell, put the
-> job in `nobody`'s **own crontab** instead (`crontab -e nobody`, add `nobody` to
-> `/var/adm/cron/cron.allow` if needed), AIX cron runs it as that user via
-> `/usr/bin/sh` regardless of login shell, so no `su` is needed. On Linux, either
-> the per-user crontab or `su -s /bin/sh nobody -c '…'` works.
+Run it **as root**, nightly, through the proxy (root can write the root-owned
+trust bundles in `trusted-ca.d`; the web-writable caches `cache/` and `crl/` are
+chowned to the web user automatically — see *Ownership* below):
 
-**Options:** `--dir`, `--proxy`, `--only=mozilla,chrome,…` (subset),
-`--url name=URL` / `--file name=PATH` (per-store override / offline priming;
-`name=chrome-distrust` feeds the Chrome textproto), `--no-cache` (skip the
-per-cert CA-cache entries for all stores), `--no-distrust` (skip `chrome_distrust.tsv`),
-`--email "from=…,to=…,smtp=…[,user=…,password=…]"`, `--timeout`, `--dry-run`
-(reports only; with `--email` it prints the HTML instead of sending), `--help`.
+```sh
+# in root's crontab (crontab -e):
+37 2 * * *  /usr/bin/perl /path/prime_trust.pl --run \
+    --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com"
+#   --run is required to do work (bare prints help; --dry-run previews). Paths
+#   (CA_CACHE, TRUSTED_CA_DIR, CRL_CACHE), the proxy and the LOCAL_NETWORK
+#   proxy-excludes come from the auto-discovered /etc/decode_cer.cfg. Do not pass
+#   --dir=/www/certcache: that is the cache parent, and an explicit --dir overrides
+#   the config CA_CACHE, writing the cache to the wrong (root-owned) directory.
+#   Internal CRL hosts behind a proxy: list them in LOCAL_NETWORK (or add
+#   --proxy-exclude=HOST) so the primer fetches them directly, like the web app.
+```
 
-**E-mail summary.** When `--email` is given with at least `from=`, `to=` and
-`smtp=`, a short HTML table is sent after the run (styled like fetchconfig's
+> **Why root.** The trust-anchor bundles live in a **root-owned** `trusted-ca.d`
+> (read-only to the web user, so a compromised web process can't rewrite what the
+> tool trusts), and only root can update them. The primer writes those as root and
+> hands the web-writable caches (the per-cert completion cache and the CRL indexes)
+> to the web user via the ownership rules below. Set `WEB_USER` / `WEB_GROUP` in the
+> config (or `--owner=USER[:GROUP]`) so it knows who the web user is. You *can* run
+> it as the web user instead, but only if you make `trusted-ca.d` web-writable,
+> which gives up that protection — running as root is preferred. On AIX, put the
+> line in **root's crontab** (`crontab -e`); no `su` is needed.
+
+**Options.** Every `prime_trust.pl` option is listed below. All paths and the
+proxy default to the auto-discovered `/etc/decode_cer.cfg`, so a normal run needs
+no flags beyond the action and (optionally) `--email`.
+
+| Option | Required | Description |
+|---|---|---|
+| `--run` | **one of these two** | Perform the fetch and update the caches. A bare invocation (no `--run`/`--dry-run`) just prints the help, so an accidental run never touches the network or cache. |
+| `--dry-run` | **one of these two** | Fetch and verify but write **nothing** (a safe preview). With `--email` it prints the HTML instead of sending. Exactly one of `--run` / `--dry-run` must be given. |
+| `--config=FILE` | optional | Read `CA_CACHE`, `TRUSTED_CA_DIR`, `CRL_CACHE`, the proxy, `LOCAL_NETWORK` and the `CT_LOG_*` settings from this file. Omitted → `$DECODE_CER_CFG` then `/etc/decode_cer.cfg` are auto-discovered; `--config=''` skips that. |
+| `--dir=PATH` | optional | CA completion-cache dir (web-user owned). Default: `CA_CACHE` from the config, else `/www/certcache/cache`. Do **not** set it to the cache *parent* — see the cache-path note above. |
+| `--trust-dir=PATH` | optional | Trust-anchor bundle dir (root-owned). Default: `TRUSTED_CA_DIR` from the config, else `/www/certcache/trusted-ca.d`. |
+| `--proxy=URL` | optional | Forward proxy, e.g. `http://proxy.acme:3128`. Default: `PROXY`/`ENABLE_PROXY` from the config (or the `*_proxy` env vars). |
+| `--proxy-exclude=LIST` | optional | Hosts/subnets reached **directly** (never via the proxy), added to the config's `LOCAL_NETWORK`. Comma or semicolon separated; hostname globs, single IPs or CIDRs. No effect without a proxy. |
+| `--only=LIST` | optional | Comma-separated subset of `mozilla,chrome,microsoft,apple` (default: all). |
+| `--url name=URL` | optional | Override a store's source URL (repeatable; `name=chrome-distrust` feeds the Chrome textproto). |
+| `--file name=PATH` | optional | Prime a store from a local file instead of fetching (offline priming; same names as `--url`). |
+| `--cache` / `--no-cache` | optional | Per-cert CA-cache entries for all stores. Written by **default** (`--cache`); `--no-cache` skips them. |
+| `--distrust` / `--no-distrust` | optional | `chrome_distrust.tsv`. Written by **default** (`--distrust`); `--no-distrust` skips it. |
+| `--ct` / `--no-ct` | optional | CT log list (`ct-logs.tsv`, used for SCT verification). Fetched by **default** (`--ct`); `--no-ct` skips it. |
+| `--ciphers` / `--no-ciphers` | optional | Mozilla TLS policy (`mozilla-tls.json`, used for cipher rating). Fetched by **default** (`--ciphers`); `--no-ciphers` skips it. |
+| `--ct-refresh-key` | optional | Force a re-download of the pinned CT log-list signing key. |
+| `--crl` / `--no-crl` | optional | Turn CRL priming on/off. Default: `PRIME_CRL` from the config, else off. |
+| `--crl-cache=DIR` | optional | CRL cache dir. Default: `CRL_CACHE` from the config, else `/www/certcache/crl`. **Not** derived from `--dir`, so the primer and web app always agree. |
+| `--force-crl` | optional | Re-fetch a CRL even if its cached index is still fresh. |
+| `--openssl=PATH` | optional | openssl binary for CRL verify/index. Default: `OPENSSL_BIN` from the config, else `/usr/local/openssl/bin/openssl`, else `PATH`. |
+| `--owner=USER[:GROUP]` | optional | chown the cache files/dirs this (root) prime writes to the web-server owner (see ownership below). Default: `WEB_USER`/`WEB_GROUP` from the config, else inherit the dir owner. |
+| `--email [to=…,from=…,smtp=…,user=…,tls=auto\|require\|off]` | optional | E-mail an HTML summary after the run (see below). The value is **optional**: a bare `--email` takes `to=` from `PRIMER_EMAIL_TO` and `from=`/`smtp=`/`tls=`/`user=`/password from the config's `SMTP_*` keys, so the nightly job can be `prime_trust.pl --run --email`. Anything given on `--email` wins. Omit the whole flag → summary to stdout only. |
+| `--timeout=SEC` | optional | HTTP timeout (default 60). |
+| `--version`, `-V` | optional | Print the version and exit. |
+| `--help`, `-h` | optional | Print the usage screen. Also shown for a bare invocation. |
+
+A `crl-cache` line always appears in the summary — the stats plus the resolved
+cache dir when on, or `off (set PRIME_CRL=1 or --crl)` when not.
+
+> **Cache path must match.** The primer writes the exact index the web app reads,
+> so both must point at the same directory. They agree automatically on the default
+> `/www/certcache/crl`; if you moved the CRL cache, set `CRL_CACHE` in the **shared**
+> `/etc/decode_cer.cfg` (read by both) rather than relying on `--dir`.
+
+> **Ownership.** The primer usually runs as **root** but writes caches the web app
+> (running as the web user) must be able to update. By default it chowns each file
+> and any dir it creates to the **owner of the cache directory**, so a dir
+> pre-created with the right owner just works. If the primer has to create a cache
+> dir itself (or you want it explicit), set `WEB_USER` / `WEB_GROUP` in the config or
+> pass `--owner=USER[:GROUP]`, and it chowns what it writes to that user/group (the
+> root-owned trust-anchor dir is left alone).
+
+**E-mail summary.** When `--email` is given and `to=`, `from=` and `smtp=` resolve
+(each from `--email` or, if omitted, from the config's `PRIMER_EMAIL_TO`,
+`SMTP_ENVELOPE_FROM` and `SMTP_SERVER[:SMTP_PORT]`), a short HTML table is sent
+after the run (styled like fetchconfig's
 mail: dark header, zebra rows, blue "changed", red "FAILED"), one row per store
 with its root count, whether the bundle **changed** since the last run, and any
 error. The lock logo is embedded in the script (base64 PNG) and sent inline as
@@ -2512,6 +2733,12 @@ ASCII text version alongside the HTML, named after the input with the `.md`
 suffix stripped). `--version` sets the version shown in the page and
 `--brand` the name shown in the sidebar and footer; both keep the renderer
 standalone (it does not look for any other project file).
+
+**Internals (`DEVELOPER.md`).** The architecture of `decode_cer.mpl` for
+contributors (execution model, naming conventions, the DER-centric data model,
+the subsystems, the test harness, and how to add a check, a field or a tool) is
+documented separately in [`DEVELOPER.md`](DEVELOPER.md). Read that before
+changing the source.
 
 ---
 

@@ -172,13 +172,23 @@ BUILD_FORMAT="${BUILD_FORMAT:-docker}"
 #
 # The recipe is folded into the image tag as a short content hash, so the moment
 # Containerfile.openssl changes (new enable-/no- flags, a patched build) - or the
-# pinned base image digest moves - the tag no longer exists and the base image
-# rebuilds on the new base; an unchanged recipe and base reuse it.
+# base image FAMILY changes (e.g. ubi9 -> ubi10) - the tag no longer exists and
+# the base image rebuilds; an unchanged recipe and base family reuse it.
+#
+# The hash deliberately uses the base image's repo:tag WITHOUT its @sha256:...
+# digest. PIN_BASE (on by default) re-resolves "ubi9/ubi:latest" to its current
+# digest on every run, and that digest moves whenever Red Hat ships a UBI patch
+# (often). Folding the digest in would then force a multi-minute OpenSSL recompile
+# on an otherwise-unchanged build - which is exactly what we want to avoid. OpenSSL
+# stays ABI-compatible across UBI patch updates, so reusing it is safe; the main
+# app image still builds on the freshly-pinned digest. Force a recompile with
+# REBUILD_OPENSSL=1 (e.g. after a base major bump you want baked into OpenSSL).
 # (Old hash-tagged base images are left in place; `podman image prune` clears
 # any that are no longer referenced.)
+BASE_ID="${BASE_IMAGE%%@sha256:*}"     # repo:tag without the volatile pinned digest
 RECIPE_HASH=""
 if command -v sha256sum >/dev/null 2>&1; then
-    RECIPE_HASH="$( { cat "$BUILD/Containerfile.openssl"; printf '%s\n' "$BASE_IMAGE"; } \
+    RECIPE_HASH="$( { cat "$BUILD/Containerfile.openssl"; printf '%s\n' "$BASE_ID"; } \
                    | sha256sum | cut -c1-12)"
 fi
 OPENSSL_IMAGE="localhost/decode_cer-openssl:${OPENSSL_VERSION}${RECIPE_HASH:+-$RECIPE_HASH}"

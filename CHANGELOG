@@ -1,4 +1,4 @@
-decode_cer version 1.4.0
+decode_cer version 1.4.2
 
 Changelog
 =========
@@ -9,6 +9,128 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.4.2] - 2026-12-10
+====================
+
+A large release: nightly CRL cache priming, a read-only config viewer and a
+file-system permission probe, service-identity and purpose validation, a
+Certificate Transparency policy verdict, and sharper browser-distrust reporting
+for the cross-signed-root migration.
+
+CRL handling
+------------
+
+- Nightly CRL priming (prime_trust.pl --crl, opt-in via PRIME_CRL): pre-fetches,
+  signature-verifies (configured openssl) and indexes CRLs into CRL_CACHE, so a
+  request never pays the cold-fetch + first-parse cost. URLs come from cached
+  intermediates' CDPs, an optional CRL_URL_MANIFEST, and PRIME_CRL_URLS; cache
+  lifetime follows each CRL's nextUpdate (--force-crl overrides). It also warms
+  oversized CRLs the request path skips. A failure never touches the trust
+  bundles.
+- Full revoked list as CSV. A decoded CRL offers a Download CSV (N entries) link
+  over every revoked serial (serial_hex, serial_dec, revocation_date_utc,
+  reason); the on-page table still shows the first 50.
+- .crl and .tpmdevcrt added to the upload picker.
+
+prime_trust.pl
+--------------
+
+- Requires an explicit --run (fetch + write) or --dry-run (preview); a bare call
+  prints help. The container passes --run automatically; update any hand-written
+  cron line to prime_trust.pl --run.
+- Honours LOCAL_NETWORK and a new --proxy-exclude (hostname globs, IPs, CIDRs),
+  so internal CRL hosts are fetched directly instead of through the proxy.
+- --email takes from=/smtp=/auth and a new PRIMER_EMAIL_TO from the shared
+  SMTP_* config, so a scheduled run can be a bare --run --email.
+- Ownership: --owner / WEB_USER / WEB_GROUP chown the caches the primer writes
+  to the web user; the root-owned trust dir is left alone. CRL and CA caches
+  default to the shared CRL_CACHE / CA_CACHE, matching the web app.
+- Summary gains an always-shown crl-cache line (with the resolved path) and
+  per-row labels in the e-mail.
+
+Admin diagnostics
+-----------------
+
+- Read-only config viewer at ?config, gated by ALLOW_CONFIG_DISPLAY (default 0):
+  every whitelisted variable with its current / default / allowed values and
+  source; secrets shown as .
+- File-system permission probe at ?rwprobe=1, gated by ALLOW_RWPROBE (default 0;
+  the container also honours DECODE_CER_RWPROBE). Writes a test file as the web
+  user into each cache/trust path and reports owner, writability and a verdict —
+  catching a root-owned cache the web user can't update, or a web-writable trust
+  store. Works natively and in a container (where it also checks the read-only
+  root FS).
+- Both are linked from the About dialog when enabled.
+
+Validation
+----------
+
+- Service identity (RFC 9525 / 6125). The hostname check now also matches IP
+  SANs (IPv4/IPv6 by packed form) and reports the match basis (DNS SAN / IP SAN
+  / legacy CN); a Strict identity option drops the CN fallback (SAN-only). No
+  DNS resolution.
+- Purpose suitability. An optional purpose selector (serverAuth, clientAuth,
+  codeSigning, …) gives a per-leaf Suitable for X verdict from the leaf EKU +
+  KeyUsage, independent of trust-store membership. Distinct from EKU
+  chain-nesting and from certificate-policy processing.
+- CT policy verdict (display-only): compliant / not-compliant / indeterminate,
+  from signature-valid SCTs on currently-qualified logs meeting Chrome's
+  count-by-lifetime and ≥2-operator-diversity policy. It never changes the trust
+  verdict and stays indeterminate (never a false fail) when SCTs or operator
+  data are absent. prime_trust.pl now writes a 5th CT-log operator column (older
+  lists still load) — re-run it to populate.
+
+Trust reporting (cross-signed-root migration)
+---------------------------------------------
+
+- Browser distrust is judged per store, on that store's own built path — not the
+  union of all chains — so a cert validating via a trusted modern root is no
+  longer mislabelled DISTRUSTED because a distrusted legacy root appears in
+  another store's path or the cache. SCTNotAfter stays Chrome-only; full
+  distrust hits Chrome and Mozilla.
+- Distrusted terminal roots are badged in the chain diagram, and a cross-sign
+  fork advisory (only with ≥2 distinct roots) explains which chain to serve.
+- Dual-use EKU / clientAuth sunset: a publicly-anchored leaf carrying both
+  serverAuth and clientAuth is flagged against CA/B Forum SC-081, date-aware on
+  notBefore (present-tense warning from 2027-03-15, forward-looking before). Not
+  shown for internal or serverAuth-only leaves, or CA certs.
+
+Leaf hygiene
+------------
+
+- Flags no SAN (CN-only), insufficient embedded SCTs vs Chrome's count, OCSP
+  must-staple (and a missing staple on the online check), and position-aware
+  SHA-1 (leaf/intermediate vs self-signed root). The over-length validity cap
+  stays issue-date-keyed (SC-081: 398/200/100/47 days by notBefore) and applies
+  only to a publicly-anchored leaf.
+
+Formats & defaults
+------------------
+
+- BER (indefinite-length) CMS now decodes, via an openssl cms -cmsout DER
+  re-encode fallback on a first-parse miss, so mGuard .ecs.p7e and SecurID .p7sp
+  / .p7sx envelopes render. .p7e / .ecs.p7e added to the CMS picker.
+- New-CSR defaults lifted to RSA 3072 and EC P-384 (every size/curve still
+  selectable; the out-of-range fallback moved in step; no existing key affected
+  — only the form's starting value).
+
+Container & build
+-----------------
+
+- The one-time OpenSSL base image is reused across base-image digest moves —
+  keyed on the build recipe and the base image family (repo:tag), not the pinned
+  digest — so a routine UBI patch no longer forces a recompile
+  (REBUILD_OPENSSL=1 forces one).
+- The build no longer installs the distro openssl-devel: the Perl XS modules
+  (Net::SSLeay, Crypt::OpenSSL::*) are compiled against the app's private
+  /usr/local/openssl, making the image independent of the distro's OpenSSL
+  packaging.
+- The web app honours $DECODE_CER_CFG for the admin config path (falling back to
+  /etc/decode_cer.cfg).
+- find_openssl() / Makefile.PL prefer /usr/local/openssl so the suite resolves
+  the private 3.x build on AIX. New t/89-e2e-cgi.t (end-to-end CGI smoke test)
+  and make container_test (full suite inside the image).
 
 [1.4.0] - 2026-12-06
 ====================
@@ -65,6 +187,60 @@ Changed
   Sectigo CRL is otherwise rejected as "too large" out of the box) and
   REQ_BUDGET 60 s -> 90 s (headroom for a cold large-CRL fetch; the parsed CRL
   is cached, so later checks stay fast). CRL_TIMEOUT is unchanged at 30 s.
+
+Added
+-----
+
+- Single-purpose-root / multi-purpose-EKU advisory. When a TLS server leaf is
+  multi-purpose - it asserts serverAuth plus clientAuth and/or a vendor EKU such
+  as Intel AMT (2.16.840.1.113741.1.2.3) - the trust panel now explains the
+  consequence of Chrome's single-purpose-root policy. If the built chain is
+  already anchored at a distrust-listed legacy root, it gives the cause and the
+  fix (reissue serverAuth-only from a single-purpose root); otherwise it shows a
+  forward-looking advisory. serverAuth+clientAuth alone does not trigger the
+  forward-looking note (too common), only the at-a-distrusted-root form.
+- Distrust-date provenance. The browser-distrust note now says when a verdict
+  used the built-in %CT_DISTRUST fallback (stamped with an as-of date) rather
+  than the primed chrome_distrust.tsv, so a stale fallback date can't silently
+  mislabel a certificate. (The curated Sectigo legacy-root SCTNotAfter dates
+  stay at the Chrome-confirmed 2026-09-30, not Sectigo's earlier 2026-06-15
+  forecast.)
+
+Fixed
+-----
+
+- "Certificates served" no longer double-counts with the handshake trace. When
+  the protocol/cipher trace is enabled, openssl s_client -trace prints every
+  certificate twice (once in the -showcerts chain, once in the handshake
+  Certificate-message dump), so a 3-certificate server (e.g. www.heise.de) was
+  scraped and reported as 6. The served chain is now de-duplicated by
+  fingerprint, so the count and the chain diagram reflect what the server
+  actually sent.
+- Chain diagram no longer invents an alternate trust anchor from the local
+  cache. Cache/AIA backfill now fills only genuine gaps - it climbs from each
+  delivered certificate and stops at the first issuer that was already delivered
+  or at a self-signed anchor. Previously it resolved a whole chain per served
+  cert and, because issuer lookup prefers a self-signed root, a host whose CA
+  cache held the self-signed twin of a cross-signed intermediate (e.g. Let's
+  Encrypt's self-signed "Root YR" alongside the cross-signed Root YR the server
+  delivers) showed that twin as an extra, dangling root node - so the same
+  server produced different chains on different hosts (AIX vs. a cold container
+  cache). The special per-CA SPKI twin-suppression that papered over this is
+  removed. An alternate / cross-signed path is now shown only when the input
+  actually contained it. Applies to every tool that builds a chain: live fetch,
+  paste/upload decode, PKCS#12 and Java keystore. The upload decode still
+  backfills for export; the "incomplete chain - server misconfigured" warning
+  stays limited to the live fetch.
+- "No input was provided" now shown for the CMS / PKCS#7 and JWK / JWKS tools.
+  Submitting either form with no file and no pasted text re-rendered the form
+  silently; both now show the same warning banner the certificate tools do. A
+  fresh ?tool=cms / ?tool=jwk form open stays clean (the warning is gated on the
+  tool's hidden submit field).
+- make test on non-Linux (e.g. AIX). t/50-container-config.t is skipped where
+  podman is not installed - the container image can only be built on
+  Linux/podman, and make container emits no Makefile targets elsewhere, so the
+  container-config lint no longer fails on native-only deploy hosts. Also
+  silenced the harmless "uninitialized value" warnings from t/43-tiles.t.
 
 Config
 ------

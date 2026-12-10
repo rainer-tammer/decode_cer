@@ -27,6 +27,8 @@ my ( $wf ) = $src =~ /(sub write_file\b.*?\n\}\n)/s;
 {
     no warnings 'once';
     our $dry = 0;
+    our $web_uid;                              # unset here -> write_file takes the dir-owner path
+    *main::_web_chown = sub { 1 };             # only called when $web_uid is set
     eval "$rh\n$wf\n1" or die "load: $@";      ## no critic
 }
 

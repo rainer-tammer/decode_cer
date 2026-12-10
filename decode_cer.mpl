@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.1';
+our $VERSION = '1.4.2';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -301,6 +301,14 @@ our $CRL_MAX      = 8_000_000;         # 8 MB (large public-CA CRLs, e.g. Sectig
 # is written in $CRL_CACHE; 0 disables the negative cache.
 our $CRL_TOOBIG_TTL = 6 * 3600;        # 6 hours
 
+# Optional manifest of CRL distribution-point URLs seen on submitted certificates.
+# When set to a writable path, each decode appends the leaf CDP URLs here so the
+# nightly priming script (prime_trust.pl --crl) can pre-fetch and index those
+# CRLs, warming the cache for the big issuing-CA lists that live on leaf certs
+# (the CA cache only yields the intermediate CRLs). Empty = feature off.
+our $CRL_URL_MANIFEST = '';
+our $CRL_URL_MANIFEST_MAX = 2_000_000; # stop appending past this size (primer dedups)
+
 # --- CA-certificate cache (auto-complete missing chain links) ------------    #
 # Every decoded CA (intermediate/root) certificate is stored here; when a      #
 # chain is missing an issuer it is filled from this cache, but only when       #
@@ -365,6 +373,8 @@ our $CUSTOMER_TRUSTED_CA_DIR = '';     # e.g. '/etc/decode_cer/customer-trusted-
 # feature. See CONTAINER.install / README for the security notes (no auth on    #
 # the app itself; header-injection is stripped; every send is logged).          #
 our $ALLOW_CSR_MAIL     = 0;           # 0|1 master switch for the mail feature
+our $ALLOW_CONFIG_DISPLAY = 0;         # 0|1 ?config read-only config viewer (secrets redacted)
+our $ALLOW_RWPROBE       = 0;          # 0|1 ?rwprobe=1 permission/RO-FS probe (native gate; container also honours DECODE_CER_RWPROBE)
 our $SMTP_ENVELOPE_FROM = '';          # envelope MAIL FROM (mandatory when enabled)
 our $SMTP_SERVER        = '';          # host or host:port (default port 25)
 our $SMTP_PORT          = 0;           # 0 = derive from SMTP_TLS (25 off/starttls, 465 ssl)
@@ -373,6 +383,7 @@ our $SMTP_USER          = '';          # AUTH LOGIN user (optional; AUTH only wh
 our $SMTP_PASSWORD      = '';          # AUTH LOGIN password (inline; only with SMTP_USER)
 our $SMTP_PASSWORD_FILE = '';          # read the password from this file (0600; wins over SMTP_PASSWORD)
 our $SMTP_REPLY_TO      = 'from';      # Reply-To policy: 'from' (requester) | 'envelope'
+our $PRIMER_EMAIL_TO    = '';          # prime_trust.pl only: default summary recipient for a bare --email
 
 # S3: constrain the composer so it cannot act as an open mail relay. ----------
 # Allowed sender (From) domains, comma-separated. When set, the composer no
@@ -506,7 +517,9 @@ our $CIPHER_POLICY_URL   = 'https://ssl-config.mozilla.org/guidelines/latest.jso
 # (localStorage - never sent to the server, no cookies). 0 disables the script.
 our $PERSIST_FORM_STATE  = 1;          # 0 = do not remember form option state
 
-our $CHECK_HOST     = '';              # request-scoped: hostname to match vs SAN/CN
+our $CHECK_HOST      = '';             # request-scoped: hostname/IP to match vs SAN/CN
+our $IDENTITY_STRICT = 0;              # request-scoped: strict identity (SAN only, no CN fallback)
+our $CHECK_PURPOSE   = '';             # request-scoped: EKU purpose to validate the leaf for
 our $VALIDATE_TRUST = 1;               # request-scoped: "Validate trust" checkbox (default on)
 our $REQ_TOOL       = '';              # request-scoped: the tool this request belongs to
 our $REQ_WRITE_OK   = 0;               # request-scoped: same-origin POST (F6 state-write gate)
@@ -746,7 +759,7 @@ our $KEYTOOL = '';                     # '' = auto-discover (see _find_keytool)
 # ignored. Keep the file root-owned; if it carries proxy_pass, make it readable#
 # only by root and the web group (e.g. 0640 root:nobody).                      #
 #------------------------------------------------------------------------------#
-our $CONFIG_FILE = '/etc/decode_cer.cfg';
+our $CONFIG_FILE = $ENV{DECODE_CER_CFG} || '/etc/decode_cer.cfg';  # $DECODE_CER_CFG overrides (matches prime_trust.pl, and lets tests isolate from the host's admin config)
 
 # deprecated config keys -> current name (proxy rename, 1.0.x; OPENSSL->OPENSSL_BIN).
 # Only GENUINE renames belong here. A pure case change (old enable_proxy ->
@@ -802,6 +815,7 @@ our %CFG_TYPE = (
   CRL_CACHE               => 's',
   CRL_TIMEOUT             => 'i',
   CRL_MAX                 => 'i',
+  CRL_URL_MANIFEST        => 's',
   OCSP_RETRY_DELAY        => 'i',
   CRL_TOOBIG_TTL          => 'i',
   CA_CACHE                => 's',
@@ -827,6 +841,8 @@ our %CFG_TYPE = (
   PERSIST_FORM_STATE      => 'b',
   CUSTOMER_TRUSTED_CA_DIR => 's',
   ALLOW_CSR_MAIL          => 'b',
+  ALLOW_CONFIG_DISPLAY    => 'b',
+  ALLOW_RWPROBE           => 'b',
   CSR_MAIL_SENDER_DOMAINS => 's',
   CSR_MAIL_RECIPIENTS     => 's',
   CSR_MAIL_MAX_RCPT       => 'i',
@@ -839,6 +855,7 @@ our %CFG_TYPE = (
   SMTP_PASSWORD           => 's',
   SMTP_PASSWORD_FILE      => 's',
   SMTP_REPLY_TO           => 's',
+  PRIMER_EMAIL_TO         => 's',
   SPOOL_DIR               => 's',
   EMAIL_LOG               => 's',
   URL_BASE                => 's',
@@ -1011,6 +1028,24 @@ sub load_config
 # admin must not have to - or be able to - edit in the mounted config. Set via
 # the DECODE_CER_BASE_CFG environment variable (the container points it at a
 # read-only baked file); unset on an ordinary install, so nothing changes there.
+# Snapshot the compiled-in defaults BEFORE any config file overrides them, so the
+# ?config viewer (ALLOW_CONFIG_DISPLAY) can show default-vs-current. Keyed by the
+# canonical config KEY. Re-run each request (the whole script re-runs under
+# mod_perl Registry, re-applying the `our $X = default` lines first), so it always
+# reflects the current build's defaults.
+our %CFG_DEFAULT;
+{
+  no strict 'refs';
+  my $pkg = __PACKAGE__;
+  %CFG_DEFAULT = ();
+  for my $k ( keys %CFG_TYPE )
+  {
+    my $var = $CFG_VARMAP{$k} || $k;
+    $CFG_DEFAULT{$k} = ( $CFG_TYPE{$k} eq 'm' )
+        ? _cfg_fmt_m( @{"${pkg}::$var"} )
+        : ${"${pkg}::$var"};
+  }
+}
 load_config($ENV{DECODE_CER_BASE_CFG})
     if defined $ENV{DECODE_CER_BASE_CFG} && length $ENV{DECODE_CER_BASE_CFG};
 load_config($CONFIG_FILE);                         # admin config - overrides the base
@@ -1809,9 +1844,10 @@ sub _ct_logs
   {
     chomp $ln;
     next if $ln =~ /^\s*(?:#|$)/;
-    my ( $id, $key, $state, $desc ) = split /\t/, $ln, 4;
+    my ( $id, $key, $state, $desc, $operator ) = split /\t/, $ln, 5;
     next unless defined $id && defined $key && $id =~ /^[0-9a-fA-F]{64}$/ && length $key;
-    $CT_LOGS_MEM{ lc $id } = { key => $key, state => ( $state // '' ), desc => ( $desc // '' ) };
+    $CT_LOGS_MEM{ lc $id } = { key => $key, state => ( $state // '' ),
+                               desc => ( $desc // '' ), operator => ( $operator // '' ) };
   }
   close $fh;
   return \%CT_LOGS_MEM;
@@ -1916,6 +1952,91 @@ sub _sct_badge
   return ( 'rev-unknown', '&#9888; not verified (unknown log)' )  if $st eq 'nolog';
   return ( 'rev-unknown', '&#9888; not verified (issuer absent)') if $st eq 'noissuer';
   return ( 'rev-unknown', '&#9888; not verified' );               # error / off
+}
+
+# CT policy compliance over the embedded SCTs (DISPLAY ONLY - never changes the
+# trust verdict). Distinct from per-SCT signature validity: this applies the
+# browser CT policy (count by lifetime + log-operator diversity + log
+# qualification). Chrome's rule: >= 2 SCTs for leaves <= 180 days, else >= 3,
+# each from a distinct qualified (usable/qualified/readonly) log, spread across
+# >= 2 distinct log operators. (Verify the exact thresholds against the current
+# Chrome CT policy; the mechanism is stable.)
+#
+# $results is [ { e => <sct entry>, v => <_sct_verify verdict> }, ... ]. Returns
+# { verdict => compliant|noncompliant|indeterminate, detail, need, logs, operators }.
+# INDETERMINATE when the log list is not primed, or lacks operator data (so
+# diversity cannot be judged) - it degrades, it never falsely fails.
+our $CT_POLICY_MIN_OPERATORS = 2;
+sub ct_policy_verdict
+{
+  my ( $results, $lifetime_days ) = @_;
+  return { verdict => 'indeterminate', detail => 'no embedded SCTs (may be delivered via TLS or OCSP stapling)' }
+      unless $results && @$results;
+  my $logs = _ct_logs();
+  return { verdict => 'indeterminate', detail => 'CT log list not primed - run prime_trust.pl (SCT signatures and policy cannot be checked)' }
+      unless $VERIFY_SCT && $HAVE_PK && %$logs;
+
+  my $need = ( defined $lifetime_days && $lifetime_days <= 180 ) ? 2 : 3;
+  my ( %qlogs, %ops, $have_opdata, $retired, $invalid, $unverifiable );
+  for my $r (@$results)
+  {
+    my $v = $r->{v} // '';
+    if ( $v eq 'valid' )
+    {
+      my $log   = $logs->{ $r->{e}{log_id_hex} };
+      my $state = lc( $log ? ( $log->{state} // '' ) : '' );
+      if ( !$log )                                       { $unverifiable++; next; }
+      if ( $state eq 'retired' || $state eq 'rejected' ) { $retired++;      next; }  # not qualifying
+      $qlogs{ $r->{e}{log_id_hex} } = 1;
+      if ( length $log->{operator} ) { $ops{ $log->{operator} } = 1; $have_opdata = 1; }
+    }
+    elsif ( $v eq 'invalid' ) { $invalid++; }                 # signature INVALID (confirmed bad)
+    else                      { $unverifiable++; }            # noissuer / nolog / error / off
+  }
+  my $L = scalar keys %qlogs;
+  my $O = scalar keys %ops;
+  my $retnote = $retired ? " ($retired SCT" . ( $retired == 1 ? '' : 's' ) . ' from a retired/rejected log, not counted)' : '';
+  my %base = ( need => $need, logs => $L, operators => $O );
+
+  # Enough signature-verified, qualified SCTs: the only open question is diversity.
+  if ( $L >= $need )
+  {
+    return { %base, verdict => 'indeterminate',
+             detail => "$L qualified SCTs$retnote; operator diversity not evaluable "
+                     . '(log list has no operator column - re-run prime_trust.pl)' }
+        unless $have_opdata;
+    return { %base, verdict => 'compliant',
+             detail => "$L qualified SCTs across $O log operators$retnote "
+                     . "(needs $need SCTs, $CT_POLICY_MIN_OPERATORS operators)" }
+        if $O >= $CT_POLICY_MIN_OPERATORS;
+    return { %base, verdict => 'noncompliant',
+             detail => "only $O distinct log operator" . ( $O == 1 ? '' : 's' )
+                     . " (needs $CT_POLICY_MIN_OPERATORS)$retnote" };
+  }
+
+  # Too few verified-qualified SCTs. Only NOT-compliant when it fails even giving
+  # the unverifiable SCTs the benefit of the doubt; otherwise it is merely not
+  # provable here (issuer CA absent, or an unknown/unprimed log) -> indeterminate.
+  if ( $unverifiable && ( $L + $unverifiable ) >= $need )
+  {
+    return { %base, verdict => 'indeterminate',
+             detail => "$L verified, $unverifiable SCT" . ( $unverifiable == 1 ? '' : 's' )
+                     . ' could not be verified (issuer CA absent, or log not in the list)'
+                     . "$retnote - add the issuing CA / full chain and prime the log list to check "
+                     . "(needs $need SCTs)" };
+  }
+  my @why = ( "only $L qualified SCT" . ( $L == 1 ? '' : 's' ) . " (needs $need by lifetime)" );
+  push @why, "$invalid signature-invalid" if $invalid;
+  return { %base, verdict => 'noncompliant', detail => join( '; ', @why ) . $retnote };
+}
+
+# ( css-class, label ) for a CT-policy verdict.
+sub _ct_policy_badge
+{
+  my $v = shift;
+  return ( 'st-success',  '&#10003; CT-compliant' )   if $v eq 'compliant';
+  return ( 'st-failed',   '&#10007; not CT-compliant' ) if $v eq 'noncompliant';
+  return ( 'rev-unknown', '&#9888; indeterminate' );
 }
 
 #==============================================================================#
@@ -2038,6 +2159,85 @@ our %STD_EKU_PURPOSE = (
   '1.3.6.1.5.5.7.3.8' => 'timeStamping',
   '1.3.6.1.5.5.7.3.9' => 'OCSPSigning',
 );
+
+# --- purpose-aware validation (request-scoped $CHECK_PURPOSE) --------------- #
+# The selectable application purposes: name -> EKU OID. 'any' means no purpose
+# constraint (skip the check). Used to validate a leaf FOR a requested use,
+# which is distinct from EKU chain-nesting (does a purpose survive the chain).
+our %PURPOSE_OID = (
+  serverAuth      => '1.3.6.1.5.5.7.3.1',
+  clientAuth      => '1.3.6.1.5.5.7.3.2',
+  codeSigning     => '1.3.6.1.5.5.7.3.3',
+  emailProtection => '1.3.6.1.5.5.7.3.4',
+  timeStamping    => '1.3.6.1.5.5.7.3.8',
+  OCSPSigning     => '1.3.6.1.5.5.7.3.9',
+);
+# KeyUsage bits acceptable for each purpose: the leaf KU (when present) must
+# assert at least one of these. KU and EKU are independent (RFC 5280 4.2.1.3 /
+# 4.2.1.12); a leaf with no KU extension is unconstrained by KU.
+our %PURPOSE_KU = (
+  serverAuth      => [qw(digitalsignature keyencipherment keyagreement)],
+  clientAuth      => [qw(digitalsignature keyagreement)],
+  codeSigning     => [qw(digitalsignature)],
+  emailProtection => [qw(digitalsignature keyencipherment keyagreement nonrepudiation contentcommitment)],
+  timeStamping    => [qw(digitalsignature nonrepudiation contentcommitment)],
+  OCSPSigning     => [qw(digitalsignature nonrepudiation contentcommitment)],
+);
+
+# KeyUsage bit names asserted by a cert DER, as a lowercased-name set, or undef
+# when the certificate has no KeyUsage extension (KU then imposes no limit).
+sub _cert_ku_bits
+{
+  my $der = shift;
+  my $cd  = eval { Crypt::X509->new( cert => $der ) };
+  return undef if !$cd || $cd->error;
+  my $ku = eval { $cd->KeyUsage };
+  return undef unless $ku && @$ku;
+  my %set;
+  for my $b (@$ku) { next if $b =~ /^critical$/i; $set{ lc $b } = 1; }
+  return keys %set ? \%set : undef;
+}
+
+# Decide whether a leaf is suitable for a requested EKU purpose. Inputs: the leaf
+# EKU set (undef = no EKU extension), the PKIX purposes surviving the chain after
+# nesting (hashref), the leaf KeyUsage bit set (undef = no KU extension), and the
+# purpose name. Returns ( ok, detail_html ). Unknown purpose -> ( 1, '' ) (skip).
+sub _purpose_verdict
+{
+  my ( $leaf_eku, $survive, $ku, $purpose ) = @_;
+  my $poid = $PURPOSE_OID{ $purpose // '' } or return ( 1, '' );
+  my ( @reason, @note );
+  if ( !$leaf_eku )
+  {
+    push @note, 'leaf has no EKU extension (EKU imposes no restriction)';
+  }
+  elsif ( $leaf_eku->{'2.5.29.37.0'} )
+  {
+    push @note, 'leaf asserts anyExtendedKeyUsage';
+  }
+  elsif ( !$leaf_eku->{$poid} )
+  {
+    push @reason, "the leaf EKU does not assert $purpose";
+  }
+  elsif ( $survive && !$survive->{$poid} )
+  {
+    push @reason, "$purpose is excluded by an intermediate's EKU constraint (nesting)";
+  }
+  if ( $ku && $PURPOSE_KU{$purpose} )
+  {
+    my @need = @{ $PURPOSE_KU{$purpose} };
+    unless ( grep { $ku->{$_} } @need )
+    {
+      push @reason, 'KeyUsage asserts none of ('
+        . esc( join( ', ', map { $KU_BIT{$_} ? $KU_BIT{$_}[0] : $_ } @need ) )
+        . ") required for $purpose";
+    }
+  }
+  return @reason
+      ? ( 0, "NOT suitable for $purpose &ndash; " . join( '; ', @reason ) )
+      : ( 1, "the leaf is suitable for $purpose"
+            . ( @note ? ' (' . join( '; ', @note ) . ')' : '' ) );
+}
 
 # Readable purpose label for the advisory (prefer the long description).
 sub _eku_desc
@@ -2926,6 +3126,59 @@ sub host_matches
   return 0;
 }
 
+# Compare two textual IP addresses by their packed form, so different spellings
+# of the same address match (e.g. ::1 == 0:0:0:0:0:0:0:1, 127.0.0.1 forms). An
+# IPv4 address never equals an IPv6 one. Returns 1 on match.
+sub _ip_eq
+{
+  my ( $a, $b ) = @_;
+  return 0 unless defined $a && defined $b;
+  require Socket;
+  for my $fam ( Socket::AF_INET(), Socket::AF_INET6() )
+  {
+    my $pa = eval { Socket::inet_pton( $fam, $a ) };
+    my $pb = eval { Socket::inet_pton( $fam, $b ) };
+    return 1 if defined $pa && defined $pb && $pa eq $pb;
+  }
+  return 0;
+}
+
+# Raw iPAddress-SAN bytes (4 = IPv4, 16 = IPv6) to canonical text, or undef.
+# Crypt::X509 returns the raw bytes; _cert_san keeps them raw, so convert here.
+sub _ip_ntop
+{
+  my $raw = shift;
+  return undef unless defined $raw;
+  require Socket;
+  return eval { Socket::inet_ntop( Socket::AF_INET(),  $raw ) } if length($raw) == 4;
+  return eval { Socket::inet_ntop( Socket::AF_INET6(), $raw ) } if length($raw) == 16;
+  return undef;
+}
+
+# RFC 9525 service-identity match. Returns ( matched, how ) where how is one of
+# 'san-ip' | 'san-dns' | 'cn' | 'none'. An IP reference is matched ONLY against
+# iPAddress SANs (never DNS, never CN). A DNS reference is matched against
+# dNSName SANs (RFC 6125 single-label wildcard), then - unless $strict - the
+# subject CN as a legacy fallback (RFC 9525 deprecates CN entirely).
+sub identity_match
+{
+  my ( $host, $dns, $ip, $cn, $strict ) = @_;
+  return ( 0, 'none' ) unless defined $host && length $host;
+  ( my $h = lc $host ) =~ s/\.$//;
+  if ( _looks_like_ip($h) )
+  {
+    for my $s ( @{ $ip || [] } ) { return ( 1, 'san-ip' ) if _ip_eq( $h, $s ); }
+    return ( 0, 'none' );                      # an IP never falls back to DNS/CN
+  }
+  return ( 1, 'san-dns' ) if host_matches( $h, $dns || [] );
+  unless ($strict)
+  {
+    return ( 1, 'cn' )
+        if defined $cn && length $cn && host_matches( $h, [$cn] );
+  }
+  return ( 0, 'none' );
+}
+
 # pull out PEM X.509 CRL blocks from a text blob
 sub extract_crl_blocks
 {
@@ -3031,8 +3284,193 @@ sub decode_crl
     $out .= row( 'Revoked serials' . ( $rn > 50 ? ' (first 50)' : '' ),
         '<span class="v-mono">' . join( '<br>', @disp ) . $more . '</span>' );
   }
+  if ( $rn && ( my $csvfp = _crl_spool_der($der) ) )
+  {
+    $out .= row( 'Full list',
+        qq{<a class="btn" href="?crlcsv=$csvfp">&#10515; Download CSV ($rn entries)</a>} );
+  }
   $out .= "</table>\n</div>\n";
   return $out;
+}
+
+# Minimal RFC 4180 CSV field: quote only when the value contains a comma, quote,
+# CR or LF, doubling any embedded quote.
+sub _csv_field
+{
+  my $v = shift;
+  $v = '' unless defined $v;
+  if ( $v =~ /[",\r\n]/ ) { $v =~ s/"/""/g; return qq{"$v"}; }
+  return $v;
+}
+
+# Persist a decoded CRL's DER to the spool, content-addressed by SHA-256, so the
+# full revoked list can be streamed as CSV on demand without re-uploading the
+# CRL. Returns the hex key, or undef when no spool dir is configured/writable.
+sub _crl_spool_der
+{
+  my ($der) = @_;
+  return undef unless defined $der && length $der;
+  my $spool = _spool_dir();
+  return undef unless length $spool;
+  my $sub = "$spool/crl";
+  unless ( -d $sub )
+  {
+    require File::Path;
+    eval { File::Path::make_path( $sub, { mode => 0700 } ) };
+    return undef unless -d $sub;
+  }
+  require Digest::SHA;
+  my $fp = Digest::SHA::sha256_hex($der);
+  my $f  = "$sub/$fp.der";
+  unless ( -f $f )
+  {
+    require Fcntl;
+    my $nofollow = eval { Fcntl::O_NOFOLLOW() } || 0;
+    my $tmp = "$f.$$.tmp";
+    if ( sysopen my $sfh, $tmp,
+         Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL() | $nofollow, 0600 )
+    {
+      binmode $sfh; print $sfh $der;
+      if ( close $sfh ) { rename $tmp, $f or unlink $tmp; }
+      else              { unlink $tmp; }
+    }
+  }
+  return $fp;
+}
+
+# Stream the full revoked list of a spooled CRL as CSV. Returns 1 when it handled
+# the request (param 'crlcsv' = SHA-256 of a spooled CRL DER), else 0. The list
+# is public data, so there is no HTTPS / "Allow conversion" gate; the key is a
+# content hash of an already-decoded CRL, not a user-supplied path.
+sub crl_csv_download
+{
+  my $query = shift;
+  my $fp = $query->param('crlcsv');
+  return 0 unless defined $fp && $fp =~ /^[0-9a-f]{64}$/;
+  my $spool = _spool_dir();
+  return 0 unless length $spool;
+  my $f = "$spool/crl/$fp.der";
+  return 0 unless -f $f;
+  my $der = do { local $/; open my $rfh, '<', $f or return 0; binmode $rfh; <$rfh> };
+  return 0 unless defined $der && length $der;
+  return 0 unless eval { require Crypt::X509::CRL; 1 };
+  my $crl = eval { Crypt::X509::CRL->new( crl => $der ) };
+  return 0 unless $crl && !$crl->error;
+  require Math::BigInt; require POSIX;
+  my $rl = eval { $crl->revocation_list } || {};
+  my $csv = "serial_hex,serial_dec,revocation_date_utc,reason\n";
+  for my $ser ( sort { $a <=> $b } keys %$rl )
+  {
+    my $hx = eval { uc( Math::BigInt->new("$ser")->as_hex =~ s/^0x//r ) };
+    $hx = "$ser" unless defined $hx && length $hx;
+    my $info = $rl->{$ser};
+    my $date = ( ref $info eq 'HASH' && defined $info->{revocationDate} )
+             ? POSIX::strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( $info->{revocationDate} ) ) : '';
+    my $reason = ( ref $info eq 'HASH' && defined $info->{crlReason} ) ? $info->{crlReason} : '';
+    $csv .= join( ',', _csv_field($hx), _csv_field("$ser"), _csv_field($date), _csv_field($reason) ) . "\n";
+  }
+  stream_download( $query, 'crl-' . substr( $fp, 0, 16 ) . '.csv',
+                   'text/csv; charset=utf-8', $csv );
+  return 1;
+}
+
+# A config KEY whose VALUE is a secret that must never be shown (passwords, proxy
+# auth). A *_FILE key names a path to a secret, not the secret itself, so it is
+# shown.
+sub _cfg_is_secret
+{
+  my $k = shift;
+  return 0 if $k =~ /_FILE$/;
+  return ( $k =~ /(?:PASSWD|PASSWORD|SECRET)/i ) ? 1 : 0;
+}
+# Redact a secret value to a presence flag.
+sub _cfg_redact { my $v = shift; return ( defined $v && length $v ) ? '***' : ''; }
+# Strip any user:pass@ userinfo from a proxy URL before display.
+sub _cfg_mask_proxy
+{
+  my ( $k, $v ) = @_;
+  return $v unless defined $v && $k eq 'PROXY' && length $v;
+  $v =~ s{(://)[^/\@\s]*\@}{${1}***\@};          # user:pass@ -> ***@
+  return $v;
+}
+
+# Format a list-type (%CFG_TYPE 'm') value for the viewer and the default
+# snapshot. Most such lists are flat scalars, but @menu holds [label, url] pairs,
+# so an element may itself be a reference. A bare join( ', ', @list ) would then
+# print ARRAY(0x..); render a nested arrayref as "[label | url]" (and a hashref
+# as "[k=v | ..]") so the structure is readable instead of a ref address.
+sub _cfg_fmt_m
+{
+  my @list = @_;
+  return join( ', ', map {
+      my $e = $_;
+        ref($e) eq 'ARRAY' ? '[' . join( ' | ', map { defined $_ ? $_ : '' } @$e ) . ']'
+      : ref($e) eq 'HASH'  ? '[' . join( ' | ', map { "$_=" . ( defined $e->{$_} ? $e->{$_} : '' ) } sort keys %$e ) . ']'
+      : ref($e)            ? ref($e)
+      : defined($e)        ? $e
+      :                      '';
+  } @list );
+}
+
+# Read-only configuration viewer (?config), gated by $ALLOW_CONFIG_DISPLAY. Lists
+# every whitelisted config variable with its current value, compiled-in default,
+# type / allowed values and source (config vs default). Secrets are redacted and
+# proxy userinfo stripped; nothing here changes any setting.
+sub config_page
+{
+  my $query = shift;
+  page_head( $query, no_store => 1 );
+  if ( !$ALLOW_CONFIG_DISPLAY )
+  {
+    print page_banner( 'info',
+        'The configuration viewer is disabled. Set <code>ALLOW_CONFIG_DISPLAY = 1</code> in '
+      . esc($CONFIG_FILE) . ' to enable it.' );
+    page_foot($query);
+    return;
+  }
+  my $pkg = __PACKAGE__;
+  my %typedesc = ( s => 'string', i => 'integer', b => '0 | 1', m => 'list' );
+  my $rows = '';
+  {
+    no strict 'refs';
+    for my $k ( sort keys %CFG_TYPE )
+    {
+      my $t   = $CFG_TYPE{$k};
+      my $var = $CFG_VARMAP{$k} || $k;
+      my $cur = ( $t eq 'm' ) ? _cfg_fmt_m( @{"${pkg}::$var"} ) : ${"${pkg}::$var"};
+      my $def = $CFG_DEFAULT{$k};
+      $cur = '' unless defined $cur;
+      $def = '' unless defined $def;
+      my ( $curd, $defd ) = _cfg_is_secret($k)
+          ? ( _cfg_redact($cur), _cfg_redact($def) )
+          : ( _cfg_mask_proxy( $k, $cur ), _cfg_mask_proxy( $k, $def ) );
+      my $src = ( "$cur" ne "$def" ) ? 'config' : 'default';
+      my $cell = sub {
+        my $s = shift;
+        return ( defined $s && length $s )
+            ? '<span class="v-mono">' . esc($s) . '</span>'
+            : '<span class="cfg-empty">(empty)</span>';
+      };
+      $rows .= '<tr><td><span class="v-mono">' . esc($k) . '</span>'
+             . '<br><span class="cfg-var">$' . esc($var) . '</span></td>'
+             . '<td>' . $cell->($curd)
+             . ( $src eq 'config' ? ' <span class="st-success">config</span>' : '' ) . '</td>'
+             . '<td>' . $cell->($defd) . '</td>'
+             . '<td>' . esc( $typedesc{$t} || $t ) . '</td></tr>' . "\n";
+    }
+  }
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">Configuration</h2>\n};
+  print qq{<p>Read-only view of the effective configuration, loaded from <code>}
+       . esc($CONFIG_FILE)
+       . qq{</code> (and the image base config, if any). Secret values are redacted and }
+       . qq{nothing here can be changed through the web interface.</p>\n};
+  print qq{<table class="kv cfg-table">\n}
+       . qq{<tr><th>Variable</th><th>Current value</th><th>Default</th><th>Allowed</th></tr>\n}
+       . $rows
+       . qq{</table>\n</div>\n};
+  page_foot($query);
+  return;
 }
 
 # Favicon as an inline data: URI (CSP img-src allows 'self' data:). The logo is
@@ -3287,11 +3725,24 @@ sub _deploy_env
   return 'Native';
 }
 
+# True when the read-only / permission probe (?rwprobe=1) is enabled: the
+# ALLOW_RWPROBE config var (works natively and in a container) OR the legacy
+# DECODE_CER_RWPROBE env the container image sets. The request still needs the
+# ?rwprobe=1 parameter to actually render it. Used by the dispatch gate and by the
+# About-dialog link.
+sub _rwprobe_enabled
+{
+  return 1 if $ALLOW_RWPROBE;
+  return 1 if $ENV{DECODE_CER_RWPROBE} && $ENV{DECODE_CER_RWPROBE} ne '0';
+  return 0;
+}
+
 # The About dialog: reached by clicking the title-bar logo (or pressing
 # Enter/Space on it). Shows the tool version, the OpenSSL version, the server run
 # mode and the copyright, plus the GPLv3 licence note. Styled like the page's
-# other cards; closes on OK, the x, Esc/Enter, or a backdrop click. The inline
-# script carries the per-request CSP nonce so it passes the strict policy.
+# other cards; closes on OK, the x, Esc, or a backdrop click (Enter activates the
+# focused control, so the optional config link stays keyboard-followable). The
+# inline script carries the per-request CSP nonce so it passes the strict policy.
 sub about_modal_html
 {
   my $ver    = esc($VERSION);
@@ -3300,6 +3751,24 @@ sub about_modal_html
   my $mode   = esc( _run_mode() );
   my $env    = esc( _deploy_env() );
   my $cr     = esc('Copyright (C) 2021-2026 by Rainer Tammer');
+  # Link to the read-only config viewer, but only when it is enabled in the
+  # config (ALLOW_CONFIG_DISPLAY). Hidden otherwise, so the dialog never hints at
+  # a viewer that would just return the "disabled" notice.
+  my $cfgrow = '';
+  if ($ALLOW_CONFIG_DISPLAY)
+  {
+    my $curl = '/cgi-bin/' . esc($ProgName) . '?config';
+    $cfgrow = qq{      <tr><th>Configuration</th><td><a href="$curl">View all settings</a></td></tr>\n};
+  }
+  # Link to the permission / RO-FS probe, under the SAME gate the ?rwprobe=1 page
+  # uses (ALLOW_RWPROBE, or DECODE_CER_RWPROBE in a container); the request param is
+  # added by the link. Hidden when the probe is off.
+  my $rwrow = '';
+  if ( _rwprobe_enabled() )
+  {
+    my $rurl = '/cgi-bin/' . esc($ProgName) . '?rwprobe=1';
+    $rwrow = qq{      <tr><th>File-system probe</th><td><a href="$rurl">Check RO/RW paths</a></td></tr>\n};
+  }
   return <<"ABOUT";
 <div id="app-about" class="app-modal" role="dialog" aria-modal="true" aria-labelledby="app-about-title">
   <div class="app-modal-box app-about-box">
@@ -3311,7 +3780,7 @@ sub about_modal_html
       <tr><th>OpenSSL</th><td>$osdisp</td></tr>
       <tr><th>Run mode</th><td>$mode</td></tr>
       <tr><th>Environment</th><td>$env</td></tr>
-      <tr><th>Copyright</th><td>$cr</td></tr>
+$cfgrow$rwrow      <tr><th>Copyright</th><td>$cr</td></tr>
     </table>
     <p class="app-about-license">Licensed under the GNU General Public License,
        version 3 or (at your option) any later version (GPLv3+).</p>
@@ -3335,7 +3804,10 @@ sub about_modal_html
   }
   function onKey(e) {
     if (!ov.classList.contains('on')) return;
-    if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); close(); }
+    // Esc closes from anywhere. Enter is left to the focused control so the
+    // config link (when shown) can be followed by keyboard; the OK button has
+    // focus on open, so Enter still closes in the common case via its own click.
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
   }
   function open(e) {
     if (e) e.preventDefault();
@@ -3780,12 +4252,31 @@ sub _form_decode { my $query = shift;
   print qq{<div class="file-row"><label for="p_pemfiles">&hellip; or select file(s) }
       . qq{&ndash; PEM, binary DER or PKCS#7: </label>\n}
       . qq{<input type="file" name="p_pemfiles" id="p_pemfiles" multiple }
-      . qq{accept=".pem,.crt,.cer,.der,.key,.txt,.p7b,.p7c,.pkcs7,.chain"></div>\n};
+      . qq{accept=".pem,.crt,.cer,.der,.key,.txt,.p7,.p7b,.p7c,.pkcs7,.chain,.tpmdevcrt,.crl"></div>\n};
   print _upload_limit_hint();
   my $hn_val = esc( scalar $query->param('p_hostname') // '' );
-  print qq{<div class="file-row"><label for="p_hostname">Check hostname(s) against SAN/CN (optional, comma-separated): </label>\n}
+  print qq{<div class="file-row"><label for="p_hostname">Check hostname(s) / IP(s) against SAN (optional, comma-separated): </label>\n}
       . qq{<input type="text" name="p_hostname" id="p_hostname" class="pw-input" maxlength="512" }
-      . qq{value="$hn_val" placeholder="e.g. www.example.com, mail.example.com" autocapitalize="off" spellcheck="false"></div>\n};
+      . qq{value="$hn_val" placeholder="e.g. www.example.com, 192.0.2.10, ::1" autocapitalize="off" spellcheck="false"></div>\n};
+  my $strict_chk = $query->param('p_strict_identity') ? ' checked' : '';
+  print qq{<div class="file-row"><label><input type="checkbox" name="p_strict_identity" value="1"$strict_chk> }
+      . qq{Strict identity &ndash; match SAN only, no Common-Name fallback (RFC 9525)</label></div>\n};
+  my $pur_sel = scalar( $query->param('p_purpose') // '' );
+  my @pur_opts = ( [ '', '(any / not checked)' ],
+                   [ 'serverAuth',      'TLS server auth (serverAuth)' ],
+                   [ 'clientAuth',      'TLS client auth (clientAuth)' ],
+                   [ 'codeSigning',     'code signing' ],
+                   [ 'emailProtection', 'email protection (S/MIME)' ],
+                   [ 'timeStamping',    'time stamping' ],
+                   [ 'OCSPSigning',     'OCSP signing' ] );
+  my $pur_html = '';
+  for my $o (@pur_opts)
+  {
+    my $s = ( $o->[0] eq $pur_sel ) ? ' selected' : '';
+    $pur_html .= qq{<option value="$o->[0]"$s>} . esc( $o->[1] ) . qq{</option>};
+  }
+  print qq{<div class="file-row"><label for="p_purpose">Validate leaf for purpose (optional): </label>\n}
+      . qq{<select name="p_purpose" id="p_purpose">$pur_html</select></div>\n};
   print validate_trust_checkbox();
   print qq{</div>\n};
   # passphrase for encrypted private keys - only offered over HTTPS
@@ -4080,7 +4571,7 @@ sub _form_cms { my $query = shift;
     print qq{<input type="hidden" name="p_cms" value="1">\n};
     print qq{<div class="file-row"><label for="p_cms_file">File (DER or PEM): </label>}
         . qq{<input type="file" name="p_cms_file" id="p_cms_file" }
-        . qq{accept=".p7b,.p7c,.p7m,.p7s,.pkcs7,.der,.cms,.pem"></div>\n};
+        . qq{accept=".p7,.p7e,.ecs.p7e,.p7b,.p7c,.p7m,.p7s,.pkcs7,.der,.cms,.pem"></div>\n};
     print _upload_limit_hint();
     print qq{<div class="file-row"><label for="p_cms_text">or paste PEM: </label>}
         . qq{<textarea name="p_cms_text" id="p_cms_text" class="cer-input" rows="10" }
@@ -4517,6 +5008,21 @@ sub cms_decode_page
   my $sum = eval { cms_summary($der) };
   if ( !$sum )
   {
+    # BER (indefinite-length) CMS - e.g. an mGuard .ecs.p7e, or any producer that
+    # streams indefinite-length output - cannot be walked by the native
+    # definite-length parser. OpenSSL re-encodes it to definite-length DER, which
+    # cms_summary then reads. Harmless for already-definite input (only runs on a
+    # first-parse miss).
+    my ( $norm, undef, $rc ) =
+        openssl_capture( [ 'cms', '-cmsout', '-inform', 'DER', '-outform', 'DER' ], $der );
+    if ( defined $norm && length $norm && defined $rc && $rc == 0 )
+    {
+      $der = $norm;
+      $sum = eval { cms_summary($der) };
+    }
+  }
+  if ( !$sum )
+  {
     print page_banner( 'error', '&#9888; This does not look like a CMS / '
         . 'PKCS#7 ContentInfo structure.' );
     _form_cms($query);
@@ -4790,14 +5296,15 @@ sub _render_tiles
   #      decode_cer.env.container and forwarded to the CGI by httpd `PassEnv`, AND
   #   3. the request carries ?rwprobe=1 (so the tiles page stays clean until an
   #      admin explicitly asks for the probe).
-  # With the switch at its 0 default a visitor's ?rwprobe=1 does nothing, and the
-  # whole feature is inert on a native (non-container) install. It discloses only
-  # directory writability and fixed install paths - no secrets, no file contents.
-  # See CONTAINER.install.md (Debugging).
-  if (    _deploy_env() =~ /^Container/
-       && $ENV{DECODE_CER_RWPROBE} && $ENV{DECODE_CER_RWPROBE} ne '0'
-       && eval { $query && $query->param('rwprobe') } )
+  # With the switch off (ALLOW_RWPROBE=0 and no DECODE_CER_RWPROBE) a visitor's
+  # ?rwprobe=1 does nothing. It discloses only directory writability and the
+  # configured paths - no secrets, no file contents. It works both in a container
+  # (RW tmpfs/volumes vs the RO root FS) and on a native AIX/Linux install (the
+  # web user must own/write the caches; the root-seeded trust stores stay read-only
+  # to it). See CONTAINER.install.md (Debugging).
+  if ( _rwprobe_enabled() && eval { $query && $query->param('rwprobe') } )
   {
+    my $in_container = ( _deploy_env() =~ /^Container/ );
     require Errno;   # for the EROFS (read-only mount) vs EACCES (ownership) test
 
     # Probe $dir as the WEB user. Returns ( result, note, perm, rootwrite ):
@@ -4835,11 +5342,13 @@ sub _render_tiles
       return ( 'READ-ONLY', $errstr, $perm, $erofs ? 'no' : 'yes' );
     };
 
-    # path, purpose, want: 'rw' = the web app writes it at runtime (must be a
-    # tmpfs/volume under --read-only), 'ro' = the web user only reads it (root /
-    # prime_trust.pl seeds the trust anchors at start-up; the root FS stays RO).
+    # path, purpose, want: 'rw' = the web app writes it at runtime (a tmpfs/volume
+    # under a --read-only container, or a web-user-owned dir on a native install),
+    # 'ro' = the web user only reads it (root / prime_trust.pl seeds the trust
+    # anchors; the store / root FS stays read-only to the web user). The config-
+    # derived paths apply everywhere; the fixed container paths are added only in a
+    # container (they are meaningless on a native install).
     my @rows = (
-      [ '/opt/decode_cer',        'application install (root FS)',               'ro' ],
       [ $CONV_TMP,                'conversion temp files',                       'rw' ],
       [ $CA_CACHE,                'fetched CA cache',                            'rw' ],
       [ $CRL_CACHE,               'fetched CRL cache',                           'rw' ],
@@ -4847,13 +5356,21 @@ sub _render_tiles
       [ $TRUSTED_CA_DIR,          'trusted CA store (root-seeded; web reads)',   'ro' ],
       [ $CUSTOMER_TRUSTED_CA_DIR, 'customer CA store (admin-seeded; web reads)', 'ro' ],
       [ $ASSET_DIR,               'static docroot (assets)',                     'ro' ],
-      [ '/tmp',                   'generic tmp (tmpfs)',                         'rw' ],
-      [ '/run/httpd',             'Apache runtime (pid/lock)',                   'rw' ],
     );
+    if ($in_container) {
+      unshift @rows, [ '/opt/decode_cer', 'application install (root FS)', 'ro' ];
+      push    @rows,
+        [ '/tmp',       'generic tmp (tmpfs)',       'rw' ],
+        [ '/run/httpd', 'Apache runtime (pid/lock)', 'rw' ];
+    }
 
+    my $probe_title = $in_container ? 'Read-only root-FS probe' : 'File-system permission probe';
+    my $mode_line   = $in_container
+        ? q{Under a <code>--read-only</code> / <code>ReadOnly=true</code> deployment every RW path must be a tmpfs or volume (WRITABLE) and the RO paths — the root FS and the seeded trust stores — must be READ-ONLY. }
+        : q{On a native install every RW path (the caches) must be owned by, or writable by, the web user, and the RO paths — the root-seeded trust stores — must stay READ-ONLY to it (root-owned). };
     print qq{<div class="rwprobe" style="margin-top:2em;padding:1em;border:1px dashed #b00;border-radius:6px;">\n};
-    print qq{<h2 style="margin-top:0;color:#b00;">Read-only root-FS probe <small>(admin diagnostic)</small></h2>\n};
-    print qq{<p>Writes a probe file into each path <b>as the web user</b> and reports the result. For a <code>--read-only</code> / <code>ReadOnly=true</code> deployment, every <b>RW</b> path (the web app writes it) must be a tmpfs or volume shown WRITABLE; every <b>RO</b> path — the root FS and the admin-seeded trust stores the web user only reads — should be READ-ONLY. <b>Owner</b> is the directory's owner:group and mode; <b>Root&nbsp;write</b> says whether <i>root</i> (the entrypoint / <code>prime_trust.pl</code>) can write it even where the web user cannot — <code>yes</code> on a read-write FS (e.g. a root-owned dir on the cache volume), <code>no</code> on a read-only mount.</p>\n};
+    print qq{<h2 style="margin-top:0;color:#b00;">$probe_title <small>(admin diagnostic)</small></h2>\n};
+    print qq{<p>Writes a probe file into each path <b>as the web user</b> and reports the result. $mode_line<b>Owner</b> is the directory's owner:group and mode; <b>Root&nbsp;write</b> says whether <i>root</i> (the entrypoint / <code>prime_trust.pl</code>) can write it even where the web user cannot — <code>yes</code> on a read-write FS (e.g. a root-owned dir on the cache volume), <code>no</code> on a read-only mount.</p>\n};
     print qq{<table style="border-collapse:collapse;width:100%;">\n};
     print qq{<tr>} . join( '', map { qq{<th style="text-align:left;border-bottom:1px solid #ccc;padding:3px 8px;">$_</th>} }
         'Path', 'Purpose', 'Needs', 'Result', 'Owner', 'Root write', 'Verdict', 'Note' ) . qq{</tr>\n};
@@ -4863,7 +5380,10 @@ sub _render_tiles
       # Verdict: for 'rw' paths OK only if WRITABLE; for 'ro' OK if READ-ONLY/MISSING.
       my $ok = ( $want eq 'rw' ) ? ( $res eq 'WRITABLE' )
                                  : ( $res eq 'READ-ONLY' || $res eq 'MISSING' || $res eq 'UNSET' );
-      my $verdict = $ok ? 'OK' : ( $want eq 'rw' ? 'NEEDS MOUNT' : 'WRITABLE (unexpected)' );
+      my $verdict = $ok ? 'OK'
+                  : ( $want eq 'rw'
+                        ? ( $in_container ? 'NEEDS MOUNT' : 'NOT WRITABLE' )
+                        : 'WRITABLE (unexpected)' );
       my $vcol    = $ok ? '#070' : '#b00';
       print qq{<tr>}
           . qq{<td style="padding:3px 8px;font-family:monospace;">} . esc( defined $path ? $path : '(unset)' ) . qq{</td>}
@@ -4877,7 +5397,7 @@ sub _render_tiles
           . qq{</tr>\n};
     }
     print qq{</table>\n};
-    print qq{<p style="color:#666;">Admin diagnostic — shown only inside a container, only when <code>DECODE_CER_RWPROBE=1</code> (set in <code>decode_cer.env.container</code>, default 0), and only on <code>?rwprobe=1</code>. Off by default and inert on a native install.</p>\n};
+    print qq{<p style="color:#666;">Admin diagnostic — shown only when enabled (<code>ALLOW_RWPROBE=1</code> in the config, or <code>DECODE_CER_RWPROBE=1</code> in a container) and only on <code>?rwprobe=1</code>. Off by default; works natively and in a container.</p>\n};
     print qq{</div>\n};
   }
   # <<< RWPROBE <<<
@@ -6289,28 +6809,57 @@ sub decode_one
         . '</span>' );
   }
 
-  # optional hostname <-> SAN/CN match - only meaningful for an end-entity
-  # (leaf) certificate, so it is suppressed for CA certificates. The field may
-  # hold several comma-separated hostnames; each is checked and reported.
+  # optional service-identity (RFC 9525) match - only meaningful for an
+  # end-entity (leaf) certificate, so it is suppressed for CA certificates. The
+  # field may hold several comma-separated DNS names or IP addresses; each is
+  # checked against the SAN (dNSName / iPAddress) and reported with the basis of
+  # the match. In strict mode the legacy Common-Name fallback is disabled.
   if ( defined $CHECK_HOST && length $CHECK_HOST && !$is_ca )
   {
-    my @names;
-    if ( $decoded->SubjectAltName )
-    {
-      for ( @{ $decoded->SubjectAltName } ) { push @names, $1 if /dNSName=(.+)/i; }
-    }
-    push @names, $decoded->subject_cn
-        if defined $decoded->subject_cn && length $decoded->subject_cn;
+    # SAN decoded from the DER (Crypt::X509 renders iPAddress as raw bytes, so use
+    # _cert_san which keeps them raw, then convert IPs to canonical text here).
+    my $san = _cert_san($der);
+    my @dns = @{ $san->{dns} };
+    my @ip  = grep { defined } map { _ip_ntop($_) } @{ $san->{ip} };
+    my $cn  = $decoded->subject_cn;
+    my $has_san = ( @dns || @ip ) ? 1 : 0;
 
     my @hosts = grep { length } map { s/^\s+|\s+$//gr } split /,/, $CHECK_HOST;
     my @lines;
     for my $h (@hosts)
     {
-      push @lines, host_matches( $h, \@names )
-          ? qq{<span class="st-success">} . esc($h) . qq{ &#10003; matches</span>}
+      my ( $ok, $how ) = identity_match( $h, \@dns, \@ip, $cn, $IDENTITY_STRICT );
+      my $basis = $how eq 'san-ip'  ? ' (IP SAN)'
+                : $how eq 'san-dns' ? ' (DNS SAN)'
+                : $how eq 'cn'      ? ' (legacy CN match &ndash; not valid under RFC 9525)'
+                :                     '';
+      push @lines, $ok
+          ? qq{<span class="st-success">} . esc($h) . qq{ &#10003; matches$basis</span>}
           : qq{<span class="st-failed">}  . esc($h) . qq{ does NOT match</span>};
     }
-    $out .= row( 'Hostname match', join( '<br>', @lines ) ) if @lines;
+    if (@lines)
+    {
+      my $note = $IDENTITY_STRICT
+          ? ' <span class="rev-detail">(strict: SAN only, no CN fallback)</span>'
+          : ( !$has_san
+                ? ' <span class="rev-detail">(no SAN &ndash; CN fallback used; modern clients would reject)</span>'
+                : '' );
+      $out .= row( 'Identity match', join( '<br>', @lines ) . $note );
+    }
+  }
+
+  # optional purpose-aware validation of the leaf (request-scoped $CHECK_PURPOSE).
+  # A leaf-level verdict: is the certificate suitable for the requested use, by
+  # EKU (does the leaf assert it) and KeyUsage (is it compatible)? EKU nesting
+  # through a full chain is reported separately in the path-validation panel.
+  if ( !$is_ca && $CHECK_PURPOSE && $PURPOSE_OID{$CHECK_PURPOSE} )
+  {
+    my $leaf_eku = _cert_eku_set($der);
+    my ( $pok, $pdetail ) =
+        _purpose_verdict( $leaf_eku, $leaf_eku, _cert_ku_bits($der), $CHECK_PURPOSE );
+    $out .= row( "Suitable for $CHECK_PURPOSE",
+        qq{<span class="} . ( $pok ? 'st-success">&#10003; ' : 'st-failed">&#10007; ' )
+      . $pdetail . qq{</span>} );
   }
 
   #--- Version / serial / validity -----------------------------------------
@@ -6364,24 +6913,40 @@ sub decode_one
       # (fresh container) or when the harvest write was gated off ($REQ_WRITE_OK).
       my $issuer = $verify ? find_issuer_der( $der, \@REQ_CERT_DERS ) : undef;
       my @lines;
+      my @results;                            # { e => $e, v => <verify verdict> } for the policy check
       for my $e (@e)
       {
         my $when = qq{<span class="v-mono">} . esc( _fmt_utc_ms( $e->{timestamp} ) ) . qq{</span>};
         if ($verify)
         {
-          my ( $cls, $lbl ) = _sct_badge( _sct_verify( $e, $der, $issuer ) );
+          my $vres = _sct_verify( $e, $der, $issuer );
+          push @results, { e => $e, v => $vres };
+          my ( $cls, $lbl ) = _sct_badge( $vres );
           my $log  = _ct_logs()->{ $e->{log_id_hex} };
           my $desc = ( $log && length $log->{desc} ) ? ' <span class="rev-detail">&ndash; '
                    . esc( $log->{desc} ) . '</span>' : '';
           push @lines, qq{$when <span class="$cls">$lbl</span>$desc};
         }
-        else { push @lines, $when; }
+        else { push @results, { e => $e, v => 'off' }; push @lines, $when; }
       }
       my $n = scalar @e;
       $out .= row( 'SCT timestamps',
           join( '<br>', @lines )
         . qq{ <span class="rev-detail">($n embedded; earliest }
         . esc( _fmt_utc_ms( $e[0]{timestamp} ) ) . qq{)</span>} );
+
+      # CT policy compliance (count by lifetime + operator diversity + log
+      # qualification). Leaf-only, display-only. Shown only for an end-entity.
+      unless ($is_ca)
+      {
+        my ( $nb, $na ) = ( $decoded->not_before, $decoded->not_after );
+        my $life = ( defined $nb && defined $na && $na > $nb ) ? ( $na - $nb ) / 86400 : undef;
+        my $cv = ct_policy_verdict( \@results, $life );
+        my ( $ccls, $clbl ) = _ct_policy_badge( $cv->{verdict} );
+        $out .= row( 'CT policy',
+            qq{<span class="$ccls">$clbl</span> }
+          . qq{<span class="rev-detail">} . esc( $cv->{detail} ) . qq{</span>} );
+      }
     }
   }
 
@@ -6470,6 +7035,7 @@ sub decode_one
     # the submission's certificate set; the OCSP section re-reads the memo.
     _ocsp_prime_once();
     my @urls = crl_urls_of($decoded);
+    _crl_manifest_add(@urls) if length $CRL_URL_MANIFEST;   # feed the priming manifest
     my $t0 = _now();
     # F3: locate the issuer (from the chain + CA cache) so the CRL signature can
     # be verified before its contents are trusted.
@@ -9284,6 +9850,27 @@ sub crl_urls_of
     # de-duplicate, keep order
     my %seen;
     return grep { !$seen{$_}++ } @urls;
+}
+
+# Append CRL distribution-point URLs seen on a submitted certificate to the
+# priming manifest ($CRL_URL_MANIFEST), one per line, so prime_trust.pl --crl can
+# pre-fetch and index them. Best-effort: never dies, stops appending once the
+# file passes $CRL_URL_MANIFEST_MAX (the primer de-duplicates on read), and takes
+# an exclusive lock so concurrent requests do not interleave lines.
+sub _crl_manifest_add
+{
+  my @urls = grep { defined && m{^https?://} } @_;
+  return unless @urls && length $CRL_URL_MANIFEST;
+  eval {
+    return if -f $CRL_URL_MANIFEST
+           && ( stat _ )[7] > ( $CRL_URL_MANIFEST_MAX || 2_000_000 );
+    require Fcntl;
+    open my $fh, '>>', $CRL_URL_MANIFEST or return;
+    eval { flock $fh, Fcntl::LOCK_EX() };
+    print $fh "$_\n" for @urls;
+    close $fh;
+  };
+  return;
 }
 
 # Reduce a parsed Crypt::X509::CRL to a small, fast-to-reload index:
@@ -15351,6 +15938,7 @@ sub rfc5280_validate
       name => 'Extended Key Usage', ok => $eok, warn => $ewarn, detail => $edetail,
     };
   }
+
   my $overall = $nc_ok && $pl_ok && $ku_ok
       && !( $uce && $ce_strict )
       && !( $eku_fail && $ENFORCE_EKU );
@@ -15741,6 +16329,19 @@ if ( my $cgierr = $query->cgi_error )
 
 if ( handle_download($query) ) { %CRL_MEM = (); exit 0; }
 if ( viewer_pem_download($query) ) { %CRL_MEM = (); exit 0; }
+if ( crl_csv_download($query) ) { %CRL_MEM = (); exit 0; }
+# Read-only config viewer. Accept both ?config (a bare keyword query, which CGI
+# exposes via 'keywords', not as a param named 'config') and ?config=1 / ?tool=config.
+# config_page() itself shows a "disabled" notice unless ALLOW_CONFIG_DISPLAY is on.
+{
+  my $want_config = defined $query->param('config');
+  unless ($want_config)
+  {
+    my @kw = eval { $query->param('keywords') };
+    $want_config = grep { defined && $_ eq 'config' } @kw;
+  }
+  if ($want_config) { config_page($query); %CRL_MEM = (); exit 0; }
+}
 
 # CSR generator: a separate screen reached from the per-certificate "New CSR"
 # button. p_csr_go marks the generate submission; p_csr_cert (alone) the initial
@@ -15792,6 +16393,11 @@ my $cert_in = '';
 $CHECK_HOST = $query->param('p_hostname');
 $CHECK_HOST = '' unless defined $CHECK_HOST;
 $CHECK_HOST =~ s/^\s+|\s+$//g;
+
+# strict identity (SAN only, no CN fallback) and the optional validation purpose
+$IDENTITY_STRICT = $query->param('p_strict_identity') ? 1 : 0;
+$CHECK_PURPOSE = $query->param('p_purpose');
+$CHECK_PURPOSE = '' unless defined $CHECK_PURPOSE && $PURPOSE_OID{$CHECK_PURPOSE};
 
 # "Validate trust" checkbox (default on). A hidden companion field (p_trustseen)
 # marks a real form submission, so an un-ticked box reads as off while a fresh

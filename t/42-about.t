@@ -26,6 +26,7 @@ main::load_decls(
     'sub openssl_cap',
     'sub _run_mode',
     'sub _deploy_env',
+    'sub _rwprobe_enabled',   # about_modal_html gates the File-system probe link on it
     'sub about_modal_html',
 );
 

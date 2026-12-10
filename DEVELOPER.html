@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>decode_cer internals (DEVELOPER.md) &mdash; Documentation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#fbfbf9;
+    --surface:#f1f4f4;
+    --surface-2:#e9edee;
+    --border:#dde3e3;
+    --text:#141a1f;
+    --text-muted:#5b6770;
+    --text-faint:#8a949b;
+    --accent:#0e7c8c;
+    --accent-bright:#22aabb;
+    --accent-soft:#e3f3f5;
+    --danger:#c4432b;
+    --danger-soft:#fbeae6;
+    --success:#1c8a5b;
+    --success-soft:#e8f5ee;
+    --changed:#2451c4;
+    --changed-soft:#e8edfb;
+    --code-bg:#10171c;
+    --code-text:#dce8ec;
+    --code-accent:#7fe0cc;
+    --code-muted:#7f929b;
+    --radius:6px;
+    --font-sans:'IBM Plex Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+    --font-mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Consolas,monospace;
+    --sidebar-w:280px;
+  }
+
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0;
+    font-family:var(--font-sans);
+    color:var(--text);
+    background:var(--bg);
+    font-size:16px;
+    line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+  }
+
+  a{color:var(--accent);text-decoration:none;}
+  a:hover{text-decoration:underline;}
+  a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{
+    outline:2px solid var(--accent-bright);
+    outline-offset:2px;
+  }
+
+  code, kbd{
+    font-family:var(--font-mono);
+    font-size:0.88em;
+    background:var(--surface-2);
+    border:1px solid var(--border);
+    border-radius:4px;
+    padding:0.1em 0.4em;
+    color:var(--text);
+    white-space:nowrap;
+  }
+
+  pre{
+    font-family:var(--font-mono);
+    background:var(--code-bg);
+    color:var(--code-text);
+    border-radius:var(--radius);
+    padding:16px 18px;
+    overflow-x:auto;
+    font-size:0.86rem;
+    line-height:1.65;
+    margin:16px 0;
+    border:1px solid #05090c;
+  }
+  pre code{
+    background:none;
+    border:none;
+    padding:0;
+    white-space:pre;
+    color:inherit;
+    font-size:1em;
+  }
+  pre .c{color:var(--code-muted);} /* comment */
+  pre .s{color:var(--code-accent);} /* string / value */
+  pre .k{color:#e8b95f;} /* keyword / flag */
+
+  h1,h2,h3,h4{
+    font-family:var(--font-sans);
+    font-weight:600;
+    line-height:1.25;
+    color:var(--text);
+    letter-spacing:-0.01em;
+  }
+
+  /* ---------- Layout ---------- */
+  .layout{
+    display:flex;
+    align-items:flex-start;
+    max-width:1600px;
+    margin:0;            /* left-anchored: the sticky sidebar hugs the left
+                            window edge instead of being centered (was 0 auto,
+                            which inset it on windows wider than max-width) */
+  }
+
+  .sidebar{
+    position:sticky;
+    top:0;
+    height:100vh;
+    width:var(--sidebar-w);
+    flex:0 0 var(--sidebar-w);
+    overflow-y:auto;
+    padding:28px 22px 40px;
+    border-right:1px solid var(--border);
+    background:var(--surface);
+  }
+
+  .brand{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    margin-bottom:4px;
+  }
+  .brand-mark{
+    width:30px;height:30px;border-radius:7px;
+    background:linear-gradient(155deg,var(--accent-bright),var(--accent));
+    display:flex;align-items:center;justify-content:center;
+    flex:0 0 auto;
+  }
+  .brand-mark svg{width:17px;height:17px;}
+  .brand-name{font-weight:700;font-size:1.05rem;letter-spacing:-0.01em;}
+
+  .brand-meta{
+    font-family:var(--font-mono);
+    font-size:0.72rem;
+    color:var(--text-muted);
+    margin:6px 0 22px;
+    display:flex;
+    gap:8px;
+    flex-wrap:wrap;
+  }
+  .pill{
+    display:inline-block;
+    padding:2px 8px;
+    border-radius:99px;
+    background:var(--surface-2);
+    border:1px solid var(--border);
+    color:var(--text-muted);
+  }
+
+  .nav-group{margin-bottom:4px;}
+  .nav-group-label{
+    font-size:0.68rem;
+    text-transform:uppercase;
+    letter-spacing:0.08em;
+    color:var(--text-faint);
+    margin:20px 0 6px;
+    font-weight:600;
+  }
+  .nav-group:first-of-type .nav-group-label{margin-top:0;}
+
+  .sidebar nav a{
+    display:block;
+    color:var(--text-muted);
+    font-size:0.885rem;
+    padding:6px 10px;
+    border-radius:5px;
+    text-decoration:none;
+    border-left:2px solid transparent;
+    transition:background 0.12s ease, color 0.12s ease;
+  }
+  .sidebar nav a:hover{background:var(--surface-2);color:var(--text);}
+  .sidebar nav a.active{
+    color:var(--accent);
+    background:var(--accent-soft);
+    border-left-color:var(--accent-bright);
+    font-weight:500;
+  }
+
+  .main-col{
+    flex:1 1 auto;
+    min-width:0;
+    padding:0 0 120px;
+  }
+
+  .content{
+    max-width:1200px;
+    margin:0 auto;
+    padding:0 48px;
+  }
+  /* Keep flowing prose at a comfortable reading measure, but let wide
+     elements (tables, code blocks, diagrams) use the full content width so
+     they don't need a horizontal scrollbar on a wide screen. */
+  .content > p,
+  .content > ul,
+  .content > ol,
+  .content > h2,
+  .content > h3,
+  .content > h4,
+  .content > blockquote{
+    max-width:820px;
+  }
+  .content > .table-wrap,
+  .content > pre,
+  .content > .callout{
+    max-width:100%;
+  }
+
+  /* ---------- Hero ---------- */
+  .hero{
+    padding:64px 48px 48px;
+    max-width:1200px;
+    margin:0 auto;
+    border-bottom:1px solid var(--border);
+  }
+  .hero-eyebrow{
+    font-family:var(--font-mono);
+    font-size:0.78rem;
+    color:var(--accent);
+    margin-bottom:14px;
+  }
+  .hero h1{
+    font-size:2.6rem;
+    margin:0 0 14px;
+    letter-spacing:-0.02em;
+    color:var(--accent);
+  }
+  .mermaid{
+    /* A mermaid block is a <pre>, so it would otherwise inherit the dark code
+       background/border/padding. Render the diagram on the page background. */
+    margin:1.5rem 0;
+    text-align:center;
+    background:transparent;
+    color:inherit;
+    border:0;
+    padding:0;
+    overflow-x:auto;
+  }
+  /* Until mermaid.js has rendered a block (it stamps data-processed on success),
+     keep the raw diagram source hidden so it is never shown as a wall of text --
+     during the CDN load, or if the runtime is blocked/unavailable. mermaid still
+     measures and renders normally while it is hidden; the element reveals itself
+     the moment it is processed. */
+  .mermaid:not([data-processed]){
+    visibility:hidden;
+    height:0;
+    overflow:hidden;
+  }
+  .hero p.lede{
+    font-size:1.13rem;
+    color:var(--text-muted);
+    max-width:640px;
+    margin:0 0 28px;
+    line-height:1.6;
+  }
+  .hero-stats{
+    display:flex;
+    gap:36px;
+    flex-wrap:wrap;
+    margin-top:8px;
+  }
+  .hero-stat .num{
+    font-family:var(--font-mono);
+    font-size:1.6rem;
+    font-weight:600;
+    color:var(--text);
+    display:block;
+  }
+  .hero-stat .label{
+    font-size:0.8rem;
+    color:var(--text-muted);
+  }
+
+  /* ---------- Sections ---------- */
+  section{
+    padding:56px 0 8px;
+    border-bottom:1px solid var(--border);
+  }
+  section:last-of-type{border-bottom:none;}
+
+  .section-kicker{
+    font-family:var(--font-mono);
+    font-size:0.75rem;
+    color:var(--text-faint);
+    margin-bottom:8px;
+  }
+  h2{
+    font-size:1.65rem;
+    margin:0 0 18px;
+    scroll-margin-top:24px;
+  }
+  h3{
+    font-size:1.18rem;
+    margin:34px 0 12px;
+    scroll-margin-top:24px;
+  }
+  h4{
+    font-size:0.98rem;
+    margin:22px 0 8px;
+    color:var(--text);
+    scroll-margin-top:24px;
+  }
+  p{margin:0 0 14px;color:var(--text);}
+  section p, section li{color:var(--text);}
+  ul,ol{padding-left:1.3em;margin:0 0 16px;}
+  li{margin-bottom:6px;}
+  .prose-muted{color:var(--text-muted);}
+
+  .file-label{
+    font-family:var(--font-mono);
+    font-size:0.72rem;
+    color:var(--text-faint);
+    margin:18px 0 -8px;
+    display:block;
+  }
+
+  /* ---------- Callouts ---------- */
+  .callout{
+    border-radius:var(--radius);
+    padding:16px 18px;
+    margin:18px 0;
+    border:1px solid var(--border);
+    background:var(--surface);
+    font-size:0.93rem;
+  }
+  .callout-title{
+    font-weight:600;
+    font-size:0.82rem;
+    text-transform:uppercase;
+    letter-spacing:0.05em;
+    margin-bottom:6px;
+    display:flex;
+    align-items:center;
+    gap:7px;
+  }
+  .callout.warn{background:var(--danger-soft);border-color:#f0c9bd;}
+  .callout.warn .callout-title{color:var(--danger);}
+  .callout.note{background:var(--accent-soft);border-color:#bfe4e9;}
+  .callout.note .callout-title{color:var(--accent);}
+  .callout p:last-child{margin-bottom:0;}
+
+  /* ---------- Tables ---------- */
+  .table-wrap{overflow-x:auto;margin:18px 0 26px;border:1px solid var(--border);border-radius:var(--radius);}
+  hr{border:0;border-top:1px solid var(--border);margin:34px 0 30px;}
+  table{
+    border-collapse:collapse;
+    width:100%;
+    font-size:0.87rem;
+  }
+  caption{
+    text-align:left;
+    font-size:0.78rem;
+    color:var(--text-muted);
+    padding:8px 14px;
+    background:var(--surface);
+    border-bottom:1px solid var(--border);
+    caption-side:top;
+  }
+  th,td{
+    text-align:left;
+    padding:9px 14px;
+    border-bottom:1px solid var(--border);
+    vertical-align:top;
+  }
+  thead th{
+    background:var(--surface);
+    font-weight:600;
+    font-size:0.76rem;
+    text-transform:uppercase;
+    letter-spacing:0.04em;
+    color:var(--text-muted);
+    white-space:nowrap;
+  }
+  tbody tr:last-child td{border-bottom:none;}
+  tbody tr:hover{background:var(--surface);}
+  /* Let long inline-code values (e.g. the $VALIDITY_PERIODE schedule or a long
+     default) wrap instead of forcing the whole table wider than the page. The
+     first column holds the identifier/key and stays on one line so names like
+     $TRUST_FORWARDED_PROTO are never broken mid-token. */
+  td code, th code{white-space:normal;overflow-wrap:anywhere;}
+  th:first-child code, td:first-child code{white-space:nowrap;}
+  .req-yes{color:var(--danger);font-weight:600;font-size:0.82rem;}
+  .req-opt{color:var(--text-faint);font-size:0.82rem;}
+  .req-dash{color:var(--border);}
+  .matrix th, .matrix td{text-align:center;}
+  .matrix td:first-child, .matrix th:first-child{text-align:left;}
+  .matrix{font-size:0.8rem;}
+  .matrix code{white-space:nowrap;}
+
+  /* ---------- Flag reference ---------- */
+  .flag-card{
+    border:1px solid var(--border);
+    border-radius:var(--radius);
+    padding:16px 18px;
+    margin:14px 0;
+    background:var(--bg);
+  }
+  .flag-card + .flag-card{margin-top:10px;}
+  .flag-head{
+    display:flex;
+    align-items:baseline;
+    gap:10px;
+    flex-wrap:wrap;
+    margin-bottom:8px;
+  }
+  .flag-tag{
+    font-family:var(--font-mono);
+    font-weight:600;
+    background:var(--code-bg);
+    color:var(--code-accent);
+    border-radius:4px;
+    padding:3px 9px;
+    font-size:0.86rem;
+  }
+  .flag-req{
+    font-size:0.72rem;
+    font-family:var(--font-mono);
+    color:var(--text-faint);
+  }
+  .flag-card p{margin-bottom:8px;font-size:0.92rem;color:var(--text-muted);}
+  .flag-card p:last-child{margin-bottom:0;}
+  .exit-list{list-style:none;padding:0;margin:8px 0 0;font-family:var(--font-mono);font-size:0.82rem;}
+  .exit-list li{display:flex;gap:10px;margin-bottom:3px;}
+  .exit-list .code{color:var(--text);font-weight:600;min-width:1.6em;}
+
+  /* ---------- Color swatches (email notif) ---------- */
+  .swatches{display:flex;gap:14px;flex-wrap:wrap;margin:18px 0 22px;}
+  .swatch{
+    display:flex;align-items:center;gap:9px;
+    border:1px solid var(--border);border-radius:99px;
+    padding:5px 12px 5px 6px;font-size:0.82rem;background:var(--surface);
+  }
+  .swatch .dot{width:16px;height:16px;border-radius:50%;flex:0 0 auto;border:1px solid rgba(0,0,0,0.12);}
+
+  /* ---------- Toggle tabs (Installation) ---------- */
+  .tabs{margin:18px 0;}
+  input.tab-input{position:absolute;opacity:0;pointer-events:none;}
+  .tab-labels{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:20px;}
+  .tab-labels label{
+    font-size:0.88rem;font-weight:500;color:var(--text-muted);
+    padding:9px 16px;cursor:pointer;border-bottom:2px solid transparent;
+    margin-bottom:-1px;
+  }
+  .tab-panel{display:none;}
+  #tab-unix:checked ~ .tab-labels label[for="tab-unix"],
+  #tab-win:checked ~ .tab-labels label[for="tab-win"]{
+    color:var(--accent);border-bottom-color:var(--accent-bright);
+  }
+  #tab-unix:checked ~ .tab-panels #panel-unix,
+  #tab-win:checked ~ .tab-panels #panel-win{display:block;}
+
+  /* ---------- Device support grid ---------- */
+  .device-grid td:first-child code{font-weight:600;}
+
+  /* ---------- Footer ---------- */
+  .page-footer{
+    max-width:1200px;margin:0 auto;padding:40px 48px 60px;
+    color:var(--text-faint);font-size:0.82rem;
+  }
+  .page-footer a{color:var(--text-muted);}
+
+  /* ---------- Mobile nav ---------- */
+  .nav-toggle{display:none;}
+  .mobile-bar{display:none;}
+
+  @media (max-width: 900px){
+    .sidebar{
+      position:fixed;
+      inset:0 auto 0 0;
+      z-index:40;
+      transform:translateX(-100%);
+      transition:transform 0.2s ease;
+      box-shadow:2px 0 24px rgba(0,0,0,0.15);
+    }
+    .nav-toggle:checked ~ .layout .sidebar{transform:translateX(0);}
+    .mobile-bar{
+      display:flex;align-items:center;justify-content:space-between;
+      position:sticky;top:0;z-index:30;
+      background:var(--bg);border-bottom:1px solid var(--border);
+      padding:14px 20px;
+    }
+    .mobile-bar .brand{margin:0;}
+    .mobile-bar label{
+      font-family:var(--font-mono);font-size:0.8rem;
+      border:1px solid var(--border);border-radius:6px;padding:6px 10px;cursor:pointer;
+    }
+    .content{padding:0 22px;}
+    .hero{padding:36px 22px 32px;}
+    .hero h1{font-size:2rem;}
+    .page-footer{padding:32px 22px 48px;}
+  }
+  @media (min-width:901px){
+    .mobile-bar{display:none !important;}
+  }
+
+  @media print{
+    /* Smaller, print-native type: scale the root (all rem-based headings and
+       spacing) and the body (prose + em-based inline code) down from the 16px
+       screen size; code blocks a touch smaller again since config/diff output
+       is dense. */
+    html{font-size:10pt;}
+    body{font-size:10pt;}
+    pre{font-size:8.5pt;}
+    .sidebar,.mobile-bar{display:none !important;}
+    .layout{display:block;}
+    a{color:inherit;text-decoration:none;}
+    pre{white-space:pre-wrap;}
+    /* Print each Mermaid diagram on its own page.
+       - a section that contains diagrams starts on a new page (its heading and
+         the FIRST diagram share that page);
+       - the section right after it starts fresh too;
+       - every later diagram in the section starts a new page with its intro
+         paragraph (a <p> that has a diagram before it and one right after it);
+       - a diagram never splits across pages. */
+    section:has(pre.mermaid){break-before:page;page-break-before:always;}
+    section:has(pre.mermaid) + section{break-before:page;page-break-before:always;}
+    pre.mermaid ~ p:has(+ pre.mermaid){break-before:page;page-break-before:always;}
+    pre.mermaid{break-inside:avoid;page-break-inside:avoid;background:transparent;}
+    /* Cap the rendered diagram height so a tall diagram (e.g. the CRL flow)
+       scales down to fit on one printed page together with its intro, instead
+       of overflowing and splitting across pages. Shorter diagrams are
+       unaffected. The SVG keeps its aspect ratio (width follows height). */
+    pre.mermaid svg{max-height:200mm !important;height:auto !important;
+                    width:auto !important;max-width:100% !important;}
+  }
+</style>
+
+</head>
+<body>
+
+<input type="checkbox" id="nav-toggle" class="nav-toggle">
+
+<div class="mobile-bar">
+  <div class="brand">
+    <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M4 12h16M4 6h10M4 18h7" stroke="white" stroke-width="2" stroke-linecap="round"/></svg></span>
+    <span class="brand-name">decode_cer</span>
+  </div>
+  <label for="nav-toggle">Menu</label>
+</div>
+
+<div class="layout">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M4 12h16M4 6h10M4 18h7" stroke="white" stroke-width="2" stroke-linecap="round"/></svg></span>
+      <span class="brand-name">decode_cer</span>
+    </div>
+    <div class="brand-meta">
+      <span class="pill">v1.4.2</span>
+      <span class="pill">GPL&#8209;3.0+</span>
+    </div>
+
+    <nav>
+<div class="nav-group"><a href="#1-what-the-program-is">1. What the program is</a></div>
+<div class="nav-group"><a href="#2-distribution-layout">2. Distribution layout</a></div>
+<div class="nav-group"><a href="#3-runtime-and-execution-model">3. Runtime and execution model</a></div>
+<div class="nav-group"><div class="nav-group-label">4. Naming conventions</div><a href="#41-functions">4.1 Functions</a><a href="#42-variables">4.2 Variables</a></div>
+<div class="nav-group"><a href="#5-configuration-system">5. Configuration system</a></div>
+<div class="nav-group"><div class="nav-group-label">6. The data model</div><a href="#61-asn1-primitives">6.1 ASN.1 primitives</a><a href="#62-the-chain">6.2 The chain</a><a href="#63-the-check-model">6.3 The check model</a><a href="#64-other-request-state">6.4 Other request state</a></div>
+<div class="nav-group"><a href="#7-subsystems-and-their-entry-points">7. Subsystems and their entry points</a></div>
+<div class="nav-group"><a href="#8-service-identity-and-purpose-the-two-20242025-additions">8. Service identity and purpose (the two 2024/2025 additions)</a></div>
+<div class="nav-group"><a href="#9-certificate-transparency">9. Certificate Transparency</a></div>
+<div class="nav-group"><a href="#10-rendering-layer">10. Rendering layer</a></div>
+<div class="nav-group"><a href="#11-security-model-where-to-be-careful">11. Security model (where to be careful)</a></div>
+<div class="nav-group"><a href="#12-prime_trustpl">12. prime_trust.pl</a></div>
+<div class="nav-group"><a href="#13-documentation-build">13. Documentation build</a></div>
+<div class="nav-group"><div class="nav-group-label">14. Test suite</div><a href="#141-the-harness-testlibpl">14.1 The harness: testlib.pl</a><a href="#142-unit-vs-end-to-end">14.2 Unit vs end-to-end</a></div>
+<div class="nav-group"><div class="nav-group-label">15. How to add things</div><a href="#151-a-new-path-validation-check">15.1 A new path-validation check</a><a href="#152-a-new-field-read-from-a-certificate">15.2 A new field read from a certificate</a><a href="#153-a-new-tool--tile">15.3 A new tool / tile</a><a href="#154-a-new-config-setting">15.4 A new config setting</a></div>
+<div class="nav-group"><a href="#16-conventions-checklist">16. Conventions checklist</a></div>
+    </nav>
+  </aside>
+
+  <div class="main-col">
+
+    <div class="hero">
+      <h1 class="hero-title">decode_cer internals (DEVELOPER.md) &mdash; Documentation</h1>
+      <p class="lede">This document describes how <code>decode_cer</code> is built, so an experienced Perl programmer can read the source, find their way around it, and add a feature without guessing at conventions. It assumes you know X.509, ASN.1 DER, TLS and CGI/mod_perl. It does not re-explain PKI; the README and the glossary cover the domain. Here the subject is the code.</p>
+      
+      
+    </div>
+
+    <div class="content">
+
+<section id="1-what-the-program-is">
+<div class="section-kicker">01</div>
+<h2>1. What the program is</h2>
+<p><code>decode_cer</code> is a self-hosted certificate inspection toolbox. One Perl script, <code>decode_cer.mpl</code>, serves every screen: a certificate/CSR/CRL/key decoder, a CMS inspector, a CSR generator, PFX and JKS handling, a JWK viewer, a live-server TLS check, trust-store and cached-CA browsers, and a glossary. A companion script, <code>prime_trust.pl</code>, runs offline (cron) to download and verify the reference data the web tool reads (root stores, CT log list, Mozilla TLS policy).</p>
+<p>Design constraints that shape everything below:</p>
+<ul><li><strong>Runs on old platforms.</strong> The target is IBM AIX 7.2/7.3 (Perl 5.28, system OpenSSL 1.0.2) and SLES15, plus a Podman container. The web tool uses only modules that are present or buildable there, and degrades when an optional module or a modern OpenSSL is missing rather than failing.</li><li><strong>Pure-Perl where it matters.</strong> Chain building, signature verification, ASN.1 parsing, name-constraint and policy checks, and SCT verification are done in Perl so the core works even where <code>openssl</code> is old. <code>openssl</code> is shelled out to only for jobs Perl cannot do portably (PKCS#12, CMS normalization, s_client, CSR key generation).</li><li><strong>Single file, no framework.</strong> There is no web framework and no router object. <code>decode_cer.mpl</code> is the whole application; dispatch is a sequence of <code>if</code> guards near the end of the file.</li></ul>
+</section>
+<section id="2-distribution-layout">
+<div class="section-kicker">02</div>
+<h2>2. Distribution layout</h2>
+<span class="file-label">code</span>
+<pre><code>decode_cer.mpl       the entire web application (one file, ~16.8k lines)
+prime_trust.pl       offline primer: fetch + verify reference data (cron)
+render-doc.pl        core-Perl Markdown -&gt; HTML docs builder (make doc)
+imageconvert.pl      logo/base64 helper
+diag_cache.pl        cache diagnostics helper
+Makefile.PL          ExtUtils::MakeMaker; adds doc/, container*/ targets
+decode_cer.css       stylesheet (served, not inlined)
+js/                  bundled mermaid.min.js (docs diagrams; no CDN)
+fonts/               self-hosted web fonts
+help/                pre-rendered A3 PDF diagrams (make help-pdf)
+decode_cer.cfg.sample   annotated config template
+t/                   test suite (prove); testlib.pl is the harness
+tools/               gen-help-pdf.sh and build helpers
+container/           container build/run assets
+*.md / *.html / *    docs: Markdown source, rendered HTML, plain-text fallback</code></pre>
+<p>The <code>.md</code> file is the source of truth for each document. <code>make doc</code> renders it to <code>&lt;name&gt;.html</code> (for the in-app Help page) and a plain-text <code>&lt;name&gt;</code> fallback. <code>README.md</code> is additionally the single source for the flow diagrams; the A3 PDFs under <code>help/</code> are generated from its ``<code>mermaid blocks by </code>make help-pdf` and committed.</p>
+</section>
+<section id="3-runtime-and-execution-model">
+<div class="section-kicker">03</div>
+<h2>3. Runtime and execution model</h2>
+<p><code>decode_cer.mpl</code> is a CGI script that also runs under mod_perl (<code>Registry</code>/<code>PerlRun</code>). Two facts about that runtime drive the structure of the file:</p>
+<ol><li><strong>The main body runs at the top level, not inside a sub.</strong> Everything that is not a <code>sub</code>, a <code>my</code>/<code>our</code> declaration or a <code>use</code> runs once per request as the script executes top to bottom. There is deliberately no <code>sub main</code>. Under mod_perl a named outer sub that closed over file-scoped lexicals would trigger the &quot;variable will not stay shared&quot; warning and leak state between requests. So the request logic lives at file scope, and the helper functions it calls are the <code>sub</code>s.</li></ol>
+<ol><li><strong>The interpreter persists between requests.</strong> Any state left in a package global outlives the request under mod_perl. The code treats that as a hazard: request-scoped globals are reset at the start of a request and cleared at the end. The clearest example is <code>%CRL_MEM</code>, emptied with <code>%CRL_MEM = ()</code> immediately before every <code>exit</code>, so no XS <code>Crypt::X509::CRL</code> object survives into the next request. When you add request-scoped state, follow the same rule: initialise it per request and clear it before exit.</li></ol>
+<p>The request lifecycle:</p>
+<pre class="mermaid">flowchart TD
+  REQ[&quot;request (CGI or mod_perl)&quot;] --&gt; CFG[&quot;load_config(): read /etc/decode_cer.cfg,&lt;br/&gt;assign whitelisted keys to package globals&quot;]
+  CFG --&gt; CAP[&quot;capability probes:&lt;br/&gt;HAVE_PK / HAVE_CRL / HAVE_PKCS12 / HAVE_JSON /&lt;br/&gt;HAVE_OPENSSL + version, KEYTOOL&quot;]
+  CAP --&gt; Q[&quot;CGI-&gt;new; read params;&lt;br/&gt;set request-scoped globals&lt;br/&gt;(CHECK_HOST, IDENTITY_STRICT, CHECK_PURPOSE,&lt;br/&gt;VALIDATE_TRUST, REQ_WRITE_OK, REQ_TOOL, ...)&quot;]
+  Q --&gt; EARLY{&quot;early-exit dispatch:&lt;br/&gt;download? viewer download?&lt;br/&gt;tool = csr / cms / jwk / mail?&quot;}
+  EARLY --&gt;|&quot;matched&quot;| TOOLPAGE[&quot;that tool renders its own&lt;br/&gt;page and exits&quot;]
+  EARLY --&gt;|&quot;no&quot;| DEC{&quot;input present?&quot;}
+  DEC --&gt;|&quot;yes&quot;| NORM[&quot;normalize_blob(): paste + uploads -&gt; PEM&quot;]
+  NORM --&gt; PIPE[&quot;decode pipeline:&lt;br/&gt;split blocks -&gt; decode_one / decode_csr /&lt;br/&gt;decode_key / decode_crl; build + validate chain&quot;]
+  DEC --&gt;|&quot;no&quot;| FORM[&quot;render the tile picker&lt;br/&gt;or the active tool&#x27;s form&quot;]
+  PIPE --&gt; FOOT[&quot;page_foot; clear %CRL_MEM; exit&quot;]
+  TOOLPAGE --&gt; FOOT
+  FORM --&gt; FOOT</pre>
+<p>The early-exit guards are the nearest thing to a router. Each is a small block: &quot;if this parameter is set or <code>?tool=</code> names me, render my page, clear the memo, exit&quot;. They live together at the end of the file, just after <code>trust_section</code>. The default path (no early guard matched) is the certificate decode pipeline.</p>
+</section>
+<section id="4-naming-conventions">
+<div class="section-kicker">04</div>
+<h2>4. Naming conventions</h2>
+<p>The code is consistent about names. Learn these and you can predict where a function lives and what it returns.</p>
+<h3 id="41-functions">4.1 Functions</h3>
+<ul><li><strong><code>_leading_underscore</code></strong>: a private helper, not a page or a tool entry point. The bulk of the file. Pure where it can be. Examples: <code>_tlv</code>, <code>_ext_by_oid</code>, <code>_cert_san</code>, <code>_der_oid</code>.</li><li><strong>No underscore</strong>: a higher-level operation or a renderer that other code or the dispatch calls directly: <code>decode_one</code>, <code>decode_csr</code>, <code>decode_crl</code>, <code>cms_summary</code>, <code>rfc5280_validate</code>, <code>resolve_chain</code>, <code>render_chain</code>, <code>crl_status</code>, <code>ocsp_check</code>.</li><li><strong><code><em>_page</code> / <code></em>_section</code> / <code>_form_*</code></strong>: output producers. <code>cms_decode_page</code>, <code>jwk_decode_page</code>, <code>csr_form_page</code> render a whole page and exit. <code>trust_section</code>, <code>ocsp_section</code>, <code>tls_enum_section</code>, <code>decode_chain_section</code> render one block within a page. <code>_form_decode</code>, <code>_form_cms</code>, <code>_form_online</code>, <code>_form_truststore</code> render the input form for a tool.</li><li><strong>Subsystem prefixes</strong> group related helpers:</li><li><code>_cert_*</code> read a field out of a certificate DER (<code>_cert_san</code>, <code>_cert_eku_set</code>, <code>_cert_ku_bits</code>, <code>_cert_policies</code>, <code>_cert_self_issued</code>, <code>_cert_sig_algid</code>).</li><li><code>_decode_*</code> turn one extension&#x27;s DER value into a display structure (<code>_decode_name_constraints</code>, <code>_decode_policy_constraints</code>, <code>_decode_cert_policies</code>, <code>_decode_inhibit_anypolicy</code>, <code>_decode_policy_mappings</code>, <code>_decode_aia</code>, <code>_decode_qc_statements</code>).</li><li><code>_sct_<em></code> and <code>_ct_</em></code> are Certificate Transparency (<code>_sct_entries</code>, <code>_sct_verify</code>, <code>_sct_badge</code>, <code>_ct_logs</code>, <code>ct_policy_verdict</code>).</li><li><code>_nc_*</code> are name-constraint matching (<code>_nc_host_match</code>, <code>_nc_ip_match</code>, <code>_nc_dn_prefix</code>, <code>_nc_struct</code>).</li><li><code>_cms_*</code> are CMS/PKCS#7 (<code>_cms_enveloped</code>, <code>_cms_signed</code>, <code>_cms_signer</code>, <code>_cms_recipient</code>, <code>_cms_signing_time</code>).</li><li><code>_csr_*</code> are CSR build/validate/mail (<code>_csr_write_cnf</code>, <code>_csr_newkey</code>, <code>_csr_san_ok</code>, <code>_csr_mail_issue_token</code>).</li><li><code>_jwk_<em></code>, <code>_tls_</em></code>/<code>tls_<em></code>, <code>_cipher_</em></code>, <code>_jks_<em></code>, <code>_pfx_</em></code>/<code>make_pfx</code>, <code>_ocsp_<em></code>/<code>ocsp_</em></code>, <code>_crl_<em></code>/<code>crl_</em></code> follow the same idea for their areas.</li><li><code>_ip_<em></code>, <code>_ln_</em></code> (local-network packing), <code>_dn_<em></code> (distinguished names), <code>_der_</em></code> (raw DER primitives) are low-level utilities.</li></ul>
+<h3 id="42-variables">4.2 Variables</h3>
+<ul><li><strong><code>our $UPPER_CASE</code></strong>: configuration or capability globals, declared near the top of the file. Three sub-kinds:</li><li><strong>Deployment config</strong> assigned from the config file through the whitelist (<code>$OPENSSL</code>, <code>$CRL_CACHE</code>, <code>$ENABLE_AIA_FETCH</code>, <code>$VERIFY_SCT</code>, <code>$TRUST_CA</code>, the <code>$SMTP_*</code> set, and so on).</li><li><strong>Capability flags</strong> probed at startup: <code>$HAVE_PK</code> (CryptX), <code>$HAVE_CRL</code> (<code>Crypt::X509::CRL</code>), <code>$HAVE_PKCS12</code>, <code>$HAVE_JSON</code>, <code>$HAVE_OPENSSL</code> and <code>$OPENSSL_VER</code>, <code>$HAVE_KEYTOOL</code>. Features gate on these so a missing dependency hides a tool instead of crashing it.</li><li><strong>Request-scoped globals</strong>, marked with a comment &quot;request-scoped&quot; at their declaration: <code>$CHECK_HOST</code>, <code>$IDENTITY_STRICT</code>, <code>$CHECK_PURPOSE</code>, <code>$VALIDATE_TRUST</code>, <code>$REQ_TOOL</code>, <code>$REQ_WRITE_OK</code>, <code>%OCSP_MEM</code>, <code>@REQ_CERT_DERS</code>, <code>$AIA_WANTED</code>, <code>$REQ_DEADLINE</code>. These are set from request params and reset each request. Treat them as the request context object that the single-file design has instead of passing a <code>$ctx</code> everywhere.</li><li><strong><code>our %UPPER_CASE</code></strong>: lookup tables (<code>%EKU_NAME</code>, <code>%KU_BIT</code>, <code>%EC_CURVE</code>, <code>%PURPOSE_OID</code>, <code>%PURPOSE_KU</code>, <code>%CFG_TYPE</code>, <code>%CFG_ALIAS</code>, <code>%CFG_VARMAP</code>).</li><li><strong><code>my</code> lexicals</strong>: everything local. Function-internal state is always <code>my</code>.</li></ul>
+<p>The one rule you must not break: a <code>sub</code> may read the <code>our</code> globals, but a contributor adding persistent state must decide consciously whether it is deployment config (whitelist it), a capability flag (probe it once), or request-scoped (reset and clear it).</p>
+</section>
+<section id="5-configuration-system">
+<div class="section-kicker">05</div>
+<h2>5. Configuration system</h2>
+<p>Config lives in <code>/etc/decode_cer.cfg</code> (<code>$CONFIG_FILE</code>), a simple <code>KEY = value</code> file. <code>load_config</code> reads it and assigns values into package globals, but only through a whitelist, so a config file can never set an arbitrary variable.</p>
+<p>The three tables that govern it:</p>
+<ul><li><strong><code>%CFG_TYPE</code></strong>: the whitelist. Maps each settable config KEY to a type: <code>s</code> string, <code>i</code> integer, <code>b</code> boolean. A key not in <code>%CFG_TYPE</code> is ignored. To expose a new setting you add it here.</li><li><strong><code>%CFG_VARMAP</code></strong>: canonical config KEY to script variable name, only where the two differ. Example: the config key is <code>OPENSSL_BIN</code> (clear), the code uses <code>$OPENSSL</code> (short). The list value <code>MENU</code> maps to <code>@menu</code>.</li><li><strong><code>%CFG_ALIAS</code></strong>: backward-compatible old key to current key (<code>CRL_PROXY</code> -&gt; <code>PROXY</code>, <code>proxy_pass</code> -&gt; <code>PROXY_PASSWD</code>, <code>OPENSSL</code> -&gt; <code>OPENSSL_BIN</code>), so old config files keep working.</li></ul>
+<p>Capability probes run after config load. Each is an <code>eval { require ... }</code> guarded assignment, so the absence of an optional module is a false flag, not a fatal error. <code>_openssl_probe_cached</code> discovers the <code>openssl</code> binary and version once and caches the result.</p>
+<p>To add a configurable feature: pick the global, declare it with a sensible default, add the KEY to <code>%CFG_TYPE</code> (and <code>%CFG_VARMAP</code> if the names differ), document it in <code>decode_cer.cfg.sample</code> (the <code>t/75</code> base-config test fails if a <code>%CFG_TYPE</code> key is undocumented), and gate the feature on it.</p>
+<p><code>%CFG_DEFAULT</code> is snapshotted from the config globals <em>before</em> <code>load_config</code> runs (so after the <code>our $X = default</code> lines but before any file overrides them), keyed by canonical config KEY. The <code>?config</code> viewer (<code>config_page</code>, gated by <code>$ALLOW_CONFIG_DISPLAY</code>) uses it to show default-vs-current. <code>config_page</code> redacts secrets: <code>_cfg_is_secret</code> flags password/secret keys (not <code>*_FILE</code> paths), <code>_cfg_redact</code> shows <code>***</code>, and <code>_cfg_mask_proxy</code> strips <code>user:pass@</code> from a proxy URL. Never print a config value in a new surface without routing it through the same redaction.</p>
+</section>
+<section id="6-the-data-model">
+<div class="section-kicker">06</div>
+<h2>6. The data model</h2>
+<p>The program is organised around DER. A certificate is carried as its raw DER byte string, and almost every <code>_cert_<em></code> and <code>_decode_</em></code> helper takes a DER scalar and returns a Perl structure. PEM is an input and output encoding only; internally the code converts to DER early (<code>pem_body_der</code>, <code>cert_der_from_pem</code>) and works on bytes.</p>
+<h3 id="61-asn1-primitives">6.1 ASN.1 primitives</h3>
+<p>There is a tiny hand-written ASN.1 reader rather than a dependency:</p>
+<ul><li><strong><code>_tlv($der, $pos)</code></strong>: read one tag-length-value triple at <code>$pos</code>. Returns the tag, the content, and the offset of the next element. This is the spine of every structural walk in the file. It is written to resist malformed input (see <code>t/70-dos-tlv.t</code>): indefinite lengths and absurd length headers are rejected rather than trusted.</li><li><strong><code>_der_int</code>, <code>_der_oid</code>, <code>_der_int_hex</code></strong>: decode an INTEGER, an OBJECT IDENTIFIER (to dotted string), and an INTEGER as hex.</li><li><strong><code>_ext_by_oid($der, $oid_hex)</code></strong>: find one extension in a certificate by its OID (passed as the hex of the encoded OID) and return <code>(critical, value_der)</code>.</li><li><strong><code>_ext_list($der)</code></strong>: enumerate all extensions.</li><li><strong><code>_extensions_der</code>, <code>_spki_from_cert_der</code>, <code>_tbs_without_sct</code></strong>: extract the extensions block, the SubjectPublicKeyInfo, and a precert TBSCertificate with the SCT-list extension stripped (needed to verify embedded SCTs).</li></ul>
+<p>When you need a certificate field, look for an existing <code>_cert_<em></code> or <code>_decode_</em></code> helper before walking ASN.1 yourself. If you must walk, use <code>_tlv</code>; do not add a second ASN.1 parser.</p>
+<h3 id="62-the-chain">6.2 The chain</h3>
+<p>Chain building produces an ordered Perl array of DER strings, leaf first, root last. The relevant functions:</p>
+<ul><li><strong><code>ca_cache_harvest</code> / <code>ca_cache_list</code></strong>: every CA certificate seen (in input or the on-disk cache) is harvested into <code>$CA_CACHE</code> so later requests can complete chains. Harvesting is gated on verified signatures.</li><li><strong><code>find_issuer_candidates</code> / <code>find_issuer_der</code></strong>: given a certificate, find candidate issuers by AKI=SKI or issuer-DN = subject-DN, across the input, the CA cache, and the trust and customer stores.</li><li><strong><code>cert_signed_by</code> / <code>cert_signed_by_openssl</code></strong>: verify that a candidate actually signed the certificate. Pure-Perl via CryptX when present, <code>openssl</code> fallback otherwise. A candidate is only added to the chain after this passes.</li><li><strong><code>resolve_chain</code></strong>: the climb. It prefers an anchor-terminated path, then a cross-sign that keeps climbing, over a self-signed dead end, backtracking when a path fails validation (see <code>t/52-trust-backtrack.t</code>).</li><li><strong><code>aia_fetch_chain</code> / <code>aia_complete_into_cache</code></strong>: optional AIA chasing (<code>$ENABLE_AIA_FETCH</code>), fetching a missing issuer from the certificate&#x27;s caIssuers URL and harvesting it so <code>resolve_chain</code> picks it up.</li><li><strong><code>order_cert_pairs</code> / <code>cache_completion_ders</code></strong>: order a loose bag of certs into leaf -&gt; root and fill gaps from the cache.</li></ul>
+<h3 id="63-the-check-model">6.3 The check model</h3>
+<p>Path validation produces a list of check records, not a boolean. <code>rfc5280_validate($chain)</code> walks the built leaf -&gt; anchor chain top down and returns an array of <code>@checks</code>, each a hashref shaped like:</p>
+<span class="file-label">code</span>
+<pre><code>{ name =&gt; &#x27;Name constraints&#x27;, ok =&gt; 1, warn =&gt; 0, detail =&gt; &#x27;...&#x27; }</code></pre>
+<p><code>ok =&gt; 0</code> is a failure, <code>warn =&gt; 1</code> is a caution (shown, does not reject). The renderer turns each record into a row; the overall verdict folds the <code>ok</code> values, with specific checks gated by config (<code>$ENFORCE_EKU</code>, <code>$STRICT_CRITICAL_EXT</code>) deciding whether a given failure becomes REJECTED or a caution. The checks currently produced: name constraints, path length, CA certificate (cA:TRUE + keyCertSign), critical-extension processability, EKU nesting, and certificate-policy continuity (informational).</p>
+<p>This is the extension point for new path checks. To add one, append a record to <code>@checks</code> inside <code>rfc5280_validate</code> and, if it should ever reject, add a config flag following the <code>$ENFORCE_EKU</code> pattern (default to caution so a new check cannot silently change existing verdicts).</p>
+<h3 id="64-other-request-state">6.4 Other request state</h3>
+<ul><li><strong><code>@REQ_CERT_DERS</code></strong>: every certificate DER in the current submission, so cross-cert lookups (for example, is a leaf&#x27;s issuer also pasted?) do not re-parse input.</li><li><strong><code>%CRL_MEM</code></strong>: per-request CRL object memo, cleared before every exit.</li><li><strong><code>%OCSP_MEM</code></strong>: per-request OCSP result memo keyed by fingerprint.</li><li><strong><code>%AIA_FETCHED</code></strong>, <code>$AIA_FETCH_COUNT</code>, <code>$REQ_DEADLINE</code>, <code>$REQ_BUDGET</code>: the network budget. <code>_req_over_budget</code> stops slow network work (cold large-CRL fetch, AIA, OCSP) from blowing the request time limit.</li></ul>
+</section>
+<section id="7-subsystems-and-their-entry-points">
+<div class="section-kicker">07</div>
+<h2>7. Subsystems and their entry points</h2>
+<div class="table-wrap"><table><thead><tr><th>Area</th><th>Entry point(s)</th><th>Notes</th></tr></thead><tbody><tr><td>Input normalization</td><td><code>normalize_blob</code>, <code>extract_blocks</code>, <code>split_pem</code></td><td>paste + uploads -&gt; PEM blocks; binary DER / PKCS#7 go through <code>openssl</code></td></tr><tr><td>Tool registry + dispatch</td><td><code>_tool_defs</code>, <code>_norm_tool</code>, early-exit guards</td><td><code>_tool_defs</code> is the single list of tiles/tools</td></tr><tr><td>Certificate decode</td><td><code>decode_one</code></td><td>the core per-certificate renderer; also the x5c target for JWK</td></tr><tr><td>CSR decode</td><td><code>decode_csr</code></td><td>PKCS#10</td></tr><tr><td>Key decode</td><td><code>decode_key</code></td><td>HTTPS only</td></tr><tr><td>CRL decode</td><td><code>decode_crl</code></td><td></td></tr><tr><td>Chain build</td><td><code>resolve_chain</code>, <code>ca_cache_<em></code>, <code>find_issuer_</em></code>, <code>cert_signed_by</code></td><td>section 6.2</td></tr><tr><td>Path validation</td><td><code>rfc5280_validate</code></td><td>section 6.3</td></tr><tr><td>Trust stores</td><td><code>trust_stores</code>, <code>trust_store_ders</code>, <code>customer_trust_ders</code>, <code>_trust_climb</code>, <code>verify_trust_store</code>, <code>trust_section</code></td><td>per-store TRUSTED/UNTRUSTED/DISTRUSTED/REJECTED</td></tr><tr><td>Distrust</td><td><code>load_chrome_distrust</code>, <code>chain_distrust_info</code>, <code>_distrust_entry</code></td><td>Chrome SCTNotAfter and full-distrust metadata</td></tr><tr><td>Revocation (CRL)</td><td><code>crl_get</code>, <code>crl_status</code>, <code>_crl_load</code>, <code>_crl_verify</code>, <code>_crl_to_index</code></td><td>cached serial index; signature-verified</td></tr><tr><td>CRL URL manifest</td><td><code>_crl_manifest_add</code>, <code>crl_urls_of</code></td><td>appends submitted-cert CDP URLs to <code>$CRL_URL_MANIFEST</code> for the primer</td></tr><tr><td>CRL CSV export</td><td><code>crl_csv_download</code>, <code>_crl_spool_der</code>, <code>_csv_field</code></td><td>spools the CRL DER content-addressed; streams the full revoked list as CSV</td></tr><tr><td>Revocation (OCSP)</td><td><code>ocsp_check</code>, <code>_ocsp_do</code>, <code>_ocsp_outcome</code>, <code>ocsp_section</code></td><td>RFC 6960 models 1+2; <code>openssl</code>-verified</td></tr><tr><td>CT / SCT</td><td><code>_sct_entries</code>, <code>_sct_verify</code>, <code>_sct_badge</code>, <code>_ct_logs</code>, <code>ct_policy_verdict</code>, <code>_ct_policy_badge</code></td><td>display only; section 9</td></tr><tr><td>CMS / PKCS#7</td><td><code>cms_summary</code>, <code>_cms_*</code>, <code>cms_decode_page</code></td><td>BER -&gt; DER fallback via <code>openssl cms -cmsout</code></td></tr><tr><td>CSR generate</td><td><code>csr_form_page</code>, <code>csr_generate_page</code>, <code>csr_build</code>, <code>_csr_newkey</code></td><td><code>openssl</code> for key + request</td></tr><tr><td>CSR mail</td><td><code>csr_mail_page</code>, <code>_mail_build</code>, <code>smtp_send</code>, token helpers</td><td>opt-in <code>$ALLOW_CSR_MAIL</code></td></tr><tr><td>PKCS#12</td><td><code>decode_pfx</code>, <code>pfx_components</code>, <code>make_pfx</code></td><td>HTTPS only; <code>Crypt::OpenSSL::PKCS12</code> + <code>openssl</code></td></tr><tr><td>Java KeyStore</td><td><code>decode_jks</code>, <code>jks_list</code>, <code>jks_extract_key</code></td><td>HTTPS only; shells <code>keytool</code></td></tr><tr><td>Key conversion</td><td><code>conversion_panel</code>, <code>key_convert_file</code>, <code>key_to_pkcs8</code>, <code>chain_to_p7b_der</code></td><td>downloads gated; conv temp dir</td></tr><tr><td>Online check</td><td><code>online_fetch_chain</code>, <code>openssl_sclient</code>, <code>_parse_sclient_*</code></td><td>opt-in <code>$ENABLE_ONLINE_CHECK</code></td></tr><tr><td>Cipher rating</td><td><code>tls_enumerate</code>, <code>tls_enum_section</code>, <code>_rate_suite</code>, <code>_cipher_rating_summary</code></td><td>Mozilla policy JSON</td></tr><tr><td>Identity / purpose</td><td><code>identity_match</code>, <code>_ip_eq</code>, <code>_ip_ntop</code>, <code>_purpose_verdict</code></td><td>section 8</td></tr><tr><td>JWK / JWKS</td><td><code>jwk_decode_page</code>, <code>_render_jwk_key</code>, <code>_jwk_spki</code>, <code>_jwk_matches_cert</code></td><td>x5c re-enters <code>decode_one</code></td></tr><tr><td>Download</td><td><code>handle_download</code>, <code>stream_download</code>, <code>conv_bundle_*</code></td><td>token-bundled file downloads</td></tr><tr><td>Rendering</td><td><code>page_head</code>, <code>page_foot</code>, <code>row</code>, <code>row_text</code>, <code>row_copy</code>, <code>esc</code>, <code>_render_tiles</code>, topnav helpers</td><td>section 10</td></tr><tr><td>Config viewer</td><td><code>config_page</code>, <code>_cfg_is_secret</code>, <code>_cfg_redact</code>, <code>_cfg_mask_proxy</code>, <code>%CFG_DEFAULT</code></td><td><code>?config</code>, gated by <code>$ALLOW_CONFIG_DISPLAY</code>; secrets redacted</td></tr></tbody></table></div>
+</section>
+<section id="8-service-identity-and-purpose-the-two-20242025-additions">
+<div class="section-kicker">08</div>
+<h2>8. Service identity and purpose (the two 2024/2025 additions)</h2>
+<p>Two leaf-level checks live outside the trust verdict on purpose, because they answer a different question than &quot;does this chain reach a root&quot;.</p>
+<ul><li><strong><code>identity_match($host, $dns_aref, $ip_aref, $cn, $strict)</code></strong> returns <code>($matched, $how)</code> with <code>$how</code> one of <code>san-ip</code>, <code>san-dns</code>, <code>cn</code>, <code>none</code>. It compares a requested host or IP against the leaf&#x27;s SANs with RFC 6125 / RFC 9525 rules: an IP matches only an <code>iPAddress</code> SAN, compared by packed bytes (<code>_ip_eq</code> via <code>inet_pton</code>, so <code>::1</code> equals the long form); a DNS name matches <code>dNSName</code> SANs then the CN unless <code>$strict</code> forbids the CN fallback. There is no DNS resolution. The match is a pure string/byte comparison of what the user typed against what the certificate asserts.</li><li><strong><code>_purpose_verdict($leaf_eku, $survive_eku, $ku_bits, $purpose)</code></strong> returns <code>($ok, $detail)</code>: whether the leaf is usable for a named purpose (serverAuth, clientAuth, codeSigning, emailProtection, timeStamping, OCSPSigning). It checks the purpose OID is in the leaf EKU (<code>%PURPOSE_OID</code>), survives EKU nesting up the chain, and is compatible with KeyUsage (<code>%PURPOSE_KU</code>, <code>_cert_ku_bits</code>).</li></ul>
+<p>Both render as their own rows in <code>decode_one</code>, driven by the request-scoped <code>$CHECK_HOST</code>, <code>$IDENTITY_STRICT</code> and <code>$CHECK_PURPOSE</code>. <code>_purpose_verdict</code> is deliberately rendered leaf-only in <code>decode_one</code>, not inside <code>rfc5280_validate</code>, because the latter is store-gated and would not render without a trust store present.</p>
+</section>
+<section id="9-certificate-transparency">
+<div class="section-kicker">09</div>
+<h2>9. Certificate Transparency</h2>
+<p>Two layers, both display only (they never change the trust verdict):</p>
+<ul><li><strong>Per-SCT verification.</strong> <code>_sct_entries</code> parses the embedded SignedCertificateTimestampList. For each SCT, <code>_sct_verify</code> rebuilds the RFC 6962 signed blob (precert TBS via <code>_tbs_without_sct</code>, issuer key hash) and verifies the signature against the log&#x27;s key from <code>_ct_logs</code>. <code>_sct_badge</code> renders the result: <code>signature valid</code>, <code>INVALID</code>, or <code>not verified</code> for an unknown log or an absent issuer. A stale log list under-claims (<code>not verified</code>) rather than raising a false <code>INVALID</code>.</li><li><strong>Aggregate CT policy.</strong> <code>ct_policy_verdict($results, $lifetime_days)</code> classifies the per-SCT results into valid-qualified, invalid, and unverifiable, using each log&#x27;s state (usable/qualified/readonly count as qualified; retired and rejected do not). It applies the Chrome-style policy: enough SCTs by certificate lifetime (2 if the certificate is 180 days or shorter, else 3) and SCTs from at least <code>$CT_POLICY_MIN_OPERATORS</code> distinct qualified log operators. It returns a three-way verdict: compliant, not compliant, or indeterminate. Indeterminate is the important subtlety: if the leaf would pass only when the unverifiable SCTs are credited (issuer absent, so they could not be checked), the verdict is indeterminate, not a false &quot;not compliant&quot;. It is computed for the leaf only.</li></ul>
+<p>The log table <code>ct-logs.tsv</code> is written by <code>prime_trust.pl</code> and read by <code>_ct_logs</code>, which splits each row into <code>{key, state, desc, operator}</code>. The <code>operator</code> column (the 5th field) feeds operator diversity and is the reason the TSV format carries it.</p>
+</section>
+<section id="10-rendering-layer">
+<div class="section-kicker">10</div>
+<h2>10. Rendering layer</h2>
+<p>Output is assembled as HTML strings, not through a template engine.</p>
+<ul><li><strong><code>page_head</code> / <code>page_foot</code></strong>: the chrome (head, nav, footer, CSP nonce, asset versioning via <code>$ASSET_VER</code>).</li><li><strong><code>row</code> / <code>row_text</code> / <code>row_copy</code></strong>: the key/value row primitives used throughout the per-certificate and per-message tables. <code>row_copy</code> adds a copy button.</li><li><strong><code>esc</code></strong>: HTML-escape. Every value interpolated into output goes through it. This matters for the memory of past bugs: a detail string that already contains an HTML entity will be double-escaped, so detail strings use plain characters (a literal <code>-</code>, not <code>&amp;ndash;</code>) and <code>esc</code> adds the escaping once. When you build a detail string that <code>esc</code> will later process, keep it plain text.</li><li><strong><code>_render_tiles</code>, <code>_tool_topnav</code>, <code>_result_topnav</code></strong>: the tile picker and the per-tool navigation.</li><li><strong>Viewer helpers</strong> (<code>_viewer_<em></code>, <code>_vidx</em></code>, <code>_trust_row_html</code>): the trust-store and cached-CA browsers.</li></ul>
+</section>
+<section id="11-security-model-where-to-be-careful">
+<div class="section-kicker">11</div>
+<h2>11. Security model (where to be careful)</h2>
+<ul><li><strong>SSRF.</strong> Any outbound fetch (CRL, OCSP, AIA, online check, prime) goes through <code>url_is_safe</code> / <code>_ip_is_blocked</code> / <code>_pin_request</code> and the routing in <code>route_for_host</code> / <code>safe_lwp_get_routed</code>. Internal address ranges are blocked unless the host is explicitly in <code>$LOCAL_NETWORK</code>. Do not add a raw <code>LWP</code> call; route through these.</li><li><strong>Same-origin write gate.</strong> State-changing actions (downloads that write temp files, mail) check <code>$REQ_WRITE_OK</code>, set by <code>_same_origin_post</code>, so a cross-origin POST cannot trigger them.</li><li><strong>HTTPS-only tools.</strong> Key decode, PFX, JKS and key conversion are gated on <code>is_https</code>, because they handle private keys. The tiles for them disappear on plain HTTP.</li><li><strong>Constant-time compares.</strong> Token checks use <code>_const_eq</code>.</li><li><strong>Malformed input.</strong> <code>_tlv</code> and the DER helpers are written to reject hostile ASN.1 (<code>t/70-dos-tlv.t</code>). Upload size is capped (<code>$MAX_POST</code>, <code>$MAX_BLOCKS</code>).</li></ul>
+</section>
+<section id="12-prime_trustpl">
+<div class="section-kicker">12</div>
+<h2>12. prime_trust.pl</h2>
+<p>The offline primer. It downloads the reference data the web tool reads and verifies it before writing, so a bad download never replaces a good table:</p>
+<ul><li><strong>CT log list</strong> -&gt; <code>ct-logs.tsv</code>. Fetches the Google list (optionally unions Apple&#x27;s), fetches the detached signature, verifies it fail-closed (an invalid signature keeps the previous table), then writes one row per log: <code>log_id -&gt; public key, state, description, operator</code>. The signing key is resolved through a fixed ladder (explicit config, bundled, pinned, one-time bootstrap then pin). <code>_ct_json_to_tsv</code> builds the rows.</li><li><strong>Trust stores</strong>: Mozilla, Chrome, Microsoft, Apple roots, plus the Chrome distrust metadata.</li><li><strong>Mozilla TLS policy</strong> -&gt; the JSON the cipher rating reads.</li><li><strong>CRLs</strong> (opt-in, <code>--crl</code> / <code>PRIME_CRL</code>) -&gt; <code>prime_crls()</code>. Harvests CRL URLs from the CDPs of the cached CA certs (<code>openssl x509 -ext crlDistributionPoints</code>), the <code>CRL_URL_MANIFEST</code>, and <code>PRIME_CRL_URLS</code>; for each it fetches (its own binary, proxy-aware fetch, not <code>fetch()</code> which base64-mangles binary), verifies with <code>openssl crl -CAfile &lt;CA cache + trust bundles&gt; -noout</code> (&quot;verify OK&quot;), indexes with <code>openssl crl -text</code>, and writes the <strong>exact</strong> Storable index <code>_crl_load()</code> consumes (<code>$CRL_CACHE/&lt;md5(url)&gt;.idx</code>, <code>{ nu, list, fmt=&gt;&#x27;hex&#x27;, v=&gt;1, exp }</code>), clearing any <code>.toobig</code> marker. This is the one primer pass that writes a format owned by the web tool, so its index shape, the hex-serial normalisation (<code>uc</code>, strip leading zeros) and the <code>exp = min(nextUpdate, now+7d)</code> cap must stay in lockstep with <code>decode_cer.mpl</code> (<code>_crl_load</code> / <code>_parse_crl_text</code> / <code>_hexnorm</code>); <code>t/92-crl-prime.t</code> pins that contract. The verify/index binary is the configured <code>openssl</code> (<code>OPENSSL_BIN</code> / <code>--openssl</code>, else <code>/usr/local/openssl</code>, else <code>PATH</code>). Helpers: <code>_ossl</code> (run openssl, capture out/err/rc), <code>_crl_build_cafile</code>, <code>_crl_harvest_urls</code>, <code>_crl_fetch_der</code>, <code>_crl_verify_der</code>, <code>_crl_index_der</code>, <code>_crl_date_epoch</code>, <code>_crl_store_idx</code>.</li><li><strong>Invocation gate.</strong> The primer does work only with an explicit <code>--run</code> (fetch + write) or <code>--dry-run</code> (fetch + verify, no write). A bare call, or <code>--help</code>, prints the usage screen, so an accidental run never touches the network or the cache. The container entrypoint passes <code>--run</code>.</li><li><strong>Proxy routing</strong> mirrors the web app. <code>_apply_proxy($ua, $url)</code> sends a fetch through <code>$proxy</code> unless the target host is in the proxy-exclude set, in which case it goes direct; with no proxy configured it falls back to <code>env_proxy</code>. The exclude set is the union of <code>LOCAL_NETWORK</code> (from the shared config) and <code>--proxy-exclude</code>, parsed by <code>_px_parse</code> into hostname globs (<code>@PX_GLOBS</code>) and IP/CIDR nets (<code>@PX_NETS</code>); <code>_px_host_is_local</code> matches the name, a literal-IP host, or a resolved address. This is a compact port of <code>decode_cer.mpl</code>&#x27;s <code>host_is_local</code> / <code>_ln_parse</code>, so the primer reaches the same internal CRL hosts the web app does. <code>t/94-proxy-exclude.t</code> pins the parser and the routing.</li></ul>
+<p>The web tool never downloads any of this itself; it only reads what the primer has written. Keep that split. A health view of what the primer has produced is the <code>refdata</code> tool in the web app.</p>
+<p>One ordering trap worth stating, because it bit this code once: a file-scope <code>our %H = (...)</code> is <strong>assigned when execution reaches it</strong>, which for a helper hash placed after the main passes is <em>after</em> those passes have already run. A sub called during the passes then sees an empty hash. Keep such lookup data inside the sub (or in a <code>BEGIN</code>), not as a top-level assignment below the main flow.</p>
+</section>
+<section id="13-documentation-build">
+<div class="section-kicker">13</div>
+<h2>13. Documentation build</h2>
+<ul><li><strong><code>render-doc.pl</code></strong> converts a Markdown file to <code>&lt;name&gt;.html</code> and a plain-text <code>&lt;name&gt;</code> fallback, using core Perl only (it must run on AIX/SLES with nothing extra). It embeds ``<code>mermaid blocks for the browser to draw with the bundled </code>js/mermaid.min.js<code>; it does not rasterize. </code>make doc` runs it for each shipped document.</li><li><strong><code>tools/gen-help-pdf.sh</code></strong> (<code>make help-pdf</code>) regenerates the A3 PDFs under <code>help/</code> from the README mermaid blocks, using <code>mmdc</code> (mermaid-cli) and a headless Chrome. It is guarded: if either tool is missing it prints a notice and exits 0, leaving the committed PDFs in place. Run it only after changing a README diagram, and update the ordered block list at the top of the script (and the links in <code>README.md</code>) when you add, remove or reorder a diagram.</li></ul>
+<p><code>README.md</code> is the single source of truth for the diagrams. The PDFs are a pre-generated convenience, committed to the package.</p>
+</section>
+<section id="14-test-suite">
+<div class="section-kicker">14</div>
+<h2>14. Test suite</h2>
+<p>The suite is plain <code>prove</code>. <code>make test</code> runs <code>t/*.t</code>. There are two kinds of test, and one harness that makes unit testing a CGI script possible.</p>
+<h3 id="141-the-harness-testlibpl">14.1 The harness: testlib.pl</h3>
+<p><code>decode_cer.mpl</code> cannot be <code>require</code>d, because that would run its request dispatch. So <code>t/testlib.pl</code> reads the source text and evals the specific declarations a test needs into the test&#x27;s own package:</p>
+<ul><li><strong><code>grab(&#x27;sub name&#x27;)</code></strong> returns the source of one sub. It relies on a layout convention: a multi-line sub closes with a brace in column 0. A one-line sub is matched separately. If you write a sub whose closing <code>}</code> is indented, <code>grab</code> will swallow the following sub when both are loaded.</li><li><strong><code>grab(&#x27;%NAME&#x27;)</code></strong> returns an <code>our %NAME = ( ... );</code> table, multi-line (closing <code>);</code> in column 0) or one-line.</li><li><strong><code>load_decls(&#x27;sub a&#x27;, &#x27;%B&#x27;, ...)</code></strong> evals the named declarations into the caller&#x27;s package under <code>no strict &#x27;vars&#x27;</code>, so a helper can reference tool globals it does not itself declare.</li><li><strong><code>find_openssl</code> / <code>find_keytool</code></strong> resolve the external binaries for tests that shell out, honouring <code>DECODE_CER_OPENSSL</code> / <code>DECODE_CER_KEYTOOL</code> and preferring the private <code>/usr/local/openssl</code> 3.x build ahead of an old system <code>openssl</code>.</li></ul>
+<p>The practical consequence: <strong>keep top-level subs and <code>our %TABLE</code> declarations in the column-0-closing-brace form</strong>, or you cannot unit-test them and you may break a test that grabs a neighbour. This is the single most important contributor convention in the file.</p>
+<p>A unit test looks like:</p>
+<span class="file-label">perl</span>
+<pre><code>use lib &#x27;t&#x27;; require &#x27;testlib.pl&#x27;;
+load_decls(&#x27;sub _ip_eq&#x27;, &#x27;sub identity_match&#x27;, &#x27;%PURPOSE_OID&#x27;,
+           &#x27;sub _purpose_verdict&#x27;);
+<span class="c"># ... then call the loaded subs and assert.</span></code></pre>
+<h3 id="142-unit-vs-end-to-end">14.2 Unit vs end-to-end</h3>
+<p>Most <code>t/*.t</code> files unit-test individual helpers through <code>load_decls</code>. The numbering is roughly chronological, grouped by area (for example <code>09-sct.t</code>, <code>81-ct-loglist.t</code>, <code>82-sct-issuer-source.t</code>, <code>91-ct-policy.t</code> for CT; <code>67-rfc5280-path.t</code>, <code>68-rfc5280-wiring.t</code>, <code>80-eku-critext.t</code>, <code>88-leaf-hygiene.t</code>, <code>90-identity-purpose.t</code> for path validation).</p>
+<p><code>t/89-e2e-cgi.t</code> is the end-to-end test: it drives the real script as a CGI process with built fixtures (<code>decode_pem</code>, <code>decode_cms</code> helpers), so the dispatch and rendering are exercised, not just the helpers.</p>
+<p>Fixtures that need certificates generate them with <code>find_openssl</code>, using a portable path (CSR + <code>x509 -req -extfile</code>) rather than <code>-addext</code>, because the AIX system <code>openssl</code> 1.0.2 lacks <code>-addext</code>.</p>
+</section>
+<section id="15-how-to-add-things">
+<div class="section-kicker">15</div>
+<h2>15. How to add things</h2>
+<h3 id="151-a-new-path-validation-check">15.1 A new path-validation check</h3>
+<ol><li>Compute the result inside <code>rfc5280_validate</code> as it walks the chain.</li><li>Push a <code>{ name, ok, warn, detail }</code> record onto <code>@checks</code>. Use <code>warn =&gt; 1</code> for an informational finding, <code>ok =&gt; 0</code> for a failure.</li><li>If it should ever reject, add a config flag like <code>$ENFORCE_EKU</code> (default to caution) so existing verdicts do not change until an operator opts in. Add the key to <code>%CFG_TYPE</code>.</li><li>Add a unit test that loads <code>rfc5280_validate</code> (and its helpers) and asserts the record, plus a no-change regression for the default config.</li><li>Note it in <code>README.md</code> (the Path validation list) and <code>CHANGELOG.md</code>.</li></ol>
+<h3 id="152-a-new-field-read-from-a-certificate">15.2 A new field read from a certificate</h3>
+<ol><li>Add a <code>_cert_<em></code> helper that takes the DER and returns a structure, using <code>_tlv</code> / <code>_ext_by_oid</code> / <code>_der_</em></code>. Do not add a second ASN.1 parser.</li><li>Render it in <code>decode_one</code> with <code>row</code> / <code>row_text</code>.</li><li>Unit-test the helper with a fixture DER.</li></ol>
+<h3 id="153-a-new-tool--tile">15.3 A new tool / tile</h3>
+<ol><li>Add an entry to <code>_tool_defs</code> with <code>id</code>, <code>title</code>, <code>icon</code>, <code>desc</code>, an <code>avail</code> expression (gate on the right <code>HAVE_<em></code> or <code>is_https</code>), and a <code>render</code> coderef to your <code>_form_</em></code> sub.</li><li>Add the id to the <code>_norm_tool</code> whitelist regex.</li><li>Add an early-exit guard near the end of the file: when your parameter is set or <code>?tool=&lt;id&gt;</code>, render your page, clear <code>%CRL_MEM</code>, exit.</li><li>Keep private keys and writes behind <code>is_https</code> / <code>$REQ_WRITE_OK</code> as applicable; route any network fetch through <code>safe_lwp_get_routed</code>.</li><li>Add a <code>t/*.t</code> for the new helpers and, if it renders, a case in the e2e test.</li></ol>
+<h3 id="154-a-new-config-setting">15.4 A new config setting</h3>
+<p>Declare the global with a default, add the KEY to <code>%CFG_TYPE</code> (type <code>s</code>/<code>i</code>/<code>b</code>), add a <code>%CFG_VARMAP</code> entry if the config key and variable name differ, document it in <code>decode_cer.cfg.sample</code>, and gate the feature on it.</p>
+</section>
+<section id="16-conventions-checklist">
+<div class="section-kicker">16</div>
+<h2>16. Conventions checklist</h2>
+<p>Before you commit, confirm:</p>
+<ul><li>Top-level subs and <code>our %TABLE</code> close with a brace/<code>);</code> in column 0 (so <code>grab</code> works).</li><li>No named outer sub wraps request logic (mod_perl shared-variable rule).</li><li>New request-scoped state is reset per request and cleared before every <code>exit</code>.</li><li>All output is passed through <code>esc</code>; detail strings handed to <code>esc</code> are plain text, not pre-escaped entities.</li><li>Network fetches go through the SSRF-safe routing, not raw <code>LWP</code>.</li><li>Optional dependencies are gated on a <code>HAVE_*</code> probe, not assumed present.</li><li>The code works with an old <code>openssl</code>, or shells out only where a modern one is required and degrades otherwise.</li><li>New behaviour has a <code>t/*.t</code>; a new verdict-affecting check has a default-off flag and a no-change regression.</li><li>Placeholder identities in code and fixtures use ACME / example domains, not real customer names.</li><li><code>$VERSION</code> is bumped only when the maintainer asks for a release.</li></ul>
+</section>
+
+    </div>
+
+    <div class="page-footer">
+      Generated from the decode_cer README &middot; Rainer Tammer &middot; GPL&#8209;3.0-or-later
+    </div>
+
+  </div>
+</div>
+
+<script>
+  // Scroll-spy: highlight the sidebar link matching the section in view.
+  (function(){
+    var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
+    // Resolve by id, not by CSS selector: section ids can start with a digit
+    // (version numbers in CHANGES, numbered sections in DEVELOPER), which is a
+    // valid HTML id but an invalid CSS id selector, so passing the href to
+    // querySelector would throw. getElementById has no such restriction.
+    var sections = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+    if (!('IntersectionObserver' in window) || !sections.length) return;
+    var current = null;
+    function setActive(id){
+      if (id === current) return;
+      current = id;
+      links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+    }
+    var observer = new IntersectionObserver(function(entries){
+      var visible = entries.filter(function(e){ return e.isIntersecting; });
+      if (visible.length){
+        visible.sort(function(a,b){ return a.boundingClientRect.top - b.boundingClientRect.top; });
+        setActive(visible[0].target.id);
+      }
+    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
+    sections.forEach(function(s){ observer.observe(s); });
+    setActive(sections[0].id);
+    var toggle = document.getElementById('nav-toggle');
+    links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
+  })();
+</script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "neutral" });
+</script>
+</body>
+</html>

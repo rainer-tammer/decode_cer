@@ -236,6 +236,7 @@ sub MY::postamble
 # README.md -> README.html + README, and CHANGELOG.md -> CHANGELOG.html + CHANGELOG.
 doc ::
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer README.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer DEVELOPER.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CHANGELOG.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CONTAINER.install.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer Features.md

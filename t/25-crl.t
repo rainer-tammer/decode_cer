@@ -34,9 +34,17 @@ no warnings 'redefine', 'once';
 *main::row      = sub { my ($l,$h)=@_; "ROW|$l|$h\n"; };
 *main::row_text = sub { my ($l,$t)=@_; "ROW|$l|".main::esc($t)."\n"; };
 *main::pem_body_der = sub { "DERPLACEHOLDER" };
+*main::_crl_spool_der = sub { 'a' x 64 };   # pretend the DER spooled, fixed key
 use warnings 'redefine';
 
-main::load_decls( 'sub decode_crl', 'sub _clean_err' );
+main::load_decls( 'sub decode_crl', 'sub _clean_err', 'sub _csv_field' );
+
+#--- _csv_field RFC 4180 quoting ------------------------------------------
+is( _csv_field('plain'),        'plain',          'no quoting for a plain value' );
+is( _csv_field('a,b'),          '"a,b"',          'comma forces quoting' );
+is( _csv_field('he said "hi"'), '"he said ""hi"""', 'embedded quotes doubled' );
+is( _csv_field("x\ny"),         qq{"x\ny"},       'newline forces quoting' );
+is( _csv_field(undef),          '',               'undef -> empty field' );
 
 #--- _clean_err strips the Perl die location ------------------------------
 is( _clean_err('decode error at /usr/opt/perl5/lib/Convert/ASN1/_decode.pm line 61.'),
@@ -69,6 +77,8 @@ is( _clean_err(undef), '', '_clean_err tolerates undef' );
     like( $html, qr/147947 \(1341767\)/,                  'serial shown HEX (decimal)' );
     like( $html, qr/14794A \(1341770\)/,                  'second serial in hex' );
     like( $html, qr/affiliationChanged/,                  'shows the revocation reason' );
+    like( $html, qr/crlcsv=a{64}/,                        'CSV download link present' );
+    like( $html, qr/Download CSV \(2 entries\)/,          'CSV link labelled with count' );
 }
 
 #--- a CRL with no revoked entries ----------------------------------------
@@ -81,6 +91,7 @@ is( _clean_err(undef), '', '_clean_err tolerates undef' );
     my $html = decode_crl( "-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----", 2 );
     like( $html, qr/Revoked certificates\|0/, 'zero revoked when list is empty' );
     unlike( $html, qr/Revoked serials/,       'no serials row when none revoked' );
+    unlike( $html, qr/crlcsv=/,               'no CSV link when none revoked' );
     like( $html, qr/CRL status\|.*current/,   'future next_update -> current' );
 }
 

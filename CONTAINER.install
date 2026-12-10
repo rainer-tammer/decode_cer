@@ -1,4 +1,4 @@
-decode_cer version 1.4.0
+decode_cer version 1.4.2
 
 decode_cer in a container
 =========================
@@ -270,6 +270,17 @@ set here.
 	 Off by default. CSR_MAIL_SENDER_DOMAINS / CSR_MAIL_RECIPIENTS /
 	 CSR_MAIL_MAX_RCPT constrain the composer
 
+  Key: PRIME_CRL, PRIME_CRL_URLS, CRL_URL_MANIFEST
+  Edit?: optional
+  Notes: nightly CRL priming (section 7.4). PRIME_CRL = 1 turns it on; off by
+	 default
+
+  Key: ALLOW_CONFIG_DISPLAY
+  Edit?: optional
+  Notes: 1 enables the read-only config viewer at ?config (lists every variable
+	 with its default, current and allowed values; secrets are redacted).
+	 Off by default
+
 See decode_cer.cfg.sample in the package root for every available key, and
 decode_cer.base.cfg for the image-fixed ones.
 
@@ -391,8 +402,8 @@ are owned by the in-container web user (apache):
 
   Path in volume: crl/
   Owner / mode: apache 0700
-  Written by: web app
-  Holds: downloaded CRLs
+  Written by: web app + primer (when PRIME_CRL=1)
+  Holds: downloaded/primed CRL indexes (CRL_CACHE)
 
   Path in volume: tmp/
   Owner / mode: apache 0700
@@ -630,6 +641,13 @@ file and as a podman env-file, and systemd/shell split on whitespace, so --email
 from=... would truncate PRIME_ARGS to just --email and no mail is sent. The
 value itself must stay comma-separated and space-free.
 
+    Config-driven alternative. The SMTP settings can instead live in the mounted
+    decode_cer.cfg as SMTP_ENVELOPE_FROM (from=), SMTP_SERVER[:SMTP_PORT]
+    (smtp=), SMTP_TLS, SMTP_USER / SMTP_PASSWORD[_FILE] and PRIMER_EMAIL_TO
+    (to=). Then PRIME_ARGS=--email (bare, no value) is enough to mail the
+    summary, and no address or server lands in PRIME_ARGS. Anything you do put
+    on --email= still overrides the config.
+
 - Authenticating relay: add ,user=you@example.com and supply the password out of
   band - CERTCACHE_SMTP_PASSWORD=... (env) or ,passwordfile=/path - never inline
   (where ps could read it).
@@ -645,8 +663,53 @@ Test it without waiting for the schedule (prints the HTML instead of sending):
         --config /etc/decode_cer.cfg --dry-run \
         --email=from=certcache@example.com,to=ops@example.com,smtp=mail.example.com
 
-Drop --dry-run to actually send; any failure is printed as e-mail summary
-failed: ....
+Replace --dry-run with --run to actually fetch and send (one of the two is
+required - a bare prime_trust.pl just prints help); any failure is printed as
+e-mail summary failed: .... The scheduled prime and decode_cer-ctl.sh prime
+already pass --run for you via the entrypoint, so you only add it for a manual
+direct invocation like the one above.
+
+7.4 CRL priming (revocation lists)
+----------------------------------
+
+The primer can also download CRLs during the nightly run, so interactive
+revocation checks hit the warm cache instead of waiting on a live fetch. It is
+off by default and gated by PRIME_CRL in the mounted decode_cer.cfg:
+
+    PRIME_CRL = 1
+
+With that set, the scheduled prime (and decode_cer-ctl.sh prime) harvests CRL
+distribution-point URLs from the cached intermediate CAs and from the web app's
+URL manifest (CRL_URL_MANIFEST, appended to as certificates are decoded),
+downloads each list, verifies its signature against the trust bundles, indexes
+the revoked serials, and stores a .idx under the CRL cache. Cache validity
+follows each CRL's own nextUpdate, so a list is re-fetched only when it is due.
+Add fixed URLs with PRIME_CRL_URLS (comma-separated) for CDPs that no cached
+cert advertises. The base config sets OPENSSL_BIN=/usr/local/openssl/bin/openssl
+and the primer uses it for signature verification; no extra flag is needed.
+
+The CRL cache path comes from CRL_CACHE in the base config (/www/certcache/crl).
+The same key is read by the web app, so both sides stay on one path. The
+entrypoint.sh creates that directory and chowns it to the web user, so the
+primer (running as root) and the web app can both write it. If you point
+CRL_CACHE somewhere the entrypoint does not pre-create, the primer prints a loud
+crl-cache: CREATED ... warning and, when it finds the dir root-owned, a
+crl-cache: ... is owned by root warning, because the web app would then be
+locked out of updating the indexes.
+
+No schedule change is needed; CRL priming piggybacks on the existing
+PRIME_SCHEDULE / timer. Force a full refresh past still-valid caches with
+PRIME_ARGS=--force-crl.
+
+Internal CA CRLs behind the proxy. When a proxy is configured, the primer routes
+fetches through it, except hosts in LOCAL_NETWORK (the same list the web app
+uses to reach internal targets directly). So an internal CA's CRL distribution
+point - e.g. http://idmca01.internal/ca.crl - is only fetched if that host is
+covered by LOCAL_NETWORK. List your internal domains/subnets there (hostname
+globs, single IPs or CIDRs, comma or semicolon separated), or add
+PRIME_ARGS=--proxy-exclude=HOST,SUBNET for a one-off. Without it the fetch is
+thrown at the proxy, which usually cannot reach an internal-only host, and the
+CRL shows as failed.
 
 --------------------------------------------------------------------------------
 
@@ -894,19 +957,27 @@ The probe is a built-in diagnostic that reports, per path, whether the web user
 can write it — so you can confirm the mounts after a change. It is triple-gated
 and therefore safe to leave in the image:
 
-1. it runs only inside a container (never on a native install), and
-2. only when DECODE_CER_RWPROBE=1 — the master switch in
-   decode_cer.env.container, which defaults to 0, and
-3. only on a ?rwprobe=1 request.
+1. it is enabled only when either DECODE_CER_RWPROBE=1 — the master switch in
+   decode_cer.env.container, which defaults to 0 — or ALLOW_RWPROBE=1 in the
+   config, and
+2. only on a ?rwprobe=1 request.
 
-With the switch at its 0 default a visitor's ?rwprobe=1 does nothing. It
-discloses only directory writability and the fixed install paths — no secrets,
-no file contents.
+With both switches off a visitor's ?rwprobe=1 does nothing. It discloses only
+directory writability and the configured paths — no secrets, no file contents.
+
+The probe is not container-only — with ALLOW_RWPROBE=1 in decode_cer.cfg it also
+runs on a native AIX/Linux install, where it checks the same thing the useful
+way: that the web user owns/can-write the caches (CA_CACHE, CRL_CACHE, CONV_TMP,
+the spool) and that the root-seeded trust stores stay read-only to it. In a
+container it additionally reports the fixed image paths (/opt/decode_cer,
+/run/httpd, /tmp) and doubles as the read-only-root-FS check.
 
 To use it: set DECODE_CER_RWPROBE=1 in /etc/decode_cer/decode_cer.env, systemctl
 [--user] restart decode_cer, then open the landing page with the query parameter
 — https://<host>:8443/cgi-bin/decode_cer.mpl?rwprobe=1 — and a verdict table is
-printed below the tiles. Set it back to 0 when done.
+printed below the tiles. Set it back to 0 when done. While the switch is on, the
+About dialog (title-bar logo) also shows a File-system probe link to it,
+alongside the Configuration link.
 
 Each row is a path the container touches at runtime:
 

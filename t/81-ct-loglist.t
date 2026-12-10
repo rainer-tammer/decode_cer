@@ -70,14 +70,16 @@ my @l = main::_ct_json_to_tsv($json);
 is( scalar @l, 3, 'three logs: RFC 6962 logs[] + Static-CT tiled_logs[] (dup + short id dropped)' );
 ok( ( grep { /Nimbus2027/ } @l ), 'a Static-CT-API tiled log is included' );
 
-my @f0 = split /\t/, $l[0], 4;
+my @f0 = split /\t/, $l[0], 5;
 like( $f0[0], qr/^[0-9a-f]{64}$/, 'log id is the 64-hex SHA-256 of the key' );
 is( $f0[2], 'usable', 'state extracted' );
+is( $f0[4], 'Google', 'operator (5th column) extracted' );
 
 my ($cf) = grep { /Nimbus2026/ } @l;
 ok( $cf, 'the Cloudflare log is present' );
-unlike( ( split /\t/, $cf, 4 )[3], qr/\t/, 'a tab in a description is sanitised away' );
-is( ( split /\t/, $cf, 4 )[2], 'retired', 'retired state extracted' );
+unlike( ( split /\t/, $cf, 5 )[3], qr/\t/, 'a tab in a description is sanitised away' );
+is( ( split /\t/, $cf, 5 )[2], 'retired', 'retired state extracted' );
+is( ( split /\t/, $cf, 5 )[4], 'Cloudflare', 'operator column populated' );
 
 my @none = main::_ct_json_to_tsv('{ "operators": [] }');
 is( scalar @none, 0, 'an empty list yields no lines' );

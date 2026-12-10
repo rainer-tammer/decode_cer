@@ -1,0 +1,606 @@
+# decode_cer internals (DEVELOPER.md)
+
+This document describes how `decode_cer` is built, so an experienced Perl
+programmer can read the source, find their way around it, and add a feature
+without guessing at conventions. It assumes you know X.509, ASN.1 DER, TLS and
+CGI/mod_perl. It does not re-explain PKI; the README and the glossary cover the
+domain. Here the subject is the code.
+
+If you only want to use or deploy the tool, read `README.md` instead. This file
+is for people changing `decode_cer.mpl`.
+
+## 1. What the program is
+
+`decode_cer` is a self-hosted certificate inspection toolbox. One Perl script,
+`decode_cer.mpl`, serves every screen: a certificate/CSR/CRL/key decoder, a CMS
+inspector, a CSR generator, PFX and JKS handling, a JWK viewer, a live-server
+TLS check, trust-store and cached-CA browsers, and a glossary. A companion
+script, `prime_trust.pl`, runs offline (cron) to download and verify the
+reference data the web tool reads (root stores, CT log list, Mozilla TLS
+policy).
+
+Design constraints that shape everything below:
+
+- **Runs on old platforms.** The target is IBM AIX 7.2/7.3 (Perl 5.28, system
+  OpenSSL 1.0.2) and SLES15, plus a Podman container. The web tool uses only
+  modules that are present or buildable there, and degrades when an optional
+  module or a modern OpenSSL is missing rather than failing.
+- **Pure-Perl where it matters.** Chain building, signature verification, ASN.1
+  parsing, name-constraint and policy checks, and SCT verification are done in
+  Perl so the core works even where `openssl` is old. `openssl` is shelled out
+  to only for jobs Perl cannot do portably (PKCS#12, CMS normalization, s_client,
+  CSR key generation).
+- **Single file, no framework.** There is no web framework and no router object.
+  `decode_cer.mpl` is the whole application; dispatch is a sequence of `if`
+  guards near the end of the file.
+
+## 2. Distribution layout
+
+```
+decode_cer.mpl       the entire web application (one file, ~16.8k lines)
+prime_trust.pl       offline primer: fetch + verify reference data (cron)
+render-doc.pl        core-Perl Markdown -> HTML docs builder (make doc)
+imageconvert.pl      logo/base64 helper
+diag_cache.pl        cache diagnostics helper
+Makefile.PL          ExtUtils::MakeMaker; adds doc/, container*/ targets
+decode_cer.css       stylesheet (served, not inlined)
+js/                  bundled mermaid.min.js (docs diagrams; no CDN)
+fonts/               self-hosted web fonts
+help/                pre-rendered A3 PDF diagrams (make help-pdf)
+decode_cer.cfg.sample   annotated config template
+t/                   test suite (prove); testlib.pl is the harness
+tools/               gen-help-pdf.sh and build helpers
+container/           container build/run assets
+*.md / *.html / *    docs: Markdown source, rendered HTML, plain-text fallback
+```
+
+The `.md` file is the source of truth for each document. `make doc` renders it
+to `<name>.html` (for the in-app Help page) and a plain-text `<name>` fallback.
+`README.md` is additionally the single source for the flow diagrams; the A3 PDFs
+under `help/` are generated from its ```mermaid blocks by `make help-pdf` and
+committed.
+
+## 3. Runtime and execution model
+
+`decode_cer.mpl` is a CGI script that also runs under mod_perl
+(`Registry`/`PerlRun`). Two facts about that runtime drive the structure of the
+file:
+
+1. **The main body runs at the top level, not inside a sub.** Everything that
+   is not a `sub`, a `my`/`our` declaration or a `use` runs once per request as
+   the script executes top to bottom. There is deliberately no `sub main`.
+   Under mod_perl a named outer sub that closed over file-scoped lexicals would
+   trigger the "variable will not stay shared" warning and leak state between
+   requests. So the request logic lives at file scope, and the helper functions
+   it calls are the `sub`s.
+
+2. **The interpreter persists between requests.** Any state left in a package
+   global outlives the request under mod_perl. The code treats that as a hazard:
+   request-scoped globals are reset at the start of a request and cleared at the
+   end. The clearest example is `%CRL_MEM`, emptied with `%CRL_MEM = ()`
+   immediately before every `exit`, so no XS `Crypt::X509::CRL` object survives
+   into the next request. When you add request-scoped state, follow the same
+   rule: initialise it per request and clear it before exit.
+
+The request lifecycle:
+
+```mermaid
+flowchart TD
+  REQ["request (CGI or mod_perl)"] --> CFG["load_config(): read /etc/decode_cer.cfg,<br/>assign whitelisted keys to package globals"]
+  CFG --> CAP["capability probes:<br/>HAVE_PK / HAVE_CRL / HAVE_PKCS12 / HAVE_JSON /<br/>HAVE_OPENSSL + version, KEYTOOL"]
+  CAP --> Q["CGI->new; read params;<br/>set request-scoped globals<br/>(CHECK_HOST, IDENTITY_STRICT, CHECK_PURPOSE,<br/>VALIDATE_TRUST, REQ_WRITE_OK, REQ_TOOL, ...)"]
+  Q --> EARLY{"early-exit dispatch:<br/>download? viewer download?<br/>tool = csr / cms / jwk / mail?"}
+  EARLY -->|"matched"| TOOLPAGE["that tool renders its own<br/>page and exits"]
+  EARLY -->|"no"| DEC{"input present?"}
+  DEC -->|"yes"| NORM["normalize_blob(): paste + uploads -> PEM"]
+  NORM --> PIPE["decode pipeline:<br/>split blocks -> decode_one / decode_csr /<br/>decode_key / decode_crl; build + validate chain"]
+  DEC -->|"no"| FORM["render the tile picker<br/>or the active tool's form"]
+  PIPE --> FOOT["page_foot; clear %CRL_MEM; exit"]
+  TOOLPAGE --> FOOT
+  FORM --> FOOT
+```
+
+The early-exit guards are the nearest thing to a router. Each is a small block:
+"if this parameter is set or `?tool=` names me, render my page, clear the memo,
+exit". They live together at the end of the file, just after `trust_section`.
+The default path (no early guard matched) is the certificate decode pipeline.
+
+## 4. Naming conventions
+
+The code is consistent about names. Learn these and you can predict where a
+function lives and what it returns.
+
+### 4.1 Functions
+
+- **`_leading_underscore`**: a private helper, not a page or a tool entry point.
+  The bulk of the file. Pure where it can be. Examples: `_tlv`, `_ext_by_oid`,
+  `_cert_san`, `_der_oid`.
+- **No underscore**: a higher-level operation or a renderer that other code or
+  the dispatch calls directly: `decode_one`, `decode_csr`, `decode_crl`,
+  `cms_summary`, `rfc5280_validate`, `resolve_chain`, `render_chain`,
+  `crl_status`, `ocsp_check`.
+- **`*_page` / `*_section` / `_form_*`**: output producers.
+  `cms_decode_page`, `jwk_decode_page`, `csr_form_page` render a whole page and
+  exit. `trust_section`, `ocsp_section`, `tls_enum_section`,
+  `decode_chain_section` render one block within a page. `_form_decode`,
+  `_form_cms`, `_form_online`, `_form_truststore` render the input form for a
+  tool.
+- **Subsystem prefixes** group related helpers:
+  - `_cert_*` read a field out of a certificate DER (`_cert_san`,
+    `_cert_eku_set`, `_cert_ku_bits`, `_cert_policies`, `_cert_self_issued`,
+    `_cert_sig_algid`).
+  - `_decode_*` turn one extension's DER value into a display structure
+    (`_decode_name_constraints`, `_decode_policy_constraints`,
+    `_decode_cert_policies`, `_decode_inhibit_anypolicy`,
+    `_decode_policy_mappings`, `_decode_aia`, `_decode_qc_statements`).
+  - `_sct_*` and `_ct_*` are Certificate Transparency (`_sct_entries`,
+    `_sct_verify`, `_sct_badge`, `_ct_logs`, `ct_policy_verdict`).
+  - `_nc_*` are name-constraint matching (`_nc_host_match`, `_nc_ip_match`,
+    `_nc_dn_prefix`, `_nc_struct`).
+  - `_cms_*` are CMS/PKCS#7 (`_cms_enveloped`, `_cms_signed`, `_cms_signer`,
+    `_cms_recipient`, `_cms_signing_time`).
+  - `_csr_*` are CSR build/validate/mail (`_csr_write_cnf`, `_csr_newkey`,
+    `_csr_san_ok`, `_csr_mail_issue_token`).
+  - `_jwk_*`, `_tls_*`/`tls_*`, `_cipher_*`, `_jks_*`, `_pfx_*`/`make_pfx`,
+    `_ocsp_*`/`ocsp_*`, `_crl_*`/`crl_*` follow the same idea for their areas.
+  - `_ip_*`, `_ln_*` (local-network packing), `_dn_*` (distinguished names),
+    `_der_*` (raw DER primitives) are low-level utilities.
+
+### 4.2 Variables
+
+- **`our $UPPER_CASE`**: configuration or capability globals, declared near the
+  top of the file. Three sub-kinds:
+  - **Deployment config** assigned from the config file through the whitelist
+    (`$OPENSSL`, `$CRL_CACHE`, `$ENABLE_AIA_FETCH`, `$VERIFY_SCT`, `$TRUST_CA`,
+    the `$SMTP_*` set, and so on).
+  - **Capability flags** probed at startup: `$HAVE_PK` (CryptX), `$HAVE_CRL`
+    (`Crypt::X509::CRL`), `$HAVE_PKCS12`, `$HAVE_JSON`, `$HAVE_OPENSSL` and
+    `$OPENSSL_VER`, `$HAVE_KEYTOOL`. Features gate on these so a missing
+    dependency hides a tool instead of crashing it.
+  - **Request-scoped globals**, marked with a comment "request-scoped" at their
+    declaration: `$CHECK_HOST`, `$IDENTITY_STRICT`, `$CHECK_PURPOSE`,
+    `$VALIDATE_TRUST`, `$REQ_TOOL`, `$REQ_WRITE_OK`, `%OCSP_MEM`,
+    `@REQ_CERT_DERS`, `$AIA_WANTED`, `$REQ_DEADLINE`. These are set from request
+    params and reset each request. Treat them as the request context object that
+    the single-file design has instead of passing a `$ctx` everywhere.
+- **`our %UPPER_CASE`**: lookup tables (`%EKU_NAME`, `%KU_BIT`, `%EC_CURVE`,
+  `%PURPOSE_OID`, `%PURPOSE_KU`, `%CFG_TYPE`, `%CFG_ALIAS`, `%CFG_VARMAP`).
+- **`my` lexicals**: everything local. Function-internal state is always `my`.
+
+The one rule you must not break: a `sub` may read the `our` globals, but a
+contributor adding persistent state must decide consciously whether it is
+deployment config (whitelist it), a capability flag (probe it once), or
+request-scoped (reset and clear it).
+
+## 5. Configuration system
+
+Config lives in `/etc/decode_cer.cfg` (`$CONFIG_FILE`), a simple `KEY = value`
+file. `load_config` reads it and assigns values into package globals, but only
+through a whitelist, so a config file can never set an arbitrary variable.
+
+The three tables that govern it:
+
+- **`%CFG_TYPE`**: the whitelist. Maps each settable config KEY to a type:
+  `s` string, `i` integer, `b` boolean. A key not in `%CFG_TYPE` is ignored.
+  To expose a new setting you add it here.
+- **`%CFG_VARMAP`**: canonical config KEY to script variable name, only where the
+  two differ. Example: the config key is `OPENSSL_BIN` (clear), the code uses
+  `$OPENSSL` (short). The list value `MENU` maps to `@menu`.
+- **`%CFG_ALIAS`**: backward-compatible old key to current key
+  (`CRL_PROXY` -> `PROXY`, `proxy_pass` -> `PROXY_PASSWD`, `OPENSSL` ->
+  `OPENSSL_BIN`), so old config files keep working.
+
+Capability probes run after config load. Each is an `eval { require ... }`
+guarded assignment, so the absence of an optional module is a false flag, not a
+fatal error. `_openssl_probe_cached` discovers the `openssl` binary and version
+once and caches the result.
+
+To add a configurable feature: pick the global, declare it with a sensible
+default, add the KEY to `%CFG_TYPE` (and `%CFG_VARMAP` if the names differ),
+document it in `decode_cer.cfg.sample` (the `t/75` base-config test fails if a
+`%CFG_TYPE` key is undocumented), and gate the feature on it.
+
+`%CFG_DEFAULT` is snapshotted from the config globals *before* `load_config` runs
+(so after the `our $X = default` lines but before any file overrides them), keyed
+by canonical config KEY. The `?config` viewer (`config_page`, gated by
+`$ALLOW_CONFIG_DISPLAY`) uses it to show default-vs-current. `config_page` redacts
+secrets: `_cfg_is_secret` flags password/secret keys (not `*_FILE` paths),
+`_cfg_redact` shows `***`, and `_cfg_mask_proxy` strips `user:pass@` from a proxy
+URL. Never print a config value in a new surface without routing it through the same
+redaction.
+
+## 6. The data model
+
+The program is organised around DER. A certificate is carried as its raw DER
+byte string, and almost every `_cert_*` and `_decode_*` helper takes a DER
+scalar and returns a Perl structure. PEM is an input and output encoding only;
+internally the code converts to DER early (`pem_body_der`, `cert_der_from_pem`)
+and works on bytes.
+
+### 6.1 ASN.1 primitives
+
+There is a tiny hand-written ASN.1 reader rather than a dependency:
+
+- **`_tlv($der, $pos)`**: read one tag-length-value triple at `$pos`. Returns
+  the tag, the content, and the offset of the next element. This is the spine of
+  every structural walk in the file. It is written to resist malformed input
+  (see `t/70-dos-tlv.t`): indefinite lengths and absurd length headers are
+  rejected rather than trusted.
+- **`_der_int`, `_der_oid`, `_der_int_hex`**: decode an INTEGER, an OBJECT
+  IDENTIFIER (to dotted string), and an INTEGER as hex.
+- **`_ext_by_oid($der, $oid_hex)`**: find one extension in a certificate by its
+  OID (passed as the hex of the encoded OID) and return `(critical, value_der)`.
+- **`_ext_list($der)`**: enumerate all extensions.
+- **`_extensions_der`, `_spki_from_cert_der`, `_tbs_without_sct`**: extract the
+  extensions block, the SubjectPublicKeyInfo, and a precert TBSCertificate with
+  the SCT-list extension stripped (needed to verify embedded SCTs).
+
+When you need a certificate field, look for an existing `_cert_*` or `_decode_*`
+helper before walking ASN.1 yourself. If you must walk, use `_tlv`; do not add a
+second ASN.1 parser.
+
+### 6.2 The chain
+
+Chain building produces an ordered Perl array of DER strings, leaf first, root
+last. The relevant functions:
+
+- **`ca_cache_harvest` / `ca_cache_list`**: every CA certificate seen (in input
+  or the on-disk cache) is harvested into `$CA_CACHE` so later requests can
+  complete chains. Harvesting is gated on verified signatures.
+- **`find_issuer_candidates` / `find_issuer_der`**: given a certificate, find
+  candidate issuers by AKI=SKI or issuer-DN = subject-DN, across the input, the
+  CA cache, and the trust and customer stores.
+- **`cert_signed_by` / `cert_signed_by_openssl`**: verify that a candidate
+  actually signed the certificate. Pure-Perl via CryptX when present, `openssl`
+  fallback otherwise. A candidate is only added to the chain after this passes.
+- **`resolve_chain`**: the climb. It prefers an anchor-terminated path, then a
+  cross-sign that keeps climbing, over a self-signed dead end, backtracking when
+  a path fails validation (see `t/52-trust-backtrack.t`).
+- **`aia_fetch_chain` / `aia_complete_into_cache`**: optional AIA chasing
+  (`$ENABLE_AIA_FETCH`), fetching a missing issuer from the certificate's
+  caIssuers URL and harvesting it so `resolve_chain` picks it up.
+- **`order_cert_pairs` / `cache_completion_ders`**: order a loose bag of certs
+  into leaf -> root and fill gaps from the cache.
+
+### 6.3 The check model
+
+Path validation produces a list of check records, not a boolean.
+`rfc5280_validate($chain)` walks the built leaf -> anchor chain top down and
+returns an array of `@checks`, each a hashref shaped like:
+
+```
+{ name => 'Name constraints', ok => 1, warn => 0, detail => '...' }
+```
+
+`ok => 0` is a failure, `warn => 1` is a caution (shown, does not reject). The
+renderer turns each record into a row; the overall verdict folds the `ok`
+values, with specific checks gated by config (`$ENFORCE_EKU`,
+`$STRICT_CRITICAL_EXT`) deciding whether a given failure becomes REJECTED or a
+caution. The checks currently produced: name constraints, path length, CA
+certificate (cA:TRUE + keyCertSign), critical-extension processability, EKU
+nesting, and certificate-policy continuity (informational).
+
+This is the extension point for new path checks. To add one, append a record to
+`@checks` inside `rfc5280_validate` and, if it should ever reject, add a config
+flag following the `$ENFORCE_EKU` pattern (default to caution so a new check
+cannot silently change existing verdicts).
+
+### 6.4 Other request state
+
+- **`@REQ_CERT_DERS`**: every certificate DER in the current submission, so
+  cross-cert lookups (for example, is a leaf's issuer also pasted?) do not
+  re-parse input.
+- **`%CRL_MEM`**: per-request CRL object memo, cleared before every exit.
+- **`%OCSP_MEM`**: per-request OCSP result memo keyed by fingerprint.
+- **`%AIA_FETCHED`**, `$AIA_FETCH_COUNT`, `$REQ_DEADLINE`, `$REQ_BUDGET`: the
+  network budget. `_req_over_budget` stops slow network work (cold large-CRL
+  fetch, AIA, OCSP) from blowing the request time limit.
+
+## 7. Subsystems and their entry points
+
+| Area | Entry point(s) | Notes |
+|------|----------------|-------|
+| Input normalization | `normalize_blob`, `extract_blocks`, `split_pem` | paste + uploads -> PEM blocks; binary DER / PKCS#7 go through `openssl` |
+| Tool registry + dispatch | `_tool_defs`, `_norm_tool`, early-exit guards | `_tool_defs` is the single list of tiles/tools |
+| Certificate decode | `decode_one` | the core per-certificate renderer; also the x5c target for JWK |
+| CSR decode | `decode_csr` | PKCS#10 |
+| Key decode | `decode_key` | HTTPS only |
+| CRL decode | `decode_crl` | |
+| Chain build | `resolve_chain`, `ca_cache_*`, `find_issuer_*`, `cert_signed_by` | section 6.2 |
+| Path validation | `rfc5280_validate` | section 6.3 |
+| Trust stores | `trust_stores`, `trust_store_ders`, `customer_trust_ders`, `_trust_climb`, `verify_trust_store`, `trust_section` | per-store TRUSTED/UNTRUSTED/DISTRUSTED/REJECTED |
+| Distrust | `load_chrome_distrust`, `chain_distrust_info`, `_distrust_entry` | Chrome SCTNotAfter and full-distrust metadata |
+| Revocation (CRL) | `crl_get`, `crl_status`, `_crl_load`, `_crl_verify`, `_crl_to_index` | cached serial index; signature-verified |
+| CRL URL manifest | `_crl_manifest_add`, `crl_urls_of` | appends submitted-cert CDP URLs to `$CRL_URL_MANIFEST` for the primer |
+| CRL CSV export | `crl_csv_download`, `_crl_spool_der`, `_csv_field` | spools the CRL DER content-addressed; streams the full revoked list as CSV |
+| Revocation (OCSP) | `ocsp_check`, `_ocsp_do`, `_ocsp_outcome`, `ocsp_section` | RFC 6960 models 1+2; `openssl`-verified |
+| CT / SCT | `_sct_entries`, `_sct_verify`, `_sct_badge`, `_ct_logs`, `ct_policy_verdict`, `_ct_policy_badge` | display only; section 9 |
+| CMS / PKCS#7 | `cms_summary`, `_cms_*`, `cms_decode_page` | BER -> DER fallback via `openssl cms -cmsout` |
+| CSR generate | `csr_form_page`, `csr_generate_page`, `csr_build`, `_csr_newkey` | `openssl` for key + request |
+| CSR mail | `csr_mail_page`, `_mail_build`, `smtp_send`, token helpers | opt-in `$ALLOW_CSR_MAIL` |
+| PKCS#12 | `decode_pfx`, `pfx_components`, `make_pfx` | HTTPS only; `Crypt::OpenSSL::PKCS12` + `openssl` |
+| Java KeyStore | `decode_jks`, `jks_list`, `jks_extract_key` | HTTPS only; shells `keytool` |
+| Key conversion | `conversion_panel`, `key_convert_file`, `key_to_pkcs8`, `chain_to_p7b_der` | downloads gated; conv temp dir |
+| Online check | `online_fetch_chain`, `openssl_sclient`, `_parse_sclient_*` | opt-in `$ENABLE_ONLINE_CHECK` |
+| Cipher rating | `tls_enumerate`, `tls_enum_section`, `_rate_suite`, `_cipher_rating_summary` | Mozilla policy JSON |
+| Identity / purpose | `identity_match`, `_ip_eq`, `_ip_ntop`, `_purpose_verdict` | section 8 |
+| JWK / JWKS | `jwk_decode_page`, `_render_jwk_key`, `_jwk_spki`, `_jwk_matches_cert` | x5c re-enters `decode_one` |
+| Download | `handle_download`, `stream_download`, `conv_bundle_*` | token-bundled file downloads |
+| Rendering | `page_head`, `page_foot`, `row`, `row_text`, `row_copy`, `esc`, `_render_tiles`, topnav helpers | section 10 |
+| Config viewer | `config_page`, `_cfg_is_secret`, `_cfg_redact`, `_cfg_mask_proxy`, `%CFG_DEFAULT` | `?config`, gated by `$ALLOW_CONFIG_DISPLAY`; secrets redacted |
+
+## 8. Service identity and purpose (the two 2024/2025 additions)
+
+Two leaf-level checks live outside the trust verdict on purpose, because they
+answer a different question than "does this chain reach a root".
+
+- **`identity_match($host, $dns_aref, $ip_aref, $cn, $strict)`** returns
+  `($matched, $how)` with `$how` one of `san-ip`, `san-dns`, `cn`, `none`. It
+  compares a requested host or IP against the leaf's SANs with RFC 6125 / RFC
+  9525 rules: an IP matches only an `iPAddress` SAN, compared by packed bytes
+  (`_ip_eq` via `inet_pton`, so `::1` equals the long form); a DNS name matches
+  `dNSName` SANs then the CN unless `$strict` forbids the CN fallback. There is
+  no DNS resolution. The match is a pure string/byte comparison of what the user
+  typed against what the certificate asserts.
+- **`_purpose_verdict($leaf_eku, $survive_eku, $ku_bits, $purpose)`** returns
+  `($ok, $detail)`: whether the leaf is usable for a named purpose
+  (serverAuth, clientAuth, codeSigning, emailProtection, timeStamping,
+  OCSPSigning). It checks the purpose OID is in the leaf EKU (`%PURPOSE_OID`),
+  survives EKU nesting up the chain, and is compatible with KeyUsage
+  (`%PURPOSE_KU`, `_cert_ku_bits`).
+
+Both render as their own rows in `decode_one`, driven by the request-scoped
+`$CHECK_HOST`, `$IDENTITY_STRICT` and `$CHECK_PURPOSE`. `_purpose_verdict` is
+deliberately rendered leaf-only in `decode_one`, not inside `rfc5280_validate`,
+because the latter is store-gated and would not render without a trust store
+present.
+
+## 9. Certificate Transparency
+
+Two layers, both display only (they never change the trust verdict):
+
+- **Per-SCT verification.** `_sct_entries` parses the embedded
+  SignedCertificateTimestampList. For each SCT, `_sct_verify` rebuilds the RFC
+  6962 signed blob (precert TBS via `_tbs_without_sct`, issuer key hash) and
+  verifies the signature against the log's key from `_ct_logs`. `_sct_badge`
+  renders the result: `signature valid`, `INVALID`, or `not verified` for an
+  unknown log or an absent issuer. A stale log list under-claims (`not
+  verified`) rather than raising a false `INVALID`.
+- **Aggregate CT policy.** `ct_policy_verdict($results, $lifetime_days)`
+  classifies the per-SCT results into valid-qualified, invalid, and unverifiable,
+  using each log's state (usable/qualified/readonly count as qualified; retired
+  and rejected do not). It applies the Chrome-style policy: enough SCTs by
+  certificate lifetime (2 if the certificate is 180 days or shorter, else 3) and
+  SCTs from at least `$CT_POLICY_MIN_OPERATORS` distinct qualified log operators.
+  It returns a three-way verdict: compliant, not compliant, or indeterminate.
+  Indeterminate is the important subtlety: if the leaf would pass only when the
+  unverifiable SCTs are credited (issuer absent, so they could not be checked),
+  the verdict is indeterminate, not a false "not compliant". It is computed for
+  the leaf only.
+
+The log table `ct-logs.tsv` is written by `prime_trust.pl` and read by
+`_ct_logs`, which splits each row into `{key, state, desc, operator}`. The
+`operator` column (the 5th field) feeds operator diversity and is the reason the
+TSV format carries it.
+
+## 10. Rendering layer
+
+Output is assembled as HTML strings, not through a template engine.
+
+- **`page_head` / `page_foot`**: the chrome (head, nav, footer, CSP nonce,
+  asset versioning via `$ASSET_VER`).
+- **`row` / `row_text` / `row_copy`**: the key/value row primitives used
+  throughout the per-certificate and per-message tables. `row_copy` adds a copy
+  button.
+- **`esc`**: HTML-escape. Every value interpolated into output goes through it.
+  This matters for the memory of past bugs: a detail string that already
+  contains an HTML entity will be double-escaped, so detail strings use plain
+  characters (a literal `-`, not `&ndash;`) and `esc` adds the escaping once.
+  When you build a detail string that `esc` will later process, keep it plain
+  text.
+- **`_render_tiles`, `_tool_topnav`, `_result_topnav`**: the tile picker and the
+  per-tool navigation.
+- **Viewer helpers** (`_viewer_*`, `_vidx*`, `_trust_row_html`): the trust-store
+  and cached-CA browsers.
+
+## 11. Security model (where to be careful)
+
+- **SSRF.** Any outbound fetch (CRL, OCSP, AIA, online check, prime) goes
+  through `url_is_safe` / `_ip_is_blocked` / `_pin_request` and the routing in
+  `route_for_host` / `safe_lwp_get_routed`. Internal address ranges are blocked
+  unless the host is explicitly in `$LOCAL_NETWORK`. Do not add a raw `LWP` call;
+  route through these.
+- **Same-origin write gate.** State-changing actions (downloads that write temp
+  files, mail) check `$REQ_WRITE_OK`, set by `_same_origin_post`, so a
+  cross-origin POST cannot trigger them.
+- **HTTPS-only tools.** Key decode, PFX, JKS and key conversion are gated on
+  `is_https`, because they handle private keys. The tiles for them disappear on
+  plain HTTP.
+- **Constant-time compares.** Token checks use `_const_eq`.
+- **Malformed input.** `_tlv` and the DER helpers are written to reject hostile
+  ASN.1 (`t/70-dos-tlv.t`). Upload size is capped (`$MAX_POST`, `$MAX_BLOCKS`).
+
+## 12. prime_trust.pl
+
+The offline primer. It downloads the reference data the web tool reads and
+verifies it before writing, so a bad download never replaces a good table:
+
+- **CT log list** -> `ct-logs.tsv`. Fetches the Google list (optionally unions
+  Apple's), fetches the detached signature, verifies it fail-closed (an invalid
+  signature keeps the previous table), then writes one row per log:
+  `log_id -> public key, state, description, operator`. The signing key is
+  resolved through a fixed ladder (explicit config, bundled, pinned,
+  one-time bootstrap then pin). `_ct_json_to_tsv` builds the rows.
+- **Trust stores**: Mozilla, Chrome, Microsoft, Apple roots, plus the Chrome
+  distrust metadata.
+- **Mozilla TLS policy** -> the JSON the cipher rating reads.
+- **CRLs** (opt-in, `--crl` / `PRIME_CRL`) -> `prime_crls()`. Harvests CRL URLs
+  from the CDPs of the cached CA certs (`openssl x509 -ext crlDistributionPoints`),
+  the `CRL_URL_MANIFEST`, and `PRIME_CRL_URLS`; for each it fetches (its own binary,
+  proxy-aware fetch, not `fetch()` which base64-mangles binary), verifies with
+  `openssl crl -CAfile <CA cache + trust bundles> -noout` ("verify OK"), indexes
+  with `openssl crl -text`, and writes the **exact** Storable index `_crl_load()`
+  consumes (`$CRL_CACHE/<md5(url)>.idx`, `{ nu, list, fmt=>'hex', v=>1, exp }`),
+  clearing any `.toobig` marker. This is the one primer pass that writes a format
+  owned by the web tool, so its index shape, the hex-serial normalisation
+  (`uc`, strip leading zeros) and the `exp = min(nextUpdate, now+7d)` cap must stay
+  in lockstep with `decode_cer.mpl` (`_crl_load` / `_parse_crl_text` / `_hexnorm`);
+  `t/92-crl-prime.t` pins that contract. The verify/index binary is the configured
+  `openssl` (`OPENSSL_BIN` / `--openssl`, else `/usr/local/openssl`, else `PATH`).
+  Helpers: `_ossl` (run openssl, capture out/err/rc), `_crl_build_cafile`,
+  `_crl_harvest_urls`, `_crl_fetch_der`, `_crl_verify_der`, `_crl_index_der`,
+  `_crl_date_epoch`, `_crl_store_idx`.
+- **Invocation gate.** The primer does work only with an explicit `--run` (fetch +
+  write) or `--dry-run` (fetch + verify, no write). A bare call, or `--help`, prints
+  the usage screen, so an accidental run never touches the network or the cache. The
+  container entrypoint passes `--run`.
+- **Proxy routing** mirrors the web app. `_apply_proxy($ua, $url)` sends a fetch
+  through `$proxy` unless the target host is in the proxy-exclude set, in which case
+  it goes direct; with no proxy configured it falls back to `env_proxy`. The exclude
+  set is the union of `LOCAL_NETWORK` (from the shared config) and `--proxy-exclude`,
+  parsed by `_px_parse` into hostname globs (`@PX_GLOBS`) and IP/CIDR nets
+  (`@PX_NETS`); `_px_host_is_local` matches the name, a literal-IP host, or a resolved
+  address. This is a compact port of `decode_cer.mpl`'s `host_is_local` / `_ln_parse`,
+  so the primer reaches the same internal CRL hosts the web app does.
+  `t/94-proxy-exclude.t` pins the parser and the routing.
+
+The web tool never downloads any of this itself; it only reads what the primer
+has written. Keep that split. A health view of what the primer has produced is
+the `refdata` tool in the web app.
+
+One ordering trap worth stating, because it bit this code once: a file-scope
+`our %H = (...)` is **assigned when execution reaches it**, which for a helper
+hash placed after the main passes is *after* those passes have already run. A sub
+called during the passes then sees an empty hash. Keep such lookup data inside the
+sub (or in a `BEGIN`), not as a top-level assignment below the main flow.
+
+## 13. Documentation build
+
+- **`render-doc.pl`** converts a Markdown file to `<name>.html` and a plain-text
+  `<name>` fallback, using core Perl only (it must run on AIX/SLES with nothing
+  extra). It embeds ```mermaid blocks for the browser to draw with the bundled
+  `js/mermaid.min.js`; it does not rasterize. `make doc` runs it for each shipped
+  document.
+- **`tools/gen-help-pdf.sh`** (`make help-pdf`) regenerates the A3 PDFs under
+  `help/` from the README mermaid blocks, using `mmdc` (mermaid-cli) and a
+  headless Chrome. It is guarded: if either tool is missing it prints a notice
+  and exits 0, leaving the committed PDFs in place. Run it only after changing a
+  README diagram, and update the ordered block list at the top of the script (and
+  the links in `README.md`) when you add, remove or reorder a diagram.
+
+`README.md` is the single source of truth for the diagrams. The PDFs are a
+pre-generated convenience, committed to the package.
+
+## 14. Test suite
+
+The suite is plain `prove`. `make test` runs `t/*.t`. There are two kinds of
+test, and one harness that makes unit testing a CGI script possible.
+
+### 14.1 The harness: testlib.pl
+
+`decode_cer.mpl` cannot be `require`d, because that would run its request
+dispatch. So `t/testlib.pl` reads the source text and evals the specific
+declarations a test needs into the test's own package:
+
+- **`grab('sub name')`** returns the source of one sub. It relies on a layout
+  convention: a multi-line sub closes with a brace in column 0. A one-line sub is
+  matched separately. If you write a sub whose closing `}` is indented, `grab`
+  will swallow the following sub when both are loaded.
+- **`grab('%NAME')`** returns an `our %NAME = ( ... );` table, multi-line
+  (closing `);` in column 0) or one-line.
+- **`load_decls('sub a', '%B', ...)`** evals the named declarations into the
+  caller's package under `no strict 'vars'`, so a helper can reference tool
+  globals it does not itself declare.
+- **`find_openssl` / `find_keytool`** resolve the external binaries for tests
+  that shell out, honouring `DECODE_CER_OPENSSL` / `DECODE_CER_KEYTOOL` and
+  preferring the private `/usr/local/openssl` 3.x build ahead of an old system
+  `openssl`.
+
+The practical consequence: **keep top-level subs and `our %TABLE` declarations
+in the column-0-closing-brace form**, or you cannot unit-test them and you may
+break a test that grabs a neighbour. This is the single most important
+contributor convention in the file.
+
+A unit test looks like:
+
+```perl
+use lib 't'; require 'testlib.pl';
+load_decls('sub _ip_eq', 'sub identity_match', '%PURPOSE_OID',
+           'sub _purpose_verdict');
+# ... then call the loaded subs and assert.
+```
+
+### 14.2 Unit vs end-to-end
+
+Most `t/*.t` files unit-test individual helpers through `load_decls`. The
+numbering is roughly chronological, grouped by area (for example `09-sct.t`,
+`81-ct-loglist.t`, `82-sct-issuer-source.t`, `91-ct-policy.t` for CT;
+`67-rfc5280-path.t`, `68-rfc5280-wiring.t`, `80-eku-critext.t`,
+`88-leaf-hygiene.t`, `90-identity-purpose.t` for path validation).
+
+`t/89-e2e-cgi.t` is the end-to-end test: it drives the real script as a CGI
+process with built fixtures (`decode_pem`, `decode_cms` helpers), so the dispatch
+and rendering are exercised, not just the helpers.
+
+Fixtures that need certificates generate them with `find_openssl`, using a
+portable path (CSR + `x509 -req -extfile`) rather than `-addext`, because the AIX
+system `openssl` 1.0.2 lacks `-addext`.
+
+## 15. How to add things
+
+### 15.1 A new path-validation check
+
+1. Compute the result inside `rfc5280_validate` as it walks the chain.
+2. Push a `{ name, ok, warn, detail }` record onto `@checks`. Use `warn => 1`
+   for an informational finding, `ok => 0` for a failure.
+3. If it should ever reject, add a config flag like `$ENFORCE_EKU` (default to
+   caution) so existing verdicts do not change until an operator opts in. Add the
+   key to `%CFG_TYPE`.
+4. Add a unit test that loads `rfc5280_validate` (and its helpers) and asserts
+   the record, plus a no-change regression for the default config.
+5. Note it in `README.md` (the Path validation list) and `CHANGELOG.md`.
+
+### 15.2 A new field read from a certificate
+
+1. Add a `_cert_*` helper that takes the DER and returns a structure, using
+   `_tlv` / `_ext_by_oid` / `_der_*`. Do not add a second ASN.1 parser.
+2. Render it in `decode_one` with `row` / `row_text`.
+3. Unit-test the helper with a fixture DER.
+
+### 15.3 A new tool / tile
+
+1. Add an entry to `_tool_defs` with `id`, `title`, `icon`, `desc`, an `avail`
+   expression (gate on the right `HAVE_*` or `is_https`), and a `render`
+   coderef to your `_form_*` sub.
+2. Add the id to the `_norm_tool` whitelist regex.
+3. Add an early-exit guard near the end of the file: when your parameter is set
+   or `?tool=<id>`, render your page, clear `%CRL_MEM`, exit.
+4. Keep private keys and writes behind `is_https` / `$REQ_WRITE_OK` as
+   applicable; route any network fetch through `safe_lwp_get_routed`.
+5. Add a `t/*.t` for the new helpers and, if it renders, a case in the e2e test.
+
+### 15.4 A new config setting
+
+Declare the global with a default, add the KEY to `%CFG_TYPE` (type `s`/`i`/`b`),
+add a `%CFG_VARMAP` entry if the config key and variable name differ, document it
+in `decode_cer.cfg.sample`, and gate the feature on it.
+
+## 16. Conventions checklist
+
+Before you commit, confirm:
+
+- Top-level subs and `our %TABLE` close with a brace/`);` in column 0 (so
+  `grab` works).
+- No named outer sub wraps request logic (mod_perl shared-variable rule).
+- New request-scoped state is reset per request and cleared before every `exit`.
+- All output is passed through `esc`; detail strings handed to `esc` are plain
+  text, not pre-escaped entities.
+- Network fetches go through the SSRF-safe routing, not raw `LWP`.
+- Optional dependencies are gated on a `HAVE_*` probe, not assumed present.
+- The code works with an old `openssl`, or shells out only where a modern one is
+  required and degrades otherwise.
+- New behaviour has a `t/*.t`; a new verdict-affecting check has a default-off
+  flag and a no-change regression.
+- Placeholder identities in code and fixtures use ACME / example domains, not
+  real customer names.
+- `$VERSION` is bumped only when the maintainer asks for a release.

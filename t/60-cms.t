@@ -108,10 +108,10 @@ SKIP: {
 # both the CMS and the main-decode file pickers advertise .pkcs7
 {
     my $src = main::tool_src();
-    like( $src, qr/accept="\.p7b,\.p7c,\.p7m,\.p7s,\.pkcs7,\.der,\.cms,\.pem"/,
-          'CMS upload accept list includes .pkcs7' );
-    like( $src, qr/accept="\.pem,\.crt,\.cer,\.der,\.key,\.txt,\.p7b,\.p7c,\.pkcs7,\.chain"/,
-          'main decode upload accept list includes .pkcs7' );
+    like( $src, qr/accept="\.p7,\.p7e,\.ecs\.p7e,\.p7b,\.p7c,\.p7m,\.p7s,\.pkcs7,\.der,\.cms,\.pem"/,
+          'CMS upload accept list includes .p7 and .pkcs7' );
+    like( $src, qr/accept="\.pem,\.crt,\.cer,\.der,\.key,\.txt,\.p7,\.p7b,\.p7c,\.pkcs7,\.chain,\.tpmdevcrt,\.crl"/,
+          'main decode upload accept list includes .p7, .pkcs7, .tpmdevcrt and .crl' );
 }
 
 # An empty CMS submit must warn "No input was provided" (like the certificate

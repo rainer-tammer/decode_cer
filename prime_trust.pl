@@ -31,9 +31,11 @@
 # nightly from cron:
 #
 #   37 2 * * *  su -s /bin/sh nobody -c 'CERTCACHE_SMTP_PASSWORD=... \
-#       /usr/bin/perl /path/prime_trust.pl \
-#       --dir=/www/certcache --proxy=http://proxy.acme.com:3128 \
+#       /usr/bin/perl /path/prime_trust.pl --run \
 #       --email "from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com[,user=..]"'
+#   (paths and proxy come from the auto-discovered /etc/decode_cer.cfg; do NOT
+#    pass --dir=/www/certcache - that is the cache PARENT, not CA_CACHE, and an
+#    explicit --dir overrides the config, splitting the cache from the web app)
 # With user=, pass the password via $CERTCACHE_SMTP_PASSWORD or passwordfile=
 # (never inline on the command line, where 'ps' would expose it); STARTTLS is
 # used automatically when the server offers it.
@@ -49,7 +51,8 @@ use Digest::SHA ();
 use File::Path ();
 use POSIX ();
 
-our $VERSION = '1.1';   # 1.1: --config shares CA_CACHE + proxy with decode_cer.cfg
+our $VERSION = '1.2';   # 1.2: --crl pre-fetch/verify/index CRLs into CRL_CACHE
+                        # 1.1: --config shares CA_CACHE + proxy with decode_cer.cfg
 
 # ---- embedded logo (100x100 PNG of decode_cer.svg) -------------------------
 # Referenced as cid:ctblogo in the e-mail summary (multipart/related), so the
@@ -123,20 +126,20 @@ B64
 # ---- store catalogue -------------------------------------------------------
 my %STORE = (
   mozilla => {
-    label => 'Mozilla (CCADB)', out => 'mozilla_trust.pem', cache => 1,
+    label => q{Trust Store Mozilla (CCADB)}, out => 'mozilla_trust.pem', cache => 1,
     url => 'https://ccadb.my.salesforce-sites.com/mozilla/IncludedRootsPEMTxt?TrustBitsInclude=Websites',
   },
   chrome => {
-    label => 'Chrome Root Store', out => 'chrome_trust.pem',
+    label => q{Trust Store Chrome Root Store}, out => 'chrome_trust.pem',
     url => 'https://chromium.googlesource.com/chromium/src/+/main/net/data/ssl/chrome_root_store/root_store.certs?format=TEXT',
     distrust_url => 'https://chromium.googlesource.com/chromium/src/+/main/net/data/ssl/chrome_root_store/root_store.textproto?format=TEXT',
   },
   microsoft => {
-    label => 'Microsoft (CCADB)', out => 'microsoft_trust.pem',
+    label => q{Trust Store Microsoft (CCADB)}, out => 'microsoft_trust.pem',
     url => 'https://ccadb.my.salesforce-sites.com/ccadb/Report?Name=MicrosoftTLSServerAuthenticationCSV',
   },
   apple => {
-    label => 'Apple (CCADB)', out => 'apple_trust.pem',
+    label => q{Trust Store Apple (CCADB)}, out => 'apple_trust.pem',
     url => 'https://ccadb.my.salesforce-sites.com/ccadb/Report?Name=AppleTLSServerAuthenticationCSV',
   },
 );
@@ -147,6 +150,7 @@ my $dir       = '/www/certcache/cache';         # CA completion cache (web-user 
 my $trust_dir = '/www/certcache/trusted-ca.d';  # trust-anchor bundles (root-owned)
 my $proxy    = $ENV{https_proxy} || $ENV{HTTPS_PROXY}
              || $ENV{http_proxy}  || $ENV{HTTP_PROXY} || '';
+my $proxy_exclude = '';                # --proxy-exclude; merged with cfg LOCAL_NETWORK (direct, no proxy)
 my $only     = '';
 my $do_cache = 1;
 my $do_dist  = 1;
@@ -155,8 +159,20 @@ my $ct_refresh_key = 0;                # force a re-download of the pinned CT si
 my %CTCFG;                             # CT_LOG_* keys read from --config
 my $do_ciphers = 1;                    # also fetch the Mozilla TLS policy (cipher rating)
 my %CPCFG;                             # CIPHER_POLICY_* / RATE_CIPHERS keys from --config
-my $email    = '';
+my $do_crl;                            # CRL priming: undef=cfg (PRIME_CRL) default, 0/1 = --crl/--no-crl
+my $force_crl = 0;                     # re-fetch even a still-fresh cached CRL index
+my $crl_cache = '';                    # CRL cache dir (CRL_CACHE); '' -> cfg, else derive from --dir
+my $openssl   = '';                    # openssl binary (OPENSSL_BIN / --openssl); used for CRL verify+index
+my %CRLCFG;                            # CRL_CACHE / CRL_URL_MANIFEST / PRIME_CRL* / OPENSSL_BIN from --config
+my %SMTPCFG;                           # SMTP_* keys from --config: fallback for --email from=/smtp=/auth
+our ( @PX_GLOBS, @PX_NETS );           # proxy-exclude: compiled hostname globs + [fam, net, prefixlen]
+our $PX_SRC = "\0";                    # the string @PX_* were parsed from (re-parse only on change)
+our $PX_EXCLUDE = '';                  # resolved exclude source (cfg LOCAL_NETWORK + --proxy-exclude)
+my $web_owner = '';                    # --owner=USER[:GROUP]; else WEB_USER/WEB_GROUP from --config
+my ( $web_uid, $web_gid );             # resolved web-server owner for cache files the root prime writes
+my $email;                             # undef = --email absent; '' = bare (to/from/smtp from config)
 my $timeout  = 60;
+my $run      = 0;                      # --run: actually fetch + write (required to do work)
 my $dry      = 0;
 my $help     = 0;
 my $show_ver = 0;
@@ -219,12 +235,11 @@ if ( length $config )
 warn "prime_trust: using auto-discovered config $config (pass --config to override, --config='' to skip)\n"
     if $config_auto;
 
-my $argc = scalar @ARGV;               # remember if we were started bare
-
 GetOptions(
     'dir=s'       => \$dir,
     'trust-dir=s' => \$trust_dir,
-    'proxy=s'     => \$proxy,
+    'proxy=s'        => \$proxy,
+    'proxy-exclude=s' => \$proxy_exclude,   # hosts/subnets reached DIRECT (adds to LOCAL_NETWORK)
     'config=s'   => \$config,
     'only=s'     => \$only,
     'url=s%'     => \%url_override,     # --url chrome=URL      (per store)
@@ -234,8 +249,14 @@ GetOptions(
     'ct!'        => \$do_ct,
     'ct-refresh-key' => \$ct_refresh_key,
     'ciphers!'   => \$do_ciphers,
-    'email=s'    => \$email,
+    'crl!'       => \$do_crl,
+    'force-crl'  => \$force_crl,
+    'crl-cache=s'=> \$crl_cache,
+    'openssl=s'  => \$openssl,
+    'owner=s'    => \$web_owner,
+    'email:s'    => \$email,           # optional value: bare --email uses the config's SMTP_* + PRIMER_EMAIL_TO
     'timeout=i'  => \$timeout,
+    'run'        => \$run,
     'dry-run'    => \$dry,
     'version|V'  => \$show_ver,
     'help|h'     => \$help,
@@ -247,8 +268,13 @@ if ($show_ver)
     exit 0;
 }
 
-# No arguments at all, or --help: show the version banner and the help screen.
-if ( $help || $argc == 0 )
+# Require an explicit action: --run (fetch + write) or --dry-run (fetch + verify,
+# write nothing). A bare invocation, or --help/-h, prints the version banner and
+# the help screen - so an accidental run never hits the network or the cache. The
+# cron line is `prime_trust.pl --run` (add --email to also mail a summary). All
+# paths and the proxy come from the auto-discovered config, so no other flag is
+# needed.
+if ( $help || ( !$run && !$dry ) )
 {
     print <<"USAGE";
 prime_trust.pl $VERSION - prime decode_cer.mpl trust stores + CA cache
@@ -260,6 +286,13 @@ Usage: perl $0 [options]
                     only the per-cert completion cache goes in --dir. Run this
                     tool as root so it can write the root-owned --trust-dir.
   --proxy=URL       forward proxy, e.g. http://proxy.acme.com:3128
+  --proxy-exclude=LIST
+                    hosts/subnets reached DIRECTLY (never via the proxy), comma or
+                    semicolon separated: hostname globs, single IPs or CIDRs, e.g.
+                    "*.acme.com,10.0.0.0/8;192.168.0.0/16". Added to LOCAL_NETWORK
+                    from --config, so the primer reaches the same internal hosts
+                    the web app does (e.g. an internal CA's CRL). No effect without
+                    a proxy.
   --config=FILE     read CA_CACHE (-> --dir), TRUSTED_CA_DIR (-> --trust-dir),
                     the proxy and the CT_LOG_* settings from decode_cer.cfg so the
                     downloader shares them with the web app; explicit flags still
@@ -273,16 +306,41 @@ Usage: perl $0 [options]
   --no-cache        skip the per-cert CA-cache entries (all stores)
   --no-distrust     skip chrome_distrust.tsv
   --no-ct           skip the CT log list (ct-logs.tsv for SCT verification)
+  --no-ciphers      skip the Mozilla TLS policy (mozilla-tls.json for cipher rating)
   --ct-refresh-key  force a re-download of the pinned CT log-list signing key
                     (removes \$TRUSTED_CA_DIR/ct-log-pubkey.pem, then re-bootstraps)
-  --email "from=..,to=..,smtp=..[,user=..,tls=auto|require|off]"
-                    e-mail a summary table (fetchconfig style); omit to print only
-                    With user=, supply the password via \$CERTCACHE_SMTP_PASSWORD
-                    or passwordfile=PATH (keeps it out of 'ps'); inline
-                    password= still works but is discouraged. STARTTLS is used
-                    automatically when offered; tls=require forces it.
+  --email [to=..[,from=..,smtp=..,user=..,tls=auto|require|off]]
+                    e-mail a summary table (fetchconfig style); omit the whole flag
+                    to print only. The value is optional: a bare --email takes
+                    everything from the config - to= <- PRIMER_EMAIL_TO, from= <-
+                    SMTP_ENVELOPE_FROM, smtp= <- SMTP_SERVER[:SMTP_PORT], tls= <-
+                    SMTP_TLS, user= <- SMTP_USER - so the nightly job can be just
+                    `prime_trust.pl --run --email`. Anything given on --email wins.
+                    With user=, the password comes from passwordfile=PATH, then
+                    \$CERTCACHE_SMTP_PASSWORD, then the config's SMTP_PASSWORD_FILE /
+                    SMTP_PASSWORD (keeps it out of 'ps'); inline password= still
+                    works but is discouraged. STARTTLS is used automatically when
+                    offered; tls=require forces it.
+  --crl / --no-crl  pre-fetch, verify and index CRLs into CRL_CACHE so the web
+                    tool never pays the cold-fetch + first-parse cost. URLs come
+                    from the CDPs of the cached CA certs (intermediates), the
+                    CRL_URL_MANIFEST of URLs seen on submitted certs, and the
+                    PRIME_CRL_URLS static list. Default: PRIME_CRL from --config,
+                    else off. Honors nextUpdate for cache validity.
+  --crl-cache=DIR   CRL cache dir (default: CRL_CACHE from --config, else
+                    /www/certcache/crl - must match decode_cer.mpl's CRL_CACHE)
+  --force-crl       re-fetch a CRL even if its cached index is still fresh
+  --openssl=PATH    openssl binary for CRL verify + index (default: OPENSSL_BIN
+                    from --config, else /usr/local/openssl/bin/openssl, else PATH)
+  --owner=USER[:GRP] chown the cache files/dirs this (root) prime writes to the web
+                    server's user[:group] so the web app can update them (default:
+                    WEB_USER / WEB_GROUP from --config; else inherit the dir owner)
   --timeout=SEC     HTTP timeout (default: $timeout)
-  --dry-run         report only, write nothing (with --email, print the HTML)
+  --run             perform the fetch and update the caches. Required to do any
+                    work - a bare invocation just prints this help, so an
+                    accidental run never touches the network or the cache.
+  --dry-run         fetch and verify but write nothing (a safe preview; with
+                    --email, print the HTML instead of sending it)
   --version, -V     print the version and exit
   --help, -h        this text
 
@@ -290,7 +348,7 @@ Example - override the source URL of every list in one run (any store you do
 not name keeps its built-in default; 'chrome-distrust' is the Chrome textproto
 feed that drives chrome_distrust.tsv):
 
-  perl $0 --dir=/www/certcache --proxy=http://proxy.acme.com:3128 \\
+  perl $0 --run --proxy=http://proxy.acme.com:3128 \\
       --url mozilla=https://mirror.example/mozilla_roots.pem \\
       --url chrome=https://mirror.example/chrome_root_store.certs \\
       --url chrome-distrust=https://mirror.example/chrome_root_store.textproto \\
@@ -323,14 +381,87 @@ sub _read_cfg
     return %c;
 }
 
+# ---- CRL priming settings (resolved after GetOptions, so an explicit --config,
+# which the auto-discovery pre-pass skips, is still honoured for these keys) ----
+if ( length $config )
+{
+    my %c = _read_cfg($config);
+    for my $k (qw/CRL_CACHE CRL_URL_MANIFEST PRIME_CRL PRIME_CRL_URLS OPENSSL_BIN
+                  WEB_USER WEB_GROUP LOCAL_NETWORK/)
+    {
+        $CRLCFG{$k} = $c{$k} if defined $c{$k} && length $c{$k} && !exists $CRLCFG{$k};
+    }
+    # SMTP settings shared with the web app's CSR mailer, so --email can carry just
+    # to= and take the server, envelope-from and auth from the config.
+    for my $k (qw/SMTP_ENVELOPE_FROM SMTP_SERVER SMTP_PORT SMTP_TLS SMTP_USER
+                  SMTP_PASSWORD SMTP_PASSWORD_FILE SMTP_REPLY_TO PRIMER_EMAIL_TO/)
+    {
+        $SMTPCFG{$k} = $c{$k} if defined $c{$k} && length $c{$k};
+    }
+}
+# Web-server owner for the cache files/dirs this (root) prime writes, so the web
+# app can update them. --owner=USER[:GROUP] wins, else WEB_USER / WEB_GROUP from the
+# shared config. When unset, each written file is chowned to its directory's owner
+# (so a dir pre-created with the right owner still works); this makes it explicit
+# and also fixes ownership of any dir the prime has to create itself.
+{
+    my ( $u, $g );
+    if ( length $web_owner ) { ( $u, $g ) = split /:/, $web_owner, 2; }
+    else { ( $u, $g ) = ( $CRLCFG{WEB_USER}, $CRLCFG{WEB_GROUP} ); }
+    if ( defined $u && length $u )
+    {
+        $web_uid = ( $u =~ /^\d+$/ ) ? $u + 0 : ( getpwnam $u )[2];
+        if ( !defined $web_uid ) { warn "owner: user '$u' not found; cache files stay root-owned\n"; }
+        elsif ( defined $g && length $g ) { $web_gid = ( $g =~ /^\d+$/ ) ? $g + 0 : ( getgrnam $g )[2]; }
+        else { $web_gid = ( getpwuid $web_uid )[3]; }   # the user's primary group
+    }
+}
+# enable: CLI --crl/--no-crl wins; else PRIME_CRL from cfg; else off.
+if ( !defined $do_crl )
+{
+    $do_crl = ( defined $CRLCFG{PRIME_CRL}
+                && $CRLCFG{PRIME_CRL} =~ /^(?:1|on|true|yes)$/i ) ? 1 : 0;
+}
+# openssl binary: --openssl wins, else OPENSSL_BIN, else common install, else PATH.
+$openssl = $CRLCFG{OPENSSL_BIN} if !length $openssl && defined $CRLCFG{OPENSSL_BIN};
+if ( !length $openssl || !-x $openssl )
+{
+    for my $cand ( $openssl, '/usr/local/openssl/bin/openssl', '/usr/bin/openssl' )
+    {
+        if ( length $cand && -x $cand ) { $openssl = $cand; last; }
+    }
+    if ( !length $openssl || !-x $openssl )     # last resort: search PATH
+    {
+        for my $p ( split /:/, ( $ENV{PATH} || '' ) )
+        {
+            if ( length $p && -x "$p/openssl" ) { $openssl = "$p/openssl"; last; }
+        }
+    }
+}
+# CRL cache dir: --crl-cache wins, else CRL_CACHE from the shared config, else the
+# web tool's OWN default. It must match decode_cer.mpl's $CRL_CACHE, or the web app
+# never sees the primed indices. It is deliberately NOT derived from --dir: --dir is
+# the CA cache, whose parent is not necessarily the CRL cache's parent (e.g.
+# --dir=/www/certcache derives /www/crl, but the web app uses /www/certcache/crl).
+# With CRL_CACHE set in the shared config, both read the same value and agree.
+$crl_cache = $CRLCFG{CRL_CACHE} if !length $crl_cache && defined $CRLCFG{CRL_CACHE};
+$crl_cache = '/www/certcache/crl' if !length $crl_cache;   # == decode_cer.mpl $CRL_CACHE default
+
+# Proxy-exclude: hosts/subnets reached DIRECTLY instead of through $proxy. Merge
+# the shared config's LOCAL_NETWORK (so the primer honours the same excludes as
+# the web app) with the CLI --proxy-exclude (additive). Parsed once; both fetch
+# sites consult it per URL. No effect when $proxy is empty (all fetches direct).
+$PX_EXCLUDE = join( ',', grep { defined && length } $CRLCFG{LOCAL_NETWORK}, $proxy_exclude );
+_px_parse($PX_EXCLUDE);
+
 my @sel = $only ? ( grep { $STORE{$_} } split /\s*,\s*/, lc $only ) : @ORDER;
 die "no valid store selected (want: @ORDER)\n" unless @sel;
 # The CA completion cache ($dir) is web-user-writable (0700); the trust-anchor
 # bundle dir ($trust_dir) is root-owned and world-readable (0755). prime_trust
 # runs as root, so a dir it must create here gets the right mode; pre-creating
 # them at install time (correct owners) is still recommended.
-unless ( -d $dir )       { File::Path::make_path( $dir,       { mode => 0700 } ) unless $dry; }
-unless ( -d $trust_dir ) { File::Path::make_path( $trust_dir, { mode => 0755 } ) unless $dry; }
+unless ( -d $dir )       { File::Path::make_path( $dir, { mode => 0700 } ) unless $dry; _web_chown($dir); }
+unless ( -d $trust_dir ) { File::Path::make_path( $trust_dir, { mode => 0755 } ) unless $dry; }   # trust dir stays root-owned
 
 # ---- shared helpers --------------------------------------------------------
 sub fetch
@@ -346,8 +477,7 @@ sub fetch
     {
         require LWP::UserAgent;
         my $ua = LWP::UserAgent->new( timeout => $timeout, agent => "prime_trust/$VERSION" );
-        if   ( length $proxy ) { $ua->proxy( [ 'http', 'https' ], $proxy ); }
-        else                   { $ua->env_proxy; }
+        _apply_proxy( $ua, $url );
         my $resp;
         for my $try ( 1 .. 4 )                        # retry transient 429/5xx
         {
@@ -411,6 +541,16 @@ sub _rand_hex
     return unpack 'H*', $b;
 }
 
+# Chown a path or open filehandle to the configured web-server owner, when the
+# prime runs as root and an owner was resolved (--owner / WEB_USER[:WEB_GROUP]).
+# No-op otherwise, so behaviour is unchanged unless an owner is configured.
+sub _web_chown
+{
+    my ($t) = @_;
+    return 0 unless $> == 0 && defined $web_uid;
+    return chown $web_uid, ( defined $web_gid ? $web_gid : -1 ), $t;
+}
+
 sub write_file
 {
     my ( $path, $content, $mode ) = @_;
@@ -452,8 +592,9 @@ sub write_file
     # recursive chown (which could follow a symlink) is needed.
     if ( $> == 0 )
     {
-        my @ds = stat $d;
-        chown $ds[4], $ds[5], $fh if @ds && ( $ds[4] != 0 || $ds[5] != 0 );
+        if ( defined $web_uid ) { _web_chown($fh); }         # explicit web owner
+        else { my @ds = stat $d;                             # else inherit the dir owner
+               chown $ds[4], $ds[5], $fh if @ds && ( $ds[4] != 0 || $ds[5] != 0 ); }
     }
     close $fh          or do { my $e = $!; unlink $tmp; die "close $tmp failed: $e\n"; };
     rename $tmp, $path or do { my $e = $!; unlink $tmp; die "rename to $path failed: $e\n"; };
@@ -560,13 +701,13 @@ if ($do_ct)
     if ( $ct->{status} eq 'ok' )
     {
         push @report, {
-            name => 'ct-logs', status => 'ok', unit => 'logs',
+            name => 'ct-logs', status => 'ok', label => 'CT log list', unit => 'logs',
             roots => $ct->{count}, changed => $ct->{changed},
             extra => $ct->{note} };
     }
     else
     {
-        push @report, { name => 'ct-logs', status => 'FAILED', roots => 0,
+        push @report, { name => 'ct-logs', status => 'FAILED', label => 'CT log list', roots => 0,
                         error => $ct->{error} };
     }
 }
@@ -582,13 +723,32 @@ if ( $do_ciphers && !$rate_off )
     if ( $cp->{status} eq 'ok' )
     {
         push @report, {
-            name => 'mozilla-tls', status => 'ok', unit => 'profiles',
+            name => 'mozilla-tls', status => 'ok', label => 'Mozilla TLS policy', unit => 'profiles',
             roots => $cp->{count}, changed => $cp->{changed}, extra => $cp->{note} };
     }
     else
     {
-        push @report, { name => 'mozilla-tls', status => 'FAILED', roots => 0,
+        push @report, { name => 'mozilla-tls', status => 'FAILED', label => 'Mozilla TLS policy', roots => 0,
                         error => $cp->{error} };
+    }
+}
+
+# Pre-fetch + verify + index CRLs so the web tool's revocation check never pays
+# the cold-fetch / first-parse cost. Opt-in (PRIME_CRL / --crl). Display-and-
+# performance only: a failure here never affects the trust bundles above.
+if ($do_crl)
+{
+    my $cr = prime_crls();
+    if ( $cr->{status} eq 'ok' )
+    {
+        push @report, {
+            name => 'crl-cache', status => 'ok', label => 'CRL cache', unit => 'CRLs',
+            roots => $cr->{count}, changed => $cr->{changed}, extra => $cr->{note} };
+    }
+    else
+    {
+        push @report, { name => 'crl-cache', status => 'FAILED', label => 'CRL cache', roots => 0,
+                        error => $cr->{error} };
     }
 }
 
@@ -601,23 +761,32 @@ for my $r (@report)
             : 'FAILED' ),
         ( $r->{status} eq 'ok' ? $r->{extra} : $r->{error} );
 }
+# Always show a CRL line so its absence is never a mystery: when priming is off
+# (the default), say so and how to switch it on, without touching the report
+# table / e-mail / exit status.
+printf "%s%-10s %-20s %s\n", ( $dry ? '[dry-run] ' : '' ),
+    'crl-cache', 'off', 'disabled (set PRIME_CRL=1 in the config, or pass --crl)'
+    unless $do_crl;
 my $n_fail = grep { $_->{status} ne 'ok' } @report;
 
 # ---- optional e-mail summary ----------------------------------------------
-if ( length $email )
+if ( defined $email )
 {
     my %cfg;
     for ( split /\s*,\s*/, $email )
     {
         $cfg{$1} = $2 if /^([^=]+)=(.*)$/;
     }
-    # L8: keep the SMTP password out of argv (where `ps` would expose it).
-    # If a user is given but no inline password=, take it from a file named by
-    # passwordfile= or from $CERTCACHE_SMTP_PASSWORD. An inline password= still
-    # works for compatibility but is discouraged.
+    _merge_smtp_cfg( \%cfg );           # fill to/from/smtp/port/tls/user from the config's SMTP_* + PRIMER_EMAIL_TO
+    # L8: keep the SMTP password out of argv (where `ps` would expose it). With a
+    # user set but no inline password=, take it from passwordfile=, then
+    # $CERTCACHE_SMTP_PASSWORD, then the config's SMTP_PASSWORD_FILE / SMTP_PASSWORD.
+    # An inline password= still works for compatibility but is discouraged.
     if ( defined $cfg{user} && length $cfg{user} && !length( $cfg{password} // '' ) )
     {
-        if ( length( $cfg{passwordfile} // '' ) && open my $pf, '<', $cfg{passwordfile} )
+        my $pwfile = length( $cfg{passwordfile} // '' ) ? $cfg{passwordfile}
+                   : $SMTPCFG{SMTP_PASSWORD_FILE};
+        if ( length( $pwfile // '' ) && open my $pf, '<', $pwfile )
         {
             my $p = do { local $/; <$pf> }; close $pf;
             $p =~ s/\s+\z//; $cfg{password} = $p;
@@ -626,9 +795,13 @@ if ( length $email )
         {
             $cfg{password} = $ENV{CERTCACHE_SMTP_PASSWORD};
         }
+        elsif ( length( $SMTPCFG{SMTP_PASSWORD} // '' ) )
+        {
+            $cfg{password} = $SMTPCFG{SMTP_PASSWORD};
+        }
     }
     my $html = email_html( \@report );
-    my $subj = sprintf( 'decode_cer trust stores: %s (%d store%s%s)',
+    my $subj = sprintf( 'decode_cer reference data: %s (%d set%s%s)',
         ( $n_fail ? "$n_fail FAILED" : 'OK' ),
         scalar @report, ( @report == 1 ? '' : 's' ),
         ( $dry ? ', dry-run' : '' ) );
@@ -641,7 +814,8 @@ if ( length $email )
         eval { send_mail( \%cfg, $subj, $html ); 1 }
             or warn "e-mail summary failed: $@";
     }
-    else { warn "e-mail not sent: need from=, to= and smtp=\n"; }
+    else { warn "e-mail not sent: need to=, plus from= and smtp= (these two may come "
+             . "from the config's SMTP_ENVELOPE_FROM / SMTP_SERVER)\n"; }
 }
 
 exit( $n_fail ? 1 : 0 );
@@ -653,6 +827,29 @@ sub esc_html
     $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s;
 }
 
+# Fill missing --email fields from the shared config's SMTP_* keys (the web app's
+# CSR-mailer keys) and PRIMER_EMAIL_TO, so a scheduled run can be a bare
+# `--email`: to= <- PRIMER_EMAIL_TO, from= <- SMTP_ENVELOPE_FROM, smtp= <-
+# SMTP_SERVER[:SMTP_PORT], tls= <- SMTP_TLS, user= <- SMTP_USER. Values given on
+# --email always win.
+sub _merge_smtp_cfg
+{
+    my ($cfg) = @_;
+    $cfg->{to}   = $SMTPCFG{PRIMER_EMAIL_TO}
+        if !length( $cfg->{to}   // '' ) && length( $SMTPCFG{PRIMER_EMAIL_TO}    // '' );
+    $cfg->{from} = $SMTPCFG{SMTP_ENVELOPE_FROM}
+        if !length( $cfg->{from} // '' ) && length( $SMTPCFG{SMTP_ENVELOPE_FROM} // '' );
+    if ( !length( $cfg->{smtp} // '' ) && length( $SMTPCFG{SMTP_SERVER} // '' ) )
+    {
+        $cfg->{smtp} = $SMTPCFG{SMTP_SERVER};
+        $cfg->{smtp} .= ':' . $SMTPCFG{SMTP_PORT}
+            if length( $SMTPCFG{SMTP_PORT} // '' ) && $cfg->{smtp} !~ /:\d+$/;
+    }
+    $cfg->{tls}  = $SMTPCFG{SMTP_TLS}  if !length( $cfg->{tls}  // '' ) && length( $SMTPCFG{SMTP_TLS}  // '' );
+    $cfg->{user} = $SMTPCFG{SMTP_USER} if !length( $cfg->{user} // '' ) && length( $SMTPCFG{SMTP_USER} // '' );
+    return $cfg;
+}
+
 sub email_html
 {
     my $rows = shift;
@@ -660,7 +857,11 @@ sub email_html
     my $RED = '#c0272d'; my $BLUE = '#2451c4'; my $GREEN = '#2e7d32';
     my $font = 'font-family: sans-serif; line-height: 100%;';
     my $th = sub {
-        join '', map { qq{<th bgcolor="$HEAD" style="background-color:$HEAD;color:#fff;}
+        my $k = 0;
+        join '', map {                               # first column (Data set): no wrap
+          my $nw = $k++ == 0 ? ' nowrap' : '';
+          qq{<th$nw bgcolor="$HEAD" style="background-color:$HEAD;color:#fff;}
+          . ( $nw ? 'white-space:nowrap;' : '' )
           . qq{padding:5px 10px;text-align:left;$font">} . esc_html($_) . '</th>' } @_;
     };
     my $i = 0;
@@ -679,8 +880,12 @@ sub email_html
         my @cells = ( esc_html( $r->{label} ),
                       ( $r->{status} eq 'ok' ? $r->{roots} : '-' ),
                       $statecell, esc_html($detail) );
+        my $k = 0;
         $body .= qq{<tr bgcolor="$bg" style="background-color:$bg;">}
-               . join( '', map { qq{<td bgcolor="$bg" style="background-color:$bg;padding:5px 10px;$font">$_</td>} } @cells )
+               . join( '', map {                     # first column (Data set): no wrap
+                   my $nw = $k++ == 0 ? ' nowrap' : '';
+                   qq{<td$nw bgcolor="$bg" style="background-color:$bg;padding:5px 10px;}
+                   . ( $nw ? 'white-space:nowrap;' : '' ) . qq{$font">$_</td>} } @cells )
                . "</tr>\n";
     }
     my $when = POSIX::strftime( '%Y-%m-%d %H:%M:%S %Z', localtime );
@@ -697,8 +902,8 @@ sub email_html
          . qq{<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" }
          . qq{bgcolor="#f4f5f7" style="background-color:#f4f5f7;"><tr>}
          . qq{<td align="center" style="padding:20px 12px;">}
-         . qq{<table role="presentation" width="760" cellpadding="0" cellspacing="0" border="0" }
-         . qq{bgcolor="#ffffff" style="width:760px;max-width:760px;background-color:#ffffff;}
+         . qq{<table role="presentation" width="860" cellpadding="0" cellspacing="0" border="0" }
+         . qq{bgcolor="#ffffff" style="width:860px;max-width:860px;background-color:#ffffff;}
          . qq{border:1px solid #e1e4e8;border-radius:8px;">}
          # --- header (logo + title) ---
          . qq{<tr><td style="padding:16px 20px 6px;">}
@@ -713,7 +918,7 @@ sub email_html
          # --- results table ---
          . qq{<tr><td style="padding:0 20px 4px;">}
          . qq{<table width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;$font">}
-         . '<tr>' . $th->( 'Trust store', 'Roots', 'State', 'Detail' ) . "</tr>\n"
+         . '<tr>' . $th->( 'Data set', 'Roots', 'State', 'Detail' ) . "</tr>\n"
          . $body
          . qq{</table></td></tr>}
          # --- footer ---
@@ -862,7 +1067,9 @@ sub _ct_resolve_pubkey
 }
 
 # Parse a Google v3 CT log list (JSON) into TSV lines:
-#   logid_hex \t base64-SPKI-key \t state \t description
+#   logid_hex \t base64-SPKI-key \t state \t description \t operator
+# The 5th column (operator) is additive - a decoder reading only the first four
+# columns is unaffected; it drives the CT-policy operator-diversity check.
 sub _ct_json_to_tsv
 {
     my ($json) = @_;
@@ -872,6 +1079,7 @@ sub _ct_json_to_tsv
     my ( @lines, %seen );
     for my $op ( @{ $data->{operators} || [] } )
     {
+        ( my $opname = $op->{name} // '' ) =~ s/[\t\r\n]+/ /g;
         # RFC 6962 logs AND Static-CT-API "tiled" logs - both carry key + log_id
         # and their SCTs verify identically.
         for my $log ( @{ $op->{logs} || [] }, @{ $op->{tiled_logs} || [] } )
@@ -885,7 +1093,7 @@ sub _ct_json_to_tsv
             next if $seen{$hex}++;
             my $state = ref $log->{state} eq 'HASH' ? ( ( sort keys %{ $log->{state} } )[0] // '' ) : '';
             ( my $desc = $log->{description} // '' ) =~ s/[\t\r\n]+/ /g;
-            push @lines, join( "\t", $hex, $key, $state, $desc );
+            push @lines, join( "\t", $hex, $key, $state, $desc, $opname );
         }
     }
     return @lines;
@@ -1076,4 +1284,454 @@ sub prime_cipher_policy
     my $note = sprintf 'v%s, %d profiles -> %s',
                ( defined $newv ? $newv : '?' ), scalar @profs, $out;
     return { status => 'ok', count => scalar @profs, changed => $changed, note => $note };
+}
+
+# ===========================================================================
+# CRL priming (--crl).  Pre-fetch, verify and index the CRLs the web tool will
+# need, writing the EXACT Storable index decode_cer.mpl's _crl_load() consumes:
+#
+#   $CRL_CACHE/<md5(url)>.idx = { nu  => nextUpdate epoch,
+#                                 list=> { HEXSERIAL => revDate epoch | 1 },
+#                                 fmt => 'hex', v => 1,
+#                                 exp => min(nextUpdate, now + 7d) }
+#
+# so a request never pays the cold-fetch + first-parse cost of a large list.
+# openssl (the configured binary) does the signature verify (crl -CAfile) and the
+# -text dump we parse; no CryptX dependency here.  A .toobig marker left by the
+# request path is cleared when we write an index, so the primer can even warm
+# CRLs the request path skips as oversized.
+# ===========================================================================
+
+# Run the configured openssl, capturing (stdout, stderr, exit-code). stderr is
+# always tiny for the sub-commands used here (verify banner / errors), so reading
+# stdout to completion first cannot deadlock.
+sub _ossl
+{
+    my @args = @_;
+    return ( undef, undef, -1 ) unless length $openssl && -x $openssl;
+    require IPC::Open3; require Symbol;
+    my $eh = Symbol::gensym();
+    my ( $out, $err ) = ( '', '' );
+    my ( $in, $oh );
+    my $pid = eval { IPC::Open3::open3( $in, $oh, $eh, $openssl, @args ) };
+    return ( undef, undef, -1 ) unless $pid;
+    close $in;
+    { local $/; $out = <$oh> // ''; $err = <$eh> // ''; }
+    waitpid $pid, 0;
+    return ( $out, $err, $? >> 8 );
+}
+
+# Concatenate every CA-cache cert and trust-bundle cert into one temp CAfile, so
+# openssl can find each CRL's issuer when verifying.  Returns the path or undef.
+sub _crl_build_cafile
+{
+    require File::Temp;
+    my ( $fh, $path ) =
+        eval { File::Temp::tempfile( 'ptcrlca-XXXXXX', TMPDIR => 1, SUFFIX => '.pem' ) };
+    return undef unless $fh;
+    binmode $fh;
+    my $n = 0;
+    for my $d ( $dir, $trust_dir )
+    {
+        next unless length $d && -d $d;
+        opendir my $dh, $d or next;
+        for my $e ( sort readdir $dh )
+        {
+            next if $e =~ /^\./;
+            next unless $e =~ /\.(pem|crt|cer)$/i;
+            open my $cf, '<', "$d/$e" or next;
+            local $/; my $c = <$cf>; close $cf;
+            if ( defined $c && $c =~ /-----BEGIN CERTIFICATE-----/ ) { print $fh $c, "\n"; $n++; }
+        }
+        closedir $dh;
+    }
+    close $fh;
+    return $n ? $path : do { unlink $path; undef };
+}
+
+# Collect the CRL distribution-point URLs to prime, de-duplicated, from:
+#   (a) the CDPs of the cached CA certs (intermediates),
+#   (b) the CRL_URL_MANIFEST of URLs seen on submitted certs,
+#   (c) the PRIME_CRL_URLS static list.
+sub _crl_harvest_urls
+{
+    my ( @urls, %seen );
+    my $add = sub {
+        for my $raw (@_)
+        {
+            next unless defined $raw && length $raw;
+            ( my $u = $raw ) =~ s/^\s+//;    # copy: never mutate the caller's
+            $u =~ s/\s+\z//;                 # value (e.g. a read-only $1 capture)
+            next unless length $u && $u =~ m{^https?://}i;
+            push @urls, $u unless $seen{$u}++;
+        }
+    };
+
+    if ( length $dir && -d $dir )
+    {
+        opendir my $dh, $dir or return ();
+        for my $e ( sort readdir $dh )
+        {
+            next if $e =~ /^\./;
+            next unless $e =~ /\.(pem|crt|cer)$/i;
+            my ($out) = _ossl( 'x509', '-in', "$dir/$e", '-noout',
+                               '-ext', 'crlDistributionPoints' );
+            next unless defined $out;
+            while ( $out =~ m{URI:\s*(https?://\S+)}g ) { $add->($1); }
+        }
+        closedir $dh;
+    }
+
+    my $man = $CRLCFG{CRL_URL_MANIFEST};
+    if ( defined $man && length $man && -r $man )
+    {
+        if ( open my $mh, '<', $man )
+        {
+            while ( my $l = <$mh> ) { chomp $l; $add->($l); }
+            close $mh;
+        }
+    }
+
+    $add->( split /[\s,]+/, $CRLCFG{PRIME_CRL_URLS} )
+        if defined $CRLCFG{PRIME_CRL_URLS} && length $CRLCFG{PRIME_CRL_URLS};
+
+    return @urls;
+}
+
+# ---- proxy-exclude / LOCAL_NETWORK routing ---------------------------------
+# A compact port of decode_cer.mpl's LOCAL_NETWORK matcher, so the primer reaches
+# the SAME internal hosts directly that the web app does. Entries (comma OR
+# semicolon separated) are hostname globs (*,?), single IPs, or CIDRs (v4/v6).
+sub _px_pack
+{
+    my $ip = shift;
+    require Socket;
+    my $p4 = eval { Socket::inet_pton( Socket::AF_INET(), $ip ) };
+    return ( Socket::AF_INET(), $p4 ) if defined $p4 && length $p4 == 4;
+    my $p6 = eval { Socket::inet_pton( Socket::AF_INET6(), $ip ) };
+    return ( Socket::AF_INET6(), $p6 ) if defined $p6 && length $p6 == 16;
+    return ();
+}
+
+sub _px_looks_like_ip { defined $_[0] && ( $_[0] =~ /\A[0-9.]+\z/ || $_[0] =~ /:/ ) }
+
+sub _px_parse
+{
+    my $src = defined $_[0] ? $_[0] : '';
+    return if $PX_SRC eq $src;                        # already parsed this value
+    @PX_GLOBS = (); @PX_NETS = (); $PX_SRC = $src;
+    require Socket;
+    for my $raw ( split /[;,]/, $src )
+    {
+        ( my $e = $raw ) =~ s/^\s+//; $e =~ s/\s+\z//;
+        next unless length $e;
+        if ( $e =~ m{^([0-9A-Fa-f:.]+)/(\d+)$} )      # CIDR
+        {
+            my ( $addr, $plen ) = ( $1, $2 );
+            my ( $fam, $pk ) = _px_pack($addr);
+            next unless defined $pk;
+            my $max = ( $fam == Socket::AF_INET() ) ? 32 : 128;
+            next if $plen > $max;
+            push @PX_NETS, [ $fam, $pk, $plen ];
+        }
+        elsif ( _px_looks_like_ip($e) )               # single IP -> /32 or /128
+        {
+            my ( $fam, $pk ) = _px_pack($e);
+            next unless defined $pk;
+            push @PX_NETS, [ $fam, $pk, ( $fam == Socket::AF_INET() ? 32 : 128 ) ];
+        }
+        else                                          # hostname glob (case-insensitive)
+        {
+            my $re = quotemeta lc $e;
+            $re =~ s/\\\*/.*/g;                        # * -> .*
+            $re =~ s/\\\?/./g;                         # ? -> .
+            push @PX_GLOBS, qr/\A$re\z/;
+        }
+    }
+}
+
+sub _px_net_match
+{
+    my ( $a, $net, $plen ) = @_;
+    my $full = int( $plen / 8 );
+    my $rem  = $plen % 8;
+    return 0 if $full && substr( $a, 0, $full ) ne substr( $net, 0, $full );
+    return 1 if $rem == 0;
+    my $mask = 0xFF & ( 0xFF << ( 8 - $rem ) );
+    return ( ord( substr( $a, $full, 1 ) ) & $mask )
+        == ( ord( substr( $net, $full, 1 ) ) & $mask );
+}
+
+sub _px_ip_in_nets
+{
+    my $ip = shift;
+    return 0 unless @PX_NETS;
+    my ( $fam, $pk ) = _px_pack($ip);
+    return 0 unless defined $pk;
+    for my $n (@PX_NETS)
+    {
+        next unless $n->[0] == $fam;
+        return 1 if _px_net_match( $pk, $n->[1], $n->[2] );
+    }
+    return 0;
+}
+
+# Extract the host from an http(s) URL (strips userinfo, port, IPv6 brackets).
+sub _url_host
+{
+    my ($u) = @_;
+    return '' unless defined $u;
+    return lc $1 if $u =~ m{^[a-zA-Z][\w+.-]*://(?:[^/\@]*\@)?\[([^\]]+)\]};  # [IPv6]
+    return lc $1 if $u =~ m{^[a-zA-Z][\w+.-]*://(?:[^/\@]*\@)?([^/:\s]+)};
+    return '';
+}
+
+# True if $host should bypass the proxy. Hostname globs match the name; CIDR/IP
+# entries match a literal-IP host, else the host is resolved and its addresses are
+# checked. DNS is consulted only when a CIDR exists and the name matched no glob.
+sub _px_host_is_local
+{
+    my ($host) = @_;
+    return 0 unless defined $host && length $host;
+    ( my $h = lc $host ) =~ s/^\[//; $h =~ s/\]$//;
+    for my $re (@PX_GLOBS) { return 1 if $h =~ $re; }
+    return 0 unless @PX_NETS;
+    return 1 if _px_looks_like_ip($h) && _px_ip_in_nets($h);
+    my @ips;
+    eval {
+        require Socket;
+        my ( $err, @res ) =
+            Socket::getaddrinfo( $h, '', { socktype => Socket::SOCK_STREAM() } );
+        unless ($err)
+        {
+            for my $ai (@res)
+            {
+                my ( $e2, $ipstr ) = Socket::getnameinfo(
+                    $ai->{addr}, Socket::NI_NUMERICHOST(), Socket::NIx_NOSERV() );
+                push @ips, $ipstr unless $e2;
+            }
+        }
+        1;
+    };
+    for my $ip (@ips) { return 1 if _px_ip_in_nets($ip); }
+    return 0;
+}
+
+# Point an LWP UA at the proxy iff one is configured AND the target is not in the
+# proxy-exclude set; an excluded (internal) host is fetched directly. With no
+# proxy configured, honour the environment's proxy vars as before.
+sub _apply_proxy
+{
+    my ( $ua, $url ) = @_;
+    if ( !length $proxy ) { $ua->env_proxy; return 'env'; }
+    my $host = _url_host($url);
+    return 'direct' if length $host && _px_host_is_local($host);   # internal -> no proxy
+    $ua->proxy( [ 'http', 'https' ], $proxy );
+    return 'proxy';
+}
+
+# Fetch one CRL as raw bytes (proxy-aware, binary - NOT fetch(), which base64-
+# mangles binary).  Primer size cap is generous (the point is to warm the big
+# lists the request path skips).  Returns the DER/PEM body or undef.
+sub _crl_fetch_der
+{
+    my ($url) = @_;
+    require LWP::UserAgent;
+    my $ua = LWP::UserAgent->new( timeout => $timeout,
+                                  agent   => "prime_trust/$VERSION crl" );
+    _apply_proxy( $ua, $url );
+    $ua->max_size( 25_000_000 );
+    my $resp = eval { $ua->get($url) };
+    return undef unless $resp && $resp->is_success;
+    return undef if $resp->header('Client-Aborted');     # truncated -> never cache
+    my $body = $resp->content;
+    return undef unless defined $body && length $body;
+    if ( $body =~ /-----BEGIN X509 CRL-----(.+?)-----END X509 CRL-----/s )
+    {
+        my $d = MIME::Base64::decode_base64($1);
+        return ( defined $d && length $d ) ? $d : undef;
+    }
+    return $body;                                         # assume DER
+}
+
+# Verify a CRL's signature against the CA bundle (openssl crl -CAfile ... prints
+# "verify OK").  Returns 1 on success.
+sub _crl_verify_der
+{
+    my ( $der, $bundle ) = @_;
+    return 0 unless defined $bundle && -s $bundle;
+    require File::Temp;
+    my ( $fh, $tmp ) =
+        eval { File::Temp::tempfile( 'ptcrl-XXXXXX', TMPDIR => 1, SUFFIX => '.crl' ) };
+    return 0 unless $fh;
+    binmode $fh; print $fh $der; close $fh;
+    my $inform = ( $der =~ /-----BEGIN/ ) ? 'PEM' : 'DER';
+    my ( undef, $err, $rc ) =
+        _ossl( 'crl', '-in', $tmp, '-inform', $inform, '-CAfile', $bundle, '-noout' );
+    unlink $tmp;
+    my $txt = defined $err ? $err : '';
+    return ( defined $rc && $rc == 0 && $txt =~ /verify OK/i ) ? 1 : 0;
+}
+
+# openssl text date ("MMM D HH:MM:SS YYYY GMT") -> epoch, or undef. The month map
+# is built per call on purpose: a file-scope "our %H = (...)" would be assigned
+# only when execution reaches it, which is AFTER the main passes that call this.
+sub _crl_date_epoch
+{
+    my ($s) = @_;
+    return undef unless defined $s
+        && $s =~ /(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})\s*GMT/;
+    my %mon = ( Jan => 0, Feb => 1, Mar => 2, Apr => 3, May => 4, Jun => 5,
+                Jul => 6, Aug => 7, Sep => 8, Oct => 9, Nov => 10, Dec => 11 );
+    return undef unless exists $mon{$1};
+    require Time::Local;
+    return eval { Time::Local::timegm( $5, $4, $3, $2, $mon{$1}, $6 - 1900 ) };
+}
+
+# Parse "openssl crl -text" into decode_cer's hex-keyed index. HEXSERIAL matches
+# decode_cer _hexnorm(): uppercase, leading zeros stripped ('0' if it empties).
+sub _crl_index_der
+{
+    my ($der) = @_;
+    require File::Temp;
+    my ( $fh, $tmp ) =
+        eval { File::Temp::tempfile( 'ptcrl-XXXXXX', TMPDIR => 1, SUFFIX => '.crl' ) };
+    return undef unless $fh;
+    binmode $fh; print $fh $der; close $fh;
+    my $inform = ( $der =~ /-----BEGIN/ ) ? 'PEM' : 'DER';
+    my ( $out, undef, $rc ) =
+        _ossl( 'crl', '-in', $tmp, '-inform', $inform, '-noout', '-text' );
+    unlink $tmp;
+    return undef unless defined $out && ( !defined $rc || $rc == 0 );
+
+    my %list;
+    my $nu = ( $out =~ /Next Update:\s*([^\n]+)/ ) ? _crl_date_epoch($1) : undef;
+    while ( $out =~ /Serial Number:\s*([0-9A-Fa-f]+)[^\n]*\n\s*Revocation Date:\s*([^\n]+)/g )
+    {
+        my ( $ser, $rd ) = ( uc $1, _crl_date_epoch($2) );
+        $ser =~ s/^0+//; $ser = '0' unless length $ser;    # == decode_cer _hexnorm
+        $list{$ser} = defined $rd ? $rd : 1;
+    }
+    return { nu => $nu, list => \%list, fmt => 'hex' };
+}
+
+# Atomically write the Storable index (O_EXCL|O_NOFOLLOW temp -> rename), handing
+# ownership to the cache dir's owner when running as root (the web user reads it).
+sub _crl_store_idx
+{
+    my ( $path, $idx ) = @_;
+    require Storable; require Fcntl; require File::Basename;
+    my $d = File::Basename::dirname($path);
+    my $NOFOLLOW = eval { Fcntl::O_NOFOLLOW() } || 0;
+    my $flags = Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL() | $NOFOLLOW;
+    my ( $tmp, $fh );
+    for ( 1 .. 8 )
+    {
+        $tmp = sprintf '%s/.ptcrl-%s.tmp', $d, _rand_hex(16);
+        last if sysopen( $fh, $tmp, $flags, 0644 );
+        undef $fh;
+    }
+    return 0 unless $fh;
+    binmode $fh;
+    my $ok = eval { Storable::nstore_fd( $idx, $fh ); 1 };
+    if ( defined $web_uid ) { _web_chown($fh); }                 # explicit web owner
+    elsif ( $> == 0 ) { my @ds = stat $d;                        # else inherit the dir owner
+            chown $ds[4], $ds[5], $fh if @ds && ( $ds[4] || $ds[5] ); }
+    unless ( $ok && close $fh ) { unlink $tmp; return 0; }
+    rename $tmp, $path or do { unlink $tmp; return 0; };
+    return 1;
+}
+
+sub prime_crls
+{
+    my %st = ( urls => 0, fetched => 0, written => 0, fresh => 0,
+               unverified => 0, failed => 0 );
+
+    return { status => 'FAILED',
+             error => 'openssl not found (set OPENSSL_BIN or --openssl)' }
+        unless length $openssl && -x $openssl;
+    return { status => 'FAILED',
+             error => 'no CRL cache dir (set CRL_CACHE or --crl-cache)' }
+        unless length $crl_cache;
+    if ( !$dry && !-d $crl_cache )
+    {
+        File::Path::make_path( $crl_cache, { mode => 0700 } );
+        _web_chown($crl_cache);          # a freshly-created cache dir must be web-writable
+        # Creating the dir almost always means the path is wrong: the web app's CRL
+        # cache already exists. Warn loudly so a mismatch is caught at once.
+        warn "crl-cache: CREATED $crl_cache - it did not exist, which usually means it "
+           . "is NOT the directory the web app reads (CRL_CACHE). Point both at the same "
+           . "path: set CRL_CACHE in the shared config and remove any --crl-cache / --dir "
+           . "override from the prime command, then make the dir owned by the web user "
+           . "(set WEB_USER / --owner, or pre-create it).\n";
+    }
+    elsif ( $> == 0 && !defined $web_uid )
+    {
+        my @ds = stat $crl_cache;        # existing dir owned by root -> web app locked out
+        warn "crl-cache: $crl_cache is owned by root; the web app will not be able to "
+           . "update the indexes. chown it to the web user, or set WEB_USER / --owner.\n"
+            if @ds && $ds[4] == 0;
+    }
+
+    my @urls = _crl_harvest_urls();
+    $st{urls} = scalar @urls;
+    return { status => 'ok', count => 0, changed => 0,
+             note => "no CRL URLs to prime -> $crl_cache" } unless @urls;
+
+    my $bundle = _crl_build_cafile();
+    return { status => 'FAILED', error => 'could not build a CA verification bundle' }
+        unless defined $bundle;
+
+    require Digest::MD5;
+    for my $url (@urls)
+    {
+        next unless defined $url && length $url;        # belt-and-suspenders
+        my $base = "$crl_cache/" . Digest::MD5::md5_hex($url);
+        my $idxf = "$base.idx";
+        if ( !$force_crl && -f $idxf )
+        {
+            my $old = eval { require Storable; Storable::retrieve($idxf) };
+            if ( ref $old eq 'HASH' && $old->{v}
+                 && time <= ( $old->{exp} // $old->{nu} // 0 ) )
+            {
+                $st{fresh}++; next;                    # cached index still fresh
+            }
+        }
+        my $der = _crl_fetch_der($url);
+        if ( !defined $der ) { $st{failed}++; warn "crl-cache: fetch failed: $url\n"; next; }
+        $st{fetched}++;
+        if ( !_crl_verify_der( $der, $bundle ) )
+        {
+            $st{unverified}++;
+            warn "crl-cache: signature not verified (issuer not in CA cache / trust bundle?): $url\n";
+            next;
+        }
+        my $idx = _crl_index_der($der);
+        if ( !$idx || !defined $idx->{nu} )
+        {
+            $st{failed}++;
+            warn "crl-cache: could not parse/index (openssl crl -text): $url\n";
+            next;
+        }
+        $idx->{v}   = 1;
+        my $cap = time + 7 * 86400;                    # match _crl_load's 7-day cap
+        $idx->{exp} = ( defined $idx->{nu} && $idx->{nu} < $cap ) ? $idx->{nu} : $cap;
+        next if $dry;
+        if ( _crl_store_idx( $idxf, $idx ) )
+        {
+            unlink "$base.toobig";                     # let the web tool use this index
+            $st{written}++;
+        }
+        else { $st{failed}++; warn "crl-cache: could not write index $idxf\n"; }
+    }
+    unlink $bundle if defined $bundle && -f $bundle;
+
+    return {
+        status  => 'ok',
+        count   => $st{written},
+        changed => ( $st{written} ? 1 : 0 ),
+        note    => sprintf(
+            '%d URLs: %d written, %d fresh, %d unverified, %d failed -> %s',
+            @st{qw/urls written fresh unverified failed/}, $crl_cache ),
+    };
 }

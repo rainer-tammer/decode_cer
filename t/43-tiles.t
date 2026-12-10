@@ -38,7 +38,8 @@ use warnings 'redefine', 'once';
 main::load_decls(
     'sub _norm_tool', 'sub _tool_url', 'sub _current_tool',
     'sub _tool_defs', 'sub _tile_icon', 'sub _render_tiles',
-    'sub _deploy_env',   # _render_tiles' read-only-FS probe gate calls this
+    'sub _deploy_env',   # _render_tiles' probe gate uses this for the mode
+    'sub _rwprobe_enabled',   # _render_tiles' ?rwprobe=1 gate calls this
     'sub _primed_data_alerts', 'sub _primed_data_status',  # reference-data warning box
     'sub _cipher_policy_path',
 );

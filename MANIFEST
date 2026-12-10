@@ -37,6 +37,9 @@ decode_cer.cfg.sample
 decode_cer.css
 decode_cer.mpl
 decode_cer.svg
+DEVELOPER
+DEVELOPER.html
+DEVELOPER.md
 diag_cache.pl
 Features
 Features.html
@@ -62,6 +65,7 @@ help/06-ct-log-list-prime.a3.pdf
 help/07-trust-verification.a3.pdf
 help/08-jwk-jwks-decode.a3.pdf
 help/09-cipher-rating.a3.pdf
+help/10-crl-priming.a3.pdf
 imageconvert.pl
 INSTALL
 INSTALL-additional-Perl-modules-SLES15-SP7
@@ -172,7 +176,11 @@ t/86-online-cert-scrape.t
 t/87-eku-advisory.t
 t/88-leaf-hygiene.t
 t/89-e2e-cgi.t
+t/90-identity-purpose.t
+t/91-ct-policy.t
+t/92-crl-prime.t
+t/93-config-view.t
+t/94-proxy-exclude.t
+t/95-email-config.t
 t/testlib.pl
 tools/gen-help-pdf.sh
-META.yml                                 Module YAML meta-data (added by MakeMaker)
-META.json                                Module JSON meta-data (added by MakeMaker)

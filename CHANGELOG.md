@@ -7,105 +7,110 @@ the project aims to follow [Semantic Versioning](https://semver.org/).
 The `$VERSION` string in `decode_cer.mpl` is the authoritative build number and
 is stamped into the rendered documentation.
 
-## [1.4.1] - 2026-12-06
+## [1.4.2] - 2026-12-10
 
-Sharpens trust reporting for the cross-signed-root migration (Sectigo legacy roots
-→ modern single-purpose roots), and adds several leaf-hygiene checks. All of this
-applies to every tool that builds a chain, since the trust table and chain diagram
-render through one shared path (`chain_controls` → `trust_section` / `render_chain`).
+A large release: nightly CRL cache priming, a read-only config viewer and a
+file-system permission probe, service-identity and purpose validation, a
+Certificate Transparency policy verdict, and sharper browser-distrust reporting
+for the cross-signed-root migration.
 
-### Changed (CSR generator defaults)
-- **Default RSA key size 2048 → 3072** and **default EC curve P-256 → P-384.** Both
-  lift the new-key default to 128-bit-equivalent / CNSA 1.0 and sit ahead of the 2030
-  NIST deprecation of RSA-2048 and P-256. Every size/curve stays selectable (2048 and
-  P-256 included for maximum legacy reach); only the pre-selected value changed. The
-  out-of-range-config fallback was moved in step (→ 3072 / P-384), so a mis-set
-  `CSR_DEFAULT_*` can't silently downgrade below the shipped default. No existing
-  certificate or key is affected — this only changes what the "New CSR" form starts on.
-  (RSA 3072 is universally supported; P-384 is supported by every browser/OS of the
-  last ~15 years. The signature digest default is unchanged at sha256.)
+### CRL handling
+- **Nightly CRL priming** (`prime_trust.pl --crl`, opt-in via `PRIME_CRL`):
+  pre-fetches, signature-verifies (configured `openssl`) and indexes CRLs into
+  `CRL_CACHE`, so a request never pays the cold-fetch + first-parse cost. URLs come
+  from cached intermediates' CDPs, an optional `CRL_URL_MANIFEST`, and
+  `PRIME_CRL_URLS`; cache lifetime follows each CRL's `nextUpdate` (`--force-crl`
+  overrides). It also warms oversized CRLs the request path skips. A failure never
+  touches the trust bundles.
+- **Full revoked list as CSV.** A decoded CRL offers a *Download CSV (N entries)*
+  link over every revoked serial (`serial_hex, serial_dec, revocation_date_utc,
+  reason`); the on-page table still shows the first 50.
+- **`.crl` and `.tpmdevcrt`** added to the upload picker.
 
-### Added (leaf hygiene)
-- **No SubjectAltName (CN-only).** An end-entity certificate with no SAN is flagged:
-  modern browsers match the hostname against the SAN only and ignore the CN.
-- **Insufficient embedded SCTs vs Chrome's CT count policy.** A CT-logged leaf
-  (≥1 embedded SCT) carrying fewer than Chrome expects for its lifetime (2 for
-  ≤180 days, otherwise 3) is flagged. Certs with no embedded SCTs are not flagged
-  (they may be internal, or receive SCTs via OCSP stapling / the TLS handshake), so
-  internal certificates are not false-flagged.
-- **OCSP must-staple (RFC 7633).** A leaf carrying the TLS Feature `status_request`
-  extension is noted; the online check additionally flags when must-staple is set but
-  the server stapled no OCSP response (enforcing clients hard-fail).
-- **Position-aware SHA-1.** The SHA-1 signature warning now distinguishes a SHA-1
-  leaf/intermediate (rejected by modern browsers) from a SHA-1 self-signed root
-  (acceptable — the signature is not checked, the root is trusted by key).
-- The over-length-validity check remains issue-date-keyed (CA/B Forum SC-081:
-  398/200/100/47 days by `notBefore`) and anchor-aware: the cap applies only to a
-  publicly-anchored leaf; a certificate anchored only in the customer trust store is
-  treated as internal and the check is skipped (determined by trust path, not name).
+### prime_trust.pl
+- Requires an explicit **`--run`** (fetch + write) or **`--dry-run`** (preview); a
+  bare call prints help. The container passes `--run` automatically; update any
+  hand-written cron line to `prime_trust.pl --run`.
+- Honours **`LOCAL_NETWORK`** and a new **`--proxy-exclude`** (hostname globs, IPs,
+  CIDRs), so internal CRL hosts are fetched directly instead of through the proxy.
+- **`--email`** takes `from=`/`smtp=`/auth and a new `PRIMER_EMAIL_TO` from the
+  shared `SMTP_*` config, so a scheduled run can be a bare `--run --email`.
+- **Ownership**: `--owner` / `WEB_USER` / `WEB_GROUP` chown the caches the primer
+  writes to the web user; the root-owned trust dir is left alone. CRL and CA caches
+  default to the shared `CRL_CACHE` / `CA_CACHE`, matching the web app.
+- Summary gains an always-shown `crl-cache` line (with the resolved path) and
+  per-row labels in the e-mail.
 
-### Testing / build
-- New `t/89-e2e-cgi.t`: an end-to-end smoke test that runs the real CGI against
-  pasted certificates and asserts the rendered HTML (no-SAN, must-staple, Ed25519).
-  It needs the tool's runtime (`Crypt::OpenSSL::X509`) and openssl, so it skips in a
-  minimal environment and skips just the Ed25519 part on an older openssl; the same
-  warnings are also covered at source level in `t/88`.
-- New `make container_test` target: runs the full suite inside the built container
-  image, against the real deployed runtime (linked Perl modules, OpenSSL 3.5.x,
-  perl-core's `prove`) — where the end-to-end tests actually execute. Linux + podman
-  only, like the other container targets.
+### Admin diagnostics
+- **Read-only config viewer** at `?config`, gated by `ALLOW_CONFIG_DISPLAY` (default
+  0): every whitelisted variable with its current / default / allowed values and
+  source; secrets shown as `***`.
+- **File-system permission probe** at `?rwprobe=1`, gated by `ALLOW_RWPROBE` (default
+  0; the container also honours `DECODE_CER_RWPROBE`). Writes a test file as the web
+  user into each cache/trust path and reports owner, writability and a verdict —
+  catching a root-owned cache the web user can't update, or a web-writable trust
+  store. Works natively and in a container (where it also checks the read-only root
+  FS).
+- Both are linked from the **About** dialog when enabled.
 
-### Fixed
-- **Browser distrust is judged per store, on that store's own built path - not the
-  union of all stores' chains.** A certificate that validates via a trusted modern
-  root (e.g. Sectigo R46) in one store was wrongly shown as DISTRUSTED when a
-  distrusted legacy root (e.g. USERTrust RSA) appeared only in another store's path
-  or in the local cache (the cross-sign case). Each store's verdict now reflects the
-  root its own best path reaches; SCTNotAfter stays Chrome-only and full distrust
-  hits Chrome and Mozilla, as before.
+### Validation
+- **Service identity (RFC 9525 / 6125).** The hostname check now also matches IP
+  SANs (IPv4/IPv6 by packed form) and reports the match basis (DNS SAN / IP SAN /
+  legacy CN); a **Strict identity** option drops the CN fallback (SAN-only). No DNS
+  resolution.
+- **Purpose suitability.** An optional purpose selector (serverAuth, clientAuth,
+  codeSigning, …) gives a per-leaf *Suitable for X* verdict from the leaf EKU +
+  KeyUsage, independent of trust-store membership. Distinct from EKU chain-nesting
+  and from certificate-policy processing.
+- **CT policy verdict (display-only):** compliant / not-compliant / indeterminate,
+  from signature-valid SCTs on currently-qualified logs meeting Chrome's
+  count-by-lifetime and ≥2-operator-diversity policy. It never changes the trust
+  verdict and stays indeterminate (never a false fail) when SCTs or operator data are
+  absent. `prime_trust.pl` now writes a 5th CT-log operator column (older lists still
+  load) — re-run it to populate.
 
-### Added
-- **Distrusted terminal roots are badged in the chain diagram.** A self-signed root
-  that the leaf's earliest SCT puts past a Chrome SCTNotAfter date (or a full-distrust
-  date) is labelled `distrusted <browser>` and tinted, so a cross-signed fork shows
-  each terminal root's status at a glance.
-- **Cross-sign fork advisory.** When the stores' paths end at two or more distinct
-  roots and at least one is distrusted, a note explains that a client's verdict
-  depends on the path it builds and that the server should serve the chain reaching
-  the trusted root. Gated on ≥2 distinct roots, so a single-distrusted-root
-  certificate with no trusted alternative (e.g. a USERTrust-only vPro certificate) is
-  not wrongly told to "serve the modern chain" - it has none and must be reissued.
-- **Dual-use EKU advisory (clientAuth sunset).** A publicly-anchored leaf carrying
-  both `serverAuth` and `clientAuth` is flagged against CA/Browser Forum SC-081 / the
-  Chrome Root Program, which remove `clientAuth` from public TLS server certificates.
-  The wording is date-aware against the leaf's `notBefore`: a leaf issued on or after
-  **2027-03-15** gets a present-tense warning (Chrome rejects it — reissue
-  `serverAuth`-only), one issued earlier gets a forward-looking advisory (a future
-  reissue must drop `clientAuth`). Not shown for a `serverAuth`-only leaf, an
-  internal (not publicly anchored) certificate where mutual-TLS `clientAuth` is
-  legitimate, or a CA certificate. The EKU rule is independent of KeyUsage, which is
-  unaffected.
+### Trust reporting (cross-signed-root migration)
+- **Browser distrust is judged per store**, on that store's own built path — not the
+  union of all chains — so a cert validating via a trusted modern root is no longer
+  mislabelled DISTRUSTED because a distrusted legacy root appears in another store's
+  path or the cache. SCTNotAfter stays Chrome-only; full distrust hits Chrome and
+  Mozilla.
+- Distrusted terminal roots are **badged in the chain diagram**, and a **cross-sign
+  fork advisory** (only with ≥2 distinct roots) explains which chain to serve.
+- **Dual-use EKU / clientAuth sunset:** a publicly-anchored leaf carrying both
+  `serverAuth` and `clientAuth` is flagged against CA/B Forum SC-081, date-aware on
+  `notBefore` (present-tense warning from 2027-03-15, forward-looking before). Not
+  shown for internal or serverAuth-only leaves, or CA certs.
 
-### Documentation
-- New README chapter **"Key usage, EKU, and the clientAuth sunset"**: KeyUsage vs.
-  EKU (orthogonal; the RSA-leaf `keyEncipherment` that Let's Encrypt still issues is
-  not touched), the SC-081 timeline (intermediates single-purpose since 2025-06-15,
-  leaves `serverAuth`-only from 2027-03-15), and exactly what the tool flags.
+### Leaf hygiene
+- Flags **no SAN** (CN-only), **insufficient embedded SCTs** vs Chrome's count,
+  **OCSP must-staple** (and a missing staple on the online check), and
+  **position-aware SHA-1** (leaf/intermediate vs self-signed root). The over-length
+  validity cap stays issue-date-keyed (SC-081: 398/200/100/47 days by `notBefore`)
+  and applies only to a publicly-anchored leaf.
 
-### Testing / build (openssl detection)
-- `t/testlib.pl` `find_openssl()` now prefers `/usr/local/openssl/bin/openssl` (the
-  recommended AIX 3.x install location) **before** `/usr/bin/openssl`. On AIX 7.2,
-  whose system openssl is 1.0.2, the fixture-generating tests auto-pick the private
-  3.x build instead of needing `make test DECODE_CER_OPENSSL=…` forced. The explicit
-  override still wins when set. (The fixture tests also use a portable CSR +
-  `x509 -req -extfile` path that works on 1.0.2, so they pass either way.)
-- `perl Makefile.PL` now probes the openssl the suite will resolve and reports it:
-  a build older than 1.1.1 (AIX's 1.0.2, which lacks `-addext` / tlsfeature) prints a
-  recommendation to install OpenSSL ≥ 3.5.9 to `/usr/local/openssl`; a modern build
-  older than the deployed 3.5.9 gets a one-line parity note; ≥ 3.5.9 is confirmed
-  quietly. Advisory only — it never changes how the tests find openssl.
-- `make container_test` no longer passes `prove -Q`, so the in-container run shows
-  full per-file output instead of only the summary.
+### Formats & defaults
+- **BER (indefinite-length) CMS** now decodes, via an `openssl cms -cmsout` DER
+  re-encode fallback on a first-parse miss, so mGuard `.ecs.p7e` and SecurID
+  `.p7sp` / `.p7sx` envelopes render. `.p7e` / `.ecs.p7e` added to the CMS picker.
+- **New-CSR defaults** lifted to **RSA 3072** and **EC P-384** (every size/curve
+  still selectable; the out-of-range fallback moved in step; no existing key
+  affected — only the form's starting value).
+
+### Container & build
+- The one-time **OpenSSL base image is reused across base-image digest moves** —
+  keyed on the build recipe and the base image *family* (repo:tag), not the pinned
+  digest — so a routine UBI patch no longer forces a recompile (`REBUILD_OPENSSL=1`
+  forces one).
+- The build **no longer installs the distro `openssl-devel`**: the Perl XS modules
+  (`Net::SSLeay`, `Crypt::OpenSSL::*`) are compiled against the app's private
+  `/usr/local/openssl`, making the image independent of the distro's OpenSSL
+  packaging.
+- The web app honours **`$DECODE_CER_CFG`** for the admin config path (falling back
+  to `/etc/decode_cer.cfg`).
+- `find_openssl()` / `Makefile.PL` prefer `/usr/local/openssl` so the suite resolves
+  the private 3.x build on AIX. New `t/89-e2e-cgi.t` (end-to-end CGI smoke test) and
+  `make container_test` (full suite inside the image).
 
 ## [1.4.0] - 2026-12-06
 

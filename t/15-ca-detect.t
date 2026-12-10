@@ -19,9 +19,15 @@ my $dir = File::Temp::tempdir( CLEANUP => 1 );
 sub der { my $f = shift; local $/; open my $fh, '<:raw', $f or die; my $d = <$fh>; close $fh; $d }
 
 # 1. self-signed root with basicConstraints CA:TRUE and NO KeyUsage extension
-#    (a plain `req -x509` adds CA:TRUE + SKID but no keyUsage) -> a CA the old
-#    keyCertSign-only check would have missed.
-system("$openssl req -x509 -newkey rsa:2048 -nodes -keyout $dir/ca.key -subj /CN=NoKU-Root -days 2 -outform DER -out $dir/ca_noku.der 2>/dev/null");
+#    -> a CA the old keyCertSign-only check would have missed. Build it explicitly
+#    (CSR + `x509 -req -signkey -extfile`) rather than relying on `req -x509` to add
+#    CA:TRUE: that depends on the openssl.cnf in use, and the app's minimal container
+#    cnf has no [req]/v3_ca section, so `req -x509` there would emit no
+#    basicConstraints at all. The -extfile path is config-independent and works on
+#    openssl 1.0.2.
+{ open my $fh, '>', "$dir/ca_noku.ext" or die; print {$fh} "basicConstraints=critical,CA:TRUE\n"; close $fh; }
+system("$openssl req -new -newkey rsa:2048 -nodes -keyout $dir/ca.key -subj /CN=NoKU-Root -out $dir/ca.csr 2>/dev/null");
+system("$openssl x509 -req -in $dir/ca.csr -signkey $dir/ca.key -days 2 -extfile $dir/ca_noku.ext -outform DER -out $dir/ca_noku.der 2>/dev/null");
 is( _bc_is_ca( der("$dir/ca_noku.der") ), 1,
     'CA:TRUE root with no KeyUsage is detected as a CA' );
 

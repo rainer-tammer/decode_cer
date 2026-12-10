@@ -104,6 +104,20 @@ HSTS = max-age=63072000; includeSubDomains
 #CRL_TIMEOUT     = 30           # seconds per CRL/OCSP fetch
 #CRL_MAX         = 8000000      # bytes; larger CRLs are not fetched/parsed (8 MB default)
 #CRL_TOOBIG_TTL  = 21600        # seconds a "too big" CRL marker is cached (6h)
+#
+# CRL priming (optional): warm the CRL cache on the scheduled prime run so a
+# request never pays the cold-fetch + first-parse cost of a large list. Set
+# PRIME_CRL=1 to switch it on; the prime job then harvests CRL URLs from the
+# cached intermediates (and from CRL_URL_MANIFEST + PRIME_CRL_URLS), verifies and
+# indexes each into the CRL cache, honouring the CRL's nextUpdate for freshness.
+# openssl (OPENSSL_BIN, image-fixed) does the verify + index.
+#PRIME_CRL        = 0           # 1 = the prime run also pre-fetches/indexes CRLs
+#CRL_URL_MANIFEST = /www/certcache/spool/crl-urls.manifest  # URLs seen on submitted certs
+#PRIME_CRL_URLS   =             # extra CRL URLs to prime (comma/space separated)
+# Ownership of the primed files is handled automatically here: the entrypoint
+# pre-creates the cache dirs owned by the web user and prime_trust.pl writes each
+# file as that owner. On a bare (non-container) host set WEB_USER / WEB_GROUP (or
+# pass --owner=USER[:GROUP]) so the root prime hands the files to the web server.
 #OCSP_RETRY_DELAY = 1           # seconds before one OCSP retry (0 = no retry)
 #CA_CACHE_MAX    = 5000         # max certs kept in the CA cache
 #CONV_TMP_TTL    = 900          # seconds a conversion temp file lives
@@ -133,5 +147,6 @@ HSTS = max-age=63072000; includeSubDomains
 #SMTP_PASSWORD      =                   # AUTH LOGIN password (only with a user)
 #SMTP_PASSWORD_FILE =                   # read the password from this 0600 file instead
 #SMTP_REPLY_TO      = from              # from (requester) | envelope
+#PRIMER_EMAIL_TO    = ops@acme.com      # prime_trust.pl default summary recipient; lets PRIME_ARGS be a bare --email
 #SPOOL_DIR          =                   # empty = /www/certcache/spool (on the cache volume)
 #EMAIL_LOG          =                   # empty = <SPOOL_DIR>/email.log

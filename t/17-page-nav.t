@@ -57,24 +57,31 @@ for my $pg ( 'PEM CER Decode &ndash; Public Key', 'PKCS#12 / PFX decode',
 like( $src, qr/sub _result_topnav\b[\s\S]{0,400}>New query<\/a>[\s\S]{0,80}&#8592; Tools/,
       '_result_topnav renders New query then ← Tools' );
 
-#--- Read-only root-FS probe: triple-gated (container + env switch + query) ----#
-# The ?rwprobe=1 trigger is back, but it must render ONLY when all three hold:
-# a container deployment, the DECODE_CER_RWPROBE master switch, and the query
-# parameter. Any one alone must not enable it - so it is off in production (switch
-# defaults to 0) and inert on a native install.
+#--- permission / RO-FS probe: gated by _rwprobe_enabled AND the query ---------#
+# The ?rwprobe=1 trigger renders only when the probe is enabled (ALLOW_RWPROBE, or
+# DECODE_CER_RWPROBE in a container) AND the query parameter is present - so it is
+# off in production (both default off). It works natively and in a container, where
+# it additionally keys the container-only paths off _deploy_env.
 my ($rwprobe) = $src =~ /(# >>> RWPROBE.*?# <<< RWPROBE)/s;
 ok( $rwprobe, 'RWPROBE block located' );
 SKIP: {
     skip 'no RWPROBE block', 4 unless $rwprobe;
-    like( $rwprobe, qr/\$ENV\{DECODE_CER_RWPROBE\}/,
-          'gated on the DECODE_CER_RWPROBE master switch' );
-    like( $rwprobe, qr/_deploy_env\(\)\s*=~\s*\/\^Container/,
-          'gated on a container deployment (_deploy_env)' );
+    like( $rwprobe, qr/_rwprobe_enabled\s*\(\s*\)/,
+          'gated via _rwprobe_enabled()' );
     like( $rwprobe, qr/param\s*\(\s*['"]rwprobe['"]/,
           'triggered on demand by the ?rwprobe=1 query parameter' );
-    # the three conditions are AND-ed in a single gate (order: deploy, env, query)
-    like( $rwprobe, qr/_deploy_env\(\)[\s\S]{0,200}DECODE_CER_RWPROBE[\s\S]{0,160}param\s*\(\s*['"]rwprobe/,
-          'container, env-switch and query are combined in one gate (AND)' );
+    like( $rwprobe, qr/_rwprobe_enabled\(\)[\s\S]{0,120}param\s*\(\s*['"]rwprobe/,
+          'enable-check and query are combined in one gate (AND)' );
+    like( $rwprobe, qr/_deploy_env\(\)\s*=~\s*\/\^Container/,
+          'mode-aware: the container-only paths are keyed off _deploy_env' );
+}
+# the enable gate honours BOTH the config var and the container env switch
+my ($rwen) = $src =~ /(sub _rwprobe_enabled\b.*?^\})/sm;
+ok( $rwen, '_rwprobe_enabled block located' );
+SKIP: {
+    skip 'no _rwprobe_enabled', 2 unless $rwen;
+    like( $rwen, qr/\$ALLOW_RWPROBE/,             'enabled by the ALLOW_RWPROBE config var (native + container)' );
+    like( $rwen, qr/\$ENV\{DECODE_CER_RWPROBE\}/, 'enabled by the DECODE_CER_RWPROBE env (container)' );
 }
 
 done_testing();

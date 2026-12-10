@@ -16,7 +16,7 @@ Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.1**.
+> the package. Reflects **v1.4.2**.
 
 ---
 
@@ -47,7 +47,7 @@ container), plus licence.
 ## Input & formats
 
 - **Paste and/or upload**, combined into one decode: paste PEM text and/or select
-  one or more files (`.pem`, `.crt`, `.cer`, `.der`, `.key`, `.p7b`, `.p7c`,
+  one or more files (`.pem`, `.crt`, `.cer`, `.der`, `.key`, `.p7`, `.p7b`, `.p7c`,
   `.crl`, …).
 - **PEM, binary DER and PKCS#7** are all accepted; binary DER and PKCS#7 bundles
   are converted to PEM automatically (binary must be uploaded as a file, not
@@ -91,7 +91,10 @@ container), plus licence.
 - **Private keys** — type, size/curve and **public parameters only** (the private
   scalar is never shown); processed over **HTTPS only**.
 - **CRLs** — issuer, this/next-update, current-or-superseded status, revoked count,
-  a sample of revoked serials and their reason codes.
+  a sample of revoked serials and their reason codes. Binary DER and PEM CRLs are
+  both accepted (upload a `.crl`/`.der` file; the picker lists `.crl`). The on-page
+  table shows the first 50 revoked serials; a **Download CSV (N entries)** link
+  exports the *full* list (`serial_hex, serial_dec, revocation_date_utc, reason`).
 - **SPKI pin** (`pin-sha256`) shown per certificate alongside the fingerprints,
   each with a copy-to-clipboard button.
 
@@ -155,13 +158,36 @@ container), plus licence.
 - **Embedded SCTs** (Certificate Transparency, RFC 6962) — each leaf SCT shown with
   millisecond precision, and (when a CT log list is primed) its **signature
   verified** against the log key and the issuing CA, with a per-SCT badge
-  (✓ valid / ✗ invalid / ⚠ not verified) and the log's name. *Display only* — it
-  never changes the trust verdict and verifies the SCT signature, not the CT
-  policy (count/diversity, log qualification, inclusion proofs stay out of scope).
-  Needs `CryptX`; `prime_trust.pl` fetches and signature-checks the list. See
-  Scope and the README.
-- **Expiry countdown** and **hostname ↔ SAN/CN match** (RFC 6125; several
-  comma-separated names, each reported).
+  (✓ valid / ✗ invalid / ⚠ not verified) and the log's name. Needs `CryptX`;
+  `prime_trust.pl` fetches and signature-checks the list.
+- **CT policy verdict** (display-only) — a separate, leaf-level **compliant /
+  not-compliant / indeterminate** verdict applying the browser CT policy: the
+  signature-valid SCTs that come from a **currently-qualified** log
+  (usable/qualified/readonly; retired/rejected excluded) must meet the Chrome
+  **count-by-lifetime** threshold (2 for ≤180-day leaves, else 3) and span **≥2
+  distinct log operators** (from the log list's operator column). It **never**
+  changes the trust verdict, and degrades to **indeterminate** — never a false
+  fail — when the list isn't primed, lacks the operator column, or the leaf carries
+  no embedded SCTs (SCTs delivered via the TLS handshake or OCSP stapling, and
+  inclusion-proof verification, remain out of scope). Re-run `prime_trust.pl` to
+  populate the operator column. See Scope and the README.
+- **Expiry countdown**.
+- **Service-identity match (RFC 9525 / RFC 6125)** — check one or more
+  comma-separated **DNS names *or* IP addresses** against the leaf's SAN. DNS names
+  match `dNSName` SANs (single-label `*.` wildcard); **IP addresses match
+  `iPAddress` SANs** (IPv4 and IPv6, compared by packed form so `::1` ==
+  `0:0:…:1`); an IP is never matched against a DNS SAN or CN. Each result reports
+  the **basis** of the match (DNS SAN / IP SAN / legacy CN). A **Strict identity**
+  option disables the Common-Name fallback entirely (SAN-only, as RFC 9525
+  requires); without it, a CN-only match is still shown but flagged as legacy. The
+  check is pure string/byte comparison — it performs **no DNS resolution**.
+- **Purpose-aware validation** — optionally pick an application purpose
+  (`serverAuth`, `clientAuth`, `codeSigning`, `emailProtection`, `timeStamping`,
+  `OCSPSigning`) and get an explicit **"Suitable for *purpose*"** verdict for the
+  leaf: the purpose must be asserted by the leaf EKU (or the leaf is EKU-
+  unrestricted) **and** compatible with the leaf KeyUsage. This answers *"is this
+  certificate valid for this specific use?"* — distinct from the EKU-nesting check
+  above (does a purpose survive the chain) and from certificate-policy processing.
 - **Security warnings** — weak RSA (< 2048), SHA-1/MD5 signature, self-signed leaf,
   expired / not-yet-valid.
 - **Validity-period warning by issue date** — the max leaf lifetime cap
@@ -177,6 +203,15 @@ container), plus licence.
 - **CRL check** (opt-in) — fetched server-side, parsed once and cached as a compact
   on-disk serial index until `nextUpdate`; result *good / REVOKED / unknown* per
   certificate, with large-CRL handling.
+- **CRL priming** (opt-in; `prime_trust.pl --crl` / `PRIME_CRL`) — the nightly
+  priming job can pre-fetch, **signature-verify** and index CRLs into the same
+  cache, so a request never pays the cold-fetch + first-parse cost of a large list.
+  URLs are harvested from the **CDPs of the cached intermediates**, an optional
+  **manifest** of URLs seen on submitted certs (`CRL_URL_MANIFEST`) and a static
+  **`PRIME_CRL_URLS`** list; each index's lifetime is capped at the CRL's own
+  `nextUpdate` (a still-fresh index is skipped next run; `--force-crl` overrides).
+  Because the primer builds the serial index, it even warms CRLs the request path
+  would otherwise skip as oversized.
 - **OCSP check** (opt-in) — each non-root certificate queried live from its
   responder; the response signature is verified with `openssl` against the issuer's
   **full chain to a trusted root** (so a shared/delegated responder that chains
@@ -395,6 +430,10 @@ behind your network ACL.)*
   **e-mail summary**.
 - **Forward-proxy support** with a `LOCAL_NETWORK` exclude list for outbound
   CRL/OCSP/online checks.
+- **Read-only configuration viewer** (opt-in; `ALLOW_CONFIG_DISPLAY`) at `?config`,
+  showing every setting with its current value, default and allowed values. Secrets
+  are redacted (passwords as `***`, proxy credentials stripped), and nothing can be
+  changed through it — a quick way to confirm what the running instance actually uses.
 
 ---
 

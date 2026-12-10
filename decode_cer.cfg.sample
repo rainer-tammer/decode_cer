@@ -109,6 +109,23 @@
 #CRL_TIMEOUT    = 30           # seconds
 #CRL_MAX        = 8_000_000    # bytes; larger CRLs are not fetched/parsed (large public-CA CRLs exceed 6 MB)
 #CRL_TOOBIG_TTL = 21600        # seconds a "too big" marker is cached (6h)
+#
+# CRL priming (optional): when CRL_URL_MANIFEST is set to a web-user-writable
+# path, each decode appends the CRL distribution-point URLs seen on submitted
+# certificates to it, so the nightly priming script can pre-fetch and index those
+# (big issuing-CA) CRLs. Empty = off. See prime_trust.pl --crl.
+#CRL_URL_MANIFEST = /www/certcache/spool/crl-urls.manifest
+#
+# The keys below are read by prime_trust.pl (not the web tool) to pre-warm the
+# CRL cache on the nightly run; they are listed here so one config drives both.
+#PRIME_CRL      = 0            # 1 = prime_trust.pl pre-fetches/verifies/indexes CRLs
+#PRIME_CRL_URLS =              # extra CRL URLs to prime (comma/space separated)
+#
+# prime_trust.pl runs as root but writes caches the web app must update. It chowns
+# each file/dir it writes to this web-server owner (also --owner=USER[:GROUP]); when
+# unset it inherits the owner of the (pre-created) cache dir instead.
+#WEB_USER       = nobody       # web-server user that owns the cache files/dirs
+#WEB_GROUP      =              # web-server group (default: WEB_USER's primary group)
 # OCSP: a responder that is unreachable or answers with a soft tryLater/
 # internalError is retried ONCE after this many seconds, then shown as a warning.
 # 0 disables the retry (no blocking pause). A single pause per affected cert.
@@ -322,6 +339,13 @@
 # TLS has no plaintext fallback, and every send is logged. The SMTP_* block is
 # generic (reusable by any later mail feature).
 #
+# Read-only configuration viewer at /cgi-bin/decode_cer.mpl?config, showing every
+# config variable with its current value, compiled-in default and allowed values.
+# Secret values (passwords, proxy auth) are redacted; nothing can be changed there.
+# OFF by default; enable only where exposing the (non-secret) configuration is OK.
+#ALLOW_CONFIG_DISPLAY = 0               # 0|1 enable the ?config viewer
+#ALLOW_RWPROBE        = 0               # 0|1 enable the ?rwprobe=1 permission/RO-FS probe (writes a test file as the web user to each cache/trust path and reports owner, writability and verdict; no secrets). Works natively and in a container; the container image also honours the DECODE_CER_RWPROBE env switch
+#
 #ALLOW_CSR_MAIL     = 0                 # 0|1 master switch
 # Open-relay controls for the composer (all optional; empty = unrestricted):
 #CSR_MAIL_SENDER_DOMAINS =              # comma-separated allowed From: domains. When
@@ -339,6 +363,7 @@
 #SMTP_PASSWORD      =                   # AUTH LOGIN password (only with a user; keep this file 0640 if set)
 #SMTP_PASSWORD_FILE =                   # read the password from this 0600 file instead (wins over SMTP_PASSWORD)
 #SMTP_REPLY_TO      = from              # from (requester) | envelope (service mailbox)
+#PRIMER_EMAIL_TO    = ops@acme.com      # prime_trust.pl only: default summary recipient; lets the nightly job run as `prime_trust.pl --run --email` (to= from here, from=/smtp= from SMTP_ENVELOPE_FROM/SMTP_SERVER)
 #SPOOL_DIR          =                   # mail spool dir; empty = <cache root>/spool (sibling of crl/cache/tmp)
 #EMAIL_LOG          =                   # send log; empty = <SPOOL_DIR>/email.log (dir must be web-writable)
 

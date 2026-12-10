@@ -50,8 +50,10 @@ run_prime() {
         PRIME_ARGS=$(tr '\0' '\n' < /proc/1/environ | sed -n 's/^PRIME_ARGS=//p' | head -n1)
     fi
     echo "$(date '+%F %T') prime_trust: start" >&2
+    # --run is required for the primer to do work (a bare call just prints help).
+    # A --dry-run in PRIME_ARGS still wins over it (writes nothing).
     # shellcheck disable=SC2086
-    /usr/bin/perl /opt/decode_cer/bin/prime_trust.pl --config "$CFG" ${PRIME_ARGS:-}
+    /usr/bin/perl /opt/decode_cer/bin/prime_trust.pl --config "$CFG" --run ${PRIME_ARGS:-}
     rc=$?
     # S8: no root-run recursive chown over the web-writable cache. prime_trust.pl
     # writes each cache file AS the web user (fchown on the open handle, N1), so

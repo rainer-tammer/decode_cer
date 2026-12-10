@@ -13,6 +13,7 @@ use Test::More;
 use FindBin ();
 use File::Temp ();
 require "$FindBin::Bin/testlib.pl";
+use MIME::Base64 ();
 
 BEGIN {
     eval { require Crypt::X509; require Crypt::OpenSSL::X509; 1 }
@@ -44,6 +45,11 @@ my $withsan    = mkleaf( 'withsan', 'subjectAltName=DNS:withsan.example' );
 # so it works on any openssl, not just those that know the "tlsfeature" name.
 my $muststaple = mkleaf( 'ms',
     "1.3.6.1.5.5.7.1.24=DER:30:03:02:01:05\nsubjectAltName=DNS:ms.example" );
+my $ipsan = mkleaf( 'ipsan', 'subjectAltName=IP:192.0.2.10' );
+my $svr   = mkleaf( 'svr',
+    "subjectAltName=DNS:svr.example\n"
+  . "extendedKeyUsage=serverAuth,clientAuth\n"
+  . "keyUsage=digitalSignature,keyEncipherment" );
 
 # a self-contained Ed25519 cert - the algorithm that needs OpenSSL >=1.1.1, so a
 # clean decode proves the pure-Perl parsing path handles it. Older openssl cannot
@@ -59,9 +65,10 @@ if ( -s "$dir/ed.pem" )
 # POST a pasted certificate to the CGI and return the rendered HTML
 sub decode_pem
 {
-    my $pem = shift;
-    ( my $v = $pem ) =~ s/([^A-Za-z0-9_.~-])/sprintf('%%%02X',ord $1)/ge;   # urlencode value
-    my $body = "p_cert=$v";
+    my ( $pem, %extra ) = @_;
+    my $enc = sub { ( my $v = shift ) =~ s/([^A-Za-z0-9_.~-])/sprintf('%%%02X',ord $1)/ge; $v };
+    my $body = 'p_cert=' . $enc->($pem);
+    $body .= "&$_=" . $enc->( $extra{$_} ) for sort keys %extra;   # extra form fields
     open my $bf, '>', "$dir/req.body" or die; print $bf $body; close $bf;
     local $ENV{REQUEST_METHOD}    = 'POST';
     local $ENV{CONTENT_TYPE}      = 'application/x-www-form-urlencoded';
@@ -69,6 +76,20 @@ sub decode_pem
     local $ENV{GATEWAY_INTERFACE} = 'CGI/1.1';
     my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
     return scalar `$^X $inc \Q$script\E < \Q$dir\E/req.body 2>/dev/null`;
+}
+
+# POST a pasted CMS message (p_cms_text) to the CMS decoder and return the HTML
+sub decode_cms
+{
+    my $pem = shift;
+    ( my $v = $pem ) =~ s/([^A-Za-z0-9_.~-])/sprintf('%%%02X',ord $1)/ge;
+    open my $bf, '>', "$dir/cms.body" or die; print $bf "p_cms=1&p_cms_text=$v"; close $bf;
+    local $ENV{REQUEST_METHOD}    = 'POST';
+    local $ENV{CONTENT_TYPE}      = 'application/x-www-form-urlencoded';
+    local $ENV{CONTENT_LENGTH}    = -s "$dir/cms.body";
+    local $ENV{GATEWAY_INTERFACE} = 'CGI/1.1';
+    my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
+    return scalar `$^X $inc \Q$script\E < \Q$dir\E/cms.body 2>/dev/null`;
 }
 
 my $h = decode_pem($nosan);
@@ -82,6 +103,49 @@ unlike( decode_pem($withsan), qr/no SubjectAltName/,
 my $hm = decode_pem($muststaple);
 like( $hm, qr/OCSP must-staple set \(RFC 7633\)/, 'must-staple leaf is noted end-to-end' );
 unlike( $hm, qr/no SubjectAltName/, 'must-staple leaf has a SAN - no false no-SAN' );
+
+# --- P0: service-identity (DNS/IP SAN, strict CN) -------------------------
+my $hip = decode_pem( $ipsan, p_hostname => '192.0.2.10' );
+like( $hip, qr/Identity match/, 'identity row renders when a host is supplied' );
+like( $hip, qr/192\.0\.2\.10.{0,60}matches.{0,30}IP SAN/s,
+      'IP address matches an iPAddress SAN end-to-end' );
+unlike( decode_pem( $ipsan, p_hostname => '192.0.2.99' ),
+        qr/matches.{0,30}IP SAN/s, 'a different IP does not match the IP SAN' );
+
+like( decode_pem( $nosan, p_hostname => 'nosan.example' ),
+      qr/matches.{0,60}legacy CN/s, 'CN fallback matches a CN-only leaf when not strict' );
+unlike( decode_pem( $nosan, p_hostname => 'nosan.example', p_strict_identity => '1' ),
+        qr/&#10003; matches/, 'strict identity rejects a CN-only match (no SAN)' );
+
+# --- P0: purpose-aware validation -----------------------------------------
+like( decode_pem( $svr, p_purpose => 'serverAuth' ),
+      qr/Suitable for serverAuth.{0,80}suitable for serverAuth/s,
+      'serverAuth+clientAuth leaf validates as suitable for serverAuth' );
+like( decode_pem( $svr, p_purpose => 'codeSigning' ),
+      qr/NOT suitable for codeSigning/,
+      'the same leaf is NOT suitable for codeSigning (EKU lacks it)' );
+
+# --- BER (indefinite-length) CMS decodes via the openssl-normalisation fallback.
+# openssl -stream emits indefinite-length BER, like an mGuard .ecs.p7e; the native
+# cms_summary can't walk it, so cms_decode_page re-encodes to DER and retries.
+SKIP: {
+    system("$openssl req -x509 -newkey rsa:2048 -nodes -keyout $dir/rcp.key "
+         . "-subj /CN=rcp.example -days 90 -out $dir/rcp.pem 2>/dev/null");
+    skip 'openssl could not build a recipient cert', 2 unless -s "$dir/rcp.pem";
+    system("echo hello | $openssl cms -encrypt -binary -aes-256-cbc -stream "
+         . "-recip $dir/rcp.pem -outform PEM -out $dir/ber.p7e 2>/dev/null");
+    my $ber = do { local $/; open my $f,'<',"$dir/ber.p7e" or last; <$f> };
+    skip 'openssl could not produce a BER CMS', 2 unless $ber && $ber =~ /BEGIN (?:PKCS7|CMS)/;
+    # confirm it really is indefinite-length BER (starts 30 80)
+    ( my $b64 = $ber ) =~ s/-----[^\n]+-----|\s//g;
+    my $der0 = substr( MIME::Base64::decode_base64($b64), 0, 2 );
+    skip 'fixture is not indefinite-length BER', 2 unless $der0 eq "\x30\x80";
+    my $hc = decode_cms($ber);
+    unlike( $hc, qr/does not look like a CMS/,
+            'BER (indefinite-length) CMS is not rejected' );
+    like( $hc, qr/EnvelopedData/,
+          'BER CMS decodes to EnvelopedData via the openssl-normalisation fallback' );
+}
 
 SKIP: {
     skip 'openssl cannot mint an Ed25519 cert (needs >= 1.1.1)', 2
