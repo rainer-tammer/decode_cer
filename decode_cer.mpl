@@ -697,6 +697,18 @@ our $HAVE_CRL = eval {
 # Crypt::OpenSSL::PKCS12 (optional) decodes PKCS#12 / PFX uploads.
 our $HAVE_PKCS12 = eval { require Crypt::OpenSSL::PKCS12; 1 } ? 1 : 0;
 
+# PDF::API2 drives the optional "Generate PDF report" export. Pure-Perl, base-14
+# fonts only (no Font::TTF on the runtime path); when absent the checkbox and the
+# "Export PDF" pill stay hidden, like every other FEATURE module.
+our $HAVE_PDF = eval { require PDF::API2; 1 } ? 1 : 0;
+
+# Request-scoped rows captured during page assembly and handed to report_pdf():
+# the trust-verification table, the private-key summaries, and the key/request
+# match table. Cleared at the start of each decode (mod_perl safety).
+our @PDF_TRUST_ROWS;
+our @PDF_MATCH_ROWS;
+our @PDF_KEY_ROWS;
+
 # JSON parser for the JWK / JWKS viewer. JSON::PP is core since Perl 5.14; when
 # it is absent the JWK tile stays hidden (avail gate), like the other features.
 our $HAVE_JSON = eval { require JSON::PP; 1 } ? 1 : 0;
@@ -3077,6 +3089,8 @@ sub match_check_section
     push @rows, [ 'Private key matches signing request', ( $m ? 'yes' : 'no' ), '' ];
   }
   return '' unless @rows;
+  # plain-text model for the PDF report (report_pdf): [ check, yes|no|unknown ]
+  @PDF_MATCH_ROWS = map { [ $_->[0], $_->[1] ] } @rows;
 
   my $html = qq{<div class="tool-section">\n}
            . qq{<h2 class="tool-section-title">Key / request match</h2>\n}
@@ -4278,6 +4292,7 @@ sub _form_decode { my $query = shift;
   print qq{<div class="file-row"><label for="p_purpose">Validate leaf for purpose (optional): </label>\n}
       . qq{<select name="p_purpose" id="p_purpose">$pur_html</select></div>\n};
   print validate_trust_checkbox();
+  print pdf_report_checkbox();
   print qq{</div>\n};
   # passphrase for encrypted private keys - only offered over HTTPS
   if ( is_https($query) )
@@ -6030,6 +6045,17 @@ sub validate_trust_checkbox
        . qq{Validate trust (against all available root stores)</label>\n};
 }
 
+# "Generate PDF report" checkbox - shown only when PDF::API2 is installed. The
+# p_* name is persisted client-side like the other option checkboxes, so no
+# server-side checked state is needed.
+sub pdf_report_checkbox
+{
+  return '' unless $HAVE_PDF;
+  return qq{<label class="checkbox-label">}
+       . qq{<input type="checkbox" name="p_pdfreport" value="1"> }
+       . qq{Generate PDF report</label>\n};
+}
+
 sub crl_options_html
 {
   my %opt = @_;
@@ -6704,6 +6730,166 @@ sub jwk_decode_page
 }
 
 #------------------------------------------------------------------------------#
+# cert_fields() - the single per-certificate extractor.                        #
+#                                                                              #
+# Parses one certificate's DER into a flat, semantic model (raw values, not    #
+# HTML) that every renderer consumes: decode_one() for the result page and     #
+# report_pdf() for the PDF export. Keeping extraction here means the PDF can    #
+# never disagree with the page, and a new field shows up in both.              #
+#                                                                              #
+# $decoded = Crypt::X509 object, $x509 = Crypt::OpenSSL::X509 (may be undef).   #
+# Returns a hash-ref; callers read $F->{...}. Pure extraction - no network,    #
+# no revocation (that is request-scoped and passed in by the caller).          #
+#------------------------------------------------------------------------------#
+sub cert_fields
+{
+  my ( $der, $decoded, $x509 ) = @_;
+  my %F;
+
+  #--- role / flags ---------------------------------------------------------
+  my $subj_dn = eval { my $r = $decoded->Subject; ( $r && @$r ) ? join( ', ', @$r ) : '' } // '';
+  my $iss_dn  = eval { my $r = $decoded->Issuer;  ( $r && @$r ) ? join( ', ', @$r ) : '' } // '';
+  $F{subject_dn}  = $subj_dn;
+  $F{issuer_dn}   = $iss_dn;
+  $F{subject_cn}  = $decoded->subject_cn;
+  $F{issuer_cn}   = $decoded->issuer_cn;
+  $F{selfsigned}  = ( length $subj_dn && $subj_dn eq $iss_dn ) ? 1 : 0;
+  $F{is_ca}       = cert_is_ca($der) ? 1 : 0;
+  $F{is_root}         = ( $F{selfsigned} && $F{is_ca} ) ? 1 : 0;
+  $F{is_intermediate} = ( $F{is_ca} && !$F{selfsigned} ) ? 1 : 0;
+
+  #--- version / serial / validity -----------------------------------------
+  $F{version}    = $decoded->version_string;
+  $F{serial_dec} = $decoded->serial;
+  $F{serial_hex} = eval { $x509 ? $x509->serial() : undef };
+  my $nb = $decoded->not_before;
+  my $na = $decoded->not_after;
+  $F{not_before} = $nb;
+  $F{not_after}  = $na;
+  {
+    my $now = time();
+    if    ( defined $nb && $nb > $now ) { $F{validity_state} = 'not_yet'; }
+    elsif ( defined $na && $na < $now ) {
+      $F{validity_state} = 'expired';
+      $F{validity_days}  = int( ( $now - $na ) / 86400 );   # days ago
+    }
+    else {
+      $F{validity_state} = 'valid';
+      $F{validity_days}  = defined $na ? int( ( $na - $now ) / 86400 ) : undef;  # days left
+    }
+  }
+
+  #--- subject / issuer detail (named DN components) ------------------------
+  for my $m (qw(subject_country subject_state subject_locality subject_org
+                subject_ou subject_email
+                issuer_country issuer_state issuer_locality issuer_org issuer_email)) {
+    my $v = eval { $decoded->$m };
+    $F{$m} = $v if defined $v && length $v;
+  }
+
+  #--- SAN ------------------------------------------------------------------
+  my @san = _san_display($der);
+  @san = @{ $decoded->SubjectAltName } if !@san && $decoded->SubjectAltName;
+  $F{san} = \@san;
+
+  #--- public key -----------------------------------------------------------
+  my $pk_alg = $decoded->PubKeyAlg;
+  $pk_alg = $ALG_OID{ $decoded->pubkey_algorithm // '' }
+      if !( defined $pk_alg && length $pk_alg );
+  $F{pubkey_alg}  = defined $pk_alg ? $pk_alg : '';
+  $F{pubkey_oid}  = $decoded->pubkey_algorithm;
+  $F{rsa_bits}    = _rsa_modulus_bits($x509);
+  my ( $cname, $cbits ) = _ec_curve_info($der);
+  $F{ec_curve}    = $cname;
+  $F{ec_bits}     = $cbits;
+  $F{spki_bits}   = $decoded->pubkey_size;
+
+  #--- signature ------------------------------------------------------------
+  my $sig_oid   = $decoded->sig_algorithm;
+  my $sig_parts = ( defined $sig_oid && $SIG_ALG_PARTS{$sig_oid} ) || [ '', '' ];
+  my $sig_enc   = $decoded->SigEncAlg;
+  $sig_enc = $sig_parts->[0] unless defined $sig_enc && length $sig_enc;
+  my $sig_hash  = $decoded->SigHashAlg;
+  $sig_hash = $sig_parts->[1] unless defined $sig_hash && length $sig_hash;
+  if ( defined $sig_oid && $sig_oid eq '1.2.840.113549.1.1.10'
+       && !( defined $sig_hash && length $sig_hash ) ) {
+    $sig_hash = _pss_hash( _cert_sig_algid($der) );
+  }
+  $F{sig_oid}  = $sig_oid;
+  $F{sig_enc}  = $sig_enc;
+  $F{sig_hash} = $sig_hash;
+  $F{sig_name} = eval { $x509 ? $x509->sig_alg_name : undef };
+
+  #--- key usage / EKU ------------------------------------------------------
+  if ( defined $decoded->KeyUsage && @{ $decoded->KeyUsage } ) {
+    my @ku = grep { !/^critical$/i } @{ $decoded->KeyUsage };
+    $F{ku}      = \@ku;
+    $F{ku_crit} = ( @{ $decoded->KeyUsage } != @ku ) ? 1 : 0;
+  }
+  $F{eku} = ( defined $decoded->ExtKeyUsage && @{ $decoded->ExtKeyUsage } )
+          ? [ @{ $decoded->ExtKeyUsage } ] : undef;
+
+  #--- basic constraints, SKI, AKI -----------------------------------------
+  $F{bc_is_ca} = _bc_is_ca($der) ? 1 : 0;
+  $F{ski}      = defined $decoded->subject_keyidentifier
+               ? hex_id( $decoded->subject_keyidentifier ) : undef;
+  $F{aki}      = defined $decoded->key_identifier
+               ? hex_id( $decoded->key_identifier ) : undef;
+
+  #--- AIA / CDP / SIA ------------------------------------------------------
+  my ( $ocsp, $caiss ) = _aia_urls($der);
+  $F{aia_ocsp} = $ocsp;
+  $F{aia_ca}   = $caiss;
+  if ( defined $decoded->CRLDistributionPoints2 ) {
+    my %CRL = $decoded->CRLDistributionPoints2;
+    $F{cdp} = \%CRL if keys %CRL;
+  }
+  if ( defined $decoded->SubjectInfoAccess ) {
+    my %SIA = $decoded->SubjectInfoAccess;
+    $F{sia} = \%SIA if keys %SIA;
+  }
+
+  #--- policies & related v3 extensions (decoded from DER) ------------------
+  {
+    my ( $crit, $val ) = _ext_by_oid( $der, '0603551D20' );
+    if ( defined $val ) { my @pl = _decode_cert_policies($val);
+      $F{cert_policies} = { crit => ($crit?1:0), list => \@pl } if @pl; }
+  }
+  {
+    my ( $crit, $val ) = _ext_by_oid( $der, '0603551D1E' );
+    if ( defined $val ) { my ( $perm, $excl ) = _decode_name_constraints($val);
+      $F{name_constraints} = { crit => ($crit?1:0), permitted => $perm, excluded => $excl }
+        if ( $perm && @$perm ) || ( $excl && @$excl ); }
+  }
+  {
+    my ( $crit, $val ) = _ext_by_oid( $der, '0603551D36' );
+    if ( defined $val ) { my $skip = _decode_inhibit_anypolicy($val);
+      $F{inhibit_anypolicy} = { crit => ($crit?1:0), skip => $skip } if defined $skip; }
+  }
+  {
+    my ( $crit, $val ) = _ext_by_oid( $der, '06082B06010505070103' );
+    if ( defined $val ) { my @ids = _decode_qc_statements($val);
+      $F{qc_statements} = { crit => ($crit?1:0), ids => \@ids } if @ids; }
+  }
+
+  #--- SCTs (embedded CT) ---------------------------------------------------
+  {
+    my @e = sort { $a->{timestamp} <=> $b->{timestamp} } _sct_entries_of($der);
+    $F{sct} = \@e if @e;
+  }
+
+  #--- fingerprints ---------------------------------------------------------
+  if ($x509) {
+    $F{fp_md5}    = eval { $x509->fingerprint_md5()    };
+    $F{fp_sha1}   = eval { $x509->fingerprint_sha1()   };
+    $F{fp_sha256} = eval { $x509->fingerprint_sha256() };
+  }
+  $F{spki_pin} = cert_spki_pin($der);
+
+  return \%F;
+}
+
+#------------------------------------------------------------------------------#
 # decode and render a single certificate -> returns an HTML fragment           #
 #------------------------------------------------------------------------------#
 sub decode_one
@@ -6739,6 +6925,10 @@ sub decode_one
   my $x509 = eval {
       Crypt::OpenSSL::X509->new_from_string( $pem, Crypt::OpenSSL::X509::FORMAT_PEM() );
   };
+
+  # Single-source-of-truth model for this certificate. decode_one renders the
+  # HTML below; report_pdf() renders the PDF from the same hash.
+  my $F = cert_fields( $der, $decoded, $x509 );
 
   my $cn = $decoded->subject_cn;
   $cn = '(no common name)' unless defined $cn && length $cn;
@@ -7413,9 +7603,318 @@ sub decode_one
     from_cache => ( $cached ? 1 : 0 ),
     from_aia   => ( $from_aia ? 1 : 0 ),
     der        => $der,
+    fields     => $F,            # the cert_fields() model, for report_pdf()
   };
 
-  return ( $out, $meta );
+  return ( $out, $meta, $F );
+}
+
+#------------------------------------------------------------------------------#
+# report_pdf() - render a decode result as a single PDF, anchored on the first  #
+# certificate. Consumes the cert_fields() model (same data as the page) plus    #
+# request context. Pure PDF::API2 + base-14 fonts (no font files); returns the  #
+# PDF bytes, or undef when PDF::API2 is absent.                                  #
+#                                                                              #
+#   $metas = [ decode_one meta, ... ] (each ->{fields} is the model)            #
+#   $ctx   = { host => $CHECK_HOST, trust => [[store,result],..],               #
+#              generated => 'YYYY-MM-DD HH:MM UTC' }                            #
+#------------------------------------------------------------------------------#
+sub report_pdf
+{
+  my ( $metas, $ctx ) = @_;
+  return undef unless $HAVE_PDF && $metas && @$metas;
+  $ctx ||= {};
+  my $m0 = $metas->[0];
+  my $F  = $m0->{fields} or return undef;
+
+  my $pdf = PDF::API2->new;
+  my $FN  = $pdf->corefont('Helvetica');
+  my $FB  = $pdf->corefont('Helvetica-Bold');
+  my $FM  = $pdf->corefont('Courier');
+
+  my ( $PW, $PH, $ML, $MR, $MT, $MB ) = ( 595.28, 841.89, 54, 54, 70, 54 );
+  my $CW = $PW - $ML - $MR;
+  my %C = ( brand=>'#164a8f', band=>'#2a6fc4', ok=>'#1a7f37', warn=>'#b06a00',
+            bad=>'#b00020', rule=>'#d0d7e2', soft=>'#555555', label=>'#334155', head=>'#eef2f8' );
+
+  my $cn   = ( defined $F->{subject_cn} && length $F->{subject_cn} ) ? $F->{subject_cn} : '(no common name)';
+  my $when = $ctx->{generated} || ( gmtime() . ' UTC' );
+  my ( $page, $gfx, $txt, $y, $np ) = ( undef, undef, undef, 0, 0 );
+
+  my $new_page = sub {
+    $np++;
+    $page = $pdf->page; $page->mediabox( $PW, $PH );
+    $gfx = $page->graphics; $txt = $page->text;
+    $gfx->fillcolor($C{brand}); $gfx->rect(0, $PH-46, $PW, 46); $gfx->fill;
+    $txt->font($FB,15); $txt->fillcolor('#ffffff');
+    $txt->translate($ML,$PH-30); $txt->text('Certificate Toolbox');
+    $txt->font($FN,10); $txt->translate($PW-$MR,$PH-30); $txt->text_right('Certificate check report');
+    $gfx->fillcolor($C{rule}); $gfx->rect($ML,$MB-8,$CW,0.8); $gfx->fill;
+    $txt->font($FN,8); $txt->fillcolor($C{soft});
+    $txt->translate($ML,$MB-20);
+    $txt->text("decode_cer v$VERSION  |  generated $when");
+    $txt->translate($PW-$MR,$MB-20); $txt->text_right("$cn  -  page $np");
+    $y = $PH - $MT;
+  };
+  my $need = sub { my $h = shift; $new_page->() if $y - $h < $MB; };
+
+  my $fits = sub { my ($s,$f,$sz,$w)=@_; $txt->advancewidth($s, font=>$f, fontsize=>$sz) <= $w };
+  my $wrap = sub {
+    my ($s,$f,$sz,$w) = @_;
+    return ('') unless defined $s && length $s;
+    my @out; my $line='';
+    for my $word (split /\s+/, $s) {
+      while ( ! $fits->($word,$f,$sz,$w) ) {
+        my $fit='';
+        for my $ch (split //,$word) { last unless $fits->($fit.$ch,$f,$sz,$w); $fit.=$ch; }
+        last unless length $fit;
+        if ($fit=~/:/ && $fit!~/:$/ && length($fit)<length($word)) { (my $t=$fit)=~s/[^:]*$//; $fit=$t if length $t; }
+        push @out, length $line ? "$line $fit" : $fit; $line=''; $word=substr($word,length $fit);
+      }
+      my $try = length $line ? "$line $word" : $word;
+      if ($fits->($try,$f,$sz,$w)) { $line=$try; } else { push @out,$line if length $line; $line=$word; }
+    }
+    push @out,$line if length $line;
+    @out ? @out : ('');
+  };
+  my $fit1 = sub {
+    my ($s,$f,$sz,$w)=@_; $s='' unless defined $s;
+    return $s if $fits->($s,$f,$sz,$w);
+    my $o=''; for my $ch (split //,$s){ last if ! $fits->($o.$ch.'.',$f,$sz,$w); $o.=$ch; } return "$o.";
+  };
+
+  my $section = sub {
+    my ($title)=@_; $need->(34); $y-=8;
+    $txt->font($FB,11.5); $txt->fillcolor($C{brand}); $txt->translate($ML,$y); $txt->text($title);
+    $y-=5; $gfx->fillcolor($C{band}); $gfx->rect($ML,$y,$CW,1.2); $gfx->fill; $y-=14;
+  };
+  my $kv = sub {
+    my ($rows,%o)=@_; my $lw=$o{label_w}//130; my $vf=$o{mono}?$FM:$FN; my $vs=$o{mono}?8.5:9.5;
+    for my $r (@$rows) {
+      my ($k,$v)=@$r; $v='' unless defined $v;
+      my @vl=$wrap->($v,$vf,$vs,$CW-$lw-8); $need->(12*@vl+2);
+      $txt->font($FN,9.5); $txt->fillcolor($C{label}); $txt->translate($ML,$y); $txt->text($k);
+      $txt->font($vf,$vs); $txt->fillcolor('#111111');
+      for my $ln (@vl){ $txt->translate($ML+$lw,$y); $txt->text($ln); $y-=12; }
+      $y-=1;
+    }
+    $y-=4;
+  };
+  my $para = sub {
+    my ($s,%o)=@_; my $c=$o{color}||'#111111'; my $sz=$o{size}||9.5;
+    for my $ln ($wrap->($s,$FN,$sz,$CW)){ $need->($sz+2.5); $txt->font($FN,$sz); $txt->fillcolor($c);
+      $txt->translate($ML,$y); $txt->text($ln); $y-=($sz+2.5); }
+    $y-=3;
+  };
+  my $grid = sub {
+    my ($hd,$rows,$w,%o)=@_; my $sc=$o{state_col}; my $rh=13; $need->($rh*(1+@$rows)+6);
+    $gfx->fillcolor($C{head}); $gfx->rect($ML,$y-3,$CW,$rh); $gfx->fill;
+    my $x=$ML+4; $txt->font($FB,8.5); $txt->fillcolor($C{label});
+    for my $i (0..$#$hd){ $txt->translate($x,$y); $txt->text($fit1->($hd->[$i],$FB,8.5,$w->[$i]-6)); $x+=$w->[$i]; }
+    $y-=$rh;
+    for my $r (@$rows){ $need->($rh); $x=$ML+4;
+      for my $i (0..$#$r){ my $col='#111111'; my $bold=0;
+        if (defined $sc && $i==$sc){ $bold=1; my $v=lc($r->[$i]//'');
+          # bad patterns first: 'distrusted'/'untrusted' contain 'trusted', and
+          # 'no match' contains 'no', so the ok test must not pre-empt them.
+          $col = $v=~/bad|fail|revoked|untrust|distrust|reject|expired|not yet|no match|^no$/ ? $C{bad}
+               : $v=~/warn|weak|legacy|unknown|caution/                                        ? $C{warn}
+               : $v=~/ok|good|trusted|verified|strong|valid|yes|\bmatch/                       ? $C{ok}
+               : $C{soft}; }
+        my $f=$bold?$FB:$FN; $txt->font($f,8.5); $txt->fillcolor($col);
+        $txt->translate($x,$y); $txt->text($fit1->($r->[$i]//'',$f,8.5,$w->[$i]-6)); $x+=$w->[$i]; }
+      $y-=$rh; $gfx->fillcolor($C{rule}); $gfx->rect($ML,$y+2,$CW,0.4); $gfx->fill;
+    }
+    $y-=6;
+  };
+  my $badge = sub {
+    my ($label,$state)=@_; my $col=$C{$state}||$C{soft};
+    my $w=$txt->advancewidth($label,font=>$FB,fontsize=>8)+14;
+    $gfx->fillcolor($col); $gfx->rect($ML,$y-2,$w,14); $gfx->fill;
+    $txt->font($FB,8); $txt->fillcolor('#ffffff'); $txt->translate($ML+7,$y+1.5); $txt->text($label);
+    return $w;
+  };
+
+  # ---- plain-text label helpers (ku_label/eku_label return HTML) -----------
+  my $ku_txt = sub { my $v=shift; (my $k=lc $v)=~s/\s+//g;
+                     ( exists $KU_BIT{$k} ) ? $KU_BIT{$k}[0] : $v; };
+  my $eku_txt = sub { my $v=shift;
+                      my $o = exists $EKU_NAME{$v} ? $v : $EKU_BY_NAME{ lc $v };
+                      defined $o ? $EKU_NAME{$o}[0] : $v; };
+  my $keysize_of = sub {
+    my $f = shift;
+    if ( ($f->{pubkey_oid}//'') eq '1.2.840.113549.1.1.1' && $f->{rsa_bits} ) { return "$f->{rsa_bits} bit (RSA)"; }
+    return "$f->{ec_bits} bit (EC $f->{ec_curve})" if defined $f->{ec_bits};
+    return 'Ed25519' if ($f->{pubkey_oid}//'') eq '1.3.101.112';
+    return 'Ed448'   if ($f->{pubkey_oid}//'') eq '1.3.101.113';
+    return defined $f->{spki_bits} ? "$f->{spki_bits} (SPKI bit string)" : '-';
+  };
+  my $vtext_of = sub {
+    my $f = shift;
+    return 'NOT YET VALID' if $f->{validity_state} eq 'not_yet';
+    return "EXPIRED ($f->{validity_days} days ago)" if $f->{validity_state} eq 'expired';
+    return 'VALID' . ( defined $f->{validity_days} ? " - $f->{validity_days} days remaining" : '' );
+  };
+  my $role_of = sub { my $f=shift;
+    $f->{is_root} ? 'Root CA' : $f->{is_intermediate} ? 'Intermediate CA' : 'Leaf certificate'; };
+
+  # a bold filled header bar separating each certificate in the chain
+  my $cert_header = sub {
+    my ($label) = @_; $need->(28); $y-=6;
+    $gfx->fillcolor($C{brand}); $gfx->rect($ML,$y-4,$CW,18); $gfx->fill;
+    $txt->font($FB,10.5); $txt->fillcolor('#ffffff'); $txt->translate($ML+6,$y+1); $txt->text($label);
+    $y-=24;
+  };
+
+  # ---- render one certificate's full detail from its model ----------------
+  my $cert_block = sub {
+    my ( $mm, $num, $total ) = @_;
+    my $f = $mm->{fields} || {};
+    my $ccn = ( defined $f->{subject_cn} && length $f->{subject_cn} ) ? $f->{subject_cn} : ( $mm->{cn} // '(cert)' );
+    $cert_header->( "Certificate $num of $total  -  " . $role_of->($f) . "  -  $ccn" );
+
+    { my @r = ( [ 'Distinguished name', $f->{subject_dn} ] );
+      push @r, [ 'Common name', $f->{subject_cn} ] if defined $f->{subject_cn} && length $f->{subject_cn};
+      for my $p ([qw(subject_org Organisation)],[qw(subject_ou Org.\ unit)],[qw(subject_locality Locality)],
+                 [qw(subject_state State)],[qw(subject_country Country)],[qw(subject_email Email)]) {
+        push @r, [ $p->[1], $f->{$p->[0]} ] if defined $f->{$p->[0]}; }
+      $section->('Subject'); $kv->(\@r, label_w=>120); }
+
+    { my @r = ( [ 'Distinguished name', $f->{issuer_dn} ] );
+      push @r, [ 'Common name', $f->{issuer_cn} ] if defined $f->{issuer_cn} && length $f->{issuer_cn};
+      $section->('Issuer'); $kv->(\@r, label_w=>120); }
+
+    { my $serial = defined $f->{serial_hex} ? "$f->{serial_hex} ($f->{serial_dec})" : $f->{serial_dec};
+      $section->('Identity');
+      $kv->( [ [ 'Version', $f->{version} ], [ 'Serial', $serial ],
+               [ 'Self-signed', $f->{selfsigned} ? 'yes' : 'no' ],
+               [ 'Type', $role_of->($f) ] ], label_w=>100 ); }
+
+    $section->('Validity');
+    $kv->( [ [ 'Not before', defined $f->{not_before} ? gmtime($f->{not_before}).' UTC' : '-' ],
+             [ 'Not after',  defined $f->{not_after}  ? gmtime($f->{not_after}).' UTC'  : '-' ],
+             [ 'Status', $vtext_of->($f) ] ] );
+
+    { my $sig = ( defined $f->{sig_enc} ? $f->{sig_enc} : '' );
+      $sig .= defined $f->{sig_hash} && length $f->{sig_hash} ? " / $f->{sig_hash}" : '';
+      $sig = $f->{sig_name} if (!length $sig) && defined $f->{sig_name};
+      $section->('Public key & signature');
+      $kv->( [ [ 'Algorithm', $f->{pubkey_alg} ], [ 'Key size', $keysize_of->($f) ],
+               [ 'Signature', $sig ] ], label_w=>90 ); }
+
+    { my @r;
+      push @r, [ 'SHA-256', $f->{fp_sha256} ] if defined $f->{fp_sha256};
+      push @r, [ 'SHA-1',   $f->{fp_sha1}   ] if defined $f->{fp_sha1};
+      push @r, [ 'MD5',     $f->{fp_md5}    ] if defined $f->{fp_md5};
+      push @r, [ 'SPKI pin',$f->{spki_pin}  ] if defined $f->{spki_pin};
+      $section->('Fingerprints'); $kv->(\@r, mono=>1, label_w=>75) if @r; }
+
+    if ( $f->{san} && @{$f->{san}} ) {
+      $section->('Subject alternative names');
+      $para->( join('   ', map { "- $_" } @{$f->{san}}) );
+    }
+
+    { my @r;
+      push @r, [ 'Key usage', join(', ', map { $ku_txt->($_) } @{$f->{ku}}) . ($f->{ku_crit}?' (critical)':'') ]
+        if $f->{ku} && @{$f->{ku}};
+      push @r, [ 'Extended key usage', join(', ', map { $eku_txt->($_) } @{$f->{eku}}) ] if $f->{eku} && @{$f->{eku}};
+      push @r, [ 'Basic constraints', $f->{bc_is_ca} ? 'CA:TRUE' : 'CA:FALSE' ];
+      push @r, [ 'Subject key id', $f->{ski} ] if defined $f->{ski};
+      push @r, [ 'Authority key id', $f->{aki} ] if defined $f->{aki};
+      $section->('Key usage & constraints'); $kv->(\@r, label_w=>130); }
+
+    { my @r;
+      push @r, [ 'Certificate policies', join(', ', @{$f->{cert_policies}{list}}) ] if $f->{cert_policies};
+      if ($f->{name_constraints}) {
+        my $nc = $f->{name_constraints}; my @p;
+        push @p, 'permitted: '.join(', ',@{$nc->{permitted}}) if $nc->{permitted} && @{$nc->{permitted}};
+        push @p, 'excluded: '.join(', ',@{$nc->{excluded}})  if $nc->{excluded}  && @{$nc->{excluded}};
+        push @r, [ 'Name constraints', join('; ',@p) ] if @p; }
+      push @r, [ 'Inhibit anyPolicy', "after $f->{inhibit_anypolicy}{skip} cert(s)" ] if $f->{inhibit_anypolicy};
+      push @r, [ 'Qualified statements', join(', ', map { _qc_name($_) } @{$f->{qc_statements}{ids}}) ] if $f->{qc_statements};
+      if (@r) { $section->('Policies'); $kv->(\@r, label_w=>150); } }
+
+    { my @r;
+      push @r, [ 'OCSP', join('  ', @{$f->{aia_ocsp}}) ] if $f->{aia_ocsp} && @{$f->{aia_ocsp}};
+      push @r, [ 'CA Issuers', join('  ', @{$f->{aia_ca}}) ] if $f->{aia_ca} && @{$f->{aia_ca}};
+      if ($f->{cdp}) { my @u; push @u, @{$f->{cdp}{$_}} for sort keys %{$f->{cdp}}; push @r, [ 'CRL', join('  ',@u) ] if @u; }
+      if (@r) { $section->('Endpoints (AIA / CDP)'); $kv->(\@r, mono=>1, label_w=>90); } }
+
+    if ( $f->{sct} && @{$f->{sct}} ) {
+      $section->('Certificate Transparency');
+      my @rows = map { [ ( $_->{log_id_hex} ? substr($_->{log_id_hex},0,16).'..' : 'SCT' ),
+                         _fmt_utc_ms($_->{timestamp}), 'embedded' ] } @{$f->{sct}};
+      $grid->( ['Log id','Timestamp','Status'], \@rows, [200,200,$CW-400] );
+    }
+
+    if ( defined $mm->{revocation} ) {
+      my %lbl = ( good=>'not revoked', revoked=>'REVOKED', unknown=>'unknown' );
+      my $st  = $mm->{revocation} eq 'good' ? 'ok' : $mm->{revocation} eq 'revoked' ? 'bad' : 'warn';
+      $section->('Revocation');
+      $need->(12); $txt->font($FB,9); $txt->fillcolor($C{$st});
+      $txt->translate($ML,$y); $txt->text('CRL / OCSP: '.($lbl{$mm->{revocation}}//$mm->{revocation})); $y-=14;
+    }
+  };
+
+  # ---- compose ------------------------------------------------------------
+  my $rev0    = $m0->{revocation};
+  my $vstate  = ( $F->{validity_state} ne 'valid' || ($rev0//'') eq 'revoked' ) ? 'bad'
+              : ( ($rev0//'') eq 'unknown' ) ? 'warn' : 'ok';
+  my $verdict = $vstate eq 'bad' ? 'FAILED' : $vstate eq 'warn' ? 'CHECK' : 'VALID';
+
+  $new_page->();
+  $need->(40);
+  my $bw = $badge->($verdict,$vstate);
+  $txt->font($FB,13); $txt->fillcolor('#111111'); $txt->translate($ML+$bw+12,$y+1); $txt->text($cn);
+  $y-=20;
+  my $total = scalar @$metas;
+  $para->( $role_of->($F) . ".  "
+           . ( $ctx->{host} ? "Checked against: $ctx->{host}.  " : '' )
+           . "Validity: " . lc($vtext_of->($F)) . ".  "
+           . "$total certificate" . ($total==1?'':'s') . " in this decode.",
+           color=>$C{soft}, size=>9.5 );
+
+  # every certificate in the chain (leaf, intermediate(s), root), full detail
+  for my $i (0 .. $#$metas) { $cert_block->( $metas->[$i], $i+1, $total ); }
+
+  # ---- document-level sections --------------------------------------------
+  $section->('Certification path');
+  for my $i (0..$#$metas) {
+    my $mm = $metas->[$i]; my $mf = $mm->{fields} || {};
+    my $nm = ( defined $mf->{subject_cn} && length $mf->{subject_cn} ) ? $mf->{subject_cn} : ($mm->{cn}//'(cert)');
+    my $rl = $mf->{is_root} ? 'root' : $mf->{is_intermediate} ? 'intermediate' : 'leaf';
+    my $st = ( ($mm->{revocation}//'') eq 'revoked' ) ? 'bad' : 'ok';
+    $need->(15); my $ind=$ML+$i*16;
+    $gfx->fillcolor($C{$st}); $gfx->circle($ind+3,$y+3,3); $gfx->fill;
+    $txt->font($FB,9.5); $txt->fillcolor('#111111'); $txt->translate($ind+12,$y); $txt->text($nm);
+    $txt->font($FN,9); $txt->fillcolor($C{soft});
+    $txt->translate($ind+12+$txt->advancewidth($nm,font=>$FB,fontsize=>9.5)+8,$y); $txt->text("- $rl");
+    $y-=15;
+  }
+  $y-=4;
+
+  if ( $ctx->{trust} && @{$ctx->{trust}} ) {
+    $section->('Trust verification');
+    $grid->( ['Trust store','Result'], $ctx->{trust}, [220,$CW-220], state_col=>1 );
+  }
+
+  if ( $ctx->{keys} && @{$ctx->{keys}} ) {
+    $section->('Private keys');
+    for my $k ( @{$ctx->{keys}} ) {
+      my @r = ( [ 'Type', $k->{type} ] );
+      push @r, [ 'Size', $k->{size} ]      if defined $k->{size};
+      push @r, [ 'Public key', $k->{match} ] if defined $k->{match};
+      push @r, [ 'Status', $k->{note} ]    if defined $k->{note};
+      $kv->(\@r, label_w=>110);
+    }
+  }
+
+  if ( $ctx->{match} && @{$ctx->{match}} ) {
+    $section->('Key / request match');
+    $grid->( ['Check','Result'], $ctx->{match}, [$CW-170,170], state_col=>1 );
+  }
+
+  return $pdf->stringify;
 }
 
 #------------------------------------------------------------------------------#
@@ -7629,6 +8128,9 @@ sub decode_key
     $bits = $h->{p} ? length( $h->{p} ) * 4 : undef;
     $headline .= " ${bits}-bit" if $bits;
   }
+
+  # summary for the PDF report (report_pdf): type + size/curve headline
+  push @PDF_KEY_ROWS, { type => $headline };
 
   my $out = qq{<div class="tool-section">\n}
           . qq{<h2 class="tool-section-title"><span class="cert-index">Private key #$n</span>}
@@ -10707,17 +11209,17 @@ sub conv_bundle_store
     require File::Path;
     eval { File::Path::make_path( $dir, { mode => 0700 } ); };
   }
-  my $frozen = eval {
-    Storable::nfreeze(
-      {
-        key   => $c->{key},
-        cert  => $c->{cert},
-        inter => $c->{inter},
-        root  => $c->{root},
-        cn    => $c->{cn},
-      }
-    );
-  };
+  my %bundle = (
+    key   => $c->{key},
+    cert  => $c->{cert},
+    inter => $c->{inter},
+    root  => $c->{root},
+    cn    => $c->{cn},
+  );
+  # Carry rendered PDF report bytes only when present, so a key bundle's on-disk
+  # shape is unchanged (and the conv_bundle round-trip test still holds).
+  $bundle{pdf} = $c->{pdf} if defined $c->{pdf};
+  my $frozen = eval { Storable::nfreeze( \%bundle ) };
   return unless defined $frozen;
   for ( 1 .. 5 )    # retry on the (vanishingly unlikely) token collision
   {
@@ -10762,6 +11264,26 @@ sub conv_bundle_load
   my $frozen = _bundle_crypt( $blob, $tok );      # token-keyed keystream (XOR)
   my $c = eval { Storable::thaw($frozen) };
   return ( ref $c eq 'HASH' ) ? $c : undef;
+}
+
+# Serve a previously-rendered PDF report by token (?pdf=<token>). The bytes were
+# stashed in a conv bundle at decode time; this streams them as application/pdf.
+# No private-key / p_allowconv gate: the report is only a formatted view of the
+# decode result the page already showed.
+sub pdf_report_download
+{
+  my ($query) = @_;
+  return 0 unless $HAVE_PDF;
+  my $tok = $query->param('pdf');
+  return 0 unless defined $tok && $tok =~ /\A[a-f0-9]{32}\z/;
+  my $c = conv_bundle_load($tok);
+  return 0 unless $c && defined $c->{pdf} && length $c->{pdf};
+  my $name = $c->{cn};
+  $name = 'certificate' unless defined $name && length $name;
+  $name =~ s/[^A-Za-z0-9._-]+/_/g;
+  $name = substr( $name, 0, 60 );
+  stream_download( $query, "cert-report-$name.pdf", 'application/pdf', $c->{pdf} );
+  return 1;
 }
 
 sub _pw_file
@@ -16157,6 +16679,8 @@ sub trust_section
       $rows .= row( esc( $r->{label} ),
           qq{<span class="$cl">} . esc($text) . qq{</span>} . $extra );
     }
+    # capture a plain-text model of this table for the PDF report (report_pdf)
+    @PDF_TRUST_ROWS = map { [ $_->{label}, $_->{verdict} // 'UNKNOWN' ] } @results;
     my $notes = '';
     $notes .= qq{<div class="conv-caution">Chain validity: } . esc($validity) . qq{.</div>}
         if length $validity;
@@ -16330,6 +16854,7 @@ if ( my $cgierr = $query->cgi_error )
 if ( handle_download($query) ) { %CRL_MEM = (); exit 0; }
 if ( viewer_pem_download($query) ) { %CRL_MEM = (); exit 0; }
 if ( crl_csv_download($query) ) { %CRL_MEM = (); exit 0; }
+if ( pdf_report_download($query) ) { %CRL_MEM = (); exit 0; }
 # Read-only config viewer. Accept both ?config (a bare keyword query, which CGI
 # exposes via 'keywords', not as a param named 'config') and ?config=1 / ?tool=config.
 # config_page() itself shows a "disabled" notice unless ALLOW_CONFIG_DISPLAY is on.
@@ -16889,6 +17414,7 @@ elsif ( defined $cert_in && length $cert_in )
     }
   }
   my @cert_meta;
+  @PDF_TRUST_ROWS = @PDF_MATCH_ROWS = @PDF_KEY_ROWS = ();   # fresh for this decode
   if ( @blocks || @key_blocks || @crl_blocks )
   {
     my $count = scalar(@blocks) + scalar(@key_blocks) + scalar(@crl_blocks);
@@ -16983,7 +17509,35 @@ elsif ( defined $cert_in && length $cert_in )
   # @cert_meta already holds the input + cache-completed certificates in chain
   # order (decoded above), so no second completion pass is needed here.
   my $meta_full = \@cert_meta;
-  print chain_controls( $meta_full );
+  print chain_controls( $meta_full );    # also computes trust (populates @PDF_TRUST_ROWS)
+
+  # Optional PDF report: render once from the decoded chain plus the trust, key
+  # and match results computed above (match + keys earlier, trust via
+  # chain_controls just now), stash the bytes under a short-lived token, and
+  # offer a download pill. Gated on PDF::API2 ($HAVE_PDF) and the form checkbox.
+  if ( $HAVE_PDF && $query->param('p_pdfreport') && @cert_meta )
+  {
+    my $bytes = eval {
+        report_pdf( \@cert_meta,
+            { host      => $CHECK_HOST,
+              generated => scalar( gmtime() ) . ' UTC',
+              trust     => ( @PDF_TRUST_ROWS ? [ @PDF_TRUST_ROWS ] : undef ),
+              keys      => ( @PDF_KEY_ROWS   ? [ @PDF_KEY_ROWS ]   : undef ),
+              match     => ( @PDF_MATCH_ROWS ? [ @PDF_MATCH_ROWS ] : undef ) } );
+    };
+    if ( defined $bytes && length $bytes )
+    {
+      conv_tmp_reap();
+      my $tok = conv_bundle_store( { pdf => $bytes, cn => $cert_meta[0]{cn} } );
+      if ( defined $tok )
+      {
+        my $url = '/cgi-bin/' . esc($ProgName) . '?pdf=' . $tok;
+        print qq{<div class="action-row"><a class="btn btn-primary" href="$url">Export PDF</a> }
+            . qq{<span class="rev-detail">Full report of this decode }
+            . qq{(all certificates, trust, revocation).</span></div>\n};
+      }
+    }
+  }
   print ocsp_section( \@cert_meta ) if _net_ocsp_wanted($query);
   print revocation_timing_html();
 

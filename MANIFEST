@@ -182,5 +182,6 @@ t/92-crl-prime.t
 t/93-config-view.t
 t/94-proxy-exclude.t
 t/95-email-config.t
+t/96-pdf-report.t
 t/testlib.pl
 tools/gen-help-pdf.sh

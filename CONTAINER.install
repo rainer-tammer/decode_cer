@@ -224,7 +224,7 @@ set here.
   Key: AIA_MAX_URLS, AIA_MAX_FETCHES, REQ_BUDGET
   Edit?: optional
   Notes: bounds on AIA chasing and on one request's total outbound wall-clock
-	 time (defaults 3 / 10 / 60 s)
+	 time (defaults 3 / 10 / 90 s)
 
   Key: ENABLE_PROXY, PROXY
   Edit?: edit

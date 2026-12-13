@@ -107,7 +107,7 @@
 # distribution points direct, everything else via the proxy).
 #CRL_CACHE      = /www/certcache/crl
 #CRL_TIMEOUT    = 30           # seconds
-#CRL_MAX        = 8_000_000    # bytes; larger CRLs are not fetched/parsed (large public-CA CRLs exceed 6 MB)
+#CRL_MAX        = 8_000_000    # bytes (8 MB default); larger CRLs are not fetched/parsed (underscores allowed)
 #CRL_TOOBIG_TTL = 21600        # seconds a "too big" marker is cached (6h)
 #
 # CRL priming (optional): when CRL_URL_MANIFEST is set to a web-user-writable
@@ -326,8 +326,8 @@
 # The user can change them per request; an out-of-range value here falls back
 # to the built-in default shown.
 #CSR_DEFAULT_KEY_ALG  = rsa     # rsa | ec
-#CSR_DEFAULT_RSA_BITS = 2048    # 2048 | 3072 | 4096
-#CSR_DEFAULT_EC_CURVE = P-256   # P-256 | P-384 | P-521
+#CSR_DEFAULT_RSA_BITS = 3072    # 2048 | 3072 | 4096  (3072 = default; set 2048 for maximum legacy reach)
+#CSR_DEFAULT_EC_CURVE = P-384   # P-256 | P-384 | P-521  (P-384 = default; set P-256 for maximum legacy reach)
 #CSR_DEFAULT_DIGEST   = sha256  # sha256 | sha384 | sha512
 
 # --- e-mail a generated CSR ("Email this request") -----------------------

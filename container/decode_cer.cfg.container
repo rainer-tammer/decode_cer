@@ -118,11 +118,11 @@ HSTS = max-age=63072000; includeSubDomains
 # pre-creates the cache dirs owned by the web user and prime_trust.pl writes each
 # file as that owner. On a bare (non-container) host set WEB_USER / WEB_GROUP (or
 # pass --owner=USER[:GROUP]) so the root prime hands the files to the web server.
-#OCSP_RETRY_DELAY = 1           # seconds before one OCSP retry (0 = no retry)
-#CA_CACHE_MAX    = 5000         # max certs kept in the CA cache
-#CONV_TMP_TTL    = 900          # seconds a conversion temp file lives
-#CONV_BUNDLE_TTL = 900          # seconds a server-side download token lives
-#MAX_POST        = 2000000      # bytes; max request body (match Apache LimitRequestBody)
+#OCSP_RETRY_DELAY = 5           # seconds before one OCSP retry (0 = no retry)
+#CA_CACHE_MAX    = 500          # max certs kept in the CA cache (0 = no cap)
+#CONV_TMP_TTL    = 300          # seconds a conversion temp file lives
+#CONV_BUNDLE_TTL = 600          # seconds a server-side download token lives
+#MAX_POST        = 4194304      # bytes; max request body (4 MiB; keep <= Apache LimitRequestBody)
 #MAX_BLOCKS      = 64           # max PEM blocks parsed from one submission
 
 # --- e-mail: "Email this request" for generated CSRs (OFF by default) -------

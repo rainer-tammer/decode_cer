@@ -1109,19 +1109,34 @@ sub render_body {
             next;
         }
 
-        # unordered list
-        if ($ln =~ /^\s*[-*] /) {
-            my @items;
-            while ($i < $n && $body->[$i] =~ /^\s*[-*] /) {
-                (my $cur = $body->[$i]) =~ s/^\s*[-*] //; $i++;
+        # unordered list (nested by 2-space indent: "  - " is one level deeper)
+        if ($ln =~ /^(\s*)[-*] /) {
+            my @items;   # [ depth, text ]
+            while ($i < $n && $body->[$i] =~ /^(\s*)[-*] (.*)$/) {
+                my $depth = int(length($1) / 2);
+                (my $cur = $2) =~ s/\s+$//; $i++;
                 while ($i < $n && $body->[$i] =~ /^\s+\S/
                        && $body->[$i] !~ /^\s*[-*] / && $body->[$i] !~ /^\s*\d+\. /) {
                     (my $t = $body->[$i]) =~ s/^\s+//; $t =~ s/\s+$//;
                     $cur .= ' ' . $t; $i++;
                 }
-                push @items, $cur;
+                push @items, [ $depth, $cur ];
             }
-            push @out, '<ul>' . join('', map { '<li>' . inline($_) . '</li>' } @items) . '</ul>';
+            # normalise so the shallowest item sits at depth 0, then emit nested <ul>
+            my $min = $items[0][0];
+            for (@items) { $min = $_->[0] if $_->[0] < $min; }
+            my $html = '';
+            my $prev = -1;
+            for my $it (@items) {
+                my $d = $it->[0] - $min;
+                if    ($d > $prev) { $html .= '<ul>' x ($d - $prev); }
+                elsif ($d < $prev) { $html .= '</li>' . ('</ul></li>' x ($prev - $d)); }
+                else               { $html .= '</li>'; }
+                $html .= '<li>' . inline($it->[1]);
+                $prev = $d;
+            }
+            $html .= '</li>' . ('</ul></li>' x $prev) . '</ul>';
+            push @out, $html;
             next;
         }
 

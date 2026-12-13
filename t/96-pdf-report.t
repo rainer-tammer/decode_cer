@@ -1,0 +1,99 @@
+#
+# t/96-pdf-report.t - end-to-end test of the optional PDF report export.
+#
+# Decodes a certificate with the "Generate PDF report" checkbox (p_pdfreport=1),
+# extracts the "Export PDF" pill's ?pdf=<token> URL from the rendered page, then
+# fetches that URL and asserts a real PDF is streamed back. Exercises the whole
+# path: cert_fields() -> report_pdf() -> conv_bundle_store() -> ?pdf= download.
+#
+# Needs the tool runtime (Crypt::OpenSSL::X509), an openssl binary for fixtures,
+# and PDF::API2 (the feature's gate). Any missing -> skip; the HTML decode path
+# is covered by t/89 regardless.
+#
+use strict; use warnings;
+use Test::More;
+use FindBin ();
+use File::Temp ();
+require "$FindBin::Bin/testlib.pl";
+
+BEGIN {
+    eval { require Crypt::X509; require Crypt::OpenSSL::X509; 1 }
+        or plan skip_all => 'Crypt::OpenSSL::X509 not installed (tool runtime absent)';
+    eval { require PDF::API2; 1 }
+        or plan skip_all => 'PDF::API2 not installed (PDF report feature is gated off)';
+}
+my $openssl = find_openssl();
+plan skip_all => 'openssl not found' unless $openssl;
+my $script = "$FindBin::Bin/../decode_cer.mpl";
+plan skip_all => "missing $script" unless -f $script;
+
+my $dir = File::Temp::tempdir( CLEANUP => 1 );
+
+# a private CONV_TMP so the two CGI processes share the same token store
+mkdir "$dir/convtmp", 0700;
+my $cfg = "$dir/decode_cer.cfg";
+open my $cf, '>', $cfg or die; print $cf "CONV_TMP = $dir/convtmp\n"; close $cf;
+
+# a self-contained leaf cert (CA:FALSE, with a SAN)
+system("$openssl req -x509 -newkey rsa:2048 -nodes -keyout $dir/ca.key "
+     . "-subj /CN=Test-CA -days 90 -out $dir/ca.pem 2>/dev/null");
+system("$openssl req -new -newkey rsa:2048 -nodes -keyout $dir/leaf.key "
+     . "-subj /CN=leaf.example -out $dir/leaf.csr 2>/dev/null");
+open my $e, '>', "$dir/leaf.ext" or die;
+print $e "basicConstraints=CA:FALSE\nsubjectAltName=DNS:leaf.example\n"; close $e;
+system("$openssl x509 -req -in $dir/leaf.csr -CA $dir/ca.pem -CAkey $dir/ca.key "
+     . "-CAcreateserial -days 90 -extfile $dir/leaf.ext -out $dir/leaf.pem 2>/dev/null");
+my $leaf = do { local $/; open my $f, '<', "$dir/leaf.pem" or die; <$f> };
+my $ca   = do { local $/; open my $f, '<', "$dir/ca.pem"   or die; <$f> };
+plan skip_all => 'fixture build failed'
+    unless $leaf && $leaf =~ /BEGIN CERTIFICATE/ && $ca =~ /BEGIN CERTIFICATE/;
+# submit the leaf + its CA so the report's per-certificate loop renders both
+my $pem = $leaf . $ca;
+
+my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
+
+# run the CGI: POST body in $in for a submission, or a GET query string.
+sub run_cgi {
+    my (%a) = @_;
+    local $ENV{GATEWAY_INTERFACE} = 'CGI/1.1';
+    local $ENV{DECODE_CER_CFG}      = $cfg;
+    local $ENV{DECODE_CER_BASE_CFG} = $cfg;
+    if ( defined $a{body} ) {
+        open my $bf, '>', "$dir/body" or die; print $bf $a{body}; close $bf;
+        local $ENV{REQUEST_METHOD} = 'POST';
+        local $ENV{CONTENT_TYPE}   = 'application/x-www-form-urlencoded';
+        local $ENV{CONTENT_LENGTH} = -s "$dir/body";
+        return scalar `$^X $inc \Q$script\E < \Q$dir\E/body 2>/dev/null`;
+    }
+    local $ENV{REQUEST_METHOD} = 'GET';
+    local $ENV{QUERY_STRING}   = $a{query} // '';
+    return scalar `$^X $inc \Q$script\E 2>/dev/null`;
+}
+
+my $enc = sub { ( my $v = shift ) =~ s/([^A-Za-z0-9_.~-])/sprintf('%%%02X',ord $1)/ge; $v };
+
+# 1) decode with the PDF checkbox ticked -> the Export PDF pill appears
+my $html = run_cgi( body => 'p_cert=' . $enc->($pem) . '&p_pdfreport=1' );
+like( $html, qr/Certificate Toolbox/, 'decode page rendered' );
+like( $html, qr/Export PDF/,          'Export PDF pill shown when p_pdfreport is set' );
+
+my ($tok) = $html =~ /\?pdf=([a-f0-9]{32})/;
+ok( $tok, 'the pill carries a ?pdf=<token> URL' )
+    or BAIL_OUT('no PDF token in the rendered page');
+
+# 2) fetch the token URL -> a real PDF is streamed
+my $out = run_cgi( query => "pdf=$tok" );
+like( $out, qr/Content-Type:\s*application\/pdf/i, 'download sends application/pdf' );
+like( $out, qr/%PDF-1\./,                          'body is a PDF document' );
+like( $out, qr/%%EOF/,                             'PDF is complete (has EOF marker)' );
+cmp_ok( length $out, '>', 1500, 'PDF payload is non-trivial' );
+
+# 3) without the checkbox, no report is generated and no pill appears
+my $plain = run_cgi( body => 'p_cert=' . $enc->($pem) );
+unlike( $plain, qr/Export PDF/, 'no pill when the PDF checkbox is unticked' );
+
+# 4) a malformed / unknown token yields no PDF (graceful, not a crash)
+my $bad = run_cgi( query => 'pdf=' . ( 'f' x 32 ) );
+unlike( $bad, qr/%PDF-1\./, 'unknown token does not stream a PDF' );
+
+done_testing();
