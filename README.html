@@ -229,6 +229,14 @@
     letter-spacing:-0.02em;
     color:var(--accent);
   }
+  /* Railroad (IBM-style syntax) diagrams: a committed, self-styled SVG inlined
+     from tools/syntax-cache/ (built by tools/gen-syntax-diagrams.py). */
+  figure.diagram{margin:1.5rem 0;text-align:center;}
+  .diagram-svg{display:block;}
+  .diagram-svg svg{max-width:100%;height:auto;}
+  figure.railroad{margin:1.6rem 0;}
+  figure.railroad .diagram-svg{background:#fbfbf7;border:1px solid #d9d9cf;border-radius:8px;padding:16px 14px;overflow-x:auto;text-align:left;}
+  figure.railroad figcaption{font-size:0.85rem;color:var(--text-muted);margin-top:8px;text-align:left;}
   .mermaid{
     /* A mermaid block is a <pre>, so it would otherwise inherit the dark code
        background/border/padding. Render the diagram on the page background. */
@@ -550,7 +558,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.2</span>
+      <span class="pill">v1.4.3</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -629,7 +637,7 @@ install -m 0644 -o root -g root  ACME_Group_Root_CA_1.pem \
 <ul><li><strong>Trust Store Viewer</strong> (always available). A read-only browse of the anchors the tool validates against: the primed public root stores (Mozilla / Chrome / Microsoft / Apple) in one tab and the enterprise roots in <code>customer-trusted-ca.d</code> in another. Each public root shows which stores carry it (per-store badges), its status (<strong>Trusted</strong>, <strong>Expired</strong>, or a browser <strong>distrust</strong> such as <em>Chrome SCTNotAfter</em>, with the distrusted roots behind a <em>Show distrusted</em> toggle), key, expiry and SHA-256. A client-side filter box narrows the list; clicking a row shows the <strong>full decode</strong> of that certificate (the same renderer as the Decode tool), and every row and the detail offer a <strong>PEM download</strong> (<code>?vpem=&lt;sha256&gt;</code>).</li></ul>
 <ul><li><strong>Cached CA Viewer</strong> (shown when the CA cache is enabled). A read-only browse of the intermediates and roots harvested to complete chains - role (<strong>Root</strong> / <strong>Intermediate</strong>), issuer, key, expiry and SHA-256 - with the same filter, full-decode detail and PEM download, and a prominent note that <strong>caching is not trust</strong> (anchors come only from the trust stores; each cache entry was verified to have signed its child before being kept).</li></ul>
 <ul><li><strong>JWK / JWKS viewer</strong> — paste or upload a JSON Web Key or key set (RFC 7517). <em>Available when <code>JSON::PP</code> is present (core Perl since 5.14); pasting a JWK into the main decoder points here.</em><ul><li><strong>Reports</strong> — per key: the type and curve/size, <code>use</code>, <code>alg</code>, <code>kid</code> and <code>key_ops</code>, the RSA public exponent, and the <strong>RFC 7638 thumbprint</strong> (SHA-256). If <code>use</code> and <code>key_ops</code> are both present it notes the RFC 7517 §4.3 advisory.</li><li><strong>Safety</strong> — private and secret members (<code>d</code>, <code>p</code>, <code>q</code>, …, <code>k</code>) are <strong>detected and never echoed</strong>; the key is flagged private instead. Nothing is fetched from <code>x5u</code>.</li><li><strong><code>x5c</code> certificate chain</strong> — each certificate is decoded and trust-checked through the normal certificate path (chain diagram and trust table included); the JWK&#x27;s public key is checked against the leaf (<strong>certificate binding</strong>), and <code>x5t</code> / <code>x5t#S256</code> are verified against it. A malformed <code>x5c</code> gets a <strong>precise reason</strong> (base64url where standard base64 is required, a non-base64 character, or a truncated DER structure) rather than a generic error.</li></ul></li></ul>
-<ul><li><strong>Viewer summary index.</strong> Both lists would otherwise re-decode every certificate (hundreds) on each view. Instead a compact per-row summary is cached: a per-process memo backed by an on-disk index under the cache volume (<code>.viewer_public.idx</code> / <code>.viewer_cache.idx</code> / <code>.viewer_custom.idx</code>), each keyed on a cheap signature of its sources - the trust-bundle mtimes (which change only on prime) for the public store, the cache / customer dir file-set for the others - so it rebuilds automatically <strong>only</strong> when the source changes. Browser distrust is recomputed per view (it depends on live <code>chrome_distrust.tsv</code> and the date) and needs no certificate parse, so a cached list stays correct.</li><li><strong>Incomplete-chain detection.</strong> Sending the full chain (leaf + every intermediate) is the server&#x27;s job; only the root may be omitted. If an <strong>intermediate</strong> had to be backfilled from the local CA cache, the result shows a prominent <strong>&quot;the server is misconfigured&quot;</strong> warning that <strong>names the missing intermediate(s)</strong> and the served certificate each one is the issuer of, rather than silently presenting a chain the server never sent. The backfilled certificates are still shown (marked <em>Cached</em>) so the full picture is visible, but clearly flagged as <strong>not</strong> served by the server. A missing <strong>root</strong> is not flagged (clients ship roots).</li><li><strong>Intercepting-proxy detection</strong> (<code>INTERCEPT_CA</code>). On a network with a TLS-inspecting (&quot;SSL inspection&quot;) proxy, an HTTPS fetch through the proxy returns a certificate the <strong>proxy minted</strong>, not the origin server&#x27;s, easy to mistake for the real thing. List the inspecting proxy&#x27;s CA name(s) in <code>INTERCEPT_CA</code> and any decoded certificate <strong>issued by</strong> (or that <strong>is</strong>) one of them raises a prominent red banner, <em>&quot;⚠ WARNING: Certificate generated by intercepting proxy.&quot;</em>, plus a per-certificate warning. Matched case-insensitively against the Issuer CN (the intercepted leaf) or Subject CN (the proxy CA itself); it fires in every flow (online check, paste, PFX, JKS).</li><li><strong>Revocation timing.</strong> When a CRL or OCSP check runs, a one-line summary reports how long the CRL and OCSP lookups took and how many certificates were checked (wall-clock, via <code>Time::HiRes</code>), so a slow distribution point or responder is easy to spot. It is shown <strong>inside the OCSP revocation box</strong> when OCSP ran, otherwise on its own. The <strong>Check a live server</strong> panel likewise reports its <strong>handshake + fetch</strong> time, and the protocol/cipher enumeration box reports its own <strong>scan</strong> time.</li><li><strong>CA-certificate cache / chain auto-completion.</strong> Every decoded CA (intermediate or root) certificate is stored in a web-writable cache dir (<code>$CA_CACHE</code>, deduplicated by SHA-256). Set <code>$CA_CACHE=&#x27;&#x27;</code> to disable.<ul><li><strong>Fills gaps only</strong> — when a decoded chain is missing an issuer it is filled from the cache, but a cached CA is only ever added when it is <strong>cryptographically verified to have signed</strong> the child (RSA/ECDSA via CryptX), matched by Authority/Subject Key Identifier or issuer/subject DN. This is <strong>not</strong> a trust validation.</li><li><strong>Display</strong> — auto-completed certificates are drawn as dashed nodes in the chain diagram, shown as full decoded boxes marked with a grey <em>Cached</em> pill, and included in full-chain / PFX downloads. Because intermediates are cached too, a later upload of just a leaf + its private key can often be completed to a full chain (and so converted to PFX / full-chain formats) from the cache alone.</li><li><strong>Lifetime</strong> — entries are kept <strong>until they expire</strong>: an entry past its <code>notAfter</code> is dropped the next time the cache is read.</li><li><strong>Flood-cap</strong> — <code>$CA_CACHE_MAX</code> counts only genuinely <strong>harvested</strong> entries: the trust-store roots that <code>prime_trust.pl --cache</code> seeds, and the <code>*_trust.pem</code> bundles, are exempt, so seeding all four stores (~200+ roots) never consumes the cap or starves the harvest of a real upload.</li></ul></li><li><strong>Conversion / download</strong> (opt-in checkbox &quot;Allow conversion&quot;, default off, HTTPS only). On the decoded page: The download buttons are grouped into <strong>PEM</strong>, <strong>DER</strong>, <strong>PKCS#12 / PFX</strong> and <strong>Java KeyStore</strong> blocks. The DER block offers the certificate, the private key as traditional or PKCS#8 DER, a passphrase-<strong>encrypted</strong> PKCS#8 DER key, and the full chain as a PKCS#7 <code>.p7b</code>.<ul><li><em>From a PFX:</em> download the leaf certificate; the private key as traditional (<code>RSA/EC/DSA PRIVATE KEY</code>), PKCS#8 (<code>PRIVATE KEY</code>) or passphrase-encrypted (<code>ENCRYPTED PRIVATE KEY</code>, AES-256); the intermediates with or without the root; the full chain (leaf + CA); or an everything bundle (key + chain).</li><li><em>From pasted PEM</em> (private key + its matching certificate + optional chain): build a PKCS#12 with or without the root, prompting for the PFX password and naming the entry after the certificate CN.</li><li><em>Java KeyStore:</em> build a legacy <code>.jks</code> (with or without the root), prompting for a keystore password (6-char minimum, as keytool requires) and an entry alias (pre-filled with the CN). The keystore is produced by building a PKCS#12 and converting it with <code>keytool -importkeystore</code>; every password is handed to openssl and keytool only through <code>0600</code> files (<code>-pass file:</code>, <code>-*pass:file</code>), never on the command line or the environment. Shown only when both <code>openssl</code> and <code>keytool</code> (<code>$KEYTOOL</code>) are available. <code>.jks</code> is the legacy format; on Java 8+ the <code>.p12</code> above also loads directly as a keystore of type <code>PKCS12</code>.</li><li>A <strong>red warning</strong> is shown whenever no root certificate is present (the chain cannot be verified, so a missing intermediate cannot be detected). Key material is produced on the server and streamed only to the requester with <code>Cache-Control: no-store</code>; <code>openssl</code> (and, for JKS, <code>keytool</code>) are driven via an argument list with pass phrases passed through <code>0600</code> files, never the environment or <code>argv</code>. The disk touches are short-lived <code>0600</code> temp files during PKCS#12 / keystore generation (the tools need seekable inputs), unlinked immediately and reaped on a TTL if a crash strands one. Generated PKCS#12 files use the host OpenSSL&#x27;s default algorithms: OpenSSL 1.0.2 emits RC2/3DES + SHA-1 MAC (legacy but maximally compatible), while OpenSSL 3.x emits AES-256/PBKDF2 + SHA-256 MAC. Set <code>PFX_EXPORT_LEGACY = 1</code> to force the old scheme on a 3.x build for ancient consumers. The transient PKCS#12 that the JKS build feeds to <code>keytool</code> is always written with the legacy scheme on 3.x, so IBM SDK Java 8 <code>keytool</code> can read it.</li></ul></li></ul>
+<ul><li><strong>Viewer summary index.</strong> Both lists would otherwise re-decode every certificate (hundreds) on each view. Instead a compact per-row summary is cached: a per-process memo backed by an on-disk index under the cache volume (<code>.viewer_public.idx</code> / <code>.viewer_cache.idx</code> / <code>.viewer_custom.idx</code>), each keyed on a cheap signature of its sources - the trust-bundle mtimes (which change only on prime) for the public store, the cache / customer dir file-set for the others - so it rebuilds automatically <strong>only</strong> when the source changes. Browser distrust is recomputed per view (it depends on live <code>chrome_distrust.tsv</code> and the date) and needs no certificate parse, so a cached list stays correct.</li><li><strong>Incomplete-chain detection.</strong> Sending the full chain (leaf + every intermediate) is the server&#x27;s job; only the root may be omitted. If an <strong>intermediate</strong> had to be backfilled from the local CA cache, the result shows a prominent <strong>&quot;the server is misconfigured&quot;</strong> warning that <strong>names the missing intermediate(s)</strong> and the served certificate each one is the issuer of, rather than silently presenting a chain the server never sent. The backfilled certificates are still shown (marked <em>Cached</em>) so the full picture is visible, but clearly flagged as <strong>not</strong> served by the server. A missing <strong>root</strong> is not flagged (clients ship roots).</li><li><strong>Intercepting-proxy detection</strong> (<code>INTERCEPT_CA</code>). On a network with a TLS-inspecting (&quot;SSL inspection&quot;) proxy, an HTTPS fetch through the proxy returns a certificate the <strong>proxy minted</strong>, not the origin server&#x27;s, easy to mistake for the real thing. List the inspecting proxy&#x27;s CA name(s) in <code>INTERCEPT_CA</code> and any decoded certificate <strong>issued by</strong> (or that <strong>is</strong>) one of them raises a prominent red banner, <em>&quot;⚠ WARNING: Certificate generated by intercepting proxy.&quot;</em>, plus a per-certificate warning. Matched case-insensitively against the Issuer CN (the intercepted leaf) or Subject CN (the proxy CA itself); it fires in every flow (online check, paste, PFX, JKS).</li><li><strong>Revocation timing.</strong> When a CRL or OCSP check runs, a one-line summary reports how long the CRL and OCSP lookups took and how many certificates were checked (wall-clock, via <code>Time::HiRes</code>), so a slow distribution point or responder is easy to spot. It is shown <strong>inside the OCSP revocation box</strong> when OCSP ran, otherwise on its own. The <strong>Check a live server</strong> panel likewise reports its <strong>handshake + fetch</strong> time, and the protocol/cipher enumeration box reports its own <strong>scan</strong> time.</li><li><strong>CA-certificate cache / chain auto-completion.</strong> Every decoded CA (intermediate or root) certificate is stored in a web-writable cache dir (<code>$CA_CACHE</code>, deduplicated by SHA-256). Set <code>$CA_CACHE=&#x27;&#x27;</code> to disable.<ul><li><strong>Fills gaps only</strong> — when a decoded chain is missing an issuer it is filled from the cache, but a cached CA is only ever added when it is <strong>cryptographically verified to have signed</strong> the child (RSA/ECDSA via CryptX), matched by Authority/Subject Key Identifier or issuer/subject DN. This is <strong>not</strong> a trust validation.</li><li><strong>Display</strong> — auto-completed certificates are drawn as dashed nodes in the chain diagram, shown as full decoded boxes marked with a grey <em>Cached</em> pill, and included in full-chain / PFX downloads. Because intermediates are cached too, a later upload of just a leaf + its private key can often be completed to a full chain (and so converted to PFX / full-chain formats) from the cache alone.</li><li><strong>Lifetime</strong> — entries are kept <strong>until they expire</strong>: an entry past its <code>notAfter</code> is dropped the next time the cache is read.</li><li><strong>Flood-cap</strong> — <code>$CA_CACHE_MAX</code> counts only genuinely <strong>harvested</strong> entries: the trust-store roots that <code>prime_trust.pl --cache</code> seeds, and the <code>*_trust.pem</code> bundles, are exempt, so seeding all four stores (~200+ roots) never consumes the cap or starves the harvest of a real upload.</li></ul></li><li><strong>PDF report export</strong> (opt-in checkbox <strong>&quot;Generate PDF report&quot;</strong>; shown only when <code>PDF::API2</code> is installed).<ul><li><strong>What</strong> — ticking the box on the decode form renders the whole result as a single PDF: every certificate in the chain (leaf → intermediate → root) in full, plus the certification path, the per-store <strong>Trust verification</strong> table, <strong>revocation</strong> results, any <strong>private keys</strong> and the <strong>key / request match</strong>. An <strong>Export PDF</strong> button appears on the result page and streams the file.</li><li><strong>How</strong> — the report is built from the same per-certificate model the HTML page renders (<code>cert_fields()</code>), so the PDF never disagrees with the screen; it is generated once from the decoded data, stashed under a short-lived download token, and served as <code>application/pdf</code>. Pure-Perl <code>PDF::API2</code> with base-14 fonts (no font files), so it renders identically on AIX and in the container. No private-key material is involved — the report shows the same public details as the page. Degrades silently (no checkbox) when <code>PDF::API2</code> is absent.</li></ul></li><li><strong>Conversion / download</strong> (opt-in checkbox &quot;Allow conversion&quot;, default off, HTTPS only). On the decoded page: The download buttons are grouped into <strong>PEM</strong>, <strong>DER</strong>, <strong>PKCS#12 / PFX</strong> and <strong>Java KeyStore</strong> blocks. The DER block offers the certificate, the private key as traditional or PKCS#8 DER, a passphrase-<strong>encrypted</strong> PKCS#8 DER key, and the full chain as a PKCS#7 <code>.p7b</code>.<ul><li><em>From a PFX:</em> download the leaf certificate; the private key as traditional (<code>RSA/EC/DSA PRIVATE KEY</code>), PKCS#8 (<code>PRIVATE KEY</code>) or passphrase-encrypted (<code>ENCRYPTED PRIVATE KEY</code>, AES-256); the intermediates with or without the root; the full chain (leaf + CA); or an everything bundle (key + chain).</li><li><em>From pasted PEM</em> (private key + its matching certificate + optional chain): build a PKCS#12 with or without the root, prompting for the PFX password and naming the entry after the certificate CN.</li><li><em>Java KeyStore:</em> build a legacy <code>.jks</code> (with or without the root), prompting for a keystore password (6-char minimum, as keytool requires) and an entry alias (pre-filled with the CN). The keystore is produced by building a PKCS#12 and converting it with <code>keytool -importkeystore</code>; every password is handed to openssl and keytool only through <code>0600</code> files (<code>-pass file:</code>, <code>-*pass:file</code>), never on the command line or the environment. Shown only when both <code>openssl</code> and <code>keytool</code> (<code>$KEYTOOL</code>) are available. <code>.jks</code> is the legacy format; on Java 8+ the <code>.p12</code> above also loads directly as a keystore of type <code>PKCS12</code>.</li><li>A <strong>red warning</strong> is shown whenever no root certificate is present (the chain cannot be verified, so a missing intermediate cannot be detected). Key material is produced on the server and streamed only to the requester with <code>Cache-Control: no-store</code>; <code>openssl</code> (and, for JKS, <code>keytool</code>) are driven via an argument list with pass phrases passed through <code>0600</code> files, never the environment or <code>argv</code>. The disk touches are short-lived <code>0600</code> temp files during PKCS#12 / keystore generation (the tools need seekable inputs), unlinked immediately and reaped on a TTL if a crash strands one. Generated PKCS#12 files use the host OpenSSL&#x27;s default algorithms: OpenSSL 1.0.2 emits RC2/3DES + SHA-1 MAC (legacy but maximally compatible), while OpenSSL 3.x emits AES-256/PBKDF2 + SHA-256 MAC. Set <code>PFX_EXPORT_LEGACY = 1</code> to force the old scheme on a 3.x build for ancient consumers. The transient PKCS#12 that the JKS build feeds to <code>keytool</code> is always written with the legacy scheme on 3.x, so IBM SDK Java 8 <code>keytool</code> can read it.</li></ul></li></ul>
 <hr>
 </section>
 <section id="validation--check-flows">
@@ -873,6 +881,8 @@ install -m 0644 -o root -g root  ACME_Group_Root_CA_1.pem \
 <ul><li>the <code>openssl</code> command-line binary (for PKCS#8, encrypted-key and PKCS#12 output); <code>CryptX</code> and <code>Crypt::OpenSSL::PKCS12</code> as above; <code>IPC::Open3</code>, <code>File::Temp</code>, <code>File::Spec</code> (all core). Traditional-PEM and plain certificate downloads work without <code>openssl</code>; the PKCS#8/encrypted/PFX buttons are hidden when it is not found.</li><li>for the <strong>Java KeyStore</strong> features, both the <code>.jks</code> download <em>buttons</em> and the JKS/JCEKS <strong>import</strong> upload, additionally the <code>keytool</code> binary from a JDK/JRE. <code>$KEYTOOL</code> defaults to <code>&#x27;&#x27;</code> = <strong>auto-discover</strong> (<code>$PATH</code>, then the usual JDK layouts: Linux <code>/usr/lib/jvm/<em></code>, Oracle <code>/usr/java/</em></code>, AIX <code>/usr/java<em></code>); set an absolute path to pin one, an explicit config value always wins. Both are hidden when <code>keytool</code> is not found. Verified with IBM SDK Java 8 (AIX) and OpenJDK 17–21 (Linux). JKS </em>import* reads the extracted key with the <code>openssl</code> binary, not <code>Crypt::OpenSSL::PKCS12</code>.</li></ul>
 <p><strong>Optional – CRL revocation check:</strong></p>
 <ul><li><code>LWP::UserAgent</code></li><li><code>Crypt::X509::CRL</code> (pulls in <code>Convert::ASN1</code>, already required by <code>Crypt::X509</code>)</li><li><code>Digest::MD5</code>, <code>File::Path</code> (both core)</li></ul>
+<p><strong>Optional – PDF report export:</strong></p>
+<ul><li><code>PDF::API2</code> (pure Perl; base-14 fonts only, so no font files and no <code>Font::TTF</code> on the runtime path). When absent the <strong>&quot;Generate PDF report&quot;</strong> checkbox and the <strong>Export PDF</strong> button are hidden.</li></ul>
 <p>If an optional module is missing, the corresponding feature is disabled gracefully and the rest of the tool keeps working.</p>
 <div class="callout note"><p><strong>SLES 15 SP7 — required modules.</strong> The two required modules (<code>Crypt::OpenSSL::X509</code>, <code>Crypt::X509</code>) are not in the base SLES channels. You can install them as RPMs from the openSUSE <code>devel:languages:perl</code> repository instead of building them with <code>cpan</code> — see <strong><code>INSTALL-additional-Perl-modules-SLES15-SP7.md</code></strong> for the full procedure (repository, signing key, the <code>Convert::ASN1</code> version quirk, and how to disable the repo again afterwards).</p>
 <p><strong>SLES 15 SP7 — optional modules.</strong> The optional feature modules are likewise absent from the SLES channels. SUSE does ship <strong><code>perl-App-cpanminus</code></strong> (in the same <code>devel:languages:perl</code> repository), so install <code>cpanm</code> from there and pull the optional modules from CPAN:</p>
@@ -911,7 +921,7 @@ libwww-perl
 Try-Tiny
 URI</code></pre>
 <p>Notes:</p>
-<ul><li><code>CGI</code> was removed from the Perl core in 5.22, so on 5.28 it must be installed from CPAN.</li><li><code>Convert-ASN1</code> is pulled in by <code>Crypt-X509</code> and <code>Crypt-PKCS10</code>.</li><li><code>HTML-Parser</code>, <code>HTTP-Date</code>, <code>HTTP-Message</code>, <code>libwww-perl</code>, <code>Try-Tiny</code> and <code>URI</code> make up the <code>LWP::UserAgent</code> stack used for <strong>all</strong> outbound fetches (CRL, OCSP, AIA chasing and the live-server check); omit them for a fully offline decoder.</li><li><strong><code>JSON</code></strong> (the CPAN front-end) is <em>not</em> required: the JWK/JWKS viewer uses core <strong><code>JSON::PP</code></strong> (Perl ≥ 5.14). It appears in the closure above only because the reference host happened to have <code>JSON</code> installed — a host without it runs the JWK viewer unchanged.</li><li>Core modules used but not listed above (on 5.28): <code>MIME::Base64</code>, <code>Digest::SHA</code>, <code>Digest::MD5</code>, <code>File::Path</code>, <code>Encode</code>, <code>JSON::PP</code>.</li><li>Verified on <strong>AIX 7.2 TL5</strong> with Perl 5.28.1 (the primary native platform): <code>perlmods.pl --noncore --dist</code> resolves exactly these 15 distributions.</li><li>On some hosts <code>perlmods.pl</code> leaves a few rows&#x27; distribution <strong>unresolved</strong> (<code>?</code>) or marks <strong><code>Storable::Limit</code></strong> as <em>removed</em> — e.g. the <code>Convert::ASN1::*</code> submodules (already covered by the <code>Convert-ASN1</code> distribution listed above) and <code>Storable::Limit</code> (pulled in by the core <code>Storable</code>, depending on the host&#x27;s <code>Module::CoreList</code> data). Neither adds any install requirement beyond the 15 distributions above.</li><li><strong>Hard vs. recommended:</strong> <code>PREREQ_PM</code> holds only three hard prerequisites — <code>CGI</code>, <code>Crypt-X509</code>, <code>Crypt-OpenSSL-X509</code>; MakeMaker flags these when missing. The feature modules (<code>CryptX</code>, <code>Crypt-PKCS10</code>, <code>Crypt-OpenSSL-PKCS12</code>, <code>Crypt-X509-CRL</code>, <code>LWP::UserAgent</code> + <code>URI</code>, <code>Math::BigInt</code>) are <code>recommends</code>, so they never block the build and each missing one only disables its own feature. On <strong>Linux</strong>, <code>perl Makefile.PL</code> additionally prints a report of every required <em>and</em> optional module that is not installed (naming the feature each gap disables), so a native, non-container install does not miss them silently. Pull the complete set with <code>cpanm --installdeps --with-recommends .</code>.</li><li>A <strong>container</strong> install bundles the complete module set inside the image, so the host&#x27;s own Perl needs none of these; what <code>perlmods.pl</code> finds in the host source tree is independent of what the container actually runs.</li></ul>
+<ul><li><code>CGI</code> was removed from the Perl core in 5.22, so on 5.28 it must be installed from CPAN.</li><li><code>Convert-ASN1</code> is pulled in by <code>Crypt-X509</code> and <code>Crypt-PKCS10</code>.</li><li><code>HTML-Parser</code>, <code>HTTP-Date</code>, <code>HTTP-Message</code>, <code>libwww-perl</code>, <code>Try-Tiny</code> and <code>URI</code> make up the <code>LWP::UserAgent</code> stack used for <strong>all</strong> outbound fetches (CRL, OCSP, AIA chasing and the live-server check); omit them for a fully offline decoder.</li><li><strong><code>JSON</code></strong> (the CPAN front-end) is <em>not</em> required: the JWK/JWKS viewer uses core <strong><code>JSON::PP</code></strong> (Perl ≥ 5.14). It appears in the closure above only because the reference host happened to have <code>JSON</code> installed — a host without it runs the JWK viewer unchanged.</li><li>Core modules used but not listed above (on 5.28): <code>MIME::Base64</code>, <code>Digest::SHA</code>, <code>Digest::MD5</code>, <code>File::Path</code>, <code>Encode</code>, <code>JSON::PP</code>.</li><li>Verified on <strong>AIX 7.2 TL5</strong> with Perl 5.28.1 (the primary native platform): <code>perlmods.pl --noncore --dist</code> resolves exactly these 15 distributions.</li><li>On some hosts <code>perlmods.pl</code> leaves a few rows&#x27; distribution <strong>unresolved</strong> (<code>?</code>) or marks <strong><code>Storable::Limit</code></strong> as <em>removed</em> — e.g. the <code>Convert::ASN1::*</code> submodules (already covered by the <code>Convert-ASN1</code> distribution listed above) and <code>Storable::Limit</code> (pulled in by the core <code>Storable</code>, depending on the host&#x27;s <code>Module::CoreList</code> data). Neither adds any install requirement beyond the 15 distributions above.</li><li><strong>Hard vs. recommended:</strong> <code>PREREQ_PM</code> holds only three hard prerequisites — <code>CGI</code>, <code>Crypt-X509</code>, <code>Crypt-OpenSSL-X509</code>; MakeMaker flags these when missing. The feature modules (<code>CryptX</code>, <code>Crypt-PKCS10</code>, <code>Crypt-OpenSSL-PKCS12</code>, <code>Crypt-X509-CRL</code>, <code>LWP::UserAgent</code> + <code>URI</code>, <code>Math::BigInt</code>, <code>PDF::API2</code>) are <code>recommends</code>, so they never block the build and each missing one only disables its own feature. On <strong>Linux</strong>, <code>perl Makefile.PL</code> additionally prints a report of every required <em>and</em> optional module that is not installed (naming the feature each gap disables), so a native, non-container install does not miss them silently. Pull the complete set with <code>cpanm --installdeps --with-recommends .</code>.</li><li>A <strong>container</strong> install bundles the complete module set inside the image, so the host&#x27;s own Perl needs none of these; what <code>perlmods.pl</code> finds in the host source tree is independent of what the container actually runs.</li></ul>
 <p>Install the optional modules, e.g.:</p>
 <span class="file-label">shell</span>
 <pre><code><span class="c"># server without a direct Internet route -&gt; use the proxy for CPAN too</span>
@@ -1321,6 +1331,656 @@ perl crl_proxy_test.pl http://crl.usertrust.com/USERTrustRSACertificationAuthori
 <h2>Priming the trust stores and CA cache (<code>prime_trust.pl</code>)</h2>
 <p><code>prime_trust.pl</code> is the single helper that primes everything the tool&#x27;s trust verification needs. It merges the former <code>prime_cacache.pl</code>, <code>prime_chrome.pl</code> and <code>prime_store.pl</code> into one nightly job, with a shared proxy fetch (retry/backoff on transient 429/5xx) and an optional e-mail summary.</p>
 <p><strong>Pass <code>--run</code></strong> to do the work (or <code>--dry-run</code> for a no-write preview); a bare <code>prime_trust.pl</code> only prints the help, so an accidental run never touches the network or the cache. All paths and the proxy come from the auto-discovered <code>/etc/decode_cer.cfg</code>, so a normal line is just <code>prime_trust.pl --run</code> (plus <code>--email</code> to mail a summary). The full option list is the table below.</p>
+<p>The invocation as a syntax (railroad) diagram — follow the path left→right; a branch is an alternative, and an item the line can skip past is optional:</p>
+<figure class="diagram railroad"><div class="diagram-svg"><svg class="railroad-diagram" height="608" viewBox="0 0 784 608" width="784" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g transform="translate(.5 .5)">
+<g class="start">
+<path d="M20 179v20m10 -20v20m-10 -10h20" />
+</g>
+<path d="M40 189h10" />
+<g class="terminal">
+<path d="M50 189h0" />
+<path d="M189 189h0" />
+<rect height="22" rx="10" ry="10" width="139" x="50" y="178" />
+<text x="119.5" y="193">prime_trust.pl</text>
+</g>
+<path d="M189 189h10" />
+<g class="choice">
+<path d="M199 189h0" />
+<path d="M744 189h0" />
+<path d="M199 189h20" />
+<g class="sequence">
+<path d="M219 189h0" />
+<path d="M724 189h0" />
+<g class="choice">
+<path d="M219 189h0" />
+<path d="M355.5 189h0" />
+<path d="M219 189h20" />
+<g class="terminal">
+<path d="M239 189h17" />
+<path d="M318.5 189h17" />
+<rect height="22" rx="10" ry="10" width="62.5" x="256" y="178" />
+<text x="287.25" y="193">--run</text>
+</g>
+<path d="M335.5 189h20" />
+<path d="M219 189a10 10 0 0 1 10 10v10a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M239 219h0" />
+<path d="M335.5 219h0" />
+<rect height="22" rx="10" ry="10" width="96.5" x="239" y="208" />
+<text x="287.25" y="223">--dry-run</text>
+</g>
+<path d="M335.5 219a10 10 0 0 0 10 -10v-10a10 10 0 0 1 10 -10" />
+</g>
+<g class="choice">
+<path d="M355.5 189h0" />
+<path d="M724 189h0" />
+<path d="M355.5 189a10 10 0 0 0 10 -10v-149a10 10 0 0 1 10 -10" />
+<g class="skip">
+<path d="M375.5 20h328.5" />
+</g>
+<path d="M704 20a10 10 0 0 1 10 10v149a10 10 0 0 0 10 10" />
+<path d="M355.5 189h20" />
+<g class="one-or-more">
+<path d="M375.5 189h0" />
+<path d="M704 189h0" />
+<path d="M375.5 189h10" />
+<g class="choice">
+<path d="M385.5 189h0" />
+<path d="M694 189h0" />
+<path d="M385.5 189a10 10 0 0 0 10 -10v-10a10 10 0 0 1 10 -10" />
+<g class="sequence">
+<path d="M405.5 159h61.75" />
+<path d="M612.25 159h61.75" />
+<g class="terminal">
+<path d="M467.25 159h0" />
+<path d="M546.75 159h0" />
+<rect height="22" rx="10" ry="10" width="79.5" x="467.25" y="148" />
+<text x="507" y="163">--proxy</text>
+</g>
+<path d="M546.75 159h10" />
+<path d="M556.75 159h10" />
+<g class="non-terminal">
+<path d="M566.75 159h0" />
+<path d="M612.25 159h0" />
+<rect height="22" width="45.5" x="566.75" y="148" />
+<text x="589.5" y="163">URL</text>
+</g>
+</g>
+<path d="M674 159a10 10 0 0 1 10 10v10a10 10 0 0 0 10 10" />
+<path d="M385.5 189a10 10 0 0 0 10 -10v-40a10 10 0 0 1 10 -10" />
+<g class="sequence">
+<path d="M405.5 129h44.75" />
+<path d="M629.25 129h44.75" />
+<g class="terminal">
+<path d="M450.25 129h0" />
+<path d="M563.75 129h0" />
+<rect height="22" rx="10" ry="10" width="113.5" x="450.25" y="118" />
+<text x="507" y="133">--crl-cache</text>
+</g>
+<path d="M563.75 129h10" />
+<path d="M573.75 129h10" />
+<g class="non-terminal">
+<path d="M583.75 129h0" />
+<path d="M629.25 129h0" />
+<rect height="22" width="45.5" x="583.75" y="118" />
+<text x="606.5" y="133">DIR</text>
+</g>
+</g>
+<path d="M674 129a10 10 0 0 1 10 10v40a10 10 0 0 0 10 10" />
+<path d="M385.5 189a10 10 0 0 0 10 -10v-70a10 10 0 0 1 10 -10" />
+<g class="sequence">
+<path d="M405.5 99h44.75" />
+<path d="M629.25 99h44.75" />
+<g class="terminal">
+<path d="M450.25 99h0" />
+<path d="M563.75 99h0" />
+<rect height="22" rx="10" ry="10" width="113.5" x="450.25" y="88" />
+<text x="507" y="103">--trust-dir</text>
+</g>
+<path d="M563.75 99h10" />
+<path d="M573.75 99h10" />
+<g class="non-terminal">
+<path d="M583.75 99h0" />
+<path d="M629.25 99h0" />
+<rect height="22" width="45.5" x="583.75" y="88" />
+<text x="606.5" y="103">DIR</text>
+</g>
+</g>
+<path d="M674 99a10 10 0 0 1 10 10v70a10 10 0 0 0 10 10" />
+<path d="M385.5 189a10 10 0 0 0 10 -10v-100a10 10 0 0 1 10 -10" />
+<g class="sequence">
+<path d="M405.5 69h70.25" />
+<path d="M603.75 69h70.25" />
+<g class="terminal">
+<path d="M475.75 69h0" />
+<path d="M538.25 69h0" />
+<rect height="22" rx="10" ry="10" width="62.5" x="475.75" y="58" />
+<text x="507" y="73">--dir</text>
+</g>
+<path d="M538.25 69h10" />
+<path d="M548.25 69h10" />
+<g class="non-terminal">
+<path d="M558.25 69h0" />
+<path d="M603.75 69h0" />
+<rect height="22" width="45.5" x="558.25" y="58" />
+<text x="581" y="73">DIR</text>
+</g>
+</g>
+<path d="M674 69a10 10 0 0 1 10 10v100a10 10 0 0 0 10 10" />
+<path d="M385.5 189a10 10 0 0 0 10 -10v-130a10 10 0 0 1 10 -10" />
+<g class="sequence">
+<path d="M405.5 39h53.25" />
+<path d="M620.75 39h53.25" />
+<g class="terminal">
+<path d="M458.75 39h0" />
+<path d="M546.75 39h0" />
+<rect height="22" rx="10" ry="10" width="88" x="458.75" y="28" />
+<text x="502.75" y="43">--config</text>
+</g>
+<path d="M546.75 39h10" />
+<path d="M556.75 39h10" />
+<g class="non-terminal">
+<path d="M566.75 39h0" />
+<path d="M620.75 39h0" />
+<rect height="22" width="54" x="566.75" y="28" />
+<text x="593.75" y="43">FILE</text>
+</g>
+</g>
+<path d="M674 39a10 10 0 0 1 10 10v130a10 10 0 0 0 10 10" />
+<path d="M385.5 189h20" />
+<g class="sequence">
+<path d="M405.5 189h23.5" />
+<path d="M650.5 189h23.5" />
+<g class="terminal">
+<path d="M429 189h0" />
+<path d="M576.5 189h0" />
+<rect height="22" rx="10" ry="10" width="147.5" x="429" y="178" />
+<text x="502.75" y="193">--proxy-exclude</text>
+</g>
+<path d="M576.5 189h10" />
+<path d="M586.5 189h10" />
+<g class="non-terminal">
+<path d="M596.5 189h0" />
+<path d="M650.5 189h0" />
+<rect height="22" width="54" x="596.5" y="178" />
+<text x="623.5" y="193">LIST</text>
+</g>
+</g>
+<path d="M674 189h20" />
+<path d="M385.5 189a10 10 0 0 1 10 10v10a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M405.5 219h61.75" />
+<path d="M612.25 219h61.75" />
+<g class="terminal">
+<path d="M467.25 219h0" />
+<path d="M538.25 219h0" />
+<rect height="22" rx="10" ry="10" width="71" x="467.25" y="208" />
+<text x="502.75" y="223">--only</text>
+</g>
+<path d="M538.25 219h10" />
+<path d="M548.25 219h10" />
+<g class="non-terminal">
+<path d="M558.25 219h0" />
+<path d="M612.25 219h0" />
+<rect height="22" width="54" x="558.25" y="208" />
+<text x="585.25" y="223">LIST</text>
+</g>
+</g>
+<path d="M674 219a10 10 0 0 0 10 -10v-10a10 10 0 0 1 10 -10" />
+<path d="M385.5 189a10 10 0 0 1 10 10v40a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M405.5 249h57.5" />
+<path d="M616.5 249h57.5" />
+<g class="terminal">
+<path d="M463 249h0" />
+<path d="M542.5 249h0" />
+<rect height="22" rx="10" ry="10" width="79.5" x="463" y="238" />
+<text x="502.75" y="253">--owner</text>
+</g>
+<path d="M542.5 249h10" />
+<path d="M552.5 249h10" />
+<g class="non-terminal">
+<path d="M562.5 249h0" />
+<path d="M616.5 249h0" />
+<rect height="22" width="54" x="562.5" y="238" />
+<text x="589.5" y="253">USER</text>
+</g>
+</g>
+<path d="M674 249a10 10 0 0 0 10 -10v-40a10 10 0 0 1 10 -10" />
+<path d="M385.5 189a10 10 0 0 1 10 10v70a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M405.5 279h49" />
+<path d="M625 279h49" />
+<g class="terminal">
+<path d="M454.5 279h0" />
+<path d="M517 279h0" />
+<rect height="22" rx="10" ry="10" width="62.5" x="454.5" y="268" />
+<text x="485.75" y="283">--url</text>
+</g>
+<path d="M517 279h10" />
+<path d="M527 279h10" />
+<g class="non-terminal">
+<path d="M537 279h0" />
+<path d="M625 279h0" />
+<rect height="22" width="88" x="537" y="268" />
+<text x="581" y="283">name=URL</text>
+</g>
+</g>
+<path d="M674 279a10 10 0 0 0 10 -10v-70a10 10 0 0 1 10 -10" />
+<path d="M385.5 189a10 10 0 0 1 10 10v100a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M405.5 309h40.5" />
+<path d="M633.5 309h40.5" />
+<g class="terminal">
+<path d="M446 309h0" />
+<path d="M517 309h0" />
+<rect height="22" rx="10" ry="10" width="71" x="446" y="298" />
+<text x="481.5" y="313">--file</text>
+</g>
+<path d="M517 309h10" />
+<path d="M527 309h10" />
+<g class="non-terminal">
+<path d="M537 309h0" />
+<path d="M633.5 309h0" />
+<rect height="22" width="96.5" x="537" y="298" />
+<text x="585.25" y="313">name=PATH</text>
+</g>
+</g>
+<path d="M674 309a10 10 0 0 0 10 -10v-100a10 10 0 0 1 10 -10" />
+<path d="M385.5 189a10 10 0 0 1 10 10v130a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M405.5 339h81.75" />
+<path d="M592.25 339h81.75" />
+<rect height="22" rx="10" ry="10" width="105" x="487.25" y="328" />
+<text x="539.75" y="343">--no-cache</text>
+</g>
+<path d="M674 339a10 10 0 0 0 10 -10v-130a10 10 0 0 1 10 -10" />
+<path d="M385.5 189a10 10 0 0 1 10 10v160a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M405.5 369h69" />
+<path d="M605 369h69" />
+<rect height="22" rx="10" ry="10" width="130.5" x="474.5" y="358" />
+<text x="539.75" y="373">--no-distrust</text>
+</g>
+<path d="M674 369a10 10 0 0 0 10 -10v-160a10 10 0 0 1 10 -10" />
+<path d="M385.5 189a10 10 0 0 1 10 10v190a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M405.5 399h94.5" />
+<path d="M579.5 399h94.5" />
+<rect height="22" rx="10" ry="10" width="79.5" x="500" y="388" />
+<text x="539.75" y="403">--no-ct</text>
+</g>
+<path d="M674 399a10 10 0 0 0 10 -10v-190a10 10 0 0 1 10 -10" />
+<path d="M385.5 189a10 10 0 0 1 10 10v220a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M405.5 429h73.25" />
+<path d="M600.75 429h73.25" />
+<rect height="22" rx="10" ry="10" width="122" x="478.75" y="418" />
+<text x="539.75" y="433">--no-ciphers</text>
+</g>
+<path d="M674 429a10 10 0 0 0 10 -10v-220a10 10 0 0 1 10 -10" />
+<path d="M385.5 189a10 10 0 0 1 10 10v250a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M405.5 459h77.5" />
+<path d="M596.5 459h77.5" />
+<rect height="22" rx="10" ry="10" width="113.5" x="483" y="448" />
+<text x="539.75" y="463">--force-crl</text>
+</g>
+<path d="M674 459a10 10 0 0 0 10 -10v-250a10 10 0 0 1 10 -10" />
+<path d="M385.5 189a10 10 0 0 1 10 10v280a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M405.5 489h56.25" />
+<path d="M617.75 489h56.25" />
+<rect height="22" rx="10" ry="10" width="156" x="461.75" y="478" />
+<text x="539.75" y="493">--ct-refresh-key</text>
+</g>
+<path d="M674 489a10 10 0 0 0 10 -10v-280a10 10 0 0 1 10 -10" />
+<path d="M385.5 189a10 10 0 0 1 10 10v310a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M405.5 519h0" />
+<path d="M674 519h0" />
+<g class="terminal">
+<path d="M405.5 519h0" />
+<path d="M485 519h0" />
+<rect height="22" rx="10" ry="10" width="79.5" x="405.5" y="508" />
+<text x="445.25" y="523">--email</text>
+</g>
+<path d="M485 519h10" />
+<g class="choice">
+<path d="M495 519h0" />
+<path d="M674 519h0" />
+<path d="M495 519h20" />
+<g class="skip">
+<path d="M515 519h139" />
+</g>
+<path d="M654 519h20" />
+<path d="M495 519a10 10 0 0 1 10 10v0a10 10 0 0 0 10 10" />
+<g class="non-terminal">
+<path d="M515 539h0" />
+<path d="M654 539h0" />
+<rect height="22" width="139" x="515" y="528" />
+<text x="584.5" y="543">email settings</text>
+</g>
+<path d="M654 539a10 10 0 0 0 10 -10v0a10 10 0 0 1 10 -10" />
+</g>
+</g>
+<path d="M674 519a10 10 0 0 0 10 -10v-310a10 10 0 0 1 10 -10" />
+</g>
+<path d="M694 189h10" />
+<path d="M385.5 189a10 10 0 0 0 -10 10v349a10 10 0 0 0 10 10" />
+<g class="skip">
+<path d="M385.5 558h308.5" />
+</g>
+<path d="M694 558a10 10 0 0 0 10 -10v-349a10 10 0 0 0 -10 -10" />
+</g>
+<path d="M704 189h20" />
+</g>
+</g>
+<path d="M724 189h20" />
+<path d="M199 189a10 10 0 0 1 10 10v368a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M219 577h217" />
+<path d="M507 577h217" />
+<rect height="22" rx="10" ry="10" width="71" x="436" y="566" />
+<text x="471.5" y="581">--help</text>
+</g>
+<path d="M724 577a10 10 0 0 0 10 -10v-368a10 10 0 0 1 10 -10" />
+</g>
+<path class="end" d="M 744 189 h 20 m -10 -10 v 20 m 10 -20 v 20" />
+</g>
+<style>/* <![CDATA[ */
+svg.railroad-diagram {
+	background-color: hsl(30,20%,95%);
+}
+svg.railroad-diagram path {
+	stroke-width: 3;
+	stroke: black;
+	fill: rgba(0,0,0,0);
+}
+svg.railroad-diagram text {
+	font: bold 14px monospace;
+	text-anchor: middle;
+	white-space: pre;
+}
+svg.railroad-diagram text.diagram-text {
+	font-size: 12px;
+}
+svg.railroad-diagram text.diagram-arrow {
+	font-size: 16px;
+}
+svg.railroad-diagram text.label {
+	text-anchor: start;
+}
+svg.railroad-diagram text.comment {
+	font: italic 12px monospace;
+}
+svg.railroad-diagram g.non-terminal text {
+	/*font-style: italic;*/
+}
+svg.railroad-diagram rect {
+	stroke-width: 3;
+	stroke: black;
+	fill: hsl(120,100%,90%);
+}
+svg.railroad-diagram rect.group-box {
+	stroke: gray;
+	stroke-dasharray: 10 5;
+	fill: none;
+}
+svg.railroad-diagram path.diagram-text {
+	stroke-width: 3;
+	stroke: black;
+	fill: white;
+	cursor: help;
+}
+svg.railroad-diagram g.diagram-text:hover path.diagram-text {
+	fill: #eee;
+}
+
+/* ]]> */
+</style>
+</svg>
+</div><figcaption>Exactly one of <code>--run</code> / <code>--dry-run</code> is required; every other option is optional and repeatable, in any order. <code>--help</code> prints the usage and exits.</figcaption></figure>
+<p>The <code>--email</code> value — a bare <code>--email</code> takes everything from the config:</p>
+<figure class="diagram railroad"><div class="diagram-svg"><svg class="railroad-diagram" height="322" viewBox="0 0 484 322" width="484" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g transform="translate(.5 .5)">
+<g class="start">
+<path d="M20 21v20m10 -20v20m-10 -10h20" />
+</g>
+<path d="M40 31h10" />
+<g class="terminal">
+<path d="M50 31h0" />
+<path d="M129.5 31h0" />
+<rect height="22" rx="10" ry="10" width="79.5" x="50" y="20" />
+<text x="89.75" y="35">--email</text>
+</g>
+<path d="M129.5 31h10" />
+<g class="choice">
+<path d="M139.5 31h0" />
+<path d="M444 31h0" />
+<path d="M139.5 31h20" />
+<g class="skip">
+<path d="M159.5 31h264.5" />
+</g>
+<path d="M424 31h20" />
+<path d="M139.5 31a10 10 0 0 1 10 10v0a10 10 0 0 0 10 10" />
+<g class="one-or-more">
+<path d="M159.5 51h0" />
+<path d="M424 51h0" />
+<path d="M159.5 51h10" />
+<g class="choice">
+<path d="M169.5 51h0" />
+<path d="M414 51h0" />
+<path d="M169.5 51h20" />
+<g class="sequence">
+<path d="M189.5 51h12.75" />
+<path d="M381.25 51h12.75" />
+<g class="terminal">
+<path d="M202.25 51h0" />
+<path d="M247.75 51h0" />
+<rect height="22" rx="10" ry="10" width="45.5" x="202.25" y="40" />
+<text x="225" y="55">to=</text>
+</g>
+<path d="M247.75 51h10" />
+<path d="M257.75 51h10" />
+<g class="non-terminal">
+<path d="M267.75 51h0" />
+<path d="M381.25 51h0" />
+<rect height="22" width="113.5" x="267.75" y="40" />
+<text x="324.5" y="55">addr[,addr]</text>
+</g>
+</g>
+<path d="M394 51h20" />
+<path d="M169.5 51a10 10 0 0 1 10 10v10a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M189.5 81h34" />
+<path d="M360 81h34" />
+<g class="terminal">
+<path d="M223.5 81h0" />
+<path d="M286 81h0" />
+<rect height="22" rx="10" ry="10" width="62.5" x="223.5" y="70" />
+<text x="254.75" y="85">from=</text>
+</g>
+<path d="M286 81h10" />
+<path d="M296 81h10" />
+<g class="non-terminal">
+<path d="M306 81h0" />
+<path d="M360 81h0" />
+<rect height="22" width="54" x="306" y="70" />
+<text x="333" y="85">addr</text>
+</g>
+</g>
+<path d="M394 81a10 10 0 0 0 10 -10v-10a10 10 0 0 1 10 -10" />
+<path d="M169.5 51a10 10 0 0 1 10 10v40a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M189.5 111h4.25" />
+<path d="M389.75 111h4.25" />
+<g class="terminal">
+<path d="M193.75 111h0" />
+<path d="M256.25 111h0" />
+<rect height="22" rx="10" ry="10" width="62.5" x="193.75" y="100" />
+<text x="225" y="115">smtp=</text>
+</g>
+<path d="M256.25 111h10" />
+<path d="M266.25 111h10" />
+<g class="non-terminal">
+<path d="M276.25 111h0" />
+<path d="M389.75 111h0" />
+<rect height="22" width="113.5" x="276.25" y="100" />
+<text x="333" y="115">host[:port]</text>
+</g>
+</g>
+<path d="M394 111a10 10 0 0 0 10 -10v-40a10 10 0 0 1 10 -10" />
+<path d="M169.5 51a10 10 0 0 1 10 10v70a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M189.5 141h34" />
+<path d="M360 141h34" />
+<g class="terminal">
+<path d="M223.5 141h0" />
+<path d="M286 141h0" />
+<rect height="22" rx="10" ry="10" width="62.5" x="223.5" y="130" />
+<text x="254.75" y="145">user=</text>
+</g>
+<path d="M286 141h10" />
+<path d="M296 141h10" />
+<g class="non-terminal">
+<path d="M306 141h0" />
+<path d="M360 141h0" />
+<rect height="22" width="54" x="306" y="130" />
+<text x="333" y="145">name</text>
+</g>
+</g>
+<path d="M394 141a10 10 0 0 0 10 -10v-70a10 10 0 0 1 10 -10" />
+<path d="M169.5 51a10 10 0 0 1 10 10v100a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M189.5 171h0" />
+<path d="M394 171h0" />
+<g class="terminal">
+<path d="M189.5 171h0" />
+<path d="M320 171h0" />
+<rect height="22" rx="10" ry="10" width="130.5" x="189.5" y="160" />
+<text x="254.75" y="175">passwordfile=</text>
+</g>
+<path d="M320 171h10" />
+<path d="M330 171h10" />
+<g class="non-terminal">
+<path d="M340 171h0" />
+<path d="M394 171h0" />
+<rect height="22" width="54" x="340" y="160" />
+<text x="367" y="175">PATH</text>
+</g>
+</g>
+<path d="M394 171a10 10 0 0 0 10 -10v-100a10 10 0 0 1 10 -10" />
+<path d="M169.5 51a10 10 0 0 1 10 10v130a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M189.5 201h10.5" />
+<path d="M383.5 201h10.5" />
+<g class="terminal">
+<path d="M200 201h0" />
+<path d="M254 201h0" />
+<rect height="22" rx="10" ry="10" width="54" x="200" y="190" />
+<text x="227" y="205">tls=</text>
+</g>
+<path d="M254 201h10" />
+<g class="choice">
+<path d="M264 201h0" />
+<path d="M383.5 201h0" />
+<path d="M264 201h20" />
+<g class="terminal">
+<path d="M284 201h12.75" />
+<path d="M350.75 201h12.75" />
+<rect height="22" rx="10" ry="10" width="54" x="296.75" y="190" />
+<text x="323.75" y="205">auto</text>
+</g>
+<path d="M363.5 201h20" />
+<path d="M264 201a10 10 0 0 1 10 10v10a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M284 231h0" />
+<path d="M363.5 231h0" />
+<rect height="22" rx="10" ry="10" width="79.5" x="284" y="220" />
+<text x="323.75" y="235">require</text>
+</g>
+<path d="M363.5 231a10 10 0 0 0 10 -10v-10a10 10 0 0 1 10 -10" />
+<path d="M264 201a10 10 0 0 1 10 10v40a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M284 261h17" />
+<path d="M346.5 261h17" />
+<rect height="22" rx="10" ry="10" width="45.5" x="301" y="250" />
+<text x="323.75" y="265">off</text>
+</g>
+<path d="M363.5 261a10 10 0 0 0 10 -10v-40a10 10 0 0 1 10 -10" />
+</g>
+</g>
+<path d="M394 201a10 10 0 0 0 10 -10v-130a10 10 0 0 1 10 -10" />
+</g>
+<path d="M414 51h10" />
+<path d="M169.5 51a10 10 0 0 0 -10 10v220a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M169.5 291h108" />
+<path d="M306 291h108" />
+<rect height="22" rx="10" ry="10" width="28.5" x="277.5" y="280" />
+<text x="291.75" y="295">,</text>
+</g>
+<path d="M414 291a10 10 0 0 0 10 -10v-220a10 10 0 0 0 -10 -10" />
+</g>
+<path d="M424 51a10 10 0 0 0 10 -10v0a10 10 0 0 1 10 -10" />
+</g>
+<path class="end" d="M 444 31 h 20 m -10 -10 v 20 m 10 -20 v 20" />
+</g>
+<style>/* <![CDATA[ */
+svg.railroad-diagram {
+	background-color: hsl(30,20%,95%);
+}
+svg.railroad-diagram path {
+	stroke-width: 3;
+	stroke: black;
+	fill: rgba(0,0,0,0);
+}
+svg.railroad-diagram text {
+	font: bold 14px monospace;
+	text-anchor: middle;
+	white-space: pre;
+}
+svg.railroad-diagram text.diagram-text {
+	font-size: 12px;
+}
+svg.railroad-diagram text.diagram-arrow {
+	font-size: 16px;
+}
+svg.railroad-diagram text.label {
+	text-anchor: start;
+}
+svg.railroad-diagram text.comment {
+	font: italic 12px monospace;
+}
+svg.railroad-diagram g.non-terminal text {
+	/*font-style: italic;*/
+}
+svg.railroad-diagram rect {
+	stroke-width: 3;
+	stroke: black;
+	fill: hsl(120,100%,90%);
+}
+svg.railroad-diagram rect.group-box {
+	stroke: gray;
+	stroke-dasharray: 10 5;
+	fill: none;
+}
+svg.railroad-diagram path.diagram-text {
+	stroke-width: 3;
+	stroke: black;
+	fill: white;
+	cursor: help;
+}
+svg.railroad-diagram g.diagram-text:hover path.diagram-text {
+	fill: #eee;
+}
+
+/* ]]> */
+</style>
+</svg>
+</div><figcaption>A bare <code>--email</code> reads <code>to=</code> / <code>from=</code> / <code>smtp=</code> / <code>user=</code> / <code>tls=</code> from the config&#x27;s <code>PRIMER_EMAIL_TO</code> and <code>SMTP_*</code>; anything given on <code>--email</code> overrides it.</figcaption></figure>
 <p>In one run it writes, under the CA cache (<code>CA_CACHE</code>):</p>
 <div class="table-wrap"><table><thead><tr><th>Store</th><th>Output</th><th>Extra</th></tr></thead><tbody><tr><td><strong>Mozilla</strong> (CCADB <em>Websites</em> roots)</td><td><code>mozilla_trust.pem</code></td><td>,</td></tr><tr><td><strong>Chrome</strong> (Chromium root store)</td><td><code>chrome_trust.pem</code></td><td><code>chrome_distrust.tsv</code>, <code>fp</code> ⇥ <code>SCTNotAfter epoch</code> ⇥ <code>min_version</code></td></tr><tr><td><strong>Microsoft</strong> (CCADB TLS report)</td><td><code>microsoft_trust.pem</code></td><td>,</td></tr><tr><td><strong>Apple</strong> (CCADB TLS report)</td><td><code>apple_trust.pem</code></td><td>,</td></tr></tbody></table></div>
 <p>Each bundle has its PEM extracted (so a CCADB CSV with an embedded PEM column works as well as a plain PEM list), de-duplicated by SHA-256, and written atomically at mode <code>0644</code> (cache entries <code>0600</code>, in the <code>0700</code> directory). The <code>$TRUST_CA</code> / <code>$CHROME_CA</code> / <code>$MICROSOFT_CA</code> / <code>$APPLE_CA</code> variables fall back to these paths, and <code>chrome_distrust.tsv</code> feeds the authoritative SCTNotAfter dates <strong>and</strong> the Chrome version shown in the DISTRUSTED label (its <code>min_version</code> column).</p>
@@ -1387,6 +2047,135 @@ openssl pkey -pubin -in ct-log-pubkey.pem -outform DER | openssl dgst -sha256</c
 <p><code>imageconvert.pl</code> encodes any image (or binary file) as a Base64 blob wrapped in a ready-to-paste Perl snippet, so it can be embedded directly in a script with no external asset. It is how the lock logo is baked into <code>prime_trust.pl</code> for the e-mail header (<code>cid:ctblogo</code>), where a separate image file would be awkward to ship with a cron job.</p>
 <span class="file-label">code</span>
 <pre><code>imageconvert.pl &lt;input-image&gt; &lt;output-file&gt; &lt;var-name&gt;</code></pre>
+<p>The invocation as a syntax (railroad) diagram:</p>
+<figure class="diagram railroad"><div class="diagram-svg"><svg class="railroad-diagram" height="152" viewBox="0 0 662.5 152" width="662.5" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g transform="translate(.5 .5)">
+<g class="start">
+<path d="M20 21v20m10 -20v20m-10 -10h20" />
+</g>
+<path d="M40 31h10" />
+<g class="terminal">
+<path d="M50 31h0" />
+<path d="M197.5 31h0" />
+<rect height="22" rx="10" ry="10" width="147.5" x="50" y="20" />
+<text x="123.75" y="35">imageconvert.pl</text>
+</g>
+<path d="M197.5 31h10" />
+<g class="choice">
+<path d="M207.5 31h0" />
+<path d="M622.5 31h0" />
+<path d="M207.5 31h20" />
+<g class="sequence">
+<path d="M227.5 31h0" />
+<path d="M602.5 31h0" />
+<g class="non-terminal">
+<path d="M227.5 31h0" />
+<path d="M341 31h0" />
+<rect height="22" width="113.5" x="227.5" y="20" />
+<text x="284.25" y="35">input-image</text>
+</g>
+<path d="M341 31h10" />
+<g class="choice">
+<path d="M351 31h0" />
+<path d="M504.5 31h0" />
+<path d="M351 31h20" />
+<g class="non-terminal">
+<path d="M371 31h0" />
+<path d="M484.5 31h0" />
+<rect height="22" width="113.5" x="371" y="20" />
+<text x="427.75" y="35">output-file</text>
+</g>
+<path d="M484.5 31h20" />
+<path d="M351 31a10 10 0 0 1 10 10v10a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M371 61h42.5" />
+<path d="M442 61h42.5" />
+<rect height="22" rx="10" ry="10" width="28.5" x="413.5" y="50" />
+<text x="427.75" y="65">-</text>
+</g>
+<path d="M484.5 61a10 10 0 0 0 10 -10v-10a10 10 0 0 1 10 -10" />
+</g>
+<path d="M504.5 31h10" />
+<g class="non-terminal">
+<path d="M514.5 31h0" />
+<path d="M602.5 31h0" />
+<rect height="22" width="88" x="514.5" y="20" />
+<text x="558.5" y="35">var-name</text>
+</g>
+</g>
+<path d="M602.5 31h20" />
+<path d="M207.5 31a10 10 0 0 1 10 10v40a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M227.5 91h152" />
+<path d="M450.5 91h152" />
+<rect height="22" rx="10" ry="10" width="71" x="379.5" y="80" />
+<text x="415" y="95">--help</text>
+</g>
+<path d="M602.5 91a10 10 0 0 0 10 -10v-40a10 10 0 0 1 10 -10" />
+<path d="M207.5 31a10 10 0 0 1 10 10v70a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M227.5 121h139.25" />
+<path d="M463.25 121h139.25" />
+<rect height="22" rx="10" ry="10" width="96.5" x="366.75" y="110" />
+<text x="415" y="125">--version</text>
+</g>
+<path d="M602.5 121a10 10 0 0 0 10 -10v-70a10 10 0 0 1 10 -10" />
+</g>
+<path class="end" d="M 622.5 31 h 20 m -10 -10 v 20 m 10 -20 v 20" />
+</g>
+<style>/* <![CDATA[ */
+svg.railroad-diagram {
+	background-color: hsl(30,20%,95%);
+}
+svg.railroad-diagram path {
+	stroke-width: 3;
+	stroke: black;
+	fill: rgba(0,0,0,0);
+}
+svg.railroad-diagram text {
+	font: bold 14px monospace;
+	text-anchor: middle;
+	white-space: pre;
+}
+svg.railroad-diagram text.diagram-text {
+	font-size: 12px;
+}
+svg.railroad-diagram text.diagram-arrow {
+	font-size: 16px;
+}
+svg.railroad-diagram text.label {
+	text-anchor: start;
+}
+svg.railroad-diagram text.comment {
+	font: italic 12px monospace;
+}
+svg.railroad-diagram g.non-terminal text {
+	/*font-style: italic;*/
+}
+svg.railroad-diagram rect {
+	stroke-width: 3;
+	stroke: black;
+	fill: hsl(120,100%,90%);
+}
+svg.railroad-diagram rect.group-box {
+	stroke: gray;
+	stroke-dasharray: 10 5;
+	fill: none;
+}
+svg.railroad-diagram path.diagram-text {
+	stroke-width: 3;
+	stroke: black;
+	fill: white;
+	cursor: help;
+}
+svg.railroad-diagram g.diagram-text:hover path.diagram-text {
+	fill: #eee;
+}
+
+/* ]]> */
+</style>
+</svg>
+</div><figcaption>Three positional arguments; <code>output-file</code> may be <code>-</code> for stdout. <code>--help</code> and <code>--version</code> print and exit.</figcaption></figure>
 <ul><li><strong>input-image</strong>, the file to encode (e.g. <code>decode_cer-100.png</code>).</li><li><strong>output-file</strong>, where to write the snippet; <code>-</code> writes to stdout.</li><li><strong>var-name</strong>, the Perl scalar for the blob (a leading <code>$</code> is accepted), e.g. <code>LOGO_PNG_BASE64</code>. Must be a valid Perl identifier.</li></ul>
 <p>It emits:</p>
 <span class="file-label">perl</span>

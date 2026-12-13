@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.2';
+our $VERSION = '1.4.3';
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -560,7 +560,7 @@ our $HELP_BASE = '/help';              # README.html sub-path  -> $URL_BASE/help
 # (/decode_cer/fonts) depending on how the vhost is laid out - the stylesheet is
 # served statically by Apache and cannot know the mount point, so the tool emits
 # the @font-face rules itself from this value (see font_face_html).
-#   FONTS_BASE = /fonts            -> fonts at the server docroot (adsmsrv6)
+#   FONTS_BASE = /fonts            -> fonts at the server docroot
 #   FONTS_BASE = /decode_cer/fonts -> fonts beside the tool (sub-path vhost)
 #   FONTS_BASE =                   -> empty: no web fonts, system stack only,
 #                                     and NO /fonts requests (hence no 404s).

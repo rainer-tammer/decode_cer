@@ -551,6 +551,20 @@ per-verdict rules and the "membership is not a browser verdict" note.
     trust-store roots that `prime_trust.pl --cache` seeds, and the `*_trust.pem`
     bundles, are exempt, so seeding all four stores (~200+ roots) never consumes the
     cap or starves the harvest of a real upload.
+- **PDF report export** (opt-in checkbox **"Generate PDF report"**; shown only
+  when `PDF::API2` is installed).
+  - **What** — ticking the box on the decode form renders the whole result as a
+    single PDF: every certificate in the chain (leaf → intermediate → root) in
+    full, plus the certification path, the per-store **Trust verification** table,
+    **revocation** results, any **private keys** and the **key / request match**.
+    An **Export PDF** button appears on the result page and streams the file.
+  - **How** — the report is built from the same per-certificate model the HTML
+    page renders (`cert_fields()`), so the PDF never disagrees with the screen; it
+    is generated once from the decoded data, stashed under a short-lived download
+    token, and served as `application/pdf`. Pure-Perl `PDF::API2` with base-14
+    fonts (no font files), so it renders identically on AIX and in the container.
+    No private-key material is involved — the report shows the same public details
+    as the page. Degrades silently (no checkbox) when `PDF::API2` is absent.
 - **Conversion / download** (opt-in checkbox "Allow conversion", default off,
   HTTPS only). On the decoded page:
   The download buttons are grouped into **PEM**, **DER**, **PKCS#12 / PFX** and
@@ -1185,6 +1199,11 @@ Perl 5 with the following modules.
   `Crypt::X509`)
 - `Digest::MD5`, `File::Path` (both core)
 
+**Optional – PDF report export:**
+- `PDF::API2` (pure Perl; base-14 fonts only, so no font files and no `Font::TTF`
+  on the runtime path). When absent the **"Generate PDF report"** checkbox and the
+  **Export PDF** button are hidden.
+
 If an optional module is missing, the corresponding feature is disabled
 gracefully and the rest of the tool keeps working.
 
@@ -1288,7 +1307,7 @@ Notes:
 - **Hard vs. recommended:** `PREREQ_PM` holds only three hard prerequisites —
   `CGI`, `Crypt-X509`, `Crypt-OpenSSL-X509`; MakeMaker flags these when missing.
   The feature modules (`CryptX`, `Crypt-PKCS10`, `Crypt-OpenSSL-PKCS12`,
-  `Crypt-X509-CRL`, `LWP::UserAgent` + `URI`, `Math::BigInt`) are `recommends`, so
+  `Crypt-X509-CRL`, `LWP::UserAgent` + `URI`, `Math::BigInt`, `PDF::API2`) are `recommends`, so
   they never block the build and each missing one only disables its own feature.
   On **Linux**, `perl Makefile.PL` additionally prints a report of every required
   *and* optional module that is not installed (naming the feature each gap
@@ -2318,6 +2337,21 @@ network or the cache. All paths and the proxy come from the auto-discovered
 `/etc/decode_cer.cfg`, so a normal line is just `prime_trust.pl --run` (plus
 `--email` to mail a summary). The full option list is the table below.
 
+The invocation as a syntax (railroad) diagram — follow the path left→right; a
+branch is an alternative, and an item the line can skip past is optional:
+
+```railroad
+prime-trust
+Exactly one of `--run` / `--dry-run` is required; every other option is optional and repeatable, in any order. `--help` prints the usage and exits.
+```
+
+The `--email` value — a bare `--email` takes everything from the config:
+
+```railroad
+prime-trust-email
+A bare `--email` reads `to=` / `from=` / `smtp=` / `user=` / `tls=` from the config's `PRIMER_EMAIL_TO` and `SMTP_*`; anything given on `--email` overrides it.
+```
+
 In one run it writes, under the CA cache (`CA_CACHE`):
 
 | Store | Output | Extra |
@@ -2575,6 +2609,13 @@ ship with a cron job.
 
 ```
 imageconvert.pl <input-image> <output-file> <var-name>
+```
+
+The invocation as a syntax (railroad) diagram:
+
+```railroad
+imageconvert
+Three positional arguments; `output-file` may be `-` for stdout. `--help` and `--version` print and exit.
 ```
 
 - **input-image**, the file to encode (e.g. `decode_cer-100.png`).

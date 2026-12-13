@@ -229,6 +229,14 @@
     letter-spacing:-0.02em;
     color:var(--accent);
   }
+  /* Railroad (IBM-style syntax) diagrams: a committed, self-styled SVG inlined
+     from tools/syntax-cache/ (built by tools/gen-syntax-diagrams.py). */
+  figure.diagram{margin:1.5rem 0;text-align:center;}
+  .diagram-svg{display:block;}
+  .diagram-svg svg{max-width:100%;height:auto;}
+  figure.railroad{margin:1.6rem 0;}
+  figure.railroad .diagram-svg{background:#fbfbf7;border:1px solid #d9d9cf;border-radius:8px;padding:16px 14px;overflow-x:auto;text-align:left;}
+  figure.railroad figcaption{font-size:0.85rem;color:var(--text-muted);margin-top:8px;text-align:left;}
   .mermaid{
     /* A mermaid block is a <pre>, so it would otherwise inherit the dark code
        background/border/padding. Render the diagram on the page background. */
@@ -550,7 +558,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.2</span>
+      <span class="pill">v1.4.3</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -584,7 +592,7 @@
 <div class="section-kicker">01</div>
 <h2>1. What you get</h2>
 <p>A self-contained image that runs decode_cer as a plain CGI (no mod_perl) behind httpd with TLS, carrying:</p>
-<ul><li>the OpenSSL <strong>3.5.9</strong> CLI with the <strong>legacy provider</strong> (for old PFX/PKCS12), installed at <code>/usr/local/openssl</code>, separate from the system OpenSSL that httpd and the Perl modules use, the same two-OpenSSL split you run on AIX;</li><li>all required Perl modules;</li><li>the trust-store downloader (<code>prime_trust.pl</code>) on an optional schedule.</li></ul>
+<ul><li>the OpenSSL <strong>3.5.9</strong> CLI with the <strong>legacy provider</strong> (for old PFX/PKCS12), installed at <code>/usr/local/openssl</code>, separate from the system OpenSSL that httpd and the Perl modules use, the same two-OpenSSL split you run on AIX;</li><li>all required Perl modules (including <code>PDF::API2</code>, so the optional PDF report export works in the container);</li><li>the trust-store downloader (<code>prime_trust.pl</code>) on an optional schedule.</li></ul>
 <p>The image is <strong>UBI9-based</strong>, so it runs on any host with Podman and a modern kernel. RHEL 9, Rocky 10 and SLES 15 SP7 are all fine. The build runs <code>dnf</code>/<code>cpanm</code> <em>inside</em> the UBI9 container, so the build host&#x27;s distro is irrelevant.</p>
 <p><strong>SELinux vs AppArmor:</strong> Rocky/RHEL enforce SELinux: bind mounts need a <code>:Z</code> relabel and host files need <code>chcon</code>. SLES uses AppArmor, no <code>:Z</code>, no <code>chcon</code>. <code>decode_cer-ctl.sh</code> detects which and adjusts automatically; on SLES just skip the <code>chcon</code> commands shown below.</p>
 <hr>

@@ -185,3 +185,9 @@ t/95-email-config.t
 t/96-pdf-report.t
 t/testlib.pl
 tools/gen-help-pdf.sh
+tools/gen-syntax-diagrams.py
+tools/syntax-cache/imageconvert.svg
+tools/syntax-cache/prime-trust.svg
+tools/syntax-cache/prime-trust-email.svg
+META.yml                                 Module YAML meta-data (added by MakeMaker)
+META.json                                Module JSON meta-data (added by MakeMaker)

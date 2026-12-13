@@ -18,7 +18,8 @@ httpd with TLS, carrying:
 - the OpenSSL **3.5.9** CLI with the **legacy provider** (for old PFX/PKCS12),
   installed at `/usr/local/openssl`, separate from the system OpenSSL that httpd
   and the Perl modules use, the same two-OpenSSL split you run on AIX;
-- all required Perl modules;
+- all required Perl modules (including `PDF::API2`, so the optional PDF report
+  export works in the container);
 - the trust-store downloader (`prime_trust.pl`) on an optional schedule.
 
 The image is **UBI9-based**, so it runs on any host with Podman and a modern

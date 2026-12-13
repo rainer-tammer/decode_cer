@@ -330,6 +330,14 @@ my $STYLE = <<'CSS';
     letter-spacing:-0.02em;
     color:var(--accent);
   }
+  /* Railroad (IBM-style syntax) diagrams: a committed, self-styled SVG inlined
+     from tools/syntax-cache/ (built by tools/gen-syntax-diagrams.py). */
+  figure.diagram{margin:1.5rem 0;text-align:center;}
+  .diagram-svg{display:block;}
+  .diagram-svg svg{max-width:100%;height:auto;}
+  figure.railroad{margin:1.6rem 0;}
+  figure.railroad .diagram-svg{background:#fbfbf7;border:1px solid #d9d9cf;border-radius:8px;padding:16px 14px;overflow-x:auto;text-align:left;}
+  figure.railroad figcaption{font-size:0.85rem;color:var(--text-muted);margin-top:8px;text-align:left;}
   .mermaid{
     /* A mermaid block is a <pre>, so it would otherwise inherit the dark code
        background/border/padding. Render the diagram on the page background. */
@@ -749,6 +757,19 @@ sub md_to_text {
             my $indent = $1;
             my $lang = lc($2); $lang =~ s/^\s+//; $lang =~ s/\s+$//;
             $i++;
+            if ($lang eq 'railroad') {
+                # SVG-only diagram: leave a one-line placeholder in the text twin
+                my $name = ($i < $n) ? $src[$i] : ''; $name =~ s/^\s+//; $name =~ s/\s+$//;
+                $i++;
+                my @cap;
+                while ($i < $n && $src[$i] !~ /^\s*```/) {
+                    my $c = $src[$i]; $c =~ s/^\s+//; $c =~ s/\s+$//;
+                    push @cap, $c if length $c; $i++;
+                }
+                $i++;
+                push @out, '', '    [syntax diagram: ' . (join(' ', @cap) || $name) . ']', '';
+                next;
+            }
             if ($lang eq 'mermaid') {
                 $i++ while $i < $n && $src[$i] !~ /^\s*```/;
                 $i++;
@@ -966,6 +987,21 @@ sub slug {
     return $t;
 }
 
+# ---- railroad (syntax) diagram SVG loader --------------------------------
+# A ```railroad fence names a pre-generated, self-styled SVG committed under
+# tools/syntax-cache/<name>.svg (built by tools/gen-syntax-diagrams.py). Returns
+# the SVG text, or '' if none is cached (render falls back to a text placeholder).
+sub railroad_svg {
+    my ($name) = @_;
+    (my $safe = defined $name ? $name : '') =~ s/[^A-Za-z0-9_.-]//g;
+    return '' unless length $safe;
+    ( my $dir = $0 ) =~ s{/[^/]*$}{};
+    $dir = '.' if !length $dir || $dir eq $0;
+    open my $fh, '<:encoding(UTF-8)', "$dir/tools/syntax-cache/$safe.svg" or return '';
+    local $/; my $svg = <$fh>; close $fh;
+    return defined $svg ? $svg : '';
+}
+
 # ---- inline markdown -> HTML ---------------------------------------------
 sub inline {
     my $text = shift;
@@ -1025,6 +1061,22 @@ sub render_body {
                 push @code, $cl; $i++;
             }
             $i++;
+            if (lc($lang) eq 'railroad') {
+                # first body line names the diagram; any further lines are the caption
+                my $name = @code ? $code[0] : '';
+                $name =~ s/^\s+//; $name =~ s/\s+$//;
+                my $caption = join(' ', map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; $c }
+                                        grep { /\S/ } @code[1 .. $#code]);
+                my $svg = railroad_svg($name);
+                if (length $svg) {
+                    my $cap = length $caption ? '<figcaption>' . inline($caption) . '</figcaption>' : '';
+                    push @out, '<figure class="diagram railroad"><div class="diagram-svg">'
+                             . $svg . '</div>' . $cap . '</figure>';
+                } else {
+                    push @out, '<pre><code>[syntax diagram: ' . esc($name) . ']</code></pre>';
+                }
+                next;
+            }
             if ($lang eq 'mermaid') {
                 $uses_mermaid = 1;
                 push @out, '<pre class="mermaid">' . esc(join("\n", @code)) . '</pre>';

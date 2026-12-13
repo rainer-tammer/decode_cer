@@ -91,6 +91,7 @@ RUN chmod 0755 /usr/local/bin/cpanm \
         Net::SSLeay \
         LWP::UserAgent \
         LWP::Protocol::https \
+        PDF::API2 \
  && rm -rf /root/.cpanm
 # Net::SMTP (perl-core) + IO::Socket::SSL + Net::SSLeay above cover the optional
 # CSR e-mail feature (ALLOW_CSR_MAIL), incl. its starttls/ssl transport modes.

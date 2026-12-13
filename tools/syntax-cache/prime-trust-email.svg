@@ -1,0 +1,237 @@
+<svg class="railroad-diagram" height="322" viewBox="0 0 484 322" width="484" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g transform="translate(.5 .5)">
+<g class="start">
+<path d="M20 21v20m10 -20v20m-10 -10h20" />
+</g>
+<path d="M40 31h10" />
+<g class="terminal">
+<path d="M50 31h0" />
+<path d="M129.5 31h0" />
+<rect height="22" rx="10" ry="10" width="79.5" x="50" y="20" />
+<text x="89.75" y="35">--email</text>
+</g>
+<path d="M129.5 31h10" />
+<g class="choice">
+<path d="M139.5 31h0" />
+<path d="M444 31h0" />
+<path d="M139.5 31h20" />
+<g class="skip">
+<path d="M159.5 31h264.5" />
+</g>
+<path d="M424 31h20" />
+<path d="M139.5 31a10 10 0 0 1 10 10v0a10 10 0 0 0 10 10" />
+<g class="one-or-more">
+<path d="M159.5 51h0" />
+<path d="M424 51h0" />
+<path d="M159.5 51h10" />
+<g class="choice">
+<path d="M169.5 51h0" />
+<path d="M414 51h0" />
+<path d="M169.5 51h20" />
+<g class="sequence">
+<path d="M189.5 51h12.75" />
+<path d="M381.25 51h12.75" />
+<g class="terminal">
+<path d="M202.25 51h0" />
+<path d="M247.75 51h0" />
+<rect height="22" rx="10" ry="10" width="45.5" x="202.25" y="40" />
+<text x="225" y="55">to=</text>
+</g>
+<path d="M247.75 51h10" />
+<path d="M257.75 51h10" />
+<g class="non-terminal">
+<path d="M267.75 51h0" />
+<path d="M381.25 51h0" />
+<rect height="22" width="113.5" x="267.75" y="40" />
+<text x="324.5" y="55">addr[,addr]</text>
+</g>
+</g>
+<path d="M394 51h20" />
+<path d="M169.5 51a10 10 0 0 1 10 10v10a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M189.5 81h34" />
+<path d="M360 81h34" />
+<g class="terminal">
+<path d="M223.5 81h0" />
+<path d="M286 81h0" />
+<rect height="22" rx="10" ry="10" width="62.5" x="223.5" y="70" />
+<text x="254.75" y="85">from=</text>
+</g>
+<path d="M286 81h10" />
+<path d="M296 81h10" />
+<g class="non-terminal">
+<path d="M306 81h0" />
+<path d="M360 81h0" />
+<rect height="22" width="54" x="306" y="70" />
+<text x="333" y="85">addr</text>
+</g>
+</g>
+<path d="M394 81a10 10 0 0 0 10 -10v-10a10 10 0 0 1 10 -10" />
+<path d="M169.5 51a10 10 0 0 1 10 10v40a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M189.5 111h4.25" />
+<path d="M389.75 111h4.25" />
+<g class="terminal">
+<path d="M193.75 111h0" />
+<path d="M256.25 111h0" />
+<rect height="22" rx="10" ry="10" width="62.5" x="193.75" y="100" />
+<text x="225" y="115">smtp=</text>
+</g>
+<path d="M256.25 111h10" />
+<path d="M266.25 111h10" />
+<g class="non-terminal">
+<path d="M276.25 111h0" />
+<path d="M389.75 111h0" />
+<rect height="22" width="113.5" x="276.25" y="100" />
+<text x="333" y="115">host[:port]</text>
+</g>
+</g>
+<path d="M394 111a10 10 0 0 0 10 -10v-40a10 10 0 0 1 10 -10" />
+<path d="M169.5 51a10 10 0 0 1 10 10v70a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M189.5 141h34" />
+<path d="M360 141h34" />
+<g class="terminal">
+<path d="M223.5 141h0" />
+<path d="M286 141h0" />
+<rect height="22" rx="10" ry="10" width="62.5" x="223.5" y="130" />
+<text x="254.75" y="145">user=</text>
+</g>
+<path d="M286 141h10" />
+<path d="M296 141h10" />
+<g class="non-terminal">
+<path d="M306 141h0" />
+<path d="M360 141h0" />
+<rect height="22" width="54" x="306" y="130" />
+<text x="333" y="145">name</text>
+</g>
+</g>
+<path d="M394 141a10 10 0 0 0 10 -10v-70a10 10 0 0 1 10 -10" />
+<path d="M169.5 51a10 10 0 0 1 10 10v100a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M189.5 171h0" />
+<path d="M394 171h0" />
+<g class="terminal">
+<path d="M189.5 171h0" />
+<path d="M320 171h0" />
+<rect height="22" rx="10" ry="10" width="130.5" x="189.5" y="160" />
+<text x="254.75" y="175">passwordfile=</text>
+</g>
+<path d="M320 171h10" />
+<path d="M330 171h10" />
+<g class="non-terminal">
+<path d="M340 171h0" />
+<path d="M394 171h0" />
+<rect height="22" width="54" x="340" y="160" />
+<text x="367" y="175">PATH</text>
+</g>
+</g>
+<path d="M394 171a10 10 0 0 0 10 -10v-100a10 10 0 0 1 10 -10" />
+<path d="M169.5 51a10 10 0 0 1 10 10v130a10 10 0 0 0 10 10" />
+<g class="sequence">
+<path d="M189.5 201h10.5" />
+<path d="M383.5 201h10.5" />
+<g class="terminal">
+<path d="M200 201h0" />
+<path d="M254 201h0" />
+<rect height="22" rx="10" ry="10" width="54" x="200" y="190" />
+<text x="227" y="205">tls=</text>
+</g>
+<path d="M254 201h10" />
+<g class="choice">
+<path d="M264 201h0" />
+<path d="M383.5 201h0" />
+<path d="M264 201h20" />
+<g class="terminal">
+<path d="M284 201h12.75" />
+<path d="M350.75 201h12.75" />
+<rect height="22" rx="10" ry="10" width="54" x="296.75" y="190" />
+<text x="323.75" y="205">auto</text>
+</g>
+<path d="M363.5 201h20" />
+<path d="M264 201a10 10 0 0 1 10 10v10a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M284 231h0" />
+<path d="M363.5 231h0" />
+<rect height="22" rx="10" ry="10" width="79.5" x="284" y="220" />
+<text x="323.75" y="235">require</text>
+</g>
+<path d="M363.5 231a10 10 0 0 0 10 -10v-10a10 10 0 0 1 10 -10" />
+<path d="M264 201a10 10 0 0 1 10 10v40a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M284 261h17" />
+<path d="M346.5 261h17" />
+<rect height="22" rx="10" ry="10" width="45.5" x="301" y="250" />
+<text x="323.75" y="265">off</text>
+</g>
+<path d="M363.5 261a10 10 0 0 0 10 -10v-40a10 10 0 0 1 10 -10" />
+</g>
+</g>
+<path d="M394 201a10 10 0 0 0 10 -10v-130a10 10 0 0 1 10 -10" />
+</g>
+<path d="M414 51h10" />
+<path d="M169.5 51a10 10 0 0 0 -10 10v220a10 10 0 0 0 10 10" />
+<g class="terminal">
+<path d="M169.5 291h108" />
+<path d="M306 291h108" />
+<rect height="22" rx="10" ry="10" width="28.5" x="277.5" y="280" />
+<text x="291.75" y="295">,</text>
+</g>
+<path d="M414 291a10 10 0 0 0 10 -10v-220a10 10 0 0 0 -10 -10" />
+</g>
+<path d="M424 51a10 10 0 0 0 10 -10v0a10 10 0 0 1 10 -10" />
+</g>
+<path class="end" d="M 444 31 h 20 m -10 -10 v 20 m 10 -20 v 20" />
+</g>
+<style>/* <![CDATA[ */
+svg.railroad-diagram {
+	background-color: hsl(30,20%,95%);
+}
+svg.railroad-diagram path {
+	stroke-width: 3;
+	stroke: black;
+	fill: rgba(0,0,0,0);
+}
+svg.railroad-diagram text {
+	font: bold 14px monospace;
+	text-anchor: middle;
+	white-space: pre;
+}
+svg.railroad-diagram text.diagram-text {
+	font-size: 12px;
+}
+svg.railroad-diagram text.diagram-arrow {
+	font-size: 16px;
+}
+svg.railroad-diagram text.label {
+	text-anchor: start;
+}
+svg.railroad-diagram text.comment {
+	font: italic 12px monospace;
+}
+svg.railroad-diagram g.non-terminal text {
+	/*font-style: italic;*/
+}
+svg.railroad-diagram rect {
+	stroke-width: 3;
+	stroke: black;
+	fill: hsl(120,100%,90%);
+}
+svg.railroad-diagram rect.group-box {
+	stroke: gray;
+	stroke-dasharray: 10 5;
+	fill: none;
+}
+svg.railroad-diagram path.diagram-text {
+	stroke-width: 3;
+	stroke: black;
+	fill: white;
+	cursor: help;
+}
+svg.railroad-diagram g.diagram-text:hover path.diagram-text {
+	fill: #eee;
+}
+
+/* ]]> */
+</style>
+</svg>

@@ -49,7 +49,8 @@ fonts/               self-hosted web fonts
 help/                pre-rendered A3 PDF diagrams (make help-pdf)
 decode_cer.cfg.sample   annotated config template
 t/                   test suite (prove); testlib.pl is the harness
-tools/               gen-help-pdf.sh and build helpers
+tools/               gen-help-pdf.sh, gen-syntax-diagrams.py, build helpers
+tools/syntax-cache/  committed railroad (CLI syntax) diagram SVGs
 container/           container build/run assets
 *.md / *.html / *    docs: Markdown source, rendered HTML, plain-text fallback
 ```
@@ -58,7 +59,10 @@ The `.md` file is the source of truth for each document. `make doc` renders it
 to `<name>.html` (for the in-app Help page) and a plain-text `<name>` fallback.
 `README.md` is additionally the single source for the flow diagrams; the A3 PDFs
 under `help/` are generated from its ```mermaid blocks by `make help-pdf` and
-committed.
+committed. The **CLI syntax (railroad) diagrams** come from ```railroad fences
+(naming a pre-built SVG): `tools/gen-syntax-diagrams.py` builds them into
+`tools/syntax-cache/*.svg` (committed, so `make doc` needs no extra dependency),
+and `render-doc.pl` inlines the SVG wherever the fence appears.
 
 ## 3. Runtime and execution model
 
@@ -155,8 +159,9 @@ function lives and what it returns.
     the `$SMTP_*` set, and so on).
   - **Capability flags** probed at startup: `$HAVE_PK` (CryptX), `$HAVE_CRL`
     (`Crypt::X509::CRL`), `$HAVE_PKCS12`, `$HAVE_JSON`, `$HAVE_OPENSSL` and
-    `$OPENSSL_VER`, `$HAVE_KEYTOOL`. Features gate on these so a missing
-    dependency hides a tool instead of crashing it.
+    `$OPENSSL_VER`, `$HAVE_KEYTOOL`, `$HAVE_PDF` (`PDF::API2`, for the PDF report
+    export). Features gate on these so a missing dependency hides a tool instead
+    of crashing it.
   - **Request-scoped globals**, marked with a comment "request-scoped" at their
     declaration: `$CHECK_HOST`, `$IDENTITY_STRICT`, `$CHECK_PURPOSE`,
     `$VALIDATE_TRUST`, `$REQ_TOOL`, `$REQ_WRITE_OK`, `%OCSP_MEM`,
@@ -302,7 +307,7 @@ cannot silently change existing verdicts).
 |------|----------------|-------|
 | Input normalization | `normalize_blob`, `extract_blocks`, `split_pem` | paste + uploads -> PEM blocks; binary DER / PKCS#7 go through `openssl` |
 | Tool registry + dispatch | `_tool_defs`, `_norm_tool`, early-exit guards | `_tool_defs` is the single list of tiles/tools |
-| Certificate decode | `decode_one` | the core per-certificate renderer; also the x5c target for JWK |
+| Certificate decode | `decode_one`, `cert_fields` | `decode_one` renders; `cert_fields` is the shared per-certificate model that both the HTML page and the PDF report read; also the x5c target for JWK |
 | CSR decode | `decode_csr` | PKCS#10 |
 | Key decode | `decode_key` | HTTPS only |
 | CRL decode | `decode_crl` | |
@@ -326,6 +331,7 @@ cannot silently change existing verdicts).
 | Identity / purpose | `identity_match`, `_ip_eq`, `_ip_ntop`, `_purpose_verdict` | section 8 |
 | JWK / JWKS | `jwk_decode_page`, `_render_jwk_key`, `_jwk_spki`, `_jwk_matches_cert` | x5c re-enters `decode_one` |
 | Download | `handle_download`, `stream_download`, `conv_bundle_*` | token-bundled file downloads |
+| PDF report export | `report_pdf`, `pdf_report_download`, `pdf_report_checkbox` | opt-in `$HAVE_PDF`; renders the `cert_fields` model + trust/key/match context to `PDF::API2`; token-served as `application/pdf` |
 | Rendering | `page_head`, `page_foot`, `row`, `row_text`, `row_copy`, `esc`, `_render_tiles`, topnav helpers | section 10 |
 | Config viewer | `config_page`, `_cfg_is_secret`, `_cfg_redact`, `_cfg_mask_proxy`, `%CFG_DEFAULT` | `?config`, gated by `$ALLOW_CONFIG_DISPLAY`; secrets redacted |
 

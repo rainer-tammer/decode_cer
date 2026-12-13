@@ -16,7 +16,7 @@ Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.2**.
+> the package. Reflects **v1.4.3**.
 
 ---
 
@@ -387,6 +387,11 @@ the requester, never stored.)*
 - **Java KeyStore** — build a `.jks` (or use the PKCS#12 directly on Java 8+), via
   `keytool`; passwords are passed only through `0600` files, never argv/env.
 - A red warning is shown whenever no root is present.
+- **PDF report** *(opt-in "Generate PDF report"; needs `PDF::API2`)* — the whole
+  decode as one PDF: every certificate in the chain in full, the certification
+  path, the trust table, revocation, private keys and the key/request match. Built
+  from the same model the page renders (so it never disagrees), base-14 fonts (no
+  font files), no private-key material.
 
 ---
 

@@ -229,6 +229,14 @@
     letter-spacing:-0.02em;
     color:var(--accent);
   }
+  /* Railroad (IBM-style syntax) diagrams: a committed, self-styled SVG inlined
+     from tools/syntax-cache/ (built by tools/gen-syntax-diagrams.py). */
+  figure.diagram{margin:1.5rem 0;text-align:center;}
+  .diagram-svg{display:block;}
+  .diagram-svg svg{max-width:100%;height:auto;}
+  figure.railroad{margin:1.6rem 0;}
+  figure.railroad .diagram-svg{background:#fbfbf7;border:1px solid #d9d9cf;border-radius:8px;padding:16px 14px;overflow-x:auto;text-align:left;}
+  figure.railroad figcaption{font-size:0.85rem;color:var(--text-muted);margin-top:8px;text-align:left;}
   .mermaid{
     /* A mermaid block is a <pre>, so it would otherwise inherit the dark code
        background/border/padding. Render the diagram on the page background. */
@@ -550,7 +558,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.2</span>
+      <span class="pill">v1.4.3</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
