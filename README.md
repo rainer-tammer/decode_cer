@@ -992,10 +992,8 @@ flowchart TD
   P -->|"invalid / not a JWK"| ER["error + form again"]
   P -->|"ok"| K["for each key"]
 
-  K --> SU
-  K --> TP
-  K --> PV
-  K --> XC
+  K --> ANALYSE
+  K --> X5C
 
   subgraph ANALYSE["per-key analysis"]
     direction TB

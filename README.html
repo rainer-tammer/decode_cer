@@ -792,10 +792,8 @@ install -m 0644 -o root -g root  ACME_Group_Root_CA_1.pem \
   P --&gt;|&quot;invalid / not a JWK&quot;| ER[&quot;error + form again&quot;]
   P --&gt;|&quot;ok&quot;| K[&quot;for each key&quot;]
 
-  K --&gt; SU
-  K --&gt; TP
-  K --&gt; PV
-  K --&gt; XC
+  K --&gt; ANALYSE
+  K --&gt; X5C
 
   subgraph ANALYSE[&quot;per-key analysis&quot;]
     direction TB
