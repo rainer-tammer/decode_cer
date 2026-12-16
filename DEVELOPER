@@ -389,7 +389,8 @@ silently change existing verdicts).
   Area: Cipher rating
   Entry point(s): tls_enumerate, tls_enum_section, _rate_suite,
 		  _cipher_rating_summary
-  Notes: Mozilla policy JSON
+  Notes: Mozilla policy JSON (parsed once, memoised); the _cipher_attrs suite
+	 classifier is memoised by name
 
   Area: Identity / purpose
   Entry point(s): identity_match, _ip_eq, _ip_ntop, _purpose_verdict
@@ -404,9 +405,16 @@ silently change existing verdicts).
   Notes: token-bundled file downloads
 
   Area: PDF report export
-  Entry point(s): report_pdf, pdf_report_download, pdf_report_checkbox
-  Notes: opt-in $HAVE_PDF; renders the cert_fields model + trust/key/match
-	 context to PDF::API2; token-served as application/pdf
+  Entry point(s): report_pdf, emit_pdf_report_button, pdf_report_download,
+		  pdf_report_checkbox, server_report_rows
+  Notes: opt-in $HAVE_PDF; renders the cert_fields model +
+	 server/ciphers/trust/key/match context to PDF::API2; token-served as
+	 application/pdf. emit_pdf_report_button is shared by the decode, PFX,
+	 JKS and live-server result pages (one report, same shape everywhere),
+	 reading the request-scoped @PDF_* rows cleared by _pdf_rows_reset.
+	 server_report_rows is the shared model for the online check's Server
+	 box (HTML box + PDF). The protocols/ciphers section reuses _rate_suite
+	 / _cipher_policy so its ratings match the page
 
   Area: Rendering
   Entry point(s): page_head, page_foot, row, row_text, row_copy, esc,

@@ -13,6 +13,83 @@ Author: Rainer Tammer · License: GNU GPL v3 (see LICENSE)
 
 --------------------------------------------------------------------------------
 
+A short introduction to certificates
+====================================
+
+New to this topic? This section is a self-contained primer. If you already work
+with PKI, skip ahead to Scope and trust model.
+
+The problem: whose key is this? Secure communication on the Internet rests on
+public-key cryptography. Each party owns two keys: a private key it keeps
+secret, and a public key it gives out freely. The two form a matched pair.
+Something scrambled with the public key can only be unscrambled with the private
+one, and a message signed with the private key can be checked by anyone who has
+the public key. This is wonderfully convenient, until you ask one awkward
+question: when a website sends you its public key, how do you know the key
+really belongs to that website, and not to an attacker sitting in the middle of
+your connection? If you cannot answer that, the attacker simply hands you their
+key, pretends to be the site, and quietly reads everything you send. Public-key
+cryptography solves the secrecy problem but leaves an authenticity problem
+behind: a public key is only useful once you are sure whose it is.
+
+The idea: let someone you trust vouch for the key. We solve this the same way
+society solves it offline. You have never met the clerk at a foreign bank, yet
+he trusts your passport to identify you, because a government you both recognise
+issued it and stamped it in a way that is hard to forge. A certificate is the
+digital version of that passport. It is a small document that says, in effect,
+"the public key printed here belongs to this named owner," and it is digitally
+signed by a trusted third party called a Certification Authority (CA). Because
+the CA signed it with its own private key, anyone can verify that signature with
+the CA's public key, and nobody can alter the contents without breaking it.
+
+What is inside. Stripped of its formatting, a certificate (the standard format
+is called X.509) holds just a handful of fields:
+
+- the subject: who the certificate is about (for example the domain
+  www.example.com);
+- the subject's public key;
+- the issuer: which CA vouches for it;
+- a validity period: a "not before" and a "not after" date;
+- and the issuer's digital signature over all of the above.
+
+That really is all a certificate is: a signed statement binding an identity to a
+public key.
+
+But who vouches for the CA? Checking the site's certificate only moves the
+question up one level: to verify its signature you need the CA's public key, and
+now you must trust that. The answer is a chain of trust. The CA has a
+certificate of its own, signed by a higher CA, whose certificate is signed by a
+higher one still, and so on, until you reach a root CA whose certificate is
+self-signed. You trust the root not because someone signed it, but because its
+certificate ships with your operating system or browser in a carefully curated
+list called a root store. Verification therefore walks the chain upward, from
+the site's leaf certificate through one or more intermediates to a root,
+checking each signature in turn, and it succeeds only if the top of the chain is
+a root your system already trusts. (Root keys are precious, so in practice they
+are kept offline and used only to sign a few intermediate CAs, which do the
+everyday work of issuing certificates. That is why a real chain usually has
+three or four links, not two.)
+
+A few more checks. A valid signature is necessary but not sufficient. A careful
+verifier also confirms that today's date falls inside the validity period, that
+the name you actually visited matches the certificate's subject, and that the
+certificate has not been revoked (withdrawn early by its CA, for instance
+because the private key was stolen). Revocation is published through Certificate
+Revocation Lists (CRLs) and the Online Certificate Status Protocol (OCSP).
+
+Where this tool fits in. All of this normally happens silently inside your
+browser, which shows you only a padlock. decode_cer pries the process open: you
+paste or fetch a certificate, and it lays out every field in plain sight,
+rebuilds the chain, checks each signature up to the root stores, matches the
+name, and looks up revocation, so you can see why a certificate is trusted or
+not, instead of taking the padlock's word for it. The same page also handles a
+certificate's close relatives: the certificate signing request (CSR) a subject
+sends to a CA to ask for a certificate, the raw public and private keys, and the
+container files that bundle them, such as PKCS#12 (.p12/.pfx) and Java
+keystores.
+
+--------------------------------------------------------------------------------
+
 Scope and trust model
 =====================
 
@@ -560,11 +637,15 @@ when empty or unset ('').
     the cap or starves the harvest of a real upload.
 - PDF report export (opt-in checkbox "Generate PDF report"; shown only when
   PDF::API2 is installed).
-  - What — ticking the box on the decode form renders the whole result as a
-    single PDF: every certificate in the chain (leaf → intermediate → root) in
-    full, plus the certification path, the per-store Trust verification table,
-    revocation results, any private keys and the key / request match. An Export
-    PDF button appears on the result page and streams the file.
+  - What — ticking the box on the decode, PFX, JKS or live-server form renders
+    the whole result as a single PDF: every certificate in the chain (leaf →
+    intermediate → root) in full, plus the certification path, the per-store
+    Trust verification table, revocation results, any private keys and the key /
+    request match. The PFX and JKS reports also note the source container; the
+    live-server (Check a live server) report adds the full Server box and the
+    Supported protocols & ciphers inventory (with the Mozilla ratings when
+    rating was run). An Export PDF button appears on the result page and streams
+    the file.
   - How — the report is built from the same per-certificate model the HTML page
     renders (cert_fields()), so the PDF never disagrees with the screen; it is
     generated once from the decoded data, stashed under a short-lived download

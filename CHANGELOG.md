@@ -13,11 +13,15 @@ PDF report export for a decode result, and railroad (syntax) diagrams for the
 command-line programs in the documentation.
 
 ### PDF report export
-- A **"Generate PDF report"** checkbox on the decode form (shown only when
-  `PDF::API2` is installed) renders the whole result as a single PDF: every
-  certificate in the chain in full, the certification path, the per-store trust
-  verification, revocation results, any private keys, and the key / request match.
-  An **Export PDF** button on the result page streams the file.
+- A **"Generate PDF report"** checkbox on the decode, PFX, JKS and live-server
+  (**"Check a live server"**) forms (shown only when `PDF::API2` is installed)
+  renders the whole result as a single PDF: every certificate in the chain in
+  full, the certification path, the per-store trust verification, revocation
+  results, any private keys, and the key / request match. An **Export PDF** button
+  on the result page streams the file. The PFX and JKS reports note the source
+  container and include the key extracted from it; the live-server report adds the
+  full **Server** box and the **Supported protocols & ciphers** inventory (with
+  the Mozilla cipher ratings when rating was run).
 - The report is built from the same per-certificate model the HTML page renders
   (a shared `cert_fields()` extractor), so the two can never disagree; it is
   generated once, stashed under a short-lived download token, and served as
@@ -33,6 +37,13 @@ command-line programs in the documentation.
 - The documentation renderer now honours **nested lists** (2-space indent), and
   the README Features section was restructured for readability (lead line plus
   labelled sub-points).
+- A plain-language **introduction to certificates** at the top of the README, for
+  readers new to PKI.
+
+### Performance
+- Cipher classifier (`_cipher_attrs`) memoised; the PDF report rates each suite
+  once instead of up to four times.
+- Dropped a dead variable and its stray method call.
 
 ## [1.4.2] - 2026-12-10
 

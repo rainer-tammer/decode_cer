@@ -388,10 +388,13 @@ the requester, never stored.)*
   `keytool`; passwords are passed only through `0600` files, never argv/env.
 - A red warning is shown whenever no root is present.
 - **PDF report** *(opt-in "Generate PDF report"; needs `PDF::API2`)* — the whole
-  decode as one PDF: every certificate in the chain in full, the certification
-  path, the trust table, revocation, private keys and the key/request match. Built
-  from the same model the page renders (so it never disagrees), base-14 fonts (no
-  font files), no private-key material.
+  result as one PDF, on the **decode**, **PFX**, **JKS** and **live-server** pages:
+  every certificate in the chain in full, the certification path, the trust table,
+  revocation, private keys and the key/request match (the PFX/JKS reports note the
+  source container; the live-server report adds the Server box and the protocols &
+  ciphers inventory with Mozilla ratings). Built from the same model the page
+  renders (so it never disagrees), base-14 fonts (no font files), no private-key
+  material.
 
 ---
 

@@ -327,11 +327,11 @@ cannot silently change existing verdicts).
 | Java KeyStore | `decode_jks`, `jks_list`, `jks_extract_key` | HTTPS only; shells `keytool` |
 | Key conversion | `conversion_panel`, `key_convert_file`, `key_to_pkcs8`, `chain_to_p7b_der` | downloads gated; conv temp dir |
 | Online check | `online_fetch_chain`, `openssl_sclient`, `_parse_sclient_*` | opt-in `$ENABLE_ONLINE_CHECK` |
-| Cipher rating | `tls_enumerate`, `tls_enum_section`, `_rate_suite`, `_cipher_rating_summary` | Mozilla policy JSON |
+| Cipher rating | `tls_enumerate`, `tls_enum_section`, `_rate_suite`, `_cipher_rating_summary` | Mozilla policy JSON (parsed once, memoised); the `_cipher_attrs` suite classifier is memoised by name |
 | Identity / purpose | `identity_match`, `_ip_eq`, `_ip_ntop`, `_purpose_verdict` | section 8 |
 | JWK / JWKS | `jwk_decode_page`, `_render_jwk_key`, `_jwk_spki`, `_jwk_matches_cert` | x5c re-enters `decode_one` |
 | Download | `handle_download`, `stream_download`, `conv_bundle_*` | token-bundled file downloads |
-| PDF report export | `report_pdf`, `pdf_report_download`, `pdf_report_checkbox` | opt-in `$HAVE_PDF`; renders the `cert_fields` model + trust/key/match context to `PDF::API2`; token-served as `application/pdf` |
+| PDF report export | `report_pdf`, `emit_pdf_report_button`, `pdf_report_download`, `pdf_report_checkbox`, `server_report_rows` | opt-in `$HAVE_PDF`; renders the `cert_fields` model + server/ciphers/trust/key/match context to `PDF::API2`; token-served as `application/pdf`. `emit_pdf_report_button` is shared by the decode, PFX, JKS and live-server result pages (one report, same shape everywhere), reading the request-scoped `@PDF_*` rows cleared by `_pdf_rows_reset`. `server_report_rows` is the shared model for the online check's **Server** box (HTML box + PDF). The protocols/ciphers section reuses `_rate_suite` / `_cipher_policy` so its ratings match the page |
 | Rendering | `page_head`, `page_foot`, `row`, `row_text`, `row_copy`, `esc`, `_render_tiles`, topnav helpers | section 10 |
 | Config viewer | `config_page`, `_cfg_is_secret`, `_cfg_redact`, `_cfg_mask_proxy`, `%CFG_DEFAULT` | `?config`, gated by `$ALLOW_CONFIG_DISPLAY`; secrets redacted |
 

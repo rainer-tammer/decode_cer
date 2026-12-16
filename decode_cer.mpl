@@ -703,11 +703,23 @@ our $HAVE_PKCS12 = eval { require Crypt::OpenSSL::PKCS12; 1 } ? 1 : 0;
 our $HAVE_PDF = eval { require PDF::API2; 1 } ? 1 : 0;
 
 # Request-scoped rows captured during page assembly and handed to report_pdf():
-# the trust-verification table, the private-key summaries, and the key/request
-# match table. Cleared at the start of each decode (mod_perl safety).
+# the trust-verification table, the private-key summaries, the key/request match
+# table, and (online check only) the Server box rows and the protocol/cipher
+# enumeration. Cleared at the start of each result page (mod_perl safety) via
+# _pdf_rows_reset().
 our @PDF_TRUST_ROWS;
 our @PDF_MATCH_ROWS;
 our @PDF_KEY_ROWS;
+our @PDF_SERVER_ROWS;     # online check: [label, value, state, mono] rows
+our @PDF_CIPHER_ROWS;     # online check: the tls_enumerate() row structure
+our $PDF_CIPHER_RATED;    # online check: 1 if the Mozilla rating was run
+
+sub _pdf_rows_reset
+{
+  @PDF_TRUST_ROWS = @PDF_MATCH_ROWS = @PDF_KEY_ROWS
+      = @PDF_SERVER_ROWS = @PDF_CIPHER_ROWS = ();
+  $PDF_CIPHER_RATED = 0;
+}
 
 # JSON parser for the JWK / JWKS viewer. JSON::PP is core since Perl 5.14; when
 # it is absent the JWK tile stays hidden (avail gate), like the other features.
@@ -4352,6 +4364,7 @@ sub _form_pfx { my $query = shift;
         . qq{spellcheck="false"></div>\n};
     print validate_trust_checkbox();
     print crl_options_html();
+    print pdf_report_checkbox();
     print allowconv_checkbox($query);
     print qq{<div class="action-row">};
     print $query->submit( -name => 'p_pfxbtn', -value => 'Decode PFX', -class => 'btn' );
@@ -4388,6 +4401,7 @@ sub _form_jks { my $query = shift;
         . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></div>\n};
     print validate_trust_checkbox();
     print crl_options_html();
+    print pdf_report_checkbox();
     print allowconv_checkbox($query);
     print qq{<div class="action-row">};
     print $query->submit( -name => 'p_jksbtn', -value => 'Import keystore', -class => 'btn' );
@@ -4509,6 +4523,7 @@ sub _form_online { my $query = shift;
           . qq{Show offered groups &amp; signature algorithms }
           . qq{<span class="info-tip" title="$tip" aria-label="$tip">&#9432;</span></label>\n};
     }
+    print pdf_report_checkbox();
     print qq{<div class="action-row">};
     print $query->submit( -name => 'p_onlinebtn', -value => 'Fetch certificate', -class => 'btn' );
     print qq{</div>\n};
@@ -6056,6 +6071,40 @@ sub pdf_report_checkbox
        . qq{Generate PDF report</label>\n};
 }
 
+# Render the optional PDF report and print its "Export PDF" button. Shared by the
+# decode, PFX and JKS result pages so all three produce the same report from the
+# same request-scoped rows (@PDF_TRUST_ROWS / @PDF_KEY_ROWS / @PDF_MATCH_ROWS,
+# populated while the HTML page was assembled). $metas must be a chain of decoded
+# certificates whose entries each carry the cert_fields() model in ->{fields}.
+#   host   - online-check host, shown in the report header (decode page)
+#   source - one-line provenance note (e.g. "Source: PKCS#12 / PFX container.")
+#   detail - caption shown beside the button
+sub emit_pdf_report_button
+{
+  my ( $query, $metas, %o ) = @_;
+  return unless $HAVE_PDF && $query->param('p_pdfreport') && $metas && @$metas;
+  my $bytes = eval {
+      report_pdf( $metas,
+          { host         => $o{host},
+            source       => $o{source},
+            generated    => scalar( gmtime() ) . ' UTC',
+            server       => ( @PDF_SERVER_ROWS ? [ @PDF_SERVER_ROWS ] : undef ),
+            ciphers      => ( @PDF_CIPHER_ROWS ? [ @PDF_CIPHER_ROWS ] : undef ),
+            cipher_rated => ( $PDF_CIPHER_RATED ? 1 : 0 ),
+            trust        => ( @PDF_TRUST_ROWS ? [ @PDF_TRUST_ROWS ] : undef ),
+            keys         => ( @PDF_KEY_ROWS   ? [ @PDF_KEY_ROWS ]   : undef ),
+            match        => ( @PDF_MATCH_ROWS ? [ @PDF_MATCH_ROWS ] : undef ) } );
+  };
+  return unless defined $bytes && length $bytes;
+  conv_tmp_reap();
+  my $tok = conv_bundle_store( { pdf => $bytes, cn => $metas->[0]{cn} } );
+  return unless defined $tok;
+  my $url    = '/cgi-bin/' . esc($ProgName) . '?pdf=' . $tok;
+  my $detail = $o{detail} // 'Full report of this decode (all certificates, trust, revocation).';
+  print qq{<div class="action-row"><a class="btn btn-primary" href="$url">Export PDF</a> }
+      . qq{<span class="rev-detail">} . esc($detail) . qq{</span></div>\n};
+}
+
 sub crl_options_html
 {
   my %opt = @_;
@@ -7143,7 +7192,6 @@ sub decode_one
   #--- Security warnings ----------------------------------------------------
   {
     my @warn;
-    my $palg  = $decoded->PubKeyAlg   // '';
     my $sh    = uc( $decoded->SigHashAlg // '' );
     # Weak-key check on the TRUE modulus, not the SPKI bit-string length (which
     # is ~112 bits larger, so a 1940-2047-bit modulus would slip past < 2048).
@@ -7723,7 +7771,9 @@ sub report_pdf
                : $C{soft}; }
         my $f=$bold?$FB:$FN; $txt->font($f,8.5); $txt->fillcolor($col);
         $txt->translate($x,$y); $txt->text($fit1->($r->[$i]//'',$f,8.5,$w->[$i]-6)); $x+=$w->[$i]; }
-      $y-=$rh; $gfx->fillcolor($C{rule}); $gfx->rect($ML,$y+2,$CW,0.4); $gfx->fill;
+      # separator rule sits in the gap between rows (just under the row just
+      # drawn), not at $y+2 which cut through the next row's text.
+      $y-=$rh; $gfx->fillcolor($C{rule}); $gfx->rect($ML,$y+$rh-4,$CW,0.4); $gfx->fill;
     }
     $y-=6;
   };
@@ -7758,8 +7808,10 @@ sub report_pdf
   my $role_of = sub { my $f=shift;
     $f->{is_root} ? 'Root CA' : $f->{is_intermediate} ? 'Intermediate CA' : 'Leaf certificate'; };
 
-  # a bold filled header bar separating each certificate in the chain
-  my $cert_header = sub {
+  # a bold white-on-blue band. Used both for each certificate in the chain and
+  # for the top-level document sections that follow it, so those sections are
+  # never mistaken for a sub-section of the final certificate block.
+  my $band = sub {
     my ($label) = @_; $need->(28); $y-=6;
     $gfx->fillcolor($C{brand}); $gfx->rect($ML,$y-4,$CW,18); $gfx->fill;
     $txt->font($FB,10.5); $txt->fillcolor('#ffffff'); $txt->translate($ML+6,$y+1); $txt->text($label);
@@ -7771,7 +7823,7 @@ sub report_pdf
     my ( $mm, $num, $total ) = @_;
     my $f = $mm->{fields} || {};
     my $ccn = ( defined $f->{subject_cn} && length $f->{subject_cn} ) ? $f->{subject_cn} : ( $mm->{cn} // '(cert)' );
-    $cert_header->( "Certificate $num of $total  -  " . $role_of->($f) . "  -  $ccn" );
+    $band->( "Certificate $num of $total  -  " . $role_of->($f) . "  -  $ccn" );
 
     { my @r = ( [ 'Distinguished name', $f->{subject_dn} ] );
       push @r, [ 'Common name', $f->{subject_cn} ] if defined $f->{subject_cn} && length $f->{subject_cn};
@@ -7811,7 +7863,16 @@ sub report_pdf
 
     if ( $f->{san} && @{$f->{san}} ) {
       $section->('Subject alternative names');
-      $para->( join('   ', map { "- $_" } @{$f->{san}}) );
+      # one entry per line; wrap only a single over-long name, indenting its
+      # continuation so it stays visually attached to its "- " marker.
+      for my $e ( @{ $f->{san} } ) {
+        my @lines = $wrap->( "- $e", $FN, 9.5, $CW );
+        for my $i ( 0 .. $#lines ) {
+          $need->(12); $txt->font($FN,9.5); $txt->fillcolor('#111111');
+          $txt->translate( $i ? $ML+10 : $ML, $y ); $txt->text( $lines[$i] ); $y-=12;
+        }
+      }
+      $y-=3;
     }
 
     { my @r;
@@ -7873,12 +7934,117 @@ sub report_pdf
            . "Validity: " . lc($vtext_of->($F)) . ".  "
            . "$total certificate" . ($total==1?'':'s') . " in this decode.",
            color=>$C{soft}, size=>9.5 );
+  $para->( $ctx->{source}, color=>$C{soft}, size=>9.5 )
+      if defined $ctx->{source} && length $ctx->{source};
+
+  # ---- online check: Server box -------------------------------------------
+  if ( $ctx->{server} && @{ $ctx->{server} } ) {
+    $band->('Server');
+    my %scol = ( warn => $C{warn}, bad => $C{bad} );
+    my $lw = 190;
+    for my $r ( @{ $ctx->{server} } ) {
+      my ( $k, $v, $st ) = @$r; $v = '' unless defined $v;
+      my $vc = ( $st && $scol{$st} ) ? $scol{$st} : '#111111';
+      my @vl = $wrap->( $v, $FN, 9, $CW - $lw - 8 ); $need->( 12 * @vl + 2 );
+      $txt->font($FN,9); $txt->fillcolor($C{label});
+      $txt->translate($ML,$y); $txt->text( $fit1->( $k, $FN, 9, $lw - 6 ) );
+      $txt->font($FN,9); $txt->fillcolor($vc);
+      for my $ln (@vl) { $txt->translate($ML+$lw,$y); $txt->text($ln); $y-=12; }
+      $y-=1;
+    }
+    $y-=4;
+  }
+
+  # ---- online check: protocols & ciphers ----------------------------------
+  if ( $ctx->{ciphers} && @{ $ctx->{ciphers} } ) {
+    $band->('Supported protocols & ciphers');
+    my $pol  = $ctx->{cipher_rated} ? _cipher_policy() : undef;
+    my %vcol = ( recommended=>$C{ok}, acceptable=>$C{ok},
+                 legacy=>$C{warn}, deprecated=>$C{warn}, forbidden=>$C{bad} );
+    # Rate each accepted suite once; the summary counts and the per-suite list
+    # below both read from this map instead of calling _rate_suite again.
+    my %rated;
+    if ( $pol ) {
+      for my $r ( @{ $ctx->{ciphers} } ) {
+        next unless $r->{status} eq 'accepted';
+        $rated{$_} ||= _rate_suite( $_, $pol ) for @{ $r->{ciphers} || [] };
+      }
+    }
+    if ( $pol ) {
+      my %n = ( recommended=>0, acceptable=>0, legacy=>0, deprecated=>0, forbidden=>0 );
+      my ( $tot, $pfs ) = ( 0, 0 );
+      for my $r ( @{ $ctx->{ciphers} } ) {
+        next unless $r->{status} eq 'accepted';
+        for my $s ( @{ $r->{ciphers} || [] } ) {
+          $n{ $rated{$s}{verdict} }++;
+          my %fl = map { $_ => 1 } _cipher_attrs($s);
+          $pfs++ unless $fl{'no forward secrecy'}; $tot++;
+        }
+      }
+      if ( $tot ) {
+        my $match = _matched_profile( $ctx->{ciphers}, $pol );
+        my $close = $match ? '' : _closest_profile( $ctx->{ciphers}, $pol );
+        my %pl = ( modern=>'Modern', intermediate=>'Intermediate', old=>'Old' );
+        my $prof = $match ? $pl{$match} : $close ? "none - closest $pl{$close}" : 'none';
+        $kv->( [ [ 'Mozilla profile', $prof ],
+                 [ 'Forward secrecy', "$pfs / $tot suites" ],
+                 [ 'Ratings', "recommended $n{recommended}, acceptable $n{acceptable}, "
+                     . "legacy $n{legacy}, forbidden $n{forbidden}"
+                     . ( $n{deprecated} ? ", deprecated $n{deprecated}" : '' ) ] ],
+               label_w => 120 );
+      }
+    }
+    for my $r ( @{ $ctx->{ciphers} } ) {
+      my $label = $r->{label} // '';
+      if ( $r->{status} eq 'accepted' ) {
+        my @c = @{ $r->{ciphers} || [] };
+        $need->( @c ? 24 : 13 );   # keep the header with at least its first cipher
+        $txt->font($FB,9.5); $txt->fillcolor($C{ok}); $txt->translate($ML,$y);
+        $txt->text( "$label - accepted" . ( @c ? '' : ' (no cipher enumerated)' ) ); $y-=13;
+        for my $s (@c) {
+          my $pbefore = $np;
+          $need->(11);
+          if ( $np != $pbefore ) {   # the list spilled to a new page: repeat the header
+            $txt->font($FB,9.5); $txt->fillcolor($C{ok}); $txt->translate($ML,$y);
+            $txt->text("$label (continued)"); $y-=13;
+          }
+          my $x = $ML + 14;
+          $txt->font($FM,8); $txt->fillcolor('#111111');
+          $txt->translate($x,$y); $txt->text($s);
+          $x += $txt->advancewidth( $s, font=>$FM, fontsize=>8 ) + 8;
+          if ( $pol ) {
+            my $rt = $rated{$s};
+            my $vc = $vcol{ $rt->{verdict} } || $C{soft};
+            $txt->font($FB,8); $txt->fillcolor($vc);
+            $txt->translate($x,$y); $txt->text( $rt->{verdict} );
+            $x += $txt->advancewidth( $rt->{verdict}, font=>$FB, fontsize=>8 ) + 6;
+            if ( length( $rt->{reason} // '' ) && $x < $ML + $CW - 40 ) {
+              $txt->font($FN,7.5); $txt->fillcolor($C{soft});
+              $txt->translate($x,$y);
+              $txt->text( $fit1->( $rt->{reason}, $FN, 7.5, $ML + $CW - $x ) );
+            }
+          }
+          $y-=11;
+        }
+        $y-=3;
+      }
+      else {
+        my $msg = $r->{status} eq 'refused' ? 'not offered by the server'
+                : 'not compiled into this OpenSSL build';
+        $need->(13); $txt->font($FB,9.5); $txt->fillcolor($C{soft});
+        $txt->translate($ML,$y); $txt->text("$label - $msg"); $y-=13;
+      }
+    }
+    $y-=4;
+  }
 
   # every certificate in the chain (leaf, intermediate(s), root), full detail
   for my $i (0 .. $#$metas) { $cert_block->( $metas->[$i], $i+1, $total ); }
 
   # ---- document-level sections --------------------------------------------
-  $section->('Certification path');
+  # these use the white-on-blue band (not $section), so they read as top-level
+  # sections rather than sub-sections of the last certificate block.
+  $band->('Certification path');
   for my $i (0..$#$metas) {
     my $mm = $metas->[$i]; my $mf = $mm->{fields} || {};
     my $nm = ( defined $mf->{subject_cn} && length $mf->{subject_cn} ) ? $mf->{subject_cn} : ($mm->{cn}//'(cert)');
@@ -7894,12 +8060,12 @@ sub report_pdf
   $y-=4;
 
   if ( $ctx->{trust} && @{$ctx->{trust}} ) {
-    $section->('Trust verification');
+    $band->('Trust verification');
     $grid->( ['Trust store','Result'], $ctx->{trust}, [220,$CW-220], state_col=>1 );
   }
 
   if ( $ctx->{keys} && @{$ctx->{keys}} ) {
-    $section->('Private keys');
+    $band->('Private keys');
     for my $k ( @{$ctx->{keys}} ) {
       my @r = ( [ 'Type', $k->{type} ] );
       push @r, [ 'Size', $k->{size} ]      if defined $k->{size};
@@ -7910,7 +8076,7 @@ sub report_pdf
   }
 
   if ( $ctx->{match} && @{$ctx->{match}} ) {
-    $section->('Key / request match');
+    $band->('Key / request match');
     $grid->( ['Check','Result'], $ctx->{match}, [$CW-170,170], state_col=>1 );
   }
 
@@ -9725,6 +9891,106 @@ sub _tls_enum_ciphers_13
 # `openssl ciphers -<id>` probe (not a handshake), so a runtime policy floor is
 # never mistaken for a missing method; the handshakes then run under the relaxed
 # enumeration policy so a compiled-in legacy version is actually reachable.
+# Build the ordered rows for the online check's "Server" box, as a model shared
+# by the HTML renderer (server_box_html) and the PDF report, so the two never
+# disagree. Each row is [ label, value, state, mono ]:
+#   state - '' | 'warn' | 'bad'  (HTML v-warn span; PDF cell colour)
+#   mono  - 1 when the HTML value is a <span class="v-mono"> (TLS flags)
+sub server_report_rows
+{
+  my ( $info, %o ) = @_;   # host, port, starttls, ders, fetch_time
+  my @r;
+  push @r, [ 'Target', "$o{host}:$o{port}" ];
+  push @r, [ 'StartTLS', $o{starttls} ] if length( $o{starttls} // '' );
+  push @r, [ 'Connection',
+            $info->{via_proxy} ? "via proxy ($info->{via_proxy})" : 'direct' ];
+  push @r, [ 'TLS protocol', $info->{tls_version} ] if length( $info->{tls_version} // '' );
+  if ( length( $info->{tls_cipher} // '' ) )
+  {
+    my $cdisp = $info->{tls_cipher};
+    if ( length( $info->{cipher_code} // '' ) )
+    {
+      $cdisp .= ( length( $info->{cipher_iana} // '' )
+                  && $info->{cipher_iana} ne $info->{tls_cipher} )
+              ? " ($info->{cipher_code}, $info->{cipher_iana})"
+              : " ($info->{cipher_code})";
+    }
+    push @r, [ 'Cipher', $cdisp ];
+  }
+  push @r, [ 'Key exchange', $info->{tls_group} ]        if length( $info->{tls_group} // '' );
+  push @r, [ 'Handshake signature', $info->{peer_sig} ]  if length( $info->{peer_sig} // '' );
+  push @r, [ 'ALPN', ( $info->{alpn} eq 'none' ? 'none negotiated' : $info->{alpn} ) ]
+      if length( $info->{alpn} // '' );
+  push @r, [ 'Groups offered (client)', join( ', ', @{ $info->{groups_offered} } ) ]
+      if $info->{groups_offered} && @{ $info->{groups_offered} };
+  push @r, [ 'Signature algorithms offered (client)', join( ', ', @{ $info->{sigalgs_offered} } ) ]
+      if $info->{sigalgs_offered} && @{ $info->{sigalgs_offered} };
+  push @r, [ 'TLS versions offered (client)', join( ', ', @{ $info->{versions_offered} } ) ]
+      if $info->{versions_offered} && @{ $info->{versions_offered} };
+  push @r, [ 'Certificates served', $info->{served} ];
+  if ( length( $info->{secure_reneg} // '' ) )
+  {
+    my $bad = $info->{secure_reneg} eq 'not supported';
+    push @r, [ 'Secure renegotiation', $info->{secure_reneg}, ( $bad ? 'warn' : '' ), 1 ];
+  }
+  if ( length( $info->{ems} // '' ) )
+  {
+    my $no = $info->{ems} eq 'no';
+    push @r, [ 'Extended master secret', ( $no ? 'no' : 'yes' ), ( $no ? 'warn' : '' ), 1 ];
+  }
+  if ( length( $info->{compression} // '' ) )
+  {
+    my $none = uc( $info->{compression} ) eq 'NONE';
+    push @r, [ 'Compression', ( $none ? 'none' : $info->{compression} ), ( $none ? '' : 'warn' ), 1 ];
+  }
+  if ( defined $info->{staple} )
+  {
+    my %lab = ( none => 'not stapled', good => 'stapled (status: good)',
+                revoked => 'stapled (status: REVOKED)', unknown => 'stapled (status: unknown)',
+                present => 'stapled' );
+    push @r, [ 'OCSP stapling', $lab{ $info->{staple} } || 'stapled',
+               ( $info->{staple} eq 'revoked' ? 'bad' : '' ) ];
+    my $ders = $o{ders};
+    if ( $info->{staple} eq 'none' && $ders && @$ders && _must_staple( $ders->[0] ) )
+    {
+      push @r, [ 'Must-staple',
+                 'set, but the server stapled no OCSP response '
+               . "\x{2013} enforcing clients will fail the connection", 'warn' ];
+    }
+  }
+  push @r, [ 'Handshake + fetch', _fmt_secs( $o{fetch_time} ) ]
+      if $o{fetch_time} && $o{fetch_time} > 0;
+  return @r;
+}
+
+# Render the "Server" box from server_report_rows(). A row with mono or a state
+# is wrapped in a styled <span>; a plain row uses row_text (as the box always
+# did). OCSP-stapling "REVOKED" keeps its plain text (state is for the PDF only).
+sub server_box_html
+{
+  my ($rows) = @_;
+  my $out = qq{<div class="tool-section">\n<h2 class="tool-section-title">Server</h2>\n}
+          . qq{<table class="kv">\n};
+  for my $r (@$rows)
+  {
+    my ( $label, $val, $state, $mono ) = @$r;
+    $state = '' unless defined $state;
+    if ( $mono || $state eq 'warn' )
+    {
+      my @cls;
+      push @cls, 'v-mono' if $mono;
+      push @cls, 'v-warn' if $state eq 'warn';
+      $out .= row( $label, qq{<span class="} . join( ' ', @cls ) . qq{">} . esc($val) . qq{</span>} );
+    }
+    else
+    {
+      $out .= row_text( $label, $val );
+    }
+  }
+  $out .= "</table>\n</div>\n";
+  return $out;
+}
+
 sub tls_enumerate
 {
   my ( $host, $port, $starttls, $no_proxy, $timeout, $force_proxy ) = @_;
@@ -9879,6 +10145,14 @@ sub tls_enum_section
 our $CIPHER_POLICY_MEM;
 our $CIPHER_POLICY_TRIED = 0;
 
+# Per-suite classifier cache. _cipher_attrs() is a pure function of the
+# uppercased suite name, but it is called several times per suite per request
+# (HTML enumeration + HTML summary + the two report_pdf loops). Memoizing by name
+# collapses that to one evaluation per distinct suite; the key space (OpenSSL
+# suite names) is naturally bounded, and callers copy the returned list so the
+# cached arrayref is never mutated.
+our %CIPHER_ATTRS_MEM;
+
 sub _cipher_policy_path
 {
     return $CIPHER_POLICY_FILE ne '' ? $CIPHER_POLICY_FILE
@@ -9937,6 +10211,7 @@ sub _cipher_policy
 sub _cipher_attrs
 {
     my $n = uc( $_[0] );
+    return @{ $CIPHER_ATTRS_MEM{$n} } if $CIPHER_ATTRS_MEM{$n};
     my @f;
     my $pfs  = ( $n =~ /(?:^|[-_])(?:ECDHE|DHE|EECDH|EDH)(?:[-_])/ ) ? 1 : 0;
     my $aead = ( $n =~ /(?:GCM|CHACHA20|POLY1305|CCM)/ )             ? 1 : 0;
@@ -9952,6 +10227,7 @@ sub _cipher_attrs
     push @f, 'NULL cipher'        if $n =~ /(?:^|[-_])E?NULL(?:[-_]|$)/;
     push @f, 'anonymous (no auth)' if $n =~ /(?:^|[-_])A(?:DH|ECDH|NULL)/;
     push @f, 'MD5'                if $n =~ /MD5/;
+    $CIPHER_ATTRS_MEM{$n} = \@f;
     return @f;
 }
 
@@ -10760,6 +11036,7 @@ sub decode_pfx
       $out .= row( 'Key matches certificate',
           $match ? qq{<span class="st-success">yes</span>}
                  : qq{<span class="st-failed">no</span>} );
+      push @PDF_MATCH_ROWS, [ 'Private key matches certificate', ( $match ? 'yes' : 'no' ) ];
     }
   }
   $out .= "</table>\n</div>\n";
@@ -16975,18 +17252,27 @@ if ( defined $pfx_name && length $pfx_name )
     else
     {
       my $do_crl = _net_crl_wanted($query);
+      _pdf_rows_reset();   # fresh for this PFX
       my ( $h, $meta ) = decode_pfx( $der, $pass, $do_crl );
       print intercept_banner( [ map { $_->{der} } grep { $_->{der} } @{ $meta || [] } ] );
       print dup_cert_banner($meta);
       print $h;
+      # @pdf_meta mirrors $meta_full but carries the cert_fields() model on every
+      # entry (the cache-completed certs are re-decoded below for display anyway),
+      # so report_pdf can render the full chain.
       my $meta_full = complete_meta_with_cache($meta);
+      my @pdf_meta  = @{ $meta || [] };
       for my $m ( @$meta_full )
       {
         next unless $m->{from_cache} && defined $m->{der};
-        my ( $h ) = decode_one( MIME::Base64::encode_base64( $m->{der} ), $m->{idx}, 0, 1, 0, $m->{from_aia} );
-        print $h;
+        my ( $hc, $mc ) = decode_one( MIME::Base64::encode_base64( $m->{der} ), $m->{idx}, 0, 1, 0, $m->{from_aia} );
+        print $hc;
+        push @pdf_meta, $mc if $mc;
       }
       print chain_controls( $meta_full );
+      emit_pdf_report_button( $query, \@pdf_meta,
+          source => 'Source: PKCS#12 / PFX container.',
+          detail => 'Full report of this PFX (all certificates, trust, revocation, private key).' );
       print ocsp_section($meta) if _net_ocsp_wanted($query);
       print revocation_timing_html();
       if ( $query->param('p_allowconv') )
@@ -17057,6 +17343,7 @@ elsif ( length( $query->param('p_jks') // '' ) )
     else
     {
       my $do_crl = _net_crl_wanted($query);
+      _pdf_rows_reset();   # fresh for this keystore
       my ( $h, $meta, $conv ) = decode_jks(
           $der, $type,
           scalar $query->param('p_jks_storepass'),
@@ -17066,14 +17353,37 @@ elsif ( length( $query->param('p_jks') // '' ) )
       print intercept_banner( [ map { $_->{der} } grep { $_->{der} } @{ $meta || [] } ] );
       print $h;
 
+      # @pdf_meta mirrors $meta_full with the cert_fields() model on every entry
+      # (cache-completed certs are re-decoded below for display), for report_pdf.
       my $meta_full = complete_meta_with_cache($meta);
+      my @pdf_meta  = @{ $meta || [] };
       for my $m ( @$meta_full )
       {
         next unless $m->{from_cache} && defined $m->{der};
-        my ( $hc ) = decode_one( MIME::Base64::encode_base64( $m->{der} ), $m->{idx}, 0, 1, 0, $m->{from_aia} );
+        my ( $hc, $mc ) = decode_one( MIME::Base64::encode_base64( $m->{der} ), $m->{idx}, 0, 1, 0, $m->{from_aia} );
         print $hc;
+        push @pdf_meta, $mc if $mc;
       }
+
+      # Decode the extracted private key now (if one was extracted) so its row is
+      # in @PDF_KEY_ROWS before the PDF button. The button then sits in the same
+      # place as on the PFX page (right after trust, above the OCSP box); the key's
+      # HTML is held and printed in the Private-key section further down.
+      my $jks_key_html;
+      if ( $conv && $conv->{components} )
+      {
+        my $k = $conv->{components}{key};
+        if ( defined $k && length $k )
+        {
+          my ($klabel) = $k =~ /-----BEGIN (.*?)-----/;
+          $jks_key_html = decode_key( $k, $klabel || 'PRIVATE KEY', 1, undef );
+        }
+      }
+
       print chain_controls( $meta_full );
+      emit_pdf_report_button( $query, \@pdf_meta,
+          source => "Source: Java KeyStore ($type).",
+          detail => 'Full report of this keystore (all certificates, trust, revocation, private key).' );
       print ocsp_section($meta) if _net_ocsp_wanted($query);
       print revocation_timing_html();
 
@@ -17098,14 +17408,11 @@ elsif ( length( $query->param('p_jks') // '' ) )
         elsif ( $conv->{components} )
         {
           # show the extracted key's public parameters (never the private key
-          # itself), the same view a PFX decode gives. Then, as for a PFX, the
-          # download buttons appear only when "Allow conversion" is ticked.
-          my $k = $conv->{components}{key};
-          if ( defined $k && length $k )
-          {
-            my ($klabel) = $k =~ /-----BEGIN (.*?)-----/;
-            print decode_key( $k, $klabel || 'PRIVATE KEY', 1, undef );
-          }
+          # itself), the same view a PFX decode gives. The HTML was built above
+          # (so the PDF key row is ready before the export button); print it here,
+          # where the section belongs. Then, as for a PFX, the download buttons
+          # appear only when "Allow conversion" is ticked.
+          print $jks_key_html if defined $jks_key_html;
           if ( $query->param('p_allowconv') ) { conversion_panel( $query, $conv->{components} ); }
           else                                { print conv_disabled_notice(); }
         }
@@ -17186,96 +17493,12 @@ elsif ( length( $query->param('p_host') // '' ) )
       {
         print intercept_banner($ders);           # red banner if a proxy-minted cert
         $CHECK_HOST = $host;                     # drive the per-cert hostname match
-        print qq{<div class="tool-section">\n<h2 class="tool-section-title">Server</h2>\n}
-            . qq{<table class="kv">\n};
-        print row_text( 'Target', "$host:$port" );
-        print row_text( 'StartTLS', $starttls ) if length $starttls;
-        print row_text( 'Connection',
-            $info->{via_proxy} ? "via proxy ($info->{via_proxy})" : 'direct' );
-        print row_text( 'TLS protocol', $info->{tls_version} ) if length( $info->{tls_version} // '' );
-        if ( length( $info->{tls_cipher} // '' ) )
-        {
-          # openssl short name always; append the wire code and, when it differs
-          # (TLS 1.2 names do, TLS 1.3 names are already the IANA name), the IANA
-          # name - both from the trace.
-          my $cdisp = $info->{tls_cipher};
-          if ( length( $info->{cipher_code} // '' ) )
-          {
-            $cdisp .= ( length( $info->{cipher_iana} // '' )
-                        && $info->{cipher_iana} ne $info->{tls_cipher} )
-                    ? " ($info->{cipher_code}, $info->{cipher_iana})"
-                    : " ($info->{cipher_code})";
-          }
-          print row_text( 'Cipher', $cdisp );
-        }
-        print row_text( 'Key exchange', $info->{tls_group} )   if length( $info->{tls_group} // '' );
-        print row_text( 'Handshake signature', $info->{peer_sig} ) if length( $info->{peer_sig} // '' );
-        if ( length( $info->{alpn} // '' ) )
-        {
-          print row_text( 'ALPN', $info->{alpn} eq 'none' ? 'none negotiated' : $info->{alpn} );
-        }
-        # Offered lists from the handshake trace (opt-in). These are what THIS
-        # client advertised; the server selected the Key exchange / Handshake
-        # signature above from within them.
-        if ( $info->{groups_offered} && @{ $info->{groups_offered} } )
-        {
-          print row_text( 'Groups offered (client)',
-                          join( ', ', @{ $info->{groups_offered} } ) );
-        }
-        if ( $info->{sigalgs_offered} && @{ $info->{sigalgs_offered} } )
-        {
-          print row_text( 'Signature algorithms offered (client)',
-                          join( ', ', @{ $info->{sigalgs_offered} } ) );
-        }
-        if ( $info->{versions_offered} && @{ $info->{versions_offered} } )
-        {
-          print row_text( 'TLS versions offered (client)',
-                          join( ', ', @{ $info->{versions_offered} } ) );
-        }
-        print row_text( 'Certificates served', $info->{served} );
-        if ( length( $info->{secure_reneg} // '' ) )
-        {
-          my $bad = $info->{secure_reneg} eq 'not supported';
-          print row( 'Secure renegotiation',
-                     $bad ? '<span class="v-mono v-warn">not supported</span>'
-                          : '<span class="v-mono">supported</span>' );
-        }
-        if ( length( $info->{ems} // '' ) )
-        {
-          print row( 'Extended master secret',
-                     $info->{ems} eq 'no' ? '<span class="v-mono v-warn">no</span>'
-                                          : '<span class="v-mono">yes</span>' );
-        }
-        if ( length( $info->{compression} // '' ) )
-        {
-          my $none = uc( $info->{compression} ) eq 'NONE';
-          print row( 'Compression',
-                     $none ? '<span class="v-mono">none</span>'
-                           : '<span class="v-mono v-warn">' . esc( $info->{compression} ) . '</span>' );
-        }
-        if ( defined $info->{staple} )
-        {
-          my %lab = (
-            none    => 'not stapled',
-            good    => 'stapled (status: good)',
-            revoked => 'stapled (status: REVOKED)',
-            unknown => 'stapled (status: unknown)',
-            present => 'stapled',
-          );
-          print row_text( 'OCSP stapling', $lab{ $info->{staple} } || 'stapled' );
-          # Must-staple cross-check: a leaf carrying the RFC 7633 TLS Feature
-          # requires a stapled OCSP response; if none was stapled, enforcing
-          # clients hard-fail the connection.
-          if ( $info->{staple} eq 'none' && $ders && @$ders && _must_staple( $ders->[0] ) )
-          {
-            print row( 'Must-staple',
-                '<span class="v-warn">set, but the server stapled no OCSP response '
-              . '&ndash; enforcing clients will fail the connection</span>' );
-          }
-        }
-        print row_text( 'Handshake + fetch', _fmt_secs($ONLINE_FETCH_TIME) )
-            if $ONLINE_FETCH_TIME > 0;
-        print "</table>\n</div>\n";
+        _pdf_rows_reset();                       # fresh for this online check
+        my @srv = server_report_rows( $info,
+            host => $host, port => $port, starttls => $starttls,
+            ders => $ders, fetch_time => $ONLINE_FETCH_TIME );
+        print server_box_html( \@srv );
+        @PDF_SERVER_ROWS = @srv;                 # captured for the optional PDF report
 
         # Opt-in protocol/cipher inventory. Reuses the same target/routing that
         # fetched the chain above, so it is subject to the same SSRF vetting.
@@ -17293,7 +17516,12 @@ elsif ( length( $query->param('p_host') // '' ) )
             print page_banner( 'warn', '&#9888; Protocol/cipher enumeration could '
                 . 'not run: ' . esc($eerr) );
           }
-          else { print tls_enum_section( $erows, $TLS_ENUM_TIME, $want_rate ? 1 : 0 ); }
+          else
+          {
+            print tls_enum_section( $erows, $TLS_ENUM_TIME, $want_rate ? 1 : 0 );
+            @PDF_CIPHER_ROWS  = @$erows;          # captured for the optional PDF report
+            $PDF_CIPHER_RATED = $want_rate ? 1 : 0;
+          }
         }
 
         my ( $h, $meta, $missing ) = decode_chain_section( $ders, $do_crl );
@@ -17328,6 +17556,10 @@ elsif ( length( $query->param('p_host') // '' ) )
 
         print $h;
         print chain_controls( $meta );
+        emit_pdf_report_button( $query, $meta,
+            host   => "$host:$port",
+            source => "Source: live TLS connection to $host:$port.",
+            detail => 'Full report of this check (server, protocols & ciphers, certificates, trust).' );
         print ocsp_section($meta) if _net_ocsp_wanted($query);
         print revocation_timing_html();
       }
@@ -17414,7 +17646,7 @@ elsif ( defined $cert_in && length $cert_in )
     }
   }
   my @cert_meta;
-  @PDF_TRUST_ROWS = @PDF_MATCH_ROWS = @PDF_KEY_ROWS = ();   # fresh for this decode
+  _pdf_rows_reset();   # fresh for this decode
   if ( @blocks || @key_blocks || @crl_blocks )
   {
     my $count = scalar(@blocks) + scalar(@key_blocks) + scalar(@crl_blocks);
@@ -17514,30 +17746,8 @@ elsif ( defined $cert_in && length $cert_in )
   # Optional PDF report: render once from the decoded chain plus the trust, key
   # and match results computed above (match + keys earlier, trust via
   # chain_controls just now), stash the bytes under a short-lived token, and
-  # offer a download pill. Gated on PDF::API2 ($HAVE_PDF) and the form checkbox.
-  if ( $HAVE_PDF && $query->param('p_pdfreport') && @cert_meta )
-  {
-    my $bytes = eval {
-        report_pdf( \@cert_meta,
-            { host      => $CHECK_HOST,
-              generated => scalar( gmtime() ) . ' UTC',
-              trust     => ( @PDF_TRUST_ROWS ? [ @PDF_TRUST_ROWS ] : undef ),
-              keys      => ( @PDF_KEY_ROWS   ? [ @PDF_KEY_ROWS ]   : undef ),
-              match     => ( @PDF_MATCH_ROWS ? [ @PDF_MATCH_ROWS ] : undef ) } );
-    };
-    if ( defined $bytes && length $bytes )
-    {
-      conv_tmp_reap();
-      my $tok = conv_bundle_store( { pdf => $bytes, cn => $cert_meta[0]{cn} } );
-      if ( defined $tok )
-      {
-        my $url = '/cgi-bin/' . esc($ProgName) . '?pdf=' . $tok;
-        print qq{<div class="action-row"><a class="btn btn-primary" href="$url">Export PDF</a> }
-            . qq{<span class="rev-detail">Full report of this decode }
-            . qq{(all certificates, trust, revocation).</span></div>\n};
-      }
-    }
-  }
+  # offer a download button. Gated on PDF::API2 ($HAVE_PDF) and the form checkbox.
+  emit_pdf_report_button( $query, \@cert_meta, host => $CHECK_HOST );
   print ocsp_section( \@cert_meta ) if _net_ocsp_wanted($query);
   print revocation_timing_html();
 

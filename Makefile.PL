@@ -38,7 +38,7 @@ my @FEATURE = (
     [ 'LWP::UserAgent'         => 'CRL / OCSP / AIA / online-check fetch' ],
     [ 'URI'                    => 'SSRF guard + IP pinning on outbound fetches' ],
     [ 'Math::BigInt'           => 'large CRL serial numbers' ],
-    [ 'PDF::API2'              => 'PDF report export (decode result)' ],
+    [ 'PDF::API2'              => 'PDF report export (decode / PFX / JKS / online)' ],
 );
 
 sub _module_available {
