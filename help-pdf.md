@@ -15,6 +15,8 @@ is also shipped as a **single-page A3 PDF** under `./help/`:
 | `07-trust-verification.a3.pdf`     | Trust verification & RFC 5280 path validation        |
 | `08-jwk-jwks-decode.a3.pdf`        | JWK / JWKS decode                                    |
 | `09-cipher-rating.a3.pdf`          | Cipher-suite rating (Mozilla SST) — per-suite verdict |
+| `10-crl-priming.a3.pdf`            | CRL priming (`prime_trust.pl --crl`)                 |
+| `11-cisco-extraction.a3.pdf`       | Cisco configuration certificate extraction           |
 
 Each PDF is one A3 page — portrait or landscape is chosen automatically from the
 diagram's aspect ratio — with a title header and a `decode_cer` version footer.

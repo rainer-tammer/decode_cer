@@ -35,7 +35,17 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.3';
+our $VERSION = '1.4.4';
+
+# Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
+# is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer
+# X.509 is ordinary DER, but the signatureValue carries a TLS-encoded MTCProof
+# instead of a classical signature. These are the draft-assigned OIDs; if the
+# draft reassigns them, change them here (the one place both detection and the
+# Structure view read).
+our $MTC_PROOF_OID  = '1.3.6.1.5.5.7.6.67';   # id-alg-mtcProof (SMI PKIX algorithms 67)
+our $MTC_CA_EXT_OID = '1.3.6.1.5.5.7.1.38';   # id-pe-mtcCertificationAuthority-SHA256
+our $MTC_HASH_SIZE  = 32;                      # SHA-256 inclusion-proof node hashes
 
 # Maximum request-body size.  Caps a PFX upload and bounds how large a pasted
 # or uploaded certificate list may be (every certificate in the list is posted
@@ -2222,6 +2232,127 @@ sub _cert_ku_bits
   return keys %set ? \%set : undef;
 }
 
+# Reserved / non-public class of a raw SAN iPAddress (4 or 16 bytes): '' when it
+# is an ordinary routable address, else a short label (loopback, private, ...).
+sub _ip_reserved_class
+{
+  my ($r) = @_;
+  my @b = unpack( 'C*', ( defined $r ? $r : '' ) );
+  if ( @b == 4 )
+  {
+    return 'loopback'           if $b[0] == 127;
+    return 'private (RFC 1918)' if $b[0] == 10;
+    return 'private (RFC 1918)' if $b[0] == 172 && ( $b[1] & 0xF0 ) == 16;
+    return 'private (RFC 1918)' if $b[0] == 192 && $b[1] == 168;
+    return 'link-local'         if $b[0] == 169 && $b[1] == 254;
+    return 'CGNAT (RFC 6598)'   if $b[0] == 100 && ( $b[1] & 0xC0 ) == 64;
+    return 'unspecified'        if $b[0] == 0;
+    return '';
+  }
+  if ( @b == 16 )
+  {
+    my $v = join( '.', @b );
+    return 'loopback'           if $v eq join( '.', ( (0) x 15 ), 1 );
+    return 'unspecified'        unless grep { $_ } @b;
+    return 'unique-local (ULA)' if ( $b[0] & 0xFE ) == 0xFC;
+    return 'link-local'         if $b[0] == 0xFE && ( $b[1] & 0xC0 ) == 0x80;
+    return '';
+  }
+  return '';
+}
+
+# TLS-server leaf hygiene (display only; never a trust verdict). Flags a
+# KeyUsage that cannot serve TLS, the dataEncipherment-without-keyEncipherment
+# misconfiguration, nonRepudiation on a server cert, and internal / reserved
+# identifiers in the SAN that a public CA would reject. Returns a list of notes.
+sub _tls_leaf_hygiene
+{
+  my ($der) = @_;
+  my @notes;
+  my $eku    = _cert_eku_set($der);
+  my $server = ( !$eku ) || $eku->{'1.3.6.1.5.5.7.3.1'};   # serverAuth, or unrestricted
+  return () unless $server;                                 # these are TLS-server concerns
+  my $ku     = _cert_ku_bits($der);
+
+  if ( $ku )
+  {
+    my $ds = $ku->{digitalsignature};
+    my $ke = $ku->{keyencipherment};
+    my $de = $ku->{dataencipherment};
+    my $nr = $ku->{nonrepudiation} || $ku->{contentcommitment};
+    push @notes, 'KeyUsage has neither digitalSignature nor keyEncipherment, so this '
+               . 'certificate cannot authenticate a TLS server (ECDHE / TLS 1.3 need '
+               . 'digitalSignature; RSA key-exchange needs keyEncipherment)'
+        if !$ds && !$ke;
+    push @notes, 'KeyUsage asserts dataEncipherment but not keyEncipherment: dataEncipherment '
+               . 'is not used by TLS, and RSA key-exchange suites require keyEncipherment '
+               . '(usually keyEncipherment was intended)'
+        if $de && !$ke;
+    push @notes, 'KeyUsage asserts nonRepudiation (contentCommitment), which has no role in '
+               . 'TLS server authentication'
+        if $nr;
+  }
+
+  my $san = _cert_san( $der, 1 );   # original case: show the real, unaltered names
+  my @bad;
+  for my $d ( @{ $san->{dns} } )
+  {
+    my $l = lc $d;                  # DNS is case-insensitive: classify on lc, display $d
+    if    ( $l eq 'localhost' ) { push @bad, "DNS:$d (loopback)"; }
+    elsif ( $d !~ /\./ )        { push @bad, "DNS:$d (single-label, not an FQDN)"; }
+    elsif ( $l =~ /\.(?:local|localhost|internal|intranet|lan|home|corp|localdomain)\z/ )
+                                { push @bad, "DNS:$d (reserved/internal TLD)"; }
+  }
+  for my $ipr ( @{ $san->{ip} } )
+  {
+    my $cls = _ip_reserved_class($ipr);
+    next unless $cls;
+    my $txt = _ip_ntop($ipr) // unpack( 'H*', $ipr );
+    push @bad, "IP:$txt ($cls)";
+  }
+  push @notes, 'SAN contains internal or reserved identifiers that publicly-trusted '
+             . 'certificates may not use: ' . join( ', ', @bad )
+             . ' (fine for an internal CA; a public CA would reject them)'
+      if @bad;
+
+  return @notes;
+}
+
+# CA-certificate hygiene (display only; never a trust verdict). Flags a CA that
+# cannot sign certificates (no keyCertSign), a root that carries application
+# EKUs (a multi-purpose root that single-purpose-root policies reject), and a
+# SAN on a CA (SANs identify end-entities). Returns a list of notes.
+sub _ca_hygiene
+{
+  my ( $der, $selfsigned ) = @_;
+  my @notes;
+  my $ku  = _cert_ku_bits($der);
+  my $eku = _cert_eku_set($der);
+
+  push @notes, 'KeyUsage does not include keyCertSign, so this CA certificate cannot '
+             . 'sign certificates'
+      if $ku && !$ku->{keycertsign};
+
+  if ( $eku && $selfsigned )
+  {
+    my $app = $eku->{'1.3.6.1.5.5.7.3.1'} || $eku->{'1.3.6.1.5.5.7.3.2'};
+    push @notes, 'root CA asserts Extended Key Usage'
+               . ( $app ? ' including serverAuth/clientAuth' : '' )
+               . '; a root normally carries no EKU, and a root that asserts application '
+               . 'purposes is a multi-purpose root that public programs (for example '
+               . "Chrome's single-purpose-root policy) reject for TLS";
+  }
+
+  my $san = _cert_san( $der, 1 );
+  push @notes, 'CA certificate carries a SubjectAltName ('
+             . join( ', ', ( map { "DNS:$_" } @{ $san->{dns} } ),
+                     ( map { 'IP:' . ( _ip_ntop($_) // unpack( 'H*', $_ ) ) } @{ $san->{ip} } ) )
+             . '); SANs identify end-entities, not CAs'
+      if @{ $san->{dns} } || @{ $san->{ip} };
+
+  return @notes;
+}
+
 # Decide whether a leaf is suitable for a requested EKU purpose. Inputs: the leaf
 # EKU set (undef = no EKU extension), the PKIX purposes surviving the chain after
 # nesting (hashref), the leaf KeyUsage bit set (undef = no KU extension), and the
@@ -3852,6 +3983,32 @@ $cfgrow$rwrow      <tr><th>Copyright</th><td>$cr</td></tr>
     });
   }
   })();
+(function () {
+  // Per-certificate "Structure" dialogs. One delegated handler covers every
+  // certificate box (no per-box wiring) and is order-independent: it resolves
+  // the target overlay at click time, so the dialogs may appear anywhere below.
+  var open = [];
+  function closeAll() {
+    for (var i = 0; i < open.length; i++) open[i].classList.remove('on');
+    open = [];
+  }
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var opener = t.closest('[data-struct-open]');
+    if (opener) {
+      e.preventDefault();
+      var m = document.getElementById(opener.getAttribute('data-struct-open'));
+      if (m) { m.classList.add('on'); if (open.indexOf(m) < 0) open.push(m); }
+      return;
+    }
+    if (t.closest('.struct-close')) { closeAll(); return; }
+    if (t.classList && t.classList.contains('struct-modal')) { closeAll(); }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && open.length) { e.preventDefault(); closeAll(); }
+  }, true);
+  })();
 </script>
 ABOUT
 }
@@ -4588,6 +4745,37 @@ sub _upload_limit_hint
        . qq{<div class="upload-size-error" role="alert" aria-live="polite" hidden></div>\n};
 }
 
+sub _form_cisco { my $query = shift;
+    print qq{<div class="tool-section">\n};
+    print qq{<h2 class="tool-section-title">Cisco configuration &ndash; certificate extractor</h2>\n};
+    print qq{<p class="rev-detail">Paste or upload a Cisco IOS / IOS-XE / ASA }
+        . qq{configuration. Every embedded certificate (the hex-DER blocks under }
+        . qq{<code>crypto pki/ca certificate chain</code>, between a }
+        . qq{<code>certificate &hellip;</code> line and <code>quit</code>) is }
+        . qq{extracted and decoded in full below &ndash; exactly like a pasted PEM, }
+        . qq{with chain analysis and PEM/DER download. Trust-pool and other config }
+        . qq{lines are ignored.</p>\n};
+    print $query->start_multipart_form( -method => 'POST' );
+    print qq{<input type="hidden" name="p_cisco" value="1">\n};
+    # No "accept" filter: Cisco configs come under many names, and the common
+    # TFTP dumps are extensionless with a hyphen (router-confg, router-config)
+    # rather than a dotted extension - which the HTML accept attribute cannot
+    # match. The server identifies certificates by content, not by filename, so
+    # leaving the picker unfiltered lets every config be selected directly.
+    print qq{<div class="file-row"><label for="p_ciscofiles">Config file(s): </label>}
+        . qq{<input type="file" name="p_ciscofiles" id="p_ciscofiles" multiple></div>\n};
+    print _upload_limit_hint();
+    print qq{<div class="file-row"><label for="p_ciscotext">or paste config: </label>}
+        . qq{<textarea name="p_ciscotext" id="p_ciscotext" class="cer-input" rows="14" }
+        . qq{placeholder="crypto pki certificate chain TP&#10; certificate ca 01&#10;    30820560 30820348 ...&#10;  quit" }
+        . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+    print qq{<div class="action-row">};
+    print $query->submit( -name => 'p_ciscobtn', -value => 'Extract and decode', -class => 'btn' );
+    print qq{</div>\n};
+    print $query->end_form;
+    print qq{</div>\n};
+}
+
 sub _form_cms { my $query = shift;
     print qq{<div class="tool-section">\n};
     print qq{<h2 class="tool-section-title">CMS / PKCS#7 message</h2>\n};
@@ -5089,6 +5277,9 @@ sub _tool_defs
     { id => 'cms', title => 'CMS / PKCS#7', icon => 'cms',
       desc  => 'Inspect a CMS / PKCS#7 message (SignedData / EnvelopedData): type, algorithms, signers, recipients and embedded certificates.',
       avail => $HAVE_OPENSSL, render => \&_form_cms },
+    { id => 'cisco', title => 'Cisco config', icon => 'cisco',
+      desc  => 'Extract the certificates embedded in a Cisco IOS / IOS-XE / ASA configuration (hex DER) and decode them, with PEM/DER download.',
+      avail => 1, render => \&_form_cisco },
     { id => 'truststore', title => 'Trust Store Viewer', icon => 'truststore',
       desc  => 'Browse the public root stores (Mozilla / Chrome / Microsoft / Apple, incl. distrusted) and your enterprise CAs.',
       avail => 1, render => \&_form_truststore },
@@ -5116,7 +5307,7 @@ sub _norm_tool
   my $raw = shift;
   return '' unless defined $raw;
   $raw =~ s/^\s+|\s+$//g;
-  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|jwk|refdata|glossary)$/ ? $raw : '';
+  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|cisco|jwk|refdata|glossary)$/ ? $raw : '';
 }
 
 # The tool a results/error page belongs to, inferred from the action parameter
@@ -5134,6 +5325,8 @@ sub _current_tool
                   || defined $query->param('p_csr_new')
                   || defined $query->param('p_mail')          # the CSR e-mail flow
                   || defined $query->param('p_mail_csr');     #   belongs to the CSR tool
+  return 'cisco'  if defined $query->param('p_cisco')
+                  || defined $query->param('p_ciscobtn');
   return 'decode' if defined $query->param('p_query');
   return _norm_tool( scalar $query->param('tool') );
 }
@@ -5152,6 +5345,7 @@ sub _tile_icon
   my $id = shift; $id = '' unless defined $id;
   my %p = (
     decode => '<path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"/><path d="M9 14l2 2 4-4"/>',
+    cisco  => '<rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 16.5h.01M11 16.5h.01"/><path d="M12 10V4M9 7l3-3 3 3"/>',
     csr    => '<path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"/><path d="M12 11v6M9 14h6"/>',
     pfx    => '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
     jks    => '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l2 2M14.5 8.5l2 2"/>',
@@ -6869,6 +7063,21 @@ sub cert_fields
   $F{sig_hash} = $sig_hash;
   $F{sig_name} = eval { $x509 ? $x509->sig_alg_name : undef };
 
+  #--- Merkle Tree Certificate (MTC) ---------------------------------------
+  # Detected purely from the signatureAlgorithm OID. The outer X.509 decodes
+  # normally; the MTC-specific detail lives in the serialNumber (log/index) and
+  # in the TLS-encoded MTCProof carried by the signatureValue, which the
+  # Structure view parses on demand (not here).
+  $F{is_mtc} = ( defined $sig_oid && $sig_oid eq $MTC_PROOF_OID ) ? 1 : 0;
+  if ( $F{is_mtc} )
+  {
+    my ( $log, $idx ) = _mtc_serial_split($der);
+    $F{mtc_log}   = $log if defined $log;
+    $F{mtc_index} = $idx if defined $idx;
+    # id-pe-mtcCertificationAuthority-SHA256 marks a CA's own MTC certificate.
+    $F{mtc_ca} = defined( ( _ext_by_oid( $der, '06082B06010505070126' ) )[1] ) ? 1 : 0;
+  }
+
   #--- key usage / EKU ------------------------------------------------------
   if ( defined $decoded->KeyUsage && @{ $decoded->KeyUsage } ) {
     my @ku = grep { !/^critical$/i } @{ $decoded->KeyUsage };
@@ -6936,6 +7145,257 @@ sub cert_fields
   $F{spki_pin} = cert_spki_pin($der);
 
   return \%F;
+}
+
+#------------------------------------------------------------------------------#
+# Merkle Tree Certificate helpers (display only - never a trust verdict).       #
+#------------------------------------------------------------------------------#
+
+# big-endian bytes -> integer (used for <= 8-byte fields: uint24/uint48, serial)
+sub _mtc_be_int
+{
+  my ($b) = @_;
+  my $v = 0;
+  $v = $v * 256 + $_ for unpack( 'C*', ( defined $b ? $b : '' ) );
+  return $v;
+}
+
+# serialNumber of an MTC is (log_number << 48) | leaf_index. Read the INTEGER
+# bytes straight from the DER and split. Returns (log_number, leaf_index) or ().
+sub _mtc_serial_split
+{
+  my ($der) = @_;
+  my ( $t, $hl ) = _tlv( $der, 0 );                 # Certificate SEQUENCE
+  return () unless defined $t && $t == 0x30;
+  my ( $t2, $hl2 ) = _tlv( $der, $hl );             # tbsCertificate SEQUENCE
+  return () unless defined $t2 && $t2 == 0x30;
+  my $q = $hl + $hl2;                               # into tbsCertificate
+  my ( $vt, undef, undef, $vtot ) = _tlv( $der, $q );
+  return () unless defined $vt;
+  $q += $vtot if $vt == 0xA0;                       # skip optional [0] version
+  my ( $st, $sh, $sl ) = _tlv( $der, $q );          # serialNumber INTEGER
+  return () unless defined $st && $st == 0x02 && $sl > 0;
+  my $bytes = substr( $der, $q + $sh, $sl );
+  $bytes =~ s/^\x00// if length($bytes) > 1;        # drop a leading sign-pad byte
+  my $len = length $bytes;
+  my $idx = ( $len >= 6 ) ? substr( $bytes, -6 )          : $bytes;
+  my $log = ( $len >  6 ) ? substr( $bytes, 0, $len - 6 ) : '';
+  return ( _mtc_be_int($log), _mtc_be_int($idx) );
+}
+
+# The signatureValue BIT STRING content (unused-bits octet dropped). For a
+# classic certificate this is the raw signature; for an MTC it is the MTCProof.
+sub _cert_sigvalue
+{
+  my ($der) = @_;
+  my ( $t, $hl ) = _tlv( $der, 0 );                 # Certificate SEQUENCE
+  return undef unless defined $t && $t == 0x30;
+  my $p = $hl;
+  my ( undef, undef, undef, $tbstot ) = _tlv( $der, $p ); $p += $tbstot;  # tbsCertificate
+  my ( undef, undef, undef, $algtot ) = _tlv( $der, $p ); $p += $algtot;  # signatureAlgorithm
+  my ( $bt, $bh, $bl ) = _tlv( $der, $p );                                # signatureValue
+  return undef unless defined $bt && $bt == 0x03 && $bl >= 1;
+  return substr( $der, $p + $bh + 1, $bl - 1 );     # skip the unused-bits octet
+}
+
+# Parse the TLS-encoded MTCProof (draft-ietf-plants-merkle-tree-certs-09):
+#   struct { Extension extensions<0..2^16-1>; uint48 start; uint48 end;
+#            opaque inclusion_proof<0..2^16-1>;
+#            Cosignature signatures<0..2^24-1>; }
+# where Cosignature = { opaque cosigner_id<1..2^8-1>; opaque signature<0..2^16-1> }.
+# Display only; the widths live here so a draft bump is a one-spot edit.
+sub _mtc_proof_parse
+{
+  my ($der) = @_;
+  my $pf = _cert_sigvalue($der);
+  return undef unless defined $pf;
+  my %P = ( ok => 0 );
+  my $n = length $pf;
+  my $o = 0;
+  my $need = sub { $o + $_[0] <= $n };
+
+  return \%P unless $need->(2);
+  my $elen = unpack( 'n', substr( $pf, $o, 2 ) ); $o += 2;
+  return \%P unless $need->($elen); $o += $elen;
+  $P{ext_len} = $elen;
+
+  return \%P unless $need->(12);
+  $P{start} = _mtc_be_int( substr( $pf, $o, 6 ) ); $o += 6;
+  $P{end}   = _mtc_be_int( substr( $pf, $o, 6 ) ); $o += 6;
+
+  return \%P unless $need->(2);
+  my $iplen = unpack( 'n', substr( $pf, $o, 2 ) ); $o += 2;
+  return \%P unless $need->($iplen);
+  my $ip = substr( $pf, $o, $iplen ); $o += $iplen;
+  $P{hashes} = [ map { unpack( 'H*', $_ ) } unpack( "(a$MTC_HASH_SIZE)*", $ip ) ];
+  $P{ip_ragged} = ( $iplen % $MTC_HASH_SIZE ) ? 1 : 0;
+
+  return \%P unless $need->(3);
+  my $slen = _mtc_be_int( substr( $pf, $o, 3 ) ); $o += 3;
+  return \%P unless $need->($slen);
+  my $sigs = substr( $pf, $o, $slen );
+
+  my @co; my $q = 0; my $sn = length $sigs;
+  while ( $q + 1 <= $sn )
+  {
+    my $idl = unpack( 'C', substr( $sigs, $q, 1 ) ); $q += 1;
+    last if $q + $idl + 2 > $sn;
+    my $id  = substr( $sigs, $q, $idl ); $q += $idl;
+    my $svl = unpack( 'n', substr( $sigs, $q, 2 ) ); $q += 2;
+    last if $q + $svl > $sn;
+    $q += $svl;
+    push @co, { id => unpack( 'H*', $id ), idlen => $idl, siglen => $svl };
+  }
+  $P{cosigners} = \@co;
+  $P{ok} = 1;
+  return \%P;
+}
+
+#------------------------------------------------------------------------------#
+# Structure view: a modal dialog showing the certificate's field tree. Generic  #
+# for every certificate; for an MTC the signatureValue branch expands into the  #
+# MTCProof. Browser only - it is never fed to report_pdf().                     #
+#------------------------------------------------------------------------------#
+sub cert_structure_html
+{
+  my ( $F, $der, $n, $cn ) = @_;
+  my $mtc = $F->{is_mtc} ? 1 : 0;
+
+  # box-drawing twigs (numeric entities + ASCII spaces keep one cell per glyph)
+  my $T  = '&#9500;&#9472;';   # |-
+  my $L  = '&#9492;&#9472;';   # `-
+  my $C  = '&#9474;&nbsp;&nbsp;';  # vertical continuation (| plus two cells)
+  my $S  = '&nbsp;&nbsp;&nbsp;';   # three blank cells
+
+  my $k  = sub { qq{<span class="k">}  . $_[0]                . qq{</span>} };
+  my $v  = sub { qq{<span class="v">}  . esc( defined $_[0] ? $_[0] : '' ) . qq{</span>} };
+  my $mu = sub { qq{<span class="muted">} . esc( $_[0] )      . qq{</span>} };
+  my $mc = sub { qq{<span class="mtc">}   . esc( $_[0] )      . qq{</span>} };
+
+  my $t  = '';
+  my $line = sub { my ( $twig, $html ) = @_; $t .= qq{<span class="tw">$twig</span> $html\n}; };
+
+  # --- values ---------------------------------------------------------------
+  my $serial = defined $F->{serial_hex}
+      ? ( $F->{serial_hex} =~ /^0x/i ? $F->{serial_hex} : '0x' . $F->{serial_hex} )
+      : ( defined $F->{serial_dec} ? $F->{serial_dec} : '?' );
+  my $nb = defined $F->{not_before} ? ( gmtime( $F->{not_before} ) . ' GMT' ) : '';
+  my $na = defined $F->{not_after}  ? ( gmtime( $F->{not_after} )  . ' GMT' ) : '';
+  my $spki = $F->{pubkey_alg} || 'public key';
+  if    ( defined $F->{ec_curve} && length $F->{ec_curve} ) { $spki .= " ($F->{ec_curve})"; }
+  elsif ( $F->{rsa_bits} )  { $spki .= " ($F->{rsa_bits} bit)"; }
+  elsif ( $F->{spki_bits} ) { $spki .= " ($F->{spki_bits} bit)"; }
+
+  # --- tree -----------------------------------------------------------------
+  $t .= $k->('Certificate') . ' ' . $mu->('(X.509 v3 wrapper)') . "\n";
+  $line->( $T, $k->('TBSCertificate') . ' ' . $mu->('(to-be-signed content, signed by the Signature Value below)') );
+  $line->( "$C$T", $k->('Version:') . ' ' . $v->( $F->{version} ) );
+
+  my $serial_html = $k->('Serial Number:') . ' ' . $v->($serial);
+  if ( $mtc ) {
+    my $ann = '&#8594; Log ' . esc( defined $F->{mtc_log}   ? $F->{mtc_log}   : '?' )
+            . ' &middot; leaf index ' . esc( defined $F->{mtc_index} ? $F->{mtc_index} : '?' );
+    $serial_html .= '   ' . qq{<span class="mtc">$ann</span>};
+  }
+  $line->( "$C$T", $serial_html );
+
+  my $sigalg = $mtc
+      ? ( $mc->('id-alg-mtcProof') . ' ' . qq{<span class="badge">MTC</span>} )
+      : $v->( ( defined $F->{sig_enc} && length $F->{sig_enc} ? $F->{sig_enc} . ' ' : '' )
+              . '(' . ( $F->{sig_oid} // '' ) . ')' );
+  $line->( "$C$T", $k->('Signature Algorithm:') . ' ' . $sigalg );
+  $line->( "$C$T", $k->('Issuer:')  . ' ' . $v->( $F->{issuer_dn}  || $F->{issuer_cn}  || '' ) );
+  $line->( "$C$T", $k->('Validity:') . ' ' . $v->( $nb ) . ' ' . $mu->('to') . ' ' . $v->( $na ) );
+  $line->( "$C$T", $k->('Subject:') . ' ' . $v->( $F->{subject_dn} || $F->{subject_cn} || '(no common name)' ) );
+  $line->( "$C$T", $k->('Subject Public Key Info:') . ' ' . $v->( $spki ) );
+
+  # extensions (collected so the last gets the corner twig)
+  my @ext;
+  if ( $F->{san} && @{ $F->{san} } ) {
+    push @ext, [ 'Subject Alternative Name:', $v->( join( ', ', @{ $F->{san} } ) ) ];
+  }
+  if ( $F->{ku} && @{ $F->{ku} } ) {
+    push @ext, [ 'Key Usage:', $v->( join( ', ', @{ $F->{ku} } ) ) . ( $F->{ku_crit} ? ' ' . $mu->('(critical)') : '' ) ];
+  }
+  if ( $F->{eku} && @{ $F->{eku} } ) {
+    push @ext, [ 'Extended Key Usage:', $v->( join( ', ', @{ $F->{eku} } ) ) ];
+  }
+  push @ext, [ 'Basic Constraints:', $v->( $F->{is_ca} ? 'CA:TRUE' : 'CA:FALSE' ) ];
+  push @ext, [ 'Subject Key Identifier:',  $v->( $F->{ski} ) ] if defined $F->{ski};
+  push @ext, [ 'Authority Key Identifier:', $v->( $F->{aki} ) ] if defined $F->{aki};
+  push @ext, [ 'MTC Certification Authority', $mu->('(critical)') ] if $mtc && $F->{mtc_ca};
+
+  $line->( "$C$L", $k->('Extensions:') );
+  for my $i ( 0 .. $#ext ) {
+    my $tw = ( $i == $#ext ) ? "$C$S$L" : "$C$S$T";
+    $line->( $tw, $k->( $ext[$i][0] ) . ' ' . $ext[$i][1] );
+  }
+
+  $line->( $T, $k->('Signature Algorithm:') . ' ' .
+      ( $mtc ? $mc->('id-alg-mtcProof') : $v->( '(' . ( $F->{sig_oid} // '' ) . ')' ) ) );
+
+  if ( !$mtc )
+  {
+    my $sv = _cert_sigvalue($der);
+    my $blen = defined $sv ? length($sv) : 0;
+    my $desc = 'raw signature';
+    $desc .= ' (' . join( '/', grep { length } ( $F->{sig_enc} // '', _norm_hash( $F->{sig_hash} // '' ) ) ) . ')'
+        if ( ( $F->{sig_enc} // '' ) ne '' || ( $F->{sig_hash} // '' ) ne '' );
+    $line->( $L, $k->('Signature Value:') . ' ' . $v->( $desc ) . ' ' . $mu->("$blen bytes") );
+  }
+  else
+  {
+    $line->( $L, $k->('Signature Value:') . ' ' . $mc->('MTCProof')
+             . ' ' . $mu->('(TLS-encoded, no ASN.1 wrapper)') );
+    my $P = _mtc_proof_parse($der);
+    if ( $P && $P->{ok} )
+    {
+      $line->( "$S$T", $k->('Subtree Range:') . ' ' . $v->( 'start ' . $P->{start} ) . ' ' . $mu->('to') . ' ' . $v->( 'end ' . $P->{end} ) );
+      my @h = @{ $P->{hashes} || [] };
+      $line->( "$S$T", $k->('Inclusion Proof') . ' ' . $mu->( '(' . scalar(@h) . ' sibling SHA-256 hash' . ( @h == 1 ? '' : 'es' ) . '):' ) );
+      my $show = @h > 3 ? 3 : scalar @h;
+      for my $i ( 0 .. $show - 1 ) {
+        my $last_hash = ( $i == $show - 1 && @h <= 3 );
+        my $tw = $last_hash ? "$S$C$L" : "$S$C$T";
+        $t .= qq{<span class="tw">$tw</span> } . $mu->("[$i]") . ' ' . qq{<span class="hash">} . esc( $h[$i] ) . qq{</span>} . "\n";
+      }
+      if ( @h > 3 ) {
+        $line->( "$S$C$L", $mu->( '... ' . ( @h - 3 ) . ' more (1 hash per tree level)' ) );
+      }
+      my @co = @{ $P->{cosigners} || [] };
+      if ( !@co ) {
+        $line->( "$S$L", $k->('Cosignatures:') . ' ' . $mu->('none (landmark-relative mode)') );
+      }
+      else {
+        $line->( "$S$L", $k->('Cosignatures:') . ' ' . $mu->( '(' . scalar(@co) . ')' ) );
+        for my $i ( 0 .. $#co ) {
+          my $tw = ( $i == $#co ) ? "$S$S$L" : "$S$S$T";
+          $line->( $tw, $v->( 'cosigner 0x' . $co[$i]{id} ) . ' ' . $mu->( $co[$i]{siglen} . '-byte signature' ) );
+        }
+      }
+    }
+    else {
+      $line->( "$S$L", $mu->('MTCProof present but could not be parsed') );
+    }
+  }
+
+  # --- modal wrapper --------------------------------------------------------
+  my $badge = $mtc ? qq{ &middot; <span class="struct-mtc-tag">Merkle Tree Certificate</span>} : '';
+  my $id = "struct-$n";
+  return <<"STRUCT";
+<div id="$id" class="app-modal struct-modal" role="dialog" aria-modal="true" aria-label="Certificate structure">
+  <div class="app-modal-box struct-box">
+    <button type="button" class="app-about-close struct-close" aria-label="Close">&#215;</button>
+    <h2 class="struct-title">Certificate Structure</h2>
+    <p class="struct-sub"><span class="cn">@{[ esc($cn) ]}</span> &middot; #$n$badge</p>
+    <div class="struct-tree">$t</div>
+    <div class="struct-foot">
+      <div class="struct-note">Browser view only &middot; <b>not included in the PDF report</b>.</div>
+      <div class="struct-actions"><button type="button" class="btn struct-close">Close</button></div>
+    </div>
+  </div>
+</div>
+STRUCT
 }
 
 #------------------------------------------------------------------------------#
@@ -7019,6 +7479,53 @@ sub decode_one
         . qq{<button type="submit" class="btn btn-small">Open in decoder</button></form>}
       : '';
 
+  # "Structure" button (right-aligned): opens this certificate's structure
+  # dialog (the field tree). Shown for every certificate - leaf, intermediate
+  # and root - as a read-only visual aid. Placed last in the header so, with the
+  # buttons floated right, it sits to the left of "New CSR". The button is
+  # wrapped in the SAME floated <form> element as "New CSR" (it never submits -
+  # the button is type=button): matching the element type is what keeps the two
+  # vertically aligned; a bare button or a <span> wrapper renders a few pixels high.
+  my $struct_btn =
+        qq{<form class="csr-new-form struct-form">}
+      . qq{<button type="button" class="btn btn-small struct-open-btn" data-struct-open="struct-$n" title="Show certificate structure">}
+      . qq{<svg class="struct-ic" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">}
+      . qq{<rect x="6" y="1.5" width="4" height="3.2" rx="0.6"></rect><rect x="1.5" y="11.3" width="4" height="3.2" rx="0.6"></rect>}
+      . qq{<rect x="10.5" y="11.3" width="4" height="3.2" rx="0.6"></rect><path d="M8 4.7V9.2M3.5 9.2H12.5M3.5 9.2V11.3M12.5 9.2V11.3"></path></svg>}
+      . qq{ Structure</button></form>};
+
+  # "PEM" / "DER" export buttons (right-aligned): download this one certificate
+  # as PEM or DER. Shown for the Cisco config extractor, where saving each
+  # extracted certificate to a file is the point of the tool. These are public
+  # certificates (no private-key material), so the download needs none of the
+  # HTTPS/"Allow conversion" gating the key-bearing conversion flow uses: the
+  # bytes are embedded in a data: URI and saved client-side via the download
+  # attribute (CSP already allows data:). Wrapped in the same floated <form> as
+  # the other header buttons so they line up.
+  my $exp_btns = '';
+  if ( $REQ_TOOL eq 'cisco' && length $der )
+  {
+    my $base = defined $cn ? safe_name($cn) : '';
+    $base = "certificate-$n" unless length $base;
+    my $pem_b64 = MIME::Base64::encode_base64( $pem, '' );
+    my $der_b64 = MIME::Base64::encode_base64( $der, '' );
+    # Each button is its own floated <form class="csr-new-form struct-form">, the
+    # same element and spacing as Structure, so all header buttons sit an even
+    # 0.5em apart. Floated-right items stack right-to-left in source order, so
+    # DER is emitted before PEM to render as "PEM DER" left-to-right.
+    my $der_form =
+        qq{<form class="csr-new-form struct-form">}
+      . qq{<a class="btn btn-small" download="$base.der" }
+      .   qq{href="data:application/pkix-cert;base64,$der_b64" }
+      .   qq{title="Download this certificate as DER">DER</a></form>};
+    my $pem_form =
+        qq{<form class="csr-new-form struct-form">}
+      . qq{<a class="btn btn-small" download="$base.pem" }
+      .   qq{href="data:application/x-pem-file;base64,$pem_b64" }
+      .   qq{title="Download this certificate as PEM">PEM</a></form>};
+    $exp_btns = $der_form . $pem_form;
+  }
+
   my $out = qq{<div class="tool-section">\n}
           . qq{<h2 class="tool-section-title"><span class="cert-index">Certificate #$n</span>}
           . ( $is_root ? qq{<span class="cert-index pill-root">Root-CA</span>} : '' )
@@ -7026,7 +7533,8 @@ sub decode_one
           . ( $from_aia ? qq{<span class="cert-index pill-aia">Fetched via AIA</span>}
               : $cached ? qq{<span class="cert-index pill-cached">Cached</span>} : '' )
           . ( $served ? qq{<span class="cert-index pill-served">Delivered by server</span>} : '' )
-          . qq{<span class="cn">} . esc($cn) . qq{</span>} . $open_btn . $csr_btn . qq{</h2>\n}
+          . ( $F->{is_mtc} ? qq{<span class="cert-index pill-mtc" title="Merkle Tree Certificate (signatureAlgorithm id-alg-mtcProof)">MTC</span>} : '' )
+          . qq{<span class="cn">} . esc($cn) . qq{</span>} . $open_btn . $csr_btn . $struct_btn . $exp_btns . qq{</h2>\n}
           . qq{<table class="kv">\n};
 
   #--- Subject --------------------------------------------------------------
@@ -7112,6 +7620,18 @@ sub decode_one
   else
   {
     $out .= row_text( 'Serial', $decoded->serial );
+  }
+
+  # Merkle Tree Certificate: surface the basic values inline (the full field
+  # tree, including the MTCProof, is one click away in the Structure dialog).
+  if ( $F->{is_mtc} )
+  {
+    my $note = 'Merkle Tree Certificate';
+    $note .= ' &middot; Log ' . esc( $F->{mtc_log} )
+           . ', leaf index ' . esc( $F->{mtc_index} )
+        if defined $F->{mtc_log} && defined $F->{mtc_index};
+    $note .= ' &middot; proof not validated (display only)';
+    $out .= row( 'MTC', qq{<span class="mtc-note">$note</span>} );
   }
 
   my $nb = $decoded->not_before;
@@ -7222,6 +7742,13 @@ sub decode_one
       push @warn, 'no SubjectAltName - rejected by modern browsers (the CN is not used for hostname matching)'
           unless $san && grep { /^(?:dNSName|iPAddress)=/i } @$san;
     }
+    # TLS-server leaf hygiene: KeyUsage suitability for TLS, the
+    # dataEncipherment-without-keyEncipherment misconfiguration, nonRepudiation
+    # on a server cert, and internal / reserved identifiers in the SAN.
+    push @warn, _tls_leaf_hygiene($der) if !$is_ca;
+    # CA / root hygiene: no keyCertSign, a multi-purpose root (application EKUs),
+    # and a SAN on a CA certificate.
+    push @warn, _ca_hygiene( $der, $selfsigned ) if $is_ca;
     # Chrome CT count policy: a publicly-trusted leaf needs enough SCTs from
     # qualified logs for its lifetime (2 for <=180 days, otherwise 3). We only flag
     # a cert that WAS CT-logged (>=1 embedded SCT) but carries too few - a cert with
@@ -7263,6 +7790,9 @@ sub decode_one
           . join( '<br>&#9888; ', map { esc($_) } @warn )
           . '</span>' );
     }
+    # Hand the same warning list to the model so report_pdf() shows it too (the
+    # HTML page and the PDF then never disagree).
+    $F->{warnings} = [ @warn ];
   }
 
   #--- Revocation (optional CRL check) -------------------------------------
@@ -7360,9 +7890,19 @@ sub decode_one
   {
     $sig_hash = _pss_hash( _cert_sig_algid($der) );
   }
-  $out .= row_text( 'Signature encryption algorithm',
-      ( defined $sig_enc ? $sig_enc : '' ) . ' (' . ( defined $sig_oid ? $sig_oid : '' ) . ')' );
-  $out .= row_text( 'Signature hashing algorithm', _norm_hash($sig_hash) );
+  if ( $F->{is_mtc} )
+  {
+    $out .= row( 'Signature encryption algorithm',
+        qq{<span class="mtc-note">id-alg-mtcProof</span> }
+      . esc( '(' . ( defined $sig_oid ? $sig_oid : '' ) . ') - MTCProof carried in the signatureValue' ) );
+  }
+  else
+  {
+    $out .= row_text( 'Signature encryption algorithm',
+        ( defined $sig_enc ? $sig_enc : '' ) . ' (' . ( defined $sig_oid ? $sig_oid : '' ) . ')' );
+  }
+  $out .= row_text( 'Signature hashing algorithm', _norm_hash($sig_hash) )
+      if !$F->{is_mtc};
   my $sig_name = eval { $x509 ? $x509->sig_alg_name : undef };
   $out .= row_text( 'Signature algorithm (OpenSSL)', $sig_name )
       if defined $sig_name && length $sig_name;
@@ -7636,6 +8176,10 @@ sub decode_one
 
   $out .= "</table>\n</div>\n";
 
+  # Structure dialog (field tree) for this certificate. HTML only; it is never
+  # part of the cert_fields() model, so it does not reach report_pdf().
+  $out .= cert_structure_html( $F, $der, $n, $cn );
+
   # metadata for chain analysis
   my $meta = {
     idx        => $n,
@@ -7838,14 +8382,33 @@ sub report_pdf
 
     { my $serial = defined $f->{serial_hex} ? "$f->{serial_hex} ($f->{serial_dec})" : $f->{serial_dec};
       $section->('Identity');
-      $kv->( [ [ 'Version', $f->{version} ], [ 'Serial', $serial ],
-               [ 'Self-signed', $f->{selfsigned} ? 'yes' : 'no' ],
-               [ 'Type', $role_of->($f) ] ], label_w=>100 ); }
+      my @idrows = ( [ 'Version', $f->{version} ], [ 'Serial', $serial ],
+                     [ 'Self-signed', $f->{selfsigned} ? 'yes' : 'no' ],
+                     [ 'Type', $role_of->($f) ] );
+      # Merkle Tree Certificate: basic note in the PDF (the field tree / MTCProof
+      # breakdown is a browser-only Structure view, deliberately not in the PDF).
+      if ( $f->{is_mtc} )
+      {
+        my $mt = 'Merkle Tree Certificate (id-alg-mtcProof)';
+        $mt .= ", Log $f->{mtc_log}, leaf index $f->{mtc_index}"
+            if defined $f->{mtc_log} && defined $f->{mtc_index};
+        $mt .= '; proof not validated (display only)';
+        push @idrows, [ 'MTC', $mt ];
+      }
+      $kv->( \@idrows, label_w=>100 ); }
 
     $section->('Validity');
     $kv->( [ [ 'Not before', defined $f->{not_before} ? gmtime($f->{not_before}).' UTC' : '-' ],
              [ 'Not after',  defined $f->{not_after}  ? gmtime($f->{not_after}).' UTC'  : '-' ],
              [ 'Status', $vtext_of->($f) ] ] );
+
+    # Security warnings: the exact same list the HTML page shows (captured into
+    # the shared cert_fields() model by decode_one), so page and PDF agree.
+    if ( $f->{warnings} && @{ $f->{warnings} } )
+    {
+      $section->('Security warnings');
+      $para->( "- $_", color => $C{warn} ) for @{ $f->{warnings} };
+    }
 
     { my $sig = ( defined $f->{sig_enc} ? $f->{sig_enc} : '' );
       $sig .= defined $f->{sig_hash} && length $f->{sig_hash} ? " / $f->{sig_hash}" : '';
@@ -8529,10 +9092,35 @@ sub render_chain
       my $di = _distrust_info( $m->{cn}, $today, $leaf_sct, _fp( $m->{der} ) );
       if ( $di->{active} )
       {
-        my @br  = sort keys %{ $di->{stores} || {} };
-        my $who = @br ? join( '/', map { ucfirst } @br ) : 'browsers';
-        $tag .= ", distrusted $who";
-        push @dis_id, "c$idx";
+        my %stores = %{ $di->{stores} || {} };
+        # Reconcile a full-distrust ('off') claim with the live primed stores so
+        # the diagram cannot contradict the authoritative Trust verification
+        # table: a store that still holds THIS root as a TLS anchor (present in
+        # its primed "Websites"/TLS bundle) does not distrust it, so drop it.
+        # SCTNotAfter ('sct') distrust applies while the root is still present,
+        # so it is left untouched. Only reconcile when stores are primed; with
+        # none primed the curated set is all there is to go on.
+        if ( ( $di->{kind} // '' ) eq 'off' )
+        {
+          my @stdefs = grep { $_->{key} =~ /^(?:mozilla|chrome|microsoft|apple)$/ }
+                       trust_stores();
+          if (@stdefs)
+          {
+            my $rfp = _fp( $m->{der} );
+            for my $st (@stdefs)
+            {
+              delete $stores{ $st->{key} }
+                if grep { _fp($_) eq $rfp } @{ trust_store_ders( $st->{path} ) };
+            }
+          }
+        }
+        my @br = sort keys %stores;
+        if (@br)
+        {
+          my $who = join( '/', map { ucfirst } @br );
+          $tag .= ", distrusted $who";
+          push @dis_id, "c$idx";
+        }
       }
     }
     push @nodes, sprintf( '  c%d["%d: %s (%s)"]',
@@ -12270,6 +12858,79 @@ sub _is_enc_pkcs8_der
   return $ok ? 1 : 0;
 }
 
+#------------------------------------------------------------------------------#
+# Cisco IOS / IOS-XE / ASA configuration certificate extraction.                #
+#                                                                               #
+# Such configs embed certificates as a hex dump of the DER, under              #
+#   crypto [pki|ca] certificate chain <name>                                    #
+#    certificate [ca|self-signed|...] <serial-hex>                              #
+#       30820560 30820348 ...   (whitespace-separated hex, the DER bytes)       #
+#      quit                                                                     #
+# The serial on the "certificate" line is metadata, NOT part of the DER; the    #
+# DER starts on the next line. We collect the hex between the certificate line  #
+# and "quit", strip everything that is not a hex digit, and pack to DER.        #
+#------------------------------------------------------------------------------#
+sub _cisco_extract_certs
+{
+  my ($text) = @_;
+  return () unless defined $text;
+  my @out;
+  my $chain = '';
+  my @L = split /\r?\n/, $text;
+  my $i = 0;
+  while ( $i <= $#L )
+  {
+    my $ln = $L[$i];
+    if ( $ln =~ /^\s*crypto\s+(?:pki|ca)\s+certificate\s+chain\s+(\S+)/i )
+    {
+      $chain = $1; $i++; next;
+    }
+    # "certificate [ca|self-signed|rsa|router] <serial-hex>"
+    if ( $ln =~ /^\s*certificate\s+(?:(ca|self-signed|rsa|router)\s+)?([0-9A-Fa-f]+)\s*$/i )
+    {
+      my $kind = defined $1 ? lc $1 : 'identity';
+      my $serial = lc $2;
+      my $hex = '';
+      $i++;
+      while ( $i <= $#L && $L[$i] !~ /^\s*quit\s*$/i )
+      {
+        last if $L[$i] =~ /^\s*certificate\s+/i;      # defensive: next block without quit
+        ( my $h = $L[$i] ) =~ s/[^0-9A-Fa-f]//g;
+        $hex .= $h;
+        $i++;
+      }
+      $i++ if $i <= $#L && $L[$i] =~ /^\s*quit\s*$/i;  # consume the quit line
+      # A real certificate is a DER SEQUENCE with a long-form length (> 127 bytes),
+      # i.e. it begins 30 81 / 30 82 / 30 83 / 30 84. This rejects stray hex.
+      if ( length($hex) % 2 == 0 && $hex =~ /^30(?:81|82|83|84)/i )
+      {
+        push @out, { der => pack( 'H*', $hex ), chain => $chain, kind => $kind, serial => $serial };
+      }
+      next;
+    }
+    $i++;
+  }
+  return @out;
+}
+
+# Extract every embedded certificate from a Cisco config and return them as a
+# concatenated PEM bundle (empty string when none are found), so the result
+# flows through the normal decode pipeline (full decode, chain analysis, the
+# Structure view, and PEM/DER download).
+sub _cisco_to_pem
+{
+  my ($text) = @_;
+  my $out = '';
+  for my $c ( _cisco_extract_certs($text) )
+  {
+    my $b64 = MIME::Base64::encode_base64( $c->{der}, '' );
+    $b64 =~ s/(.{64})/$1\n/g;
+    $b64 =~ s/\n\z//;
+    $out .= "-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n";
+  }
+  return $out;
+}
+
 sub normalize_blob
 {
   my $b = shift;
@@ -15874,7 +16535,7 @@ sub _distrust_info
   if ( $e->{off} && $today ge $e->{off} )
   {
     return {
-      active => 1, label => 'DISTRUSTED', stores => { chrome => 1, mozilla => 1 },
+      active => 1, kind => 'off', label => 'DISTRUSTED', stores => { chrome => 1, mozilla => 1 },
       msg => qq{"$cn" is distrusted for TLS in Chrome/Mozilla as of $e->{off} - chains through it fail in current browsers},
     };
   }
@@ -16082,7 +16743,7 @@ sub _cert_self_issued
 # ip raw bytes (4 or 16), dn as RDN lists.
 sub _cert_san
 {
-  my $der = shift;
+  my ( $der, $keepcase ) = @_;   # $keepcase: leave dns/email/uri in their original case
   my %n = ( dns => [], email => [], uri => [], ip => [], dn => [] );
   my ( undef, $val ) = _ext_by_oid( $der, '0603551D11' );
   return \%n unless defined $val;
@@ -16093,9 +16754,9 @@ sub _cert_san
   {
     my ( $gt, $gh, $gl, $gtot ) = _tlv( $val, $p );
     my $c = substr( $val, $p + $gh, $gl );
-    push @{ $n{dns} },   lc $c                      if $gt == 0x82;
-    push @{ $n{email} }, lc $c                      if $gt == 0x81;
-    push @{ $n{uri} },   lc $c                      if $gt == 0x86;
+    push @{ $n{dns} },   ( $keepcase ? $c : lc $c ) if $gt == 0x82;
+    push @{ $n{email} }, ( $keepcase ? $c : lc $c ) if $gt == 0x81;
+    push @{ $n{uri} },   ( $keepcase ? $c : lc $c ) if $gt == 0x86;
     push @{ $n{ip} },    $c                         if $gt == 0x87;   # raw 4/16
     push @{ $n{dn} },    [ _dn_rdns( substr( $val, $p + $gh ) ) ] if $gt == 0xA4;
     $p += $gtot;
@@ -17190,6 +17851,30 @@ my $cert_in = '';
   my $t = $query->param('p_cert');
   $cert_in .= "\n" . normalize_blob($t) if defined $t && length $t;
 }
+{
+  # Cisco IOS / IOS-XE / ASA configuration: pasted text and/or uploaded file(s)
+  # carrying hex-DER certificates. Extract each to PEM so it flows through the
+  # normal decode pipeline below. Falls back to normalize_blob() when the input
+  # has no Cisco certificate blocks (e.g. the user pasted plain PEM here).
+  my $cisco = '';
+  my @cfhs = eval { $query->upload('p_ciscofiles') };
+  for my $fh (@cfhs)
+  {
+    next unless $fh;
+    local $/;
+    binmode $fh;
+    my $d = <$fh>;
+    $cisco .= "\n" . $d if defined $d && length $d;
+  }
+  my $ct = $query->param('p_ciscotext');
+  $cisco .= "\n" . $ct if defined $ct && length $ct;
+  if ( $cisco =~ /\S/ )
+  {
+    my $pem = _cisco_to_pem($cisco);
+    $pem = normalize_blob($cisco) if $pem !~ /\S/;
+    $cert_in .= "\n" . $pem if $pem =~ /\S/;
+  }
+}
 
 # optional hostname to check against each certificate's SAN / CN
 $CHECK_HOST = $query->param('p_hostname');
@@ -17582,7 +18267,9 @@ elsif ( defined $cert_in && length $cert_in )
 
   # no-store header whenever private-key material is involved
   page_head( $query, no_store => ( @key_blocks ? 1 : 0 ) );
-  print "<h1>PEM CER Decode &ndash; Public Key</h1>\n";
+  print( $REQ_TOOL eq 'cisco'
+       ? "<h1>Cisco configuration &ndash; extracted certificates</h1>\n"
+       : "<h1>PEM CER Decode &ndash; Public Key</h1>\n" );
   print _result_topnav($query);
 
   # Arrived here from "Cancel" on the New CSR screen: only the certificate was
@@ -17650,9 +18337,20 @@ elsif ( defined $cert_in && length $cert_in )
   if ( @blocks || @key_blocks || @crl_blocks )
   {
     my $count = scalar(@blocks) + scalar(@key_blocks) + scalar(@crl_blocks);
-    print qq{<p class="summary-line">Found $count PEM block}
-        . ( $count == 1 ? '' : 's' )
-        . qq{ in the input. Any text outside the BEGIN/END markers was ignored.</p>\n};
+    if ( $REQ_TOOL eq 'cisco' )
+    {
+      my $nc = scalar(@blocks);
+      print qq{<p class="summary-line">Extracted $nc certificate}
+          . ( $nc == 1 ? '' : 's' )
+          . qq{ from the Cisco configuration. Each is decoded and checked below}
+          . qq{; use the PEM / DER buttons on a certificate to save it.</p>\n};
+    }
+    else
+    {
+      print qq{<p class="summary-line">Found $count PEM block}
+          . ( $count == 1 ? '' : 's' )
+          . qq{ in the input. Any text outside the BEGIN/END markers was ignored.</p>\n};
+    }
 
     # Harvest every CA certificate up front, before any per-certificate CRL or
     # OCSP lookup runs.  Otherwise a slow revocation check on one certificate

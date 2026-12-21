@@ -50,7 +50,7 @@ like( $src, qr/&#8592; Tools/, 'the arrow "← Tools" label is used' );
 for my $pg ( 'PEM CER Decode &ndash; Public Key', 'PKCS#12 / PFX decode',
              'Java KeyStore \(JKS / JCEKS\) import', 'Online certificate check' )
 {
-    like( $src, qr/<h1>$pg<\/h1>\\n";\s*\n\s*print _result_topnav\(/,
+    like( $src, qr/<h1>$pg<\/h1>\\n"[\s\S]{0,120}print _result_topnav\(/,
           "result page \"$pg\" has a top nav (New query + ← Tools)" );
 }
 # _result_topnav emits both buttons.

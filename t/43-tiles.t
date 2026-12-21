@@ -71,6 +71,8 @@ is( _current_tool( MockQ->new({ p_csr_new => 1 }) ),   'csr',    'csr inferred' 
 is( _current_tool( MockQ->new({ p_mail => 'preview' }) ), 'csr', 'csr e-mail flow maps to the CSR tool (New query -> CSR form)' );
 is( _current_tool( MockQ->new({ p_mail_csr => 'x' }) ),   'csr', 'csr e-mail flow inferred from the carried CSR too' );
 is( _current_tool( MockQ->new({ p_query => 1 }) ),     'decode', 'decode inferred' );
+is( _current_tool( MockQ->new({ p_ciscobtn => 'x' }) ), 'cisco', 'cisco inferred from the extract button' );
+is( _current_tool( MockQ->new({ p_cisco => 1 }) ),      'cisco', 'cisco inferred from the hidden form flag' );
 is( _current_tool( MockQ->new({ tool => 'online' }) ), 'online', 'tool param used on a form page' );
 is( _current_tool( MockQ->new({}) ),                   '',       'nothing selected -> empty' );
 
@@ -80,8 +82,8 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     local $HAVE_JSON = 0;
     local $CA_VIEWER_ON = 0;                                     # no CA cache
     my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );
-    is_deeply( [ map { $_->{id} } @a ], [qw/decode truststore refdata glossary/],
-               'Decode + Trust Store Viewer (+ always-on Reference data + Glossary) when nothing else is available' );
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode cisco truststore refdata glossary/],
+               'Decode + Cisco config + Trust Store Viewer (+ always-on Reference data + Glossary) when nothing else is available' );
 }
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
@@ -89,8 +91,8 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     local $CA_VIEWER_ON = 1;
     my $q = MockQ->new({}); $q->{https} = 1;
     my @a = grep { $_->{avail} } _tool_defs($q);
-    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online cms truststore cachedca jwk refdata glossary/],
-               'all tools when everything is available and HTTPS (refdata then glossary last)' );
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online cms cisco truststore cachedca jwk refdata glossary/],
+               'all tools when everything is available and HTTPS (cisco after cms; refdata then glossary last)' );
 }
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
@@ -114,8 +116,8 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     like( $out, qr/\?tool=online/,            'a tile links to its tool via ?tool=' );
     like( $out, qr/\?tool=truststore/,        'the Trust Store Viewer tile is present' );
     like( $out, qr/<svg class="tile-ic"/,     'tile carries an inline icon' );
-    is( scalar( () = $out =~ /class="tool-tile"/g ), 7,
-        'one tile per available tool (decode + csr + online + cms + truststore + refdata + glossary here)' );
+    is( scalar( () = $out =~ /class="tool-tile"/g ), 8,
+        'one tile per available tool (decode + csr + online + cms + cisco + truststore + refdata + glossary here)' );
 }
 
 done_testing();

@@ -1,4 +1,4 @@
-decode_cer version 1.4.3
+decode_cer version 1.4.4
 
 Printable A3 diagrams (./help/*.pdf)
 ====================================
@@ -33,6 +33,12 @@ is also shipped as a single-page A3 PDF under ./help/:
 
   File: 09-cipher-rating.a3.pdf
   Diagram: Cipher-suite rating (Mozilla SST) — per-suite verdict
+
+  File: 10-crl-priming.a3.pdf
+  Diagram: CRL priming (prime_trust.pl --crl)
+
+  File: 11-cisco-extraction.a3.pdf
+  Diagram: Cisco configuration certificate extraction
 
 Each PDF is one A3 page — portrait or landscape is chosen automatically from the
 diagram's aspect ratio — with a title header and a decode_cer version footer.

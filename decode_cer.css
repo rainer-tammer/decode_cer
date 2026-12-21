@@ -200,7 +200,7 @@ textarea.cer-input::placeholder{color:#7d7d7d;opacity:1;}
 .btn-small{padding:0.2em 0.6em;font-size:0.85em;vertical-align:middle;line-height:1.15;}
 .btn-primary{background:var(--color-accent);font-weight:600;}
 /* CSR generator ---------------------------------------------------------- */
-.csr-new-form{float:right;margin:-0.1em 0 0;}
+.csr-new-form{float:right;margin:-0.1em 0 0 0.5em;}
 .cert-open-form{float:right;margin:-0.1em 0 0 0.5em;}
 .csr-grid{display:grid;grid-template-columns:1fr 1fr;gap:0.7em 1.2em;}
 .csr-f label{display:block;font-size:0.82em;color:var(--color-label);margin:0 0 0.25em;font-weight:500;}
@@ -445,3 +445,42 @@ table.list .exp-soon{color:var(--color-danger);font-weight:600;}
 .refdata-warn-list li{margin:.15em 0;}
 .refdata-warn-foot{font-size:.9em;}
 .refdata-warn a,.online-warn a{color:var(--color-danger-dark);font-weight:500;}
+
+/* ---- Merkle Tree Certificate (MTC) + Structure view (1.4.4) -------------- */
+/* MTC info pill (header), teal; sits beside the other cert-index pills. */
+.pill-mtc{background:#e0f7f5;color:#0f6e66;border-color:#9fd9d2;}
+.mtc-note{color:#0f6e66;font-weight:600;}
+
+/* "Structure" header button: floated right like New CSR / Open in decoder,
+   so with those also floated right it lands to the left of New CSR. */
+/* The Structure button sits in its own floated <form class="csr-new-form
+   struct-form"> (same element as New CSR). Every header-button form carries the
+   same single left-margin (0.5em), so each neighbouring pair sits an even 0.5em
+   apart whichever buttons are present (New CSR, Structure, PEM/DER export, Open
+   in decoder). struct-form keeps the shared value explicitly for clarity. */
+.struct-form{margin:-0.1em 0 0 0.5em;}
+.struct-open-btn .struct-ic{vertical-align:middle;margin-right:0.3em;}
+
+/* Structure dialog: reuses .app-modal / .app-modal-box; widened for the tree.
+   Defined after .app-modal-box so these overrides win. */
+.struct-box{max-width:min(94vw,60em);width:100%;max-height:90vh;
+     display:flex;flex-direction:column;}
+.struct-title{margin:0 0 0.15em;font-size:1.2em;color:var(--color-heading);}
+.struct-sub{margin:0 0 0.9em;color:var(--color-muted);font-size:0.9em;}
+.struct-sub .cn{font-family:var(--font-mono);color:var(--color-accent-dark);}
+.struct-mtc-tag{color:#0f6e66;font-weight:600;}
+.struct-tree{flex:1 1 auto;overflow:auto;background:#fbfdfc;border:1px solid #cdeede;
+     border-radius:6px;padding:0.9em 1.1em;font-family:var(--font-mono);
+     font-size:0.84em;line-height:1.55;white-space:pre;}
+.struct-tree .tw{color:#99a0a6;}
+.struct-tree .k{color:var(--color-label);}
+.struct-tree .v{color:var(--color-heading);}
+.struct-tree .mtc{color:#0f6e66;font-weight:600;}
+.struct-tree .hash{color:#8a6d00;}
+.struct-tree .muted{color:var(--color-faint);font-style:italic;}
+.struct-tree .badge{display:inline-block;font-size:0.85em;font-weight:600;color:#0f6e66;
+     background:#e0f7f5;border:1px solid #9fd9d2;border-radius:999px;padding:0 0.5em;}
+.struct-foot{display:flex;align-items:center;gap:1em;margin-top:0.9em;}
+.struct-note{flex:1 1 auto;font-size:0.82em;color:var(--color-muted);}
+.struct-note b{color:var(--color-danger-text);}
+.struct-actions{display:flex;gap:0.5em;}

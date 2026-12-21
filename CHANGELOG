@@ -1,4 +1,4 @@
-decode_cer version 1.4.3
+decode_cer version 1.4.4
 
 Changelog
 =========
@@ -9,6 +9,99 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.4.4] - 2026-12-18
+====================
+
+A new Cisco configuration certificate extractor, a Structure view for every
+certificate, and detection of Merkle Tree Certificates (MTC).
+
+Cisco configuration certificate extractor
+-----------------------------------------
+
+- A new Cisco config tile (next to CMS / PKCS#7) extracts every certificate
+  embedded in a Cisco IOS / IOS-XE / ASA configuration. Paste the config or
+  upload one or more config files; each certificate stored as hex DER (the
+  blocks under crypto pki/ca certificate chain, between a certificate … line and
+  quit) is unpacked and decoded in full through the normal certificate pipeline,
+  so chain building, trust verification and the hygiene Security warnings all
+  apply exactly as for a pasted PEM.
+- The hex is accepted only when it is an even number of digits and begins with a
+  DER SEQUENCE long-form length (30 81/82/83/84); the serial on the certificate
+  line is treated as metadata, not part of the DER. Certificates are identified
+  by content, so the file picker is unfiltered (Cisco TFTP dumps are commonly
+  extensionless, e.g. router-confg). If the pasted text contains no Cisco blocks
+  it falls back to the normal PEM/DER handling.
+- Each extracted certificate carries PEM and DER download buttons in its header.
+  These are public certificates (no private-key material), so the download needs
+  none of the HTTPS / Allow conversion gating the key-bearing conversion flow
+  uses: the bytes are saved client-side via a data: URI.
+
+Structure view
+--------------
+
+- Each certificate box gains a Structure button (tree icon), shown for leaf,
+  intermediate and root certificates alike. It opens an About-style dialog with
+  the certificate's field tree: the TBSCertificate fields (version, serial,
+  signature algorithm, issuer, validity, subject, SPKI) and its extensions, then
+  the outer signatureAlgorithm and signatureValue. The view is a read-only
+  visual aid; it is browser-only and is not included in the PDF report.
+
+Merkle Tree Certificate (MTC) detection
+---------------------------------------
+
+- A certificate whose signatureAlgorithm is id-alg-mtcProof (1.3.6.1.5.5.7.6.67,
+  draft-ietf-plants-merkle-tree-certs) is recognised as an MTC and labelled with
+  an MTC info pill. The outer X.509 decodes as usual; the serial number is split
+  into its log number and leaf index (serial = (log << 48) | index) and shown
+  inline.
+- In the Structure view, an MTC's signatureValue branch expands into the
+  TLS-encoded MTCProof: the subtree range, the inclusion-proof sibling SHA-256
+  hashes, and the cosignatures (or a note that it is landmark-relative). This is
+  display only and never affects the trust verdict; MTCProofs are not
+  cryptographically verified (that would need the cosigner/landmark trust state
+  and, for ML-DSA cosignatures, OpenSSL 4.x).
+- The detection OIDs live in one place at the top of decode_cer.mpl
+  ($MTC_PROOF_OID, $MTC_CA_EXT_OID), so a draft reassignment is a one-line
+  change.
+
+Hygiene checks (leaf and CA)
+----------------------------
+
+- The Security warnings block on an end-entity certificate now also flags, for a
+  TLS-server leaf (serverAuth, or no EKU): a KeyUsage that cannot serve TLS
+  (neither digitalSignature nor keyEncipherment); the common dataEncipherment
+  without keyEncipherment misconfiguration (RSA key-exchange needs
+  keyEncipherment; dataEncipherment is unused by TLS); nonRepudiation on a
+  server certificate; and internal or reserved identifiers in the SAN that a
+  public CA would reject (single-label names, .local / other reserved TLDs,
+  localhost, and loopback / RFC 1918 / CGNAT / link-local / ULA IP addresses).
+  SAN names are shown with their original case, unaltered and not de-duplicated.
+- For a CA certificate it flags: a KeyUsage without keyCertSign (the CA cannot
+  sign certificates); a root that carries application EKUs (serverAuth /
+  clientAuth) — a multi-purpose root that single-purpose-root policies reject;
+  and a SubjectAltName on a CA (SANs identify end-entities).
+- All of these are display-only cautions and never change the trust verdict. The
+  checks run in every tool, since each certificate is rendered through the
+  shared decode_one().
+- The whole Security warnings block (the new hygiene checks plus the existing
+  weak-key / MD5 / SHA-1 / over-length-validity / CT-count / must-staple /
+  intercepting-proxy warnings) is now also included in the PDF report, driven by
+  the same captured list so the HTML page and the PDF never disagree.
+
+Fixes
+-----
+
+- Header buttons on each certificate box (PEM / DER, Structure, New CSR, Open in
+  decoder) now use a single, uniform left-margin, so they are spaced evenly
+  whichever combination is present; previously a CA certificate, which has no
+  New CSR button, showed a double gap between Structure and Open in decoder.
+- Chain diagram: a terminal root's distrust badge is now reconciled with the
+  live primed trust stores, so it can no longer contradict the Trust
+  verification table. A full-distrust (off) claim for a root that is still a TLS
+  anchor in a store's primed bundle (for example AAA Certificate Services, still
+  trusted by Mozilla) no longer labels that store as distrusting it; Chrome
+  SCTNotAfter (present-but-distrusted) is unaffected.
 
 [1.4.3] - 2026-12-13
 ====================

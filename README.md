@@ -142,8 +142,8 @@ per-verdict rules and the "membership is not a browser verdict" note.
 
 - **Tile-based landing screen.** The home page opens on a responsive grid of
   tool tiles, Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore,
-  Check a live server, CMS/PKCS#7, Trust Store Viewer, Cached CA Viewer,
-  JWK/JWKS and Glossary (only
+  Check a live server, CMS/PKCS#7, Cisco config, Trust Store Viewer,
+  Cached CA Viewer, JWK/JWKS and Glossary (only
   the ones the deployment supports are shown), each
   with a short description and a *Run tool* button. Picking a tile opens just
   that tool's form, selected server-side via `?tool=<id>` (no extra client-side
@@ -542,6 +542,26 @@ per-verdict rules and the "membership is not a browser verdict" note.
     decrypted** (the signed content is extracted without validating the signature
     against any trust store), so no private-key material is involved.
 
+- **Cisco config** — extract the certificates embedded in a Cisco **IOS /
+  IOS-XE / ASA** configuration. Paste the configuration or upload one or more
+  config files (the picker is unfiltered, since Cisco TFTP dumps are commonly
+  extensionless such as `router-confg`).
+  - **What it extracts** — every certificate stored as **hex DER**: the blocks
+    under `crypto pki/ca certificate chain <name>`, between a `certificate [ca |
+    self-signed | …] <serial>` line and `quit`. The hex is unpacked to DER and
+    accepted when it is an even length and begins with a DER `SEQUENCE` long-form
+    length (`30 81/82/83/84`); the serial on the `certificate` line is metadata,
+    not part of the DER. If the pasted text has no Cisco blocks it falls back to
+    the normal PEM/DER handling.
+  - **Decode & check** — each certificate is decoded in full through the normal
+    per-certificate view, so chain building, trust verification and the hygiene
+    **Security warnings** apply exactly as for a pasted PEM (the extractor is just
+    a front end that feeds the shared pipeline).
+  - **Save** — each certificate carries **PEM** and **DER** download buttons in
+    its header. They are public certificates (no key material), so the download
+    is a client-side `data:` URI and needs none of the HTTPS / *Allow conversion*
+    gating used for key-bearing conversions.
+
 - **Trust Store Viewer** (always available). A read-only browse of the anchors
   the tool validates against: the primed public root stores (Mozilla / Chrome /
   Microsoft / Apple) in one tab and the enterprise roots in
@@ -702,14 +722,20 @@ under `help/` (served next to this page), handy for printing:
 [CT log list (prime)](06-ct-log-list-prime.a3.pdf) ·
 [Trust verification](07-trust-verification.a3.pdf) ·
 [JWK / JWKS](08-jwk-jwks-decode.a3.pdf) ·
-[Cipher rating](09-cipher-rating.a3.pdf).
+[Cipher rating](09-cipher-rating.a3.pdf) ·
+[CRL priming](10-crl-priming.a3.pdf) ·
+[Cisco extraction](11-cisco-extraction.a3.pdf).
 They are generated from this file by `make help-pdf`; see `help-pdf.md`.
 
 **Input pipeline.** Pasted text and uploaded files are normalised to PEM, split
-into blocks, and each block is dispatched by type.
+into blocks, and each block is dispatched by type. A Cisco **IOS / IOS-XE / ASA**
+configuration (from the *Cisco config* tile) is first run through
+`_cisco_to_pem()`, which unpacks its embedded hex-DER certificates into PEM so
+they join the same pipeline.
 
 ```mermaid
 flowchart TD
+  CIN["Cisco IOS / ASA config<br/>(Cisco config tile)"] -->|"_cisco_to_pem(): unpack<br/>embedded hex-DER certificates"| IN
   IN["Paste text and/or upload files"] --> NB["normalize_blob()"]
   NB -->|"PEM text"| SP["split into PEM blocks"]
   NB -->|"binary DER / PKCS#7"| OS["openssl -> PEM"]
@@ -2729,6 +2755,32 @@ imageconvert.pl decode_cer-100.png - LOGO_PNG_BASE64   # paste the block into pr
 
 ---
 
+## Cisco configuration extraction
+
+The **Cisco config** tile unpacks the certificates stored as hex DER in a Cisco
+**IOS / IOS-XE / ASA** configuration and feeds them straight into the normal
+decode pipeline, so each one is chain-built, trust-checked and hygiene-flagged
+exactly like a pasted PEM. The serial on the `certificate` line is metadata (not
+part of the DER); a block is accepted only when its hex is an even length and
+begins with a DER `SEQUENCE` long-form length (`30 81/82/83/84`). Each extracted
+certificate then offers a **PEM** and a **DER** download. *(Printable A3:*
+[Cisco configuration certificate extraction](11-cisco-extraction.a3.pdf).*)*
+
+```mermaid
+flowchart TD
+  IN["Cisco IOS / IOS-XE / ASA config<br/>(paste or upload)"] --> SC{"scan each line"}
+  SC -->|"crypto pki/ca certificate chain &lt;name&gt;"| CH["remember chain name"]
+  SC -->|"certificate [ca | self-signed | ...] &lt;serial&gt;"| CB["begin a block<br/>(serial = metadata, not DER)"]
+  CB --> HX["collect hex lines until 'quit'<br/>strip every non-hex character"]
+  HX --> VAL{"even length AND starts<br/>30 81/82/83/84<br/>(DER SEQUENCE)?"}
+  VAL -->|"no"| DROP["discard - not a certificate"]
+  VAL -->|"yes"| DER["pack to DER, wrap as PEM<br/>(_cisco_to_pem)"]
+  DER --> PIPE["normal decode pipeline<br/>decode_one(): chain building,<br/>trust verification, hygiene warnings"]
+  PIPE --> EXP["per-certificate PEM / DER<br/>download (client-side data: URI)"]
+```
+
+---
+
 ## Usage
 
 The home page opens on a grid of **tool tiles**. Click a tile's *Run tool*
@@ -2741,6 +2793,76 @@ into the text box and press **Decode**. To include revocation status, tick
 **Check revocation via CRL** before decoding (requires the optional CRL modules
 and network/proxy access). With more than one certificate decoded, press
 **Analyze chain** to render the chain diagram.
+
+---
+
+## Certificate structure view
+
+Every decoded certificate box carries a **Structure** button (a small tree icon,
+to the left of **New CSR**), shown for leaf, intermediate and root certificates
+alike. It opens a dialog, in the same style as the **About** box, holding the
+certificate's field tree as a read-only visual aid: the `TBSCertificate` fields
+(version, serial, signature algorithm, issuer, validity, subject, public-key
+info) and its extensions, then the outer `signatureAlgorithm` and
+`signatureValue`. The tree is rendered server-side from the same model the page
+table uses, so the two never disagree. It is **browser only**: it is not part of
+the PDF report.
+
+### Merkle Tree Certificates (MTC)
+
+A certificate whose `signatureAlgorithm` is **`id-alg-mtcProof`**
+(`1.3.6.1.5.5.7.6.67`, from draft-ietf-plants-merkle-tree-certs) is a **Merkle
+Tree Certificate**. The outer object is ordinary DER X.509, so it decodes as
+usual, but its `signatureValue` carries a TLS-encoded **MTCProof** instead of a
+classical signature, and its serial number encodes the issuance-log position as
+`serial = (log_number << 48) | leaf_index`.
+
+The tool detects this from the OID and marks the certificate with an **MTC**
+info pill; the serial is split into its **log number** and **leaf index** and
+shown inline. In the Structure view, the `signatureValue` branch of an MTC
+expands into the MTCProof: the subtree range, the inclusion-proof sibling
+SHA-256 hashes (one per tree level), and the cosignatures (or a note that the
+proof is landmark-relative).
+
+This is **display only** and never changes the trust verdict. The MTCProof is
+**not** cryptographically verified: that would require the cosigner/landmark
+trust state and, for the ML-DSA-44 cosignatures the format targets, an OpenSSL
+4.x binary for the signature check. Because the draft is still moving, the
+detection OIDs are defined once at the top of `decode_cer.mpl`
+(`$MTC_PROOF_OID`, `$MTC_CA_EXT_OID`) and the MTCProof field widths live in a
+single parser, so a draft reassignment is a one-spot change.
+
+---
+
+## Certificate hygiene warnings
+
+Alongside the existing weak-key / MD5 / SHA-1 / over-length-validity / CT-count /
+must-staple / intercepting-proxy warnings, the **Security warnings** row flags a
+few more common problems. They are **display-only cautions** and never change the
+trust verdict, and they appear in every tool (the shared `decode_one()` renderer)
+and in the **PDF report**.
+
+For a **TLS-server end-entity** certificate (serverAuth, or no EKU):
+
+- a **KeyUsage that cannot serve TLS** (neither `digitalSignature` nor
+  `keyEncipherment`);
+- **`dataEncipherment` without `keyEncipherment`** — `dataEncipherment` is unused
+  by TLS and RSA key-exchange suites need `keyEncipherment`, so this is usually a
+  misconfiguration;
+- **`nonRepudiation`** (contentCommitment), which has no role in TLS;
+- **internal or reserved identifiers in the SAN** that a public CA would reject:
+  single-label names, `.local` and other reserved TLDs, `localhost`, and
+  loopback / RFC 1918 / CGNAT / link-local / ULA IP addresses. SAN names are shown
+  with their original, unaltered case and are not de-duplicated.
+
+For a **CA** certificate:
+
+- a **KeyUsage without `keyCertSign`** (the CA cannot sign certificates);
+- a **root that carries application EKUs** (`serverAuth` / `clientAuth`): a
+  multi-purpose root that single-purpose-root policies reject (flagged on a
+  self-signed root only; an EKU-constrained intermediate is a legitimate
+  technique);
+- a **SubjectAltName on a CA** (SANs identify end-entities, not CAs).
 
 ---
 

@@ -40,7 +40,8 @@ set -- \
   "07-trust-verification|Trust verification & RFC 5280 path validation" \
   "08-jwk-jwks-decode|JWK / JWKS decode" \
   "09-cipher-rating|Cipher-suite rating (Mozilla SST) - per-suite verdict" \
-  "10-crl-priming|CRL priming (prime_trust.pl --crl)"
+  "10-crl-priming|CRL priming (prime_trust.pl --crl)" \
+  "11-cisco-extraction|Cisco configuration certificate extraction"
 
 note() { printf '%s\n' "$*" >&2; }
 

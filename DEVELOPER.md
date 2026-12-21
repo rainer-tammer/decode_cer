@@ -127,8 +127,8 @@ function lives and what it returns.
   `cms_decode_page`, `jwk_decode_page`, `csr_form_page` render a whole page and
   exit. `trust_section`, `ocsp_section`, `tls_enum_section`,
   `decode_chain_section` render one block within a page. `_form_decode`,
-  `_form_cms`, `_form_online`, `_form_truststore` render the input form for a
-  tool.
+  `_form_cms`, `_form_cisco`, `_form_online`, `_form_truststore` render the input
+  form for a tool.
 - **Subsystem prefixes** group related helpers:
   - `_cert_*` read a field out of a certificate DER (`_cert_san`,
     `_cert_eku_set`, `_cert_ku_bits`, `_cert_policies`, `_cert_self_issued`,
@@ -321,6 +321,7 @@ cannot silently change existing verdicts).
 | Revocation (OCSP) | `ocsp_check`, `_ocsp_do`, `_ocsp_outcome`, `ocsp_section` | RFC 6960 models 1+2; `openssl`-verified |
 | CT / SCT | `_sct_entries`, `_sct_verify`, `_sct_badge`, `_ct_logs`, `ct_policy_verdict`, `_ct_policy_badge` | display only; section 9 |
 | CMS / PKCS#7 | `cms_summary`, `_cms_*`, `cms_decode_page` | BER -> DER fallback via `openssl cms -cmsout` |
+| Cisco config extractor | `_cisco_extract_certs`, `_cisco_to_pem`, `_form_cisco` | unpacks hex-DER certs from an IOS / IOS-XE / ASA config; the resulting PEM is appended to `$cert_in` and flows through the normal `decode_one` pipeline (no dedicated result page) |
 | CSR generate | `csr_form_page`, `csr_generate_page`, `csr_build`, `_csr_newkey` | `openssl` for key + request |
 | CSR mail | `csr_mail_page`, `_mail_build`, `smtp_send`, token helpers | opt-in `$ALLOW_CSR_MAIL` |
 | PKCS#12 | `decode_pfx`, `pfx_components`, `make_pfx` | HTTPS only; `Crypt::OpenSSL::PKCS12` + `openssl` |

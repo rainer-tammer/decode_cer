@@ -16,7 +16,7 @@ Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.3**.
+> the package. Reflects **v1.4.4**.
 
 ---
 
@@ -33,6 +33,7 @@ shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 | **Java KeyStore** | Read `.jks` / `.jceks` keystores via a `keytool` bridge (included by default) |
 | **Check a live server** | Open a TLS connection to `host:port` and inspect the chain the server actually serves; optionally **enumerate supported protocols & ciphers** (opt-in) |
 | **CMS / PKCS#7** | Inspect a CMS / PKCS#7 message — type, algorithms, signers, recipients and embedded certificates (structural view only) |
+| **Cisco config** | Extract the certificates embedded as hex DER in a Cisco IOS / IOS-XE / ASA configuration (paste or upload) and decode them like any PEM, with per-certificate PEM/DER download |
 | **Trust Store Viewer** | Browse the public root stores (incl. distrusted) and your enterprise CAs; view any cert, download PEM |
 | **Cached CA Viewer** | Browse the harvested intermediates/roots used to complete chains; view any cert, download PEM |
 | **JWK / JWKS** | Inspect a JSON Web Key or key set — type, curve/RSA size, exponent, `use`/`alg`/`kid`/`key_ops`, **RFC 7638 thumbprint**, private/secret detection, and any embedded **`x5c`** chain decoded + trust-checked with an **exact-SPKI certificate binding** and `x5t`/`x5t#S256` verification (needs `JSON::PP`) |
@@ -52,6 +53,11 @@ container), plus licence.
 - **PEM, binary DER and PKCS#7** are all accepted; binary DER and PKCS#7 bundles
   are converted to PEM automatically (binary must be uploaded as a file, not
   pasted).
+- **Cisco configurations** — the *Cisco config* tile unpacks certificates stored
+  as hex DER in a Cisco IOS / IOS-XE / ASA configuration (the blocks under
+  `crypto pki/ca certificate chain`, ending at `quit`) and feeds them through the
+  same decode pipeline; the file picker is unfiltered since Cisco TFTP dumps are
+  often extensionless (`router-confg`).
 - **Many blocks at once** — any number of PEM blocks pasted together; text outside
   the `BEGIN/END` markers is ignored.
 - **Wrong-ecosystem hints** — pasting an **OpenSSH** key (an `OPENSSH PRIVATE KEY`
@@ -73,6 +79,12 @@ container), plus licence.
   OID on hover), basic constraints, CRL distribution points, certificate policies,
   subject/authority key identifiers, and MD5/SHA-1/SHA-256 fingerprints. Non-ASCII
   DN fields (UTF-8) render correctly.
+- **Structure view** — a per-certificate **Structure** button opens a read-only
+  field tree of the whole ASN.1 structure (TBSCertificate fields, extensions,
+  the outer signatureAlgorithm and signatureValue). **Merkle Tree Certificates**
+  (signatureAlgorithm `id-alg-mtcProof`) are detected and marked with an **MTC**
+  pill, the serial split into log number / leaf index, and the TLS-encoded
+  MTCProof expanded in the tree. Display-only; never a trust verdict.
 - **More v3 extensions** (decoded straight from the DER, no external parsing):
   **Name Constraints** (permitted/excluded DNS, email, URI, IP-as-CIDR and
   directoryName subtrees), **Policy Constraints**, **inhibit-anyPolicy**,
@@ -106,6 +118,12 @@ container), plus licence.
   `openssl verify`) against **every** available trust store, reporting
   *trusted / untrusted / distrusted / expired / rejected*. Controlled by a
   **Validate trust** checkbox.
+- **Certificate hygiene warnings** — display-only cautions in the **Security
+  warnings** row (page and PDF). For a TLS-server leaf: a KeyUsage that cannot
+  serve TLS, `dataEncipherment` without `keyEncipherment`, `nonRepudiation`, and
+  internal / reserved SAN identifiers (single-label names, `.local`, `localhost`,
+  loopback / RFC 1918 / CGNAT / link-local / ULA IPs). For a CA: no `keyCertSign`,
+  a multi-purpose root (application EKUs on a self-signed root), and a SAN on a CA.
 - **RFC 5280 path validation** — the trust walk runs a top-down validation pass
   over the built chain as the acceptance test inside its backtracking climb: a path
   that reaches an anchor but fails a *hard* check is **REJECTED** (vs **UNTRUSTED**
