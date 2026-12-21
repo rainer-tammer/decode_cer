@@ -171,8 +171,8 @@ per-verdict rules and the "membership is not a browser verdict" note.
   separate screen primed with the certificate's Subject and SAN, editable, with
   select boxes for a new key (RSA 2048/3072/4096 or EC P-256/384/521) and the
   signature digest, or paste an existing private key for a same-key renewal. The
-  CSR is public (shown and downloadable); a newly generated private key is HTTPS
-  + "Allow conversion" gated and never shown on the page. See *Generating a CSR*.
+  CSR is public (shown and downloadable); a newly generated private key is HTTPS +
+  "Allow conversion" gated and never shown on the page. See *Generating a CSR*.
 - **Security warnings** per certificate: weak RSA key (< 2048), SHA-1 / MD5
   signature, over-long validity (configurable schedule, see below), self-signed
   end-entity, expired / not-yet-valid.
@@ -1972,7 +1972,7 @@ not):
 | `$CA_CACHE_MAX`  | `500`                           | Max number of **harvested** CA `.pem` files; once reached, new CAs are not persisted (caps disk only; trust stays bounded to `$TRUST_CA`). Primed trust-store roots and `*_trust.pem` bundles are exempt. `0` = no cap |
 | `$CHROME_CA`     | `''`                            | PEM bundle of the **Chrome Root Store** (written by `prime_trust.pl`). When `''`, falls back to `$CA_CACHE/chrome_trust.pem` if present. Every primed store becomes a column in the **"Validate trust"** results table |
 | `$CHROME_DISTRUST`| `''`                           | Chrome **SCTNotAfter** dates (`sha256_hex → epoch`) from `prime_trust.pl`. When present, these override the hard-coded `%CT_DISTRUST` dates for the flagged roots, so the dates stay current without a code edit. `''` falls back to `$CA_CACHE/chrome_distrust.tsv` |
-| `$CONTACT_EMAIL` | `change.me@acme.com`            | **Reserved, not shown as of 1.0.1.** The footer contact line was removed; the footer now reads **`decode_cer vX.Y.Z | openssl vX.Y.Z`** (the `openssl` segment appears when the `$OPENSSL_BIN` binary is present and its version detected). Version, OpenSSL, run mode, copyright and licence moved to the **About dialog** (click the title-bar logo). The key is still parsed. Key name is `CONTACT_EMAIL` (underscore: the parser accepts only `\w+` key names) |
+| `$CONTACT_EMAIL` | `change.me@acme.com`            | **Reserved, not shown as of 1.0.1.** The footer contact line was removed; the footer now reads **`decode_cer vX.Y.Z \| openssl vX.Y.Z`** (the `openssl` segment appears when the `$OPENSSL_BIN` binary is present and its version detected). Version, OpenSSL, run mode, copyright and licence moved to the **About dialog** (click the title-bar logo). The key is still parsed. Key name is `CONTACT_EMAIL` (underscore: the parser accepts only `\w+` key names) |
 | `$CONV_BUNDLE_TTL`| `600` (10 min)                 | Seconds a conversion key bundle (`cvb_<token>.dat`) stays valid, so every download button on the page keeps working until then |
 | `$CONV_TMP`      | `/www/certcache/tmp`            | Dir for the brief `0600` PKCS#12 / keystore / token-bundle temp files. Keep it private (`0700`, web-user-owned). `''` = system temp (`File::Spec->tmpdir`)|
 | `$CONV_TMP_TTL`  | `300` (5 min)                   | Seconds after which a crash-stranded conversion temp file (password / p12 / keystore / OCSP) is reaped |
