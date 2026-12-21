@@ -1,6 +1,7 @@
-#!/usr/bin/perl
-# PEM<->DER round-trips, PEM block splitting, filename sanitising, the timing
+#
+# t/03-pem-name.t - PEM<->DER round-trips, PEM block splitting, filename sanitising, the timing
 # formatter, and the OpenSSL password-argument selector (the PFX-export fix).
+#
 use strict;
 use warnings;
 use Test::More;

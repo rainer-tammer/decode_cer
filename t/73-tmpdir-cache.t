@@ -1,11 +1,12 @@
-#!/usr/bin/perl
-# S6/S7 regression guards (source-level - these paths need a configured cache
+#
+# t/73-tmpdir-cache.t - S6/S7 regression guards (source-level - these paths need a configured cache
 # dir and real chains to exercise, so the invariants are asserted structurally).
 #   S7: the private-key / OCSP temp writers go through conv_tmp_dir(), which
 #       owner/mode-checks the directory, instead of using $CONV_TMP raw.
 #   S6: the Cached-CA Viewer no longer claims entries were signature-verified
 #       "before being cached", and find_issuer_der prefers an anchor-leading
 #       candidate for the displayed chain.
+#
 use strict;
 use warnings;
 use Test::More;

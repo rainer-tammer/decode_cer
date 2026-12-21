@@ -1,8 +1,9 @@
-#!/usr/bin/perl
-# S2: _raw_http_body never inflates a transfer-encoded body. max_size() caps the
+#
+# t/71-content-encoding.t - S2: _raw_http_body never inflates a transfer-encoded body. max_size() caps the
 # bytes on the wire, but decoded_content() would expand a gzip/deflate bomb in
 # memory before any length check; so a response carrying a Content-Encoding is
 # refused outright, and an ordinary body is returned verbatim (no transform).
+#
 use strict;
 use warnings;
 use Test::More;

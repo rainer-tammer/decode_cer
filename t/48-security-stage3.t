@@ -1,5 +1,6 @@
-#!/usr/bin/perl
-# Stage 3: F4 (DoS) and F5 (SSRF).
+#
+# t/48-security-stage3.t - Stage 3: F4 (DoS) and F5 (SSRF).
+#
 use strict;
 use warnings;
 use Test::More;

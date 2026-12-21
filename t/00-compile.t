@@ -1,9 +1,9 @@
-#!/usr/bin/perl
 #
-# Syntax-check every Perl source file in the distribution with "perl -c".
+# t/00-compile.t - Syntax-check every Perl source file in the distribution with "perl -c".
 # A file whose compilation fails only because an optional runtime module is
 # not installed on this host is skipped (not failed), so "make test" is
 # meaningful both on the deployment server and on a bare build box.
+#
 
 use strict;
 use warnings;

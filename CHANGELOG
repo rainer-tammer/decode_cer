@@ -92,6 +92,12 @@ Hygiene checks (leaf and CA)
 Fixes
 -----
 
+- Mermaid is now aligned on 12.4.1 across all three render paths: the bundled
+  client js/mermaid.min.js, the static HTML docs (render-doc.pl now loads that
+  local bundle instead of a CDN, so the help diagrams render offline), and the
+  A3 PDFs (mermaid-cli pinned in tools/gen-help-pdf.sh to a release that bundles
+  mermaid 12.4.x). Previously the three paths used three different versions and
+  the HTML docs depended on a CDN.
 - Header buttons on each certificate box (PEM / DER, Structure, New CSR, Open in
   decoder) now use a single, uniform left-margin, so they are spaced evenly
   whichever combination is present; previously a CA certificate, which has no

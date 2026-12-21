@@ -1,5 +1,6 @@
-#!/usr/bin/perl
-# DN normalisation (chain-link matching) and hostname <-> SAN/CN matching.
+#
+# t/01-dn-host.t - DN normalisation (chain-link matching) and hostname <-> SAN/CN matching.
+#
 use strict;
 use warnings;
 use Test::More;

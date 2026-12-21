@@ -1,3 +1,14 @@
+#
+# t/90-identity-purpose.t - two decode_cer building blocks:
+#   * identity matching - _ip_eq (IPv4/IPv6 equality across spellings),
+#     _looks_like_ip, host_matches / identity_match (hostname vs SAN/CN,
+#     wildcards);
+#   * _purpose_verdict - EKU purpose suitability for a target purpose
+#     (serverAuth): the leaf's EKU/KeyUsage and chain-nested EKU constraints
+#     decide suitable / not, with a human-readable detail. No EKU is
+#     unrestricted, anyExtendedKeyUsage is suitable, and an absent KeyUsage
+#     imposes no limit.
+#
 use strict;
 use warnings;
 use Test::More;

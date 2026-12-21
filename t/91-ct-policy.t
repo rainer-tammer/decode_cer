@@ -1,3 +1,12 @@
+#
+# t/91-ct-policy.t - ct_policy_verdict(): the Chrome-style Certificate
+# Transparency compliance check. Enough qualified SCTs from DISTINCT log
+# operators for the certificate's lifetime (<=180 days needs 2, longer needs 3),
+# ignoring retired / rejected / signature-invalid SCTs. Returns compliant,
+# noncompliant (naming the shortfall - count or operator diversity), or
+# indeterminate when the SCTs are not checkable, the CT log list is not primed,
+# operator data is absent, or there are no embedded SCTs.
+#
 use strict;
 use warnings;
 use Test::More;

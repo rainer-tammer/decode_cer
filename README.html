@@ -250,7 +250,7 @@
   }
   /* Until mermaid.js has rendered a block (it stamps data-processed on success),
      keep the raw diagram source hidden so it is never shown as a wall of text --
-     during the CDN load, or if the runtime is blocked/unavailable. mermaid still
+     while the local mermaid bundle loads, or if the runtime is unavailable. mermaid still
      measures and renders normally while it is hidden; the element reveals itself
      the moment it is processed. */
   .mermaid:not([data-processed]){
@@ -1175,7 +1175,7 @@ chmod 755 /path/to/cgi-bin/decode_cer.mpl</code></pre>
 <ol><li><strong>Mermaid</strong>: copy <code>js/mermaid.min.js</code> to a location served by your web server, under <code>$URL_BASE/$JS_BASE</code> (default <code>/js/</code>):</li></ol>
 <span class="file-label">shell</span>
 <pre><code>cp js/mermaid.min.js /path/to/docroot/js/</code></pre>
-<p>   Adjust <code>$URL_BASE</code> / <code>$JS_BASE</code> in the script to match your layout.</p>
+<p>   Adjust <code>$URL_BASE</code> / <code>$JS_BASE</code> in the script to match your layout. The    bundled copy is <strong>mermaid 12.4.1</strong>; the diagrams load it locally (no CDN), so    they render on an air-gapped host. The static help pages reference it    relatively as <code>../js/mermaid.min.js</code>, so keep <code>help/</code> and <code>js/</code> as siblings    under the docroot (the default layout does).</p>
 <ol><li><strong>Stylesheet</strong>: copy <code>decode_cer.css</code> to a location served by your web server, under <code>$URL_BASE/$CSS_BASE</code> (default <code>/css/</code>):</li></ol>
 <span class="file-label">shell</span>
 <pre><code>cp decode_cer.css /path/to/docroot/css/</code></pre>
@@ -2366,8 +2366,8 @@ imageconvert.pl decode_cer-100.png - LOGO_PNG_BASE64   # paste the block into pr
     links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
   })();
 </script>
-<script type="module">
-  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs";
+<script src="../js/mermaid.min.js"></script>
+<script>
   mermaid.initialize({ startOnLoad: true, theme: "neutral" });
 </script>
 </body>

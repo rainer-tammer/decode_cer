@@ -1,6 +1,7 @@
-#!/usr/bin/perl
-# Stage 4: F6 (CA-cache poisoning / CSRF), F7 (Storable thaw of planted data)
+#
+# t/49-security-stage4.t - Stage 4: F6 (CA-cache poisoning / CSRF), F7 (Storable thaw of planted data)
 # and L5 (keystore handling is HTTPS-only).
+#
 use strict;
 use warnings;
 use Test::More;

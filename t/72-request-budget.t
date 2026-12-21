@@ -1,10 +1,11 @@
-#!/usr/bin/perl
-# S4: outbound work is gated on a same-origin POST and bounded by a per-request
+#
+# t/72-request-budget.t - S4: outbound work is gated on a same-origin POST and bounded by a per-request
 # wall-clock budget and AIA fetch caps.
 #   - _net_crl_wanted / _net_ocsp_wanted refuse unless $REQ_WRITE_OK is set.
 #   - _req_over_budget is false with no deadline, true once the deadline passes.
 #   - aia_fetch_chain caps caIssuers URLs per cert and total fetches per request,
 #     and checks the budget (verified textually against the source).
+#
 use strict;
 use warnings;
 use Test::More;

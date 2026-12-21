@@ -351,7 +351,7 @@ my $STYLE = <<'CSS';
   }
   /* Until mermaid.js has rendered a block (it stamps data-processed on success),
      keep the raw diagram source hidden so it is never shown as a wall of text --
-     during the CDN load, or if the runtime is blocked/unavailable. mermaid still
+     while the local mermaid bundle loads, or if the runtime is unavailable. mermaid still
      measures and renders normally while it is hidden; the element reveals itself
      the moment it is processed. */
   .mermaid:not([data-processed]){
@@ -1336,8 +1336,8 @@ my $sections_html = join("\n", @sec_html);
 my $mermaid_script = '';
 if ($uses_mermaid) {
     $mermaid_script =
-        '<script type="module">' . "\n"
-      . '  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs";' . "\n"
+        '<script src="../js/mermaid.min.js"></script>' . "\n"
+      . '<script>' . "\n"
       . '  mermaid.initialize({ startOnLoad: true, theme: "neutral" });' . "\n"
       . '</script>';
 }

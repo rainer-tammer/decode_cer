@@ -1,10 +1,11 @@
-#!/usr/bin/perl
-# SCT/CRL issuer resolution must use THIS submission's certificates, not only the
+#
+# t/82-sct-issuer-source.t - SCT/CRL issuer resolution must use THIS submission's certificates, not only the
 # persistent CA cache. A precert SCT needs the issuer's key (issuer_key_hash); if
 # the issuer lookup passes an empty $known it can only find the issuer in the CA
 # cache, which is cold on a fresh container and is written only on a same-origin
 # POST ($REQ_WRITE_OK). A pasted/uploaded chain must resolve regardless, so the
 # per-request submission set @REQ_CERT_DERS is passed as the issuer candidates.
+#
 use strict;
 use warnings;
 use Test::More;

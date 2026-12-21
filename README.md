@@ -1842,7 +1842,11 @@ also in the `INSTALL` file. Copy the files by hand:
    cp js/mermaid.min.js /path/to/docroot/js/
    ```
 
-   Adjust `$URL_BASE` / `$JS_BASE` in the script to match your layout.
+   Adjust `$URL_BASE` / `$JS_BASE` in the script to match your layout. The
+   bundled copy is **mermaid 12.4.1**; the diagrams load it locally (no CDN), so
+   they render on an air-gapped host. The static help pages reference it
+   relatively as `../js/mermaid.min.js`, so keep `help/` and `js/` as siblings
+   under the docroot (the default layout does).
 
 3. **Stylesheet**: copy `decode_cer.css` to a location served by your web
    server, under `$URL_BASE/$CSS_BASE` (default `/css/`):

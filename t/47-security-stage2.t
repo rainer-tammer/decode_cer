@@ -1,5 +1,6 @@
-#!/usr/bin/perl
-# Stage 2: F2 (trust-chain hardening) and F3-CRL (CRL authentication).
+#
+# t/47-security-stage2.t - Stage 2: F2 (trust-chain hardening) and F3-CRL (CRL authentication).
+#
 use strict;
 use warnings;
 use Test::More;

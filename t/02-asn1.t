@@ -1,7 +1,8 @@
-#!/usr/bin/perl
-# ASN.1 / X.509 byte helpers that back SPKI pinning and signature verification.
+#
+# t/02-asn1.t - ASN.1 / X.509 byte helpers that back SPKI pinning and signature verification.
 # Runs the real _tlv / _spki_from_cert_der / cert_sig_parts against an embedded
 # certificate fixture (a self-signed EC P-256 cert, ecdsa-with-SHA256).
+#
 use strict;
 use warnings;
 use Test::More;

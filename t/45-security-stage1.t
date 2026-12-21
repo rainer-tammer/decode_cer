@@ -1,6 +1,7 @@
-#!/usr/bin/perl
-# Stage 1 security fixes: F1 (alias injection), F3-OCSP (response auth),
+#
+# t/45-security-stage1.t - Stage 1 security fixes: F1 (alias injection), F3-OCSP (response auth),
 # L2 (mod_perl trust cache), L3 (authority_serial crash), L4 (temp reaper).
+#
 use strict;
 use warnings;
 use Test::More;

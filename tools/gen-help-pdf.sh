@@ -11,7 +11,8 @@
 # ./help/*.pdf after the README diagrams change.
 #
 # PREREQUISITES (a dev/build host only - NOT AIX/SLES/the container runtime):
-#   - mermaid-cli (mmdc):   npm install -g @mermaid-js/mermaid-cli
+#   - mermaid-cli (mmdc):   npm install -g @mermaid-js/mermaid-cli@12.2.0
+#       (pinned; bundles mermaid 12.4.x, matching the client js/mermaid.min.js)
 #   - a Chrome/Chromium:    google-chrome | chromium | chromium-browser | chrome
 #   - perl (core modules):  already required by the project
 # See help-pdf.md for the full write-up.

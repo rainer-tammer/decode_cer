@@ -1,6 +1,7 @@
-#!/usr/bin/perl
-# L1: trust anchors move to a root-owned $TRUSTED_CA_DIR; the web-writable CA
+#
+# t/46-trusted-ca-dir.t - L1: trust anchors move to a root-owned $TRUSTED_CA_DIR; the web-writable CA
 # cache, CRL and conv-temp dirs become siblings under a root-owned parent.
+#
 use strict;
 use warnings;
 use Test::More;

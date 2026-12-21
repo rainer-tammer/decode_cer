@@ -66,10 +66,11 @@ AIX/SLES, nor in the container runtime.
 - **mermaid-cli** (`mmdc`):
 
   ```sh
-  npm install -g @mermaid-js/mermaid-cli
+  npm install -g @mermaid-js/mermaid-cli@12.2.0
   ```
 
-  (needs Node.js and npm)
+  (needs Node.js and npm; pinned to a release that bundles mermaid 12.4.x, so
+  the PDFs match the client-side `js/mermaid.min.js`)
 
 - **A Chrome/Chromium binary** — one of `google-chrome`,
   `google-chrome-stable`, `chromium`, `chromium-browser`, `chrome`. On a server

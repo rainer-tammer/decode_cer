@@ -1,8 +1,9 @@
-#!/usr/bin/perl
-# Decoder correctness (S-decoder findings): SAN iPAddress/directoryName/otherName,
+#
+# t/74-decoder-fields.t - Decoder correctness (S-decoder findings): SAN iPAddress/directoryName/otherName,
 # brainpool + DSA key size, RSA-PSS / SHA-3 / DSA signature hash, and the
 # weak-key check on the TRUE modulus. Pure-unit checks run everywhere; the
 # field-extraction checks need openssl to mint the fixtures.
+#
 use strict;
 use warnings;
 no warnings 'once';   # %EC_CURVE_INFO / %HASH_OID are read once via main::

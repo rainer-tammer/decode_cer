@@ -250,7 +250,7 @@
   }
   /* Until mermaid.js has rendered a block (it stamps data-processed on success),
      keep the raw diagram source hidden so it is never shown as a wall of text --
-     during the CDN load, or if the runtime is blocked/unavailable. mermaid still
+     while the local mermaid bundle loads, or if the runtime is unavailable. mermaid still
      measures and renders normally while it is hidden; the element reveals itself
      the moment it is processed. */
   .mermaid:not([data-processed]){
@@ -599,8 +599,8 @@
 <p>These are needed <strong>only on the host where you regenerate</strong> the PDFs — a developer or build machine. They are <strong>not</strong> required for the normal build, nor on AIX/SLES, nor in the container runtime.</p>
 <ul><li><strong>mermaid-cli</strong> (<code>mmdc</code>):</li></ul>
 <span class="file-label">shell</span>
-<pre><code>npm install -g @mermaid-js/mermaid-cli</code></pre>
-<p>  (needs Node.js and npm)</p>
+<pre><code>npm install -g @mermaid-js/mermaid-cli@12.2.0</code></pre>
+<p>  (needs Node.js and npm; pinned to a release that bundles mermaid 12.4.x, so   the PDFs match the client-side <code>js/mermaid.min.js</code>)</p>
 <ul><li><strong>A Chrome/Chromium binary</strong> — one of <code>google-chrome</code>, <code>google-chrome-stable</code>, <code>chromium</code>, <code>chromium-browser</code>, <code>chrome</code>. On a server without a display this still works; the script passes <code>--no-sandbox</code> and runs Chrome headless.</li></ul>
 <ul><li><strong>Perl</strong> (core modules only) — already required by the project.</li></ul>
 <h3 id="overrides">Overrides</h3>

@@ -553,6 +553,162 @@ Fixtures that need certificates generate them with `find_openssl`, using a
 portable path (CSR + `x509 -req -extfile`) rather than `-addext`, because the AIX
 system `openssl` 1.0.2 lacks `-addext`.
 
+### 14.3 Index of test files
+
+Every `t/NN-name.t` carries a header comment stating what it covers and why;
+this index is the map. Grouped by area, numeric order within a group.
+
+**Build, packaging & configuration**
+
+| File | Covers |
+| --- | --- |
+| `00-compile` | `perl -c` on every shipped Perl source; skips on an absent optional module |
+| `06-config` | external config loader (`load_config` / `_have_exe`) |
+| `23-config-keys` | config keys: case-insensitive, canonical spelling, deprecation warnings |
+| `28-openssl-config` | OpenSSL config keys (`OPENSSL_BIN` canonical, legacy aliases, varmap) |
+| `29-openssl-caps` | OpenSSL capability model and the forked-child provider env |
+| `37-asset-ver` | `asset_ver()` per-asset cache-busting token (mtime, else fallback) |
+| `41-openssl-cap-cache` | `_openssl_probe_cached()` on-disk probe cache keyed by binary path+mtime+size |
+| `50-container-config` | lint the shipped container config (Apache syntax, kube ConfigMap) |
+| `54-fonts` | `font_face_html()` @font-face from `FONTS_BASE`; nothing when empty |
+| `55-asset-base` | default vhost-root asset URL layout; Help-link gating |
+| `56-file-modes` | every shipped script must be mode 0755 |
+| `75-base-config` | layered base-then-admin config; sample lists every key |
+| `93-config-view` | `?config` read-only viewer, off unless `ALLOW_CONFIG_DISPLAY=1` |
+
+**Core decoding, ASN.1 & fields**
+
+| File | Covers |
+| --- | --- |
+| `01-dn-host` | DN normalisation and hostname vs SAN/CN matching |
+| `02-asn1` | ASN.1 / X.509 byte helpers (`_tlv`, SPKI, signature parts) |
+| `03-pem-name` | PEM<->DER, block splitting, filename sanitising, password-arg selector |
+| `59-ext-decode` | DER-level v3 extensions Crypt::X509 omits (name/policy constraints, QC) |
+| `69-sig-alg-parts` | signature enc/hash rows for ECDSA / EdDSA via `%SIG_ALG_PARTS` |
+| `74-decoder-fields` | decoder correctness: SAN forms, key sizes, PSS/SHA-3/DSA, weak-key |
+| `78-ssh-hint` | `_looks_like_ssh_key()` tailored "not X.509" hint for SSH keys |
+
+**SPKI & key identity**
+
+| File | Covers |
+| --- | --- |
+| `07-spki` | `_spki_fp()`: the same key yields one fingerprint (cross-sign case) |
+| `12-ca-identity` | SPKI as CA key-identity; a cross-signed twin shares a fingerprint |
+| `19-spki-match` | cert / key / CSR match: the same key yields one SPKI SHA-256 |
+
+**Trust, chains, hygiene & RFC 5280**
+
+| File | Covers |
+| --- | --- |
+| `08-distrust` | `_distrust_msg()` legacy-root browser-distrust warnings by date |
+| `10-truststore` | `trust_stores()` available-store registry |
+| `13-chrome-distrust` | primed `chrome_distrust.tsv` overrides the curated distrust date |
+| `14-trust-table` | `trust_section()` per-leaf TRUSTED/UNTRUSTED table across stores |
+| `15-ca-detect` | `_bc_is_ca()` CA detection from the basicConstraints DER |
+| `16-customer-store` | `$CUSTOMER_TRUSTED_CA_DIR` as trust store + chain-completion source |
+| `21-missing-intermediate` | `_missing_intermediates()` flags non-self-signed backfilled certs |
+| `46-trusted-ca-dir` | anchors move to a root-owned `$TRUSTED_CA_DIR`; web-writable dirs siblings |
+| `52-trust-backtrack` | `_trust_climb` explores every issuer candidate and backtracks |
+| `57-viewers` | Trust Store & Cached CA viewers (registration, summary index, fp abbrev) |
+| `67-rfc5280-path` | `rfc5280_validate()`: name constraints, path length, CA key usage |
+| `68-rfc5280-wiring` | RFC 5280 validation wired into the trust walk/table (source guards) |
+| `80-eku-critext` | unknown critical-extension handling and EKU nesting (STRICT/ENFORCE) |
+| `85-chain-backfill` | cache backfill fills gaps only, never an alternate trust anchor |
+| `87-eku-advisory` | `_multipurpose_eku_note()` single-purpose-root advisory |
+| `88-leaf-hygiene` | leaf hygiene (must-staple, CN-only, SCT count, position-aware SHA-1) |
+| `90-identity-purpose` | identity matching + `_purpose_verdict` EKU suitability |
+
+**Certificate Transparency (CT / SCT)**
+
+| File | Covers |
+| --- | --- |
+| `09-sct` | SCT parse + RFC 6962 signature verification; precert TBS reconstruction |
+| `81-ct-loglist` | `prime_trust.pl` CT log-list parsing (`_ct_json_to_tsv`) + wiring |
+| `82-sct-issuer-source` | SCT/CRL issuer resolution uses this submission's certs, not just the cache |
+| `91-ct-policy` | `ct_policy_verdict()` Chrome CT compliance (count + operator diversity) |
+
+**Revocation (CRL & OCSP)**
+
+| File | Covers |
+| --- | --- |
+| `25-crl` | `decode_crl()` rendering + `_clean_err()` |
+| `38-crl-openssl` | openssl-binary CRL fallback parse + hex-serial matching |
+| `64-ocsp-outcome` | OCSP attempt-outcome classification (retry / status / detail) |
+| `84-ocsp-order` | OCSP primed before CRL; one query per certificate per request |
+| `92-crl-prime` | contract between `prime_trust.pl --crl` index and `crl_status()` |
+
+**Online check, TLS & network**
+
+| File | Covers |
+| --- | --- |
+| `20-online` | online-check plumbing (host/port, IP-block, local-network, routing) |
+| `24-intercept` | `INTERCEPT_CA` detection (config parse + CN match) |
+| `35-sclient-session` | `_parse_sclient_session()` negotiated version/cipher + stapling |
+| `36-ssrf-pin` | `_pin_request()` DNS-rebinding SSRF pin; token RNG fails closed |
+| `40-sclient-trace` | `_parse_sclient_trace()` ClientHello groups + sig algs (first hello) |
+| `61-tls-enum` | opt-in TLS protocol/cipher enumeration (spec, OPENSSL_CONF, HTML) |
+| `62-aia` | AIA parsing (OCSP / caIssuers URLs; a cert or a `.p7c` bundle) |
+| `65-timing` | revocation / online timing line emitted once |
+| `76-proxy-fallback` | proxy override + CRL/AIA proxy<->direct connection fallback |
+| `83-cipher-rating` | cipher-suite rating against the Mozilla SST profiles |
+| `86-online-cert-scrape` | `_scrape_cert_ders()` de-dups certs from `s_client -trace` |
+| `94-proxy-exclude` | `prime_trust.pl --proxy-exclude` / LOCAL_NETWORK direct routing |
+
+**Import / convert tools (JKS, PFX, CMS, CSR, JWK)**
+
+| File | Covers |
+| --- | --- |
+| `05-jks` | JKS generation helpers (alias sanitise, availability/password guards) |
+| `18-jks-import` | JKS/JCEKS import bridge (detect, list, extract a key by alias) |
+| `27-pfx-components` | `pfx_components()` passes DER only to `new_from_string` |
+| `33-csr` | CSR generator pure helpers (defaults, subject/SAN injection defence) |
+| `34-csr-wiring` | CSR generator wiring + security gates (source guards) |
+| `58-csr-mail` | opt-in CSR mail composer (config, SMTP, validation, multipart, log) |
+| `60-cms` | CMS / PKCS#7 decoding (`cms_summary`) + signing-time formatter |
+| `66-cms-payload` | CMS signed-content payload: content-type sniff + extraction |
+| `79-jwk` | JWK / JWKS viewer (base64url, RFC 7638 thumbprint, sniff, render) |
+
+**UI, page structure & tiles**
+
+| File | Covers |
+| --- | --- |
+| `17-page-nav` | floating Top/Bottom nav markup, CSP nonce, smooth-scroll (source) |
+| `26-foot-newquery` | foot "New query" suppression gating |
+| `30-footer` | page footer (tool version always; openssl version when present) |
+| `31-chain-cache-note` | dashed-nodes caption lives inside the chain box (source) |
+| `32-menu` | configurable top-right menu parsing (`@self`, max 5) |
+| `39-dup-banner` | `page_banner` levels + duplicate-certificate detection |
+| `42-about` | About dialog + server run-mode detection |
+| `43-tiles` | landing tiles: id normalisation, `?tool=` URL, availability, grid |
+| `44-ui` | 1.0.1 UI refinements (reveal-eye, info-icon, autofill) (source) |
+| `63-upload-limit` | upload-size label/hint + client-guard plumbing |
+| `77-glossary` | Glossary tile: known, last in the catalogue, grouped render |
+
+**Security hardening & DoS**
+
+| File | Covers |
+| --- | --- |
+| `04-security` | SSRF guard + server-side conversion bundle (audit F-01 / F-02) |
+| `45-security-stage1` | stage 1 (alias injection, OCSP auth, trust cache, temp reaper) |
+| `47-security-stage2` | stage 2 (trust-chain hardening, CRL authentication) |
+| `48-security-stage3` | stage 3 (DoS, SSRF) |
+| `49-security-stage4` | stage 4 (CA-cache poisoning/CSRF, Storable thaw, HTTPS-only keystore) |
+| `51-prime-hardening` | `prime_trust.pl` write_file symlink defence (N1) |
+| `53-security-reaudit` | 1.0.5 re-audit fixes (F3/F4/F5/F7/L1/L4) |
+| `70-dos-tlv` | `_tlv` sentinel bounds every decoder loop on a malformed length (S1) |
+| `71-content-encoding` | `_raw_http_body` refuses a Content-Encoded (bomb) body (S2) |
+| `72-request-budget` | outbound work gated on a same-origin POST + wall-clock/fetch caps (S4) |
+| `73-tmpdir-cache` | `conv_tmp_dir` owner/mode checks; no false "verified" cache claim (S6/S7) |
+
+**Validity, email & end-to-end**
+
+| File | Covers |
+| --- | --- |
+| `22-validity-period` | `VALIDITY_PERIODE` notBefore step-function cap |
+| `95-email-config` | `prime_trust.pl --email` config fallback (`_merge_smtp_cfg`) |
+| `89-e2e-cgi` | end-to-end: run the real CGI with a pasted cert, assert the HTML |
+| `96-pdf-report` | end-to-end PDF report export (`cert_fields` -> `report_pdf` -> `?pdf=`) |
+
 ## 15. How to add things
 
 ### 15.1 A new path-validation check
