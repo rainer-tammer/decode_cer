@@ -50,6 +50,16 @@ ENABLE_AIA_FETCH = 1
 RATE_CIPHERS = 1
 #CIPHER_POLICY_URL = https://ssl-config.mozilla.org/guidelines/latest.json
 
+# --- optional local features (no outbound connections) ----------------------
+# SSH Key-tools - the "SSH Key-tools" tab: generate or convert SSH keys (RSA /
+# ECDSA / Ed25519) in OpenSSH and PuTTY (.ppk) format, with an optional
+# passphrase. Entirely local (CryptX; no ssh-keygen/puttygen), HTTPS-gated like
+# the other tools that handle private-key material. OFF by default. PPK v3
+# ENCRYPTION additionally needs the Crypt::Argon2 Perl module; without it the
+# tool still runs and degrades an encrypted v3 request to a v2-encrypted .ppk.
+# On by default (CryptX modules are loaded only when enabled); set 0 to hide the tab.
+ENABLE_SSH_KEY = 1
+
 # Bounds on AIA chasing and on a request's total outbound work, so a hostile
 # certificate cannot turn one request into a long series of slow fetches.
 AIA_MAX_URLS     = 3            # max caIssuers URLs tried per certificate

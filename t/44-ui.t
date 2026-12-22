@@ -195,9 +195,9 @@ like( $src, qr/sub ttl_countdown_html\b[\s\S]{0,400}?my \$sec = int\(\$CONV_BUND
       'the countdown helper starts from the bundle TTL' );
 like( $src, qr/sub ttl_countdown_html\b[\s\S]*?script nonce="\$CSP_NONCE"/,
       'the countdown script carries the CSP nonce' );
-# both bundle-bearing panels (CSR new key, conversion panel) activate it
+# every bundle-bearing panel (CSR new key, conversion panel, SSH Key-tools) activates it
 my $n_ttl = () = $src =~ /print ttl_countdown_html\(\);/g;
-is( $n_ttl, 2, 'both server-side-bundle panels show the TTL countdown' );
+is( $n_ttl, 3, 'all server-side-bundle panels show the TTL countdown' );
 like( $css, qr/\.app-ttl\{position:absolute;left:50%/,
       'the TTL clock is centered in the title bar' );
 # base rule must not set display, or it would defeat the [hidden] attribute
@@ -226,5 +226,23 @@ like( $src, qr/sto\.textContent = 'Fetching certificate/,
       'the online check shows the spinner with its own "Fetching certificate" text' );
 like( $src, qr/std\.textContent = 'Decoding/,
       'the decode tools set their own spinner text (no stale text bleed)' );
+
+#--- the SSH key tools show the spinner on submit (RSA-4096 keygen takes ~5 s)
+like( $src, qr/\[name="p_sshkey_gen"\], \[name="p_sshkey_conv"\]/,
+      'the submit handler recognises the SSH key-tool forms' );
+like( $src, qr/'Generating private key/,
+      'SSH generate shows the "Generating private key" spinner text' );
+like( $src, qr/'Converting key/,
+      'SSH convert shows the "Converting key" spinner text' );
+
+#--- RSA-4096 is the default generated key type (post Dec-2026 EC advisory)
+like( $src, qr/value="rsa">RSA<.*value="eddsa">EdDSA</s,
+      'RSA is listed first (so it is the default key type)' );
+like( $src, qr/<option value="4096" selected>/,
+      'RSA 4096 is the pre-selected key size' );
+like( $src, qr/SSH_DEFAULT_NOTE/,
+      'the RSA-4096 default-rationale note is wired into the form' );
+like( $src, qr/diverges from OpenSSH's pick/,
+      'the note states the divergence from OpenSSH (P-384 / RSA-3072)' );
 
 done_testing();

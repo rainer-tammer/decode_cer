@@ -151,6 +151,12 @@
 # server serves.
 #ENABLE_ONLINE_CHECK = 0       # 1 = show the "Check a live server" form
 #ONLINE_TIMEOUT      = 15      # seconds for the whole fetch (connect + TLS)
+# SSH Key-tools: 1 shows the "SSH Key-tools" tab (generate/convert SSH keys in
+# OpenSSH and PuTTY .ppk format). Off by default. Entirely local (no outbound),
+# HTTPS-only, and the CryptX modules load only when enabled. PPK v3 ENCRYPTION
+# additionally needs the Crypt::Argon2 module (without it, an encrypted v3
+# request degrades to a v2-encrypted .ppk).
+#ENABLE_SSH_KEY      = 1       # on by default; 0 = hide the "SSH Key-tools" form
 # AIA chasing: 1 shows a "Fetch missing issuers via AIA (caIssuers)" checkbox.
 # When ticked, a missing intermediate is fetched from the certificate's AIA
 # caIssuers URL to complete the chain (marked "Fetched via AIA"). Off by default

@@ -11,7 +11,12 @@ This document describes how to install both as RPM packages from the openSUSE
 Build Service (OBS) project `devel:languages:perl` instead of building them
 with `cpan`.
 
-Tested on 2026-12-05 with SLES 15 SP7, x86_64, `decode_cer` 1.4.4.
+One further module, `Crypt::Argon2`, is needed **only** for the optional SSH
+Key-tools (PuTTY PPK v3 encryption). It needs no repository workaround — a plain
+`cpanm Crypt::Argon2` builds it — and is covered in its own section at the end
+(*Optional: Crypt::Argon2*), with Rocky/RHEL notes.
+
+Tested on 2026-12-05 with SLES 15 SP7, x86_64, `decode_cer` 1.4.5.
 
 > **These specifics are a snapshot.** The RPM versions, the repository
 > signing-key fingerprint and its dates, and the exact dependency version
@@ -246,3 +251,57 @@ with the already-installed `libopenssl-1_1-devel`. Accept the removal of
 1.1 runtime libraries stay, and the XS module then builds against the 3.x
 headers that match the system OpenSSL. The same prerequisite covers the
 optional XS module `Crypt::OpenSSL::PKCS12`; see the SLES notes in `README.md`.
+
+## Optional: Crypt::Argon2 (SSH Key-tools, PuTTY PPK v3)
+
+`Crypt::Argon2` is needed **only** for the optional **SSH Key-tools**
+(`ENABLE_SSH_KEY = 1`) when writing a **PuTTY PPK v3** file with a passphrase
+(the Argon2id KDF). Without it the tool still runs and an encrypted v3 request
+degrades to a v2-encrypted `.ppk`, so you only need this if you enable that
+feature and want PPK v3 encryption.
+
+Unlike the two modules above, it needs **no OBS repository and no system Argon2
+package**: the CPAN distribution **bundles its own copy of libargon2** and
+compiles it privately, so it builds with nothing more than a C toolchain. No
+`libargon2`/`libargon2-devel` has to be installed.
+
+### SLES 15 SP7
+
+Confirmed to build and install straight from CPAN:
+
+```
+zypper in gcc make            # C toolchain, if not already present
+cpanm Crypt::Argon2
+```
+
+`cpanm` pulls the build-time prerequisite (`Dist::Build`) in automatically. If
+`cpanm` itself is missing, SUSE ships `perl-App-cpanminus` in the same
+`devel:languages:perl` OBS repository used above (see `README.md`).
+
+Verify:
+
+```
+perl -MCrypt::Argon2 -e 'print "Crypt::Argon2 $Crypt::Argon2::VERSION OK\n"'
+```
+
+### Rocky / RHEL (and other EL clones)
+
+The same CPAN build works there too:
+
+```
+dnf install gcc make perl-devel perl-App-cpanminus   # perl-App-cpanminus is in EPEL
+cpanm Crypt::Argon2
+```
+
+If you prefer a distribution RPM over a CPAN build, enable EPEL and check
+whether it carries the module for your release — it is packaged for Fedora and
+EPEL, though the exact availability varies by EL version:
+
+```
+dnf install epel-release
+dnf install perl-Crypt-Argon2        # name/availability may vary by EL release
+```
+
+Either route installs the same module; the `cpanm` build is the portable
+fallback when no RPM is available. Because the distribution bundles libargon2,
+neither route needs a separate system Argon2 library.

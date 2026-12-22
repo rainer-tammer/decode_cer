@@ -1,4 +1,4 @@
-decode_cer version 1.4.4
+decode_cer version 1.4.5
 
 decode_cer
 ==========
@@ -147,13 +147,13 @@ Features
 
 - Tile-based landing screen. The home page opens on a responsive grid of tool
   tiles, Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore, Check a live
-  server, CMS/PKCS#7, Cisco config, Trust Store Viewer, Cached CA Viewer,
-  JWK/JWKS and Glossary (only the ones the deployment supports are shown), each
-  with a short description and a Run tool button. Picking a tile opens just that
-  tool's form, selected server-side via ?tool=<id> (no extra client-side script,
-  and each tool is bookmarkable). A Tools button sits beside every New query
-  button: Tools returns to the picker, New query reopens the current tool's
-  blank form.
+  server, CMS/PKCS#7, Cisco config, SSH Key-tools, Trust Store Viewer, Cached CA
+  Viewer, JWK/JWKS and Glossary (only the ones the deployment supports are
+  shown), each with a short description and a Run tool button. Picking a tile
+  opens just that tool's form, selected server-side via ?tool=<id> (no extra
+  client-side script, and each tool is bookmarkable). A Tools button sits beside
+  every New query button: Tools returns to the picker, New query reopens the
+  current tool's blank form.
 - About dialog (click the title-bar logo): shows the tool version, the OpenSSL
   version, the server run mode (plain CGI or mod_perl, the two supported modes,
   auto-detected), the copyright and the GPLv3+ licence.
@@ -568,6 +568,54 @@ when empty or unset ('').
     They are public certificates (no key material), so the download is a
     client-side data: URI and needs none of the HTTPS / Allow conversion gating
     used for key-bearing conversions.
+
+- SSH Key-tools (on by default, ENABLE_SSH_KEY; set 0 to hide; HTTPS only).
+  Generate or convert SSH keys in both OpenSSH and PuTTY (.ppk) format, entirely
+  with CryptX.
+  - Generate — RSA (2048/3072/4096), DSA (ssh-dss, 1024-bit), ECDSA
+    (nistp256/384/521) and EdDSA (Ed25519 or Ed448), with an optional passphrase
+    and a choice of PPK v3 (modern; Argon2id + HMAC-SHA-256, the default) or v2
+    (legacy; SHA-1 KDF/MAC). The key-type menu reveals a dependent sub-option
+    (RSA size / ECDSA curve / EdDSA variant). Both formats are produced at once,
+    and the public key and its SHA-256 fingerprint are shown on the page.
+    Deprecation / interoperability warnings are shown for the legacy and
+    OpenSSH-unsupported types (DSA, Ed448 — see below).
+  - Convert — upload or paste a PuTTY .ppk (v2 or v3) or an OpenSSH / PEM
+    private key, and download it in the other format — for all supported types
+    (RSA, DSA, ECDSA, Ed25519, Ed448). The output passphrase may differ from the
+    input, so the same flow sets, changes or removes a passphrase. Encrypted
+    openssh-key-v1 (bcrypt) input is not supported — use an unencrypted OpenSSH
+    key, a PEM (incl. encrypted PKCS#8), or a .ppk.
+  - DSA is for legacy interop only: OpenSSH disabled it by default in 7.0 (2015)
+    and removed it entirely in 10.0 (2025), and it is fixed at 1024 bits.
+  - Ed448 is a standard SSH key type (RFC 8709) that PuTTY/Pageant support but
+    OpenSSH does not (no ssh-ed448, as of 2026). Its .ppk works with PuTTY; its
+    private key is emitted as a PKCS#8 PEM (OpenSSL 1.1.1+/3.x and other
+    libraries) rather than a dead openssh-key-v1.
+  - Key-type advisory — following the December 2026 NSA/industry advisories
+    about a possible classical weakness in 256-bit elliptic curves, no type is
+    tagged "recommended"; a short dated note above the key-type menu summarises
+    the situation (nothing is publicly broken; for long-lived keys consider RSA
+    3072+, ECDSA nistp384/521 or Ed448; OpenSSH's development branch moved its
+    ssh-keygen default to ECDSA nistp384; some platforms, e.g. AWS, reject P-384
+    keys). Edit or clear the note via $SSH_KEYTYPE_ADVISORY.
+  - The default key type is RSA 4096 — untouched by the EC advisory, accepted
+    everywhere (legacy and enterprise included), and supported for the long
+    term; the cost is a slower keygen (a few seconds) and larger keys. All other
+    types stay selectable. A progress spinner ("Generating private key…" /
+    "Converting key…") covers the wait.
+  - Key material — held server-side only as ciphertext in the token-keyed
+    conversion bundle, streamed with Cache-Control: no-store, and discarded
+    after the bundle TTL, exactly like the CSR / PFX / JKS key downloads. The
+    OpenSSH private is unencrypted (openssh-key-v1) when no passphrase is set;
+    with a passphrase it is an encrypted PEM for RSA/DSA/ECDSA, and for EdDSA
+    (which CryptX cannot yet passphrase-encrypt) it is withheld — the encrypted
+    .ppk still carries the key. As defence-in-depth, the plaintext passphrase
+    and key scalars are overwritten in place at the end of the request
+    (best-effort; not a hard guarantee under mod_perl).
+  - Dependencies — CryptX (loaded only when the feature is enabled). PPK v3
+    encryption additionally needs Crypt::Argon2; without it an encrypted v3
+    request degrades to a v2-encrypted .ppk.
 
 - Trust Store Viewer (always available). A read-only browse of the anchors the
   tool validates against: the primed public root stores (Mozilla / Chrome /
@@ -1162,6 +1210,14 @@ Optional – conversion / download:
   JKS import* reads the extracted key with the openssl binary, not
   Crypt::OpenSSL::PKCS12.
 
+Optional – SSH Key-tools (ENABLE_SSH_KEY, on by default, HTTPS only):
+- CryptX (Crypt::PK::RSA, Crypt::PK::ECC, Crypt::PK::DSA, Crypt::PK::Ed25519,
+  Crypt::PK::Ed448, Crypt::Mode::CBC, Crypt::Mac::HMAC, Crypt::PRNG);
+  Digest::SHA (core). Loaded only when the feature is enabled.
+- Crypt::Argon2 — only for PuTTY PPK v3 encryption (Argon2id KDF). Without it
+  the tool still runs and an encrypted v3 request degrades to a v2-encrypted
+  .ppk.
+
 Optional – CRL revocation check:
 - LWP::UserAgent
 - Crypt::X509::CRL (pulls in Convert::ASN1, already required by Crypt::X509)
@@ -1267,12 +1323,12 @@ Notes:
 - Hard vs. recommended: PREREQ_PM holds only three hard prerequisites — CGI,
   Crypt-X509, Crypt-OpenSSL-X509; MakeMaker flags these when missing. The
   feature modules (CryptX, Crypt-PKCS10, Crypt-OpenSSL-PKCS12, Crypt-X509-CRL,
-  LWP::UserAgent + URI, Math::BigInt, PDF::API2) are recommends, so they never
-  block the build and each missing one only disables its own feature. On Linux,
-  perl Makefile.PL additionally prints a report of every required and optional
-  module that is not installed (naming the feature each gap disables), so a
-  native, non-container install does not miss them silently. Pull the complete
-  set with cpanm --installdeps --with-recommends ..
+  LWP::UserAgent + URI, Math::BigInt, PDF::API2, Crypt-Argon2) are recommends,
+  so they never block the build and each missing one only disables its own
+  feature. On Linux, perl Makefile.PL additionally prints a report of every
+  required and optional module that is not installed (naming the feature each
+  gap disables), so a native, non-container install does not miss them silently.
+  Pull the complete set with cpanm --installdeps --with-recommends ..
 - A container install bundles the complete module set inside the image, so the
   host's own Perl needs none of these; what perlmods.pl finds in the host source
   tree is independent of what the container actually runs.
@@ -1289,7 +1345,11 @@ Full loaded-module list (Perl 5.28)
 -----------------------------------
 
 For reference, every module loaded at runtime, whether it ships with the Perl
-core or comes from a CPAN distribution (generated with perlmods.pl):
+core or comes from a CPAN distribution (generated with perlmods.pl). This is a
+static scan, so it does not list the modules the SSH Key-tools (ENABLE_SSH_KEY)
+load lazily at request time: Crypt::PK::Ed25519, Crypt::PK::Ed448,
+Crypt::Mac::HMAC (all CryptX) and Crypt::Argon2 (PPK v3 encryption). Install
+those too when you enable that feature.
 
     MODULE                  CORE     ADDED    DISTRIBUTION
     ----------------------  -------  -------  --------------------
@@ -2050,6 +2110,16 @@ not):
 	   by default. Needs openssl; non-local targets use $PROXY when set (via
 	   a built-in Perl CONNECT tunnel, so OpenSSL < 1.1.0 works). Read-only,
 	   no private keys
+
+  Variable: $ENABLE_SSH_KEY
+  Default: 1
+  Meaning: The SSH Key-tools form (generate / convert SSH keys in OpenSSH and
+	   PuTTY .ppk format). On by default, HTTPS-only; set 0 to hide it.
+	   Entirely CryptX — no ssh-keygen/puttygen; the CryptX modules load
+	   only on first use. Default generated type is RSA 4096. PPK v3
+	   encryption additionally needs Crypt::Argon2 (without it an encrypted
+	   v3 request degrades to v2). Private key material is held server-side
+	   only as ciphertext and streamed with no-store
 
   Variable: $ENABLE_PROXY
   Default: 1

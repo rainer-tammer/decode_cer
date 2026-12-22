@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.4';
+our $VERSION = '1.4.5';
 
 # Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
 # is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer
@@ -120,6 +120,12 @@ our $HAVE_PK = eval {
     require Digest::SHA;
     1;
 } ? 1 : 0;
+
+# SSH Key-tools capability is probed lazily (see _ssh_have / _ssh_have_argon2
+# in the SSH Key-tools engine, below). The CryptX modules are loaded only when
+# the feature is enabled ($ENABLE_SSH_KEY), so a server with it off never pays
+# the require cost. The master toggle $ENABLE_SSH_KEY is declared with the other
+# ENABLE_* switches further down.
 
 # curve_name -> [ named-curve OID DER (hex), coordinate size in bytes ].
 # Used to build a STANDARD SubjectPublicKeyInfo for the EC fingerprint,
@@ -254,6 +260,35 @@ our $VALIDITY_PERIODE =
 # (a pure-Perl CONNECT tunnel, so OpenSSL < 1.1.0 works too).
 our $ENABLE_ONLINE_CHECK = 0;          # 0 = feature off (no UI, handler refuses)
 our $ONLINE_TIMEOUT      = 15;         # seconds for the handshake/fetch
+
+# SSH Key-tools (generate/convert SSH keys in OpenSSH and PuTTY .ppk format).
+# On by default: 1 = feature on (tile shown over HTTPS, CryptX modules loaded on
+# first use); set 0 to turn it off (no tile, handler refuses, CryptX modules never
+# loaded). Needs CryptX; PPK v3 ENCRYPTION additionally needs Crypt::Argon2 (the
+# feature degrades to v2-encrypted .ppk without it). HTTPS-gated, like the other
+# tools that handle private-key material.
+our $ENABLE_SSH_KEY = 1;
+
+# Dated, neutral key-type advisory shown above the SSH key generator (and omitted
+# if set empty). Edit the text/date here in one place. It is emitted as-is (it
+# carries intentional markup), so keep it trusted HTML.
+our $SSH_KEYTYPE_ADVISORY =
+    '<strong>Key-type advisory (Dec&nbsp;2026):</strong> following NSA and industry '
+  . 'advisories about a possible classical weakness in 256-bit elliptic curves, '
+  . '<code>Ed25519</code> and <code>ECDSA nistp256</code> are under scrutiny &ndash; '
+  . 'nothing has been publicly broken. For long-lived keys consider '
+  . '<code>RSA 3072+</code>, <code>ECDSA nistp384/521</code>, or <code>Ed448</code>. '
+  . "OpenSSH's development branch has switched its <code>ssh-keygen</code> default to "
+  . 'ECDSA nistp384; note some platforms (e.g. AWS) do not accept P-384 SSH keys.';
+
+# Rationale note shown under the advisory, explaining this tool's RSA-4096 default.
+# Edit in one place; set empty to hide.
+our $SSH_DEFAULT_NOTE =
+    '&#9888; <strong>Note:</strong> this tool defaults to <code>RSA&nbsp;4096</code>, '
+  . "which diverges from OpenSSH's pick &ndash; upstream chose <code>ECDSA P-384</code> "
+  . '(and kept its RSA default at 3072, not 4096). RSA&nbsp;4096 trades '
+  . '&ldquo;match&nbsp;upstream&rdquo; for &ldquo;maximum&nbsp;compatibility '
+  . '+ full&nbsp;EC-avoidance&rdquo;.';
 
 # AIA chasing: when an intermediate is missing from a chain, fetch the issuing
 # CA certificate from the certificate's Authority Information Access caIssuers
@@ -840,6 +875,7 @@ our %CFG_TYPE = (
   VALIDITY_PERIODE        => 's',
   INTERCEPT_CA            => 's',
   ENABLE_ONLINE_CHECK     => 'b',
+  ENABLE_SSH_KEY          => 'b',
   ONLINE_TIMEOUT          => 'i',
   ENABLE_AIA_FETCH        => 'b',
   AIA_MAX_URLS            => 'i',
@@ -3577,6 +3613,7 @@ sub config_page
 {
   my $query = shift;
   page_head( $query, no_store => 1 );
+  print _tool_topnav( $query, 'config' );
   if ( !$ALLOW_CONFIG_DISPLAY )
   {
     print page_banner( 'info',
@@ -3804,6 +3841,20 @@ HDR
 # rendered in the same request that stored the bundle, so the remaining time is
 # the full TTL. At zero it switches to "expired" (the links then land on the
 # styled "Download session expired" page).
+# Human-readable form of $CONV_BUNDLE_TTL for a notice ("10 minutes",
+# "1 minute", "90 seconds"). Whole minutes collapse to minutes; otherwise
+# seconds, so a non-default TTL still reads naturally.
+sub _conv_ttl_human
+{
+  my $s = int($CONV_BUNDLE_TTL);
+  if ( $s >= 60 && $s % 60 == 0 )
+  {
+    my $m = $s / 60;
+    return $m == 1 ? "1 minute" : "$m minutes";
+  }
+  return $s == 1 ? "1 second" : "$s seconds";
+}
+
 sub ttl_countdown_html
 {
   my $sec = int($CONV_BUNDLE_TTL);
@@ -4220,6 +4271,18 @@ FPJS
         var sto = ovo.querySelector('.spinner-text');
         if (sto) sto.textContent = 'Fetching certificate…';
         ovo.classList.add('on'); ovo.setAttribute('aria-hidden', 'false');
+      }
+    }
+
+    /* SSH key generation / conversion navigate away; RSA-4096 keygen can take
+       several seconds, so show the spinner at once with a fitting message. */
+    if (form.querySelector('[name="p_sshkey_gen"], [name="p_sshkey_conv"]')){
+      var gen = !!form.querySelector('[name="p_sshkey_gen"]');
+      var ovs = document.getElementById('decode-spinner');
+      if (ovs){
+        var sts = ovs.querySelector('.spinner-text');
+        if (sts) sts.textContent = gen ? 'Generating private key…' : 'Converting key…';
+        ovs.classList.add('on'); ovs.setAttribute('aria-hidden', 'false');
       }
     }
   }, true);
@@ -5280,6 +5343,9 @@ sub _tool_defs
     { id => 'cisco', title => 'Cisco config', icon => 'cisco',
       desc  => 'Extract the certificates embedded in a Cisco IOS / IOS-XE / ASA configuration (hex DER) and decode them, with PEM/DER download.',
       avail => 1, render => \&_form_cisco },
+    { id => 'sshkey', title => 'SSH Key-tools', icon => 'sshkey',
+      desc  => 'Generate or convert SSH keys (RSA / ECDSA / Ed25519) in OpenSSH and PuTTY (.ppk) format, with an optional passphrase. HTTPS only.',
+      avail => ( is_https($query) && _ssh_have() ), render => \&_form_sshkey },
     { id => 'truststore', title => 'Trust Store Viewer', icon => 'truststore',
       desc  => 'Browse the public root stores (Mozilla / Chrome / Microsoft / Apple, incl. distrusted) and your enterprise CAs.',
       avail => 1, render => \&_form_truststore },
@@ -5307,7 +5373,7 @@ sub _norm_tool
   my $raw = shift;
   return '' unless defined $raw;
   $raw =~ s/^\s+|\s+$//g;
-  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|cisco|jwk|refdata|glossary)$/ ? $raw : '';
+  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|cisco|sshkey|jwk|refdata|glossary)$/ ? $raw : '';
 }
 
 # The tool a results/error page belongs to, inferred from the action parameter
@@ -5327,6 +5393,8 @@ sub _current_tool
                   || defined $query->param('p_mail_csr');     #   belongs to the CSR tool
   return 'cisco'  if defined $query->param('p_cisco')
                   || defined $query->param('p_ciscobtn');
+  return 'sshkey' if defined $query->param('p_sshkey_gen')
+                  || defined $query->param('p_sshkey_conv');
   return 'decode' if defined $query->param('p_query');
   return _norm_tool( scalar $query->param('tool') );
 }
@@ -5346,6 +5414,7 @@ sub _tile_icon
   my %p = (
     decode => '<path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"/><path d="M9 14l2 2 4-4"/>',
     cisco  => '<rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 16.5h.01M11 16.5h.01"/><path d="M12 10V4M9 7l3-3 3 3"/>',
+    sshkey => '<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.8 12.2 20 3"/><path d="M16 7l3 3"/><path d="M13.5 9.5l2.5 2.5"/>',
     csr    => '<path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"/><path d="M12 11v6M9 14h6"/>',
     pfx    => '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
     jks    => '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l2 2M14.5 8.5l2 2"/>',
@@ -5475,6 +5544,28 @@ sub _render_tiles
         . qq{</div>\n};
   }
   print qq{</div>\n};
+
+  # Security notice below the tiles: a tool that produces a private key holds it
+  # server-side, encrypted, for up to $CONV_BUNDLE_TTL so the download buttons
+  # keep working. Shown only over HTTPS, since that is the only context in which
+  # any key material is ever cached ("Allow conversion" is HTTPS-gated).
+  if ( is_https($query) )
+  {
+    my $ttl = esc( _conv_ttl_human() );
+    print qq{<div class="tiles-seznote">\n}
+        . qq{  <svg class="warn-ic" viewBox="0 0 24 24" aria-hidden="true">}
+        .   qq{<path d="M12 3.2c.63 0 1.2.33 1.52.87l8.1 13.9c.66 1.13-.16 2.53-1.47 2.53H3.85c-1.31 0-2.13-1.4-1.47-2.53l8.1-13.9c.32-.54.9-.87 1.52-.87z" fill="#e0a800"/>}
+        .   qq{<rect x="10.8" y="8.2" width="2.4" height="6.4" rx="1.2" fill="#3a2e00"/>}
+        .   qq{<circle cx="12" cy="17.2" r="1.35" fill="#3a2e00"/></svg>\n}
+        . qq{  <div><strong>Sensitive key material.</strong> When a tool generates or }
+        .   qq{extracts a private key (CSR key generation, SSH key generation / conversion, PKCS#12 / Java KeyStore import), }
+        .   qq{it is stored on the server <strong>only as ciphertext</strong>, encrypted with a }
+        .   qq{SHA-256 keystream cipher (counter mode) under a random 128-bit key that lives only }
+        .   qq{in your browser form, never on the server. The key material stays usable for up to }
+        .   qq{<span class="ttl">$ttl</span>; after that the key is discarded and the encrypted }
+        .   qq{file is deleted on the next request. Nothing secret is written into the page.</div>\n}
+        . qq{</div>\n};
+  }
 
   # Reference-data health summary: a light-red box below the tiles when a list an
   # enabled feature relies on is missing or stale. Links to the Reference data
@@ -12084,6 +12175,9 @@ sub conv_bundle_store
   # Carry rendered PDF report bytes only when present, so a key bundle's on-disk
   # shape is unchanged (and the conv_bundle round-trip test still holds).
   $bundle{pdf} = $c->{pdf} if defined $c->{pdf};
+  # SSH Key-tools stash: the three rendered files ({priv,pub,ppk,base}). Added
+  # only when present, so existing cert/key bundles keep their on-disk shape.
+  $bundle{ssh} = $c->{ssh} if defined $c->{ssh};
   my $frozen = eval { Storable::nfreeze( \%bundle ) };
   return unless defined $frozen;
   for ( 1 .. 5 )    # retry on the (vanishingly unlikely) token collision
@@ -14780,6 +14874,756 @@ sub _norm_mail_step
   return ( $s =~ /^(compose|preview|send)$/ ) ? $s : 'compose';
 }
 
+#==============================================================================#
+# SSH Key-tools engine                                                         #
+#                                                                              #
+# Generate and convert SSH keys in OpenSSH and PuTTY (.ppk) formats using       #
+# CryptX only (+ Crypt::Argon2 for PPK v3 encryption) - no ssh-keygen, no       #
+# puttygen, no openssl binary. Wire formats are taken from the PuTTY source     #
+# (sshpubk.c / sshecc.c) and OpenSSH PROTOCOL.key, and were cross-checked       #
+# byte-for-byte against real puttygen 0.84 sample files: RSA/DSA PPK v2,        #
+# ECDSA PPK v3 (plain) and ECDSA PPK v3 encrypted (Argon2id + HMAC-SHA-256).    #
+#                                                                              #
+# PPK v3 (default) uses Argon2id + HMAC-SHA-256 with the IV taken from the KDF  #
+# block; PPK v2 uses the SHA-1 KDF/MAC with a zero IV. Key types: rsa, ecdsa    #
+# (nistp256/384/521), ed25519.                                                 #
+#==============================================================================#
+
+# Lazy capability probes. The CryptX modules are required only on the first call
+# while $ENABLE_SSH_KEY is on, so a server with the feature off never loads them.
+# Results are memoised for the life of the (possibly persistent) interpreter.
+our ($_SSH_HAVE, $_SSH_ARGON2);
+sub _ssh_have {
+    return 0 unless $ENABLE_SSH_KEY;
+    return $_SSH_HAVE if defined $_SSH_HAVE;
+    $_SSH_HAVE = eval {
+        require Crypt::PK::RSA;    require Crypt::PK::ECC;    require Crypt::PK::Ed25519;
+        require Crypt::PK::Ed448;  require Crypt::PK::DSA;
+        require Crypt::Mode::CBC;  require Crypt::Mac::HMAC;
+        require Crypt::Digest::SHA1; require Crypt::Digest::SHA256; require Crypt::PRNG;
+        1;
+    } ? 1 : 0;
+    return $_SSH_HAVE;
+}
+# Crypt::Argon2 is needed ONLY to ENCRYPT a PPK v3 (Argon2id KDF). PPK v3
+# unencrypted and every PPK v2 (incl. encrypted, SHA-1 KDF) need only CryptX.
+sub _ssh_have_argon2 {
+    return 0 unless $ENABLE_SSH_KEY;
+    return $_SSH_ARGON2 if defined $_SSH_ARGON2;
+    $_SSH_ARGON2 = eval { require Crypt::Argon2; 1 } ? 1 : 0;
+    return $_SSH_ARGON2;
+}
+
+# Argon2id parameters for a freshly ENCRYPTED PPK v3. PuTTY stores these in the
+# file and re-derives from them, so the exact values only trade server CPU for
+# brute-force cost - they do not affect interoperability.
+our ($SSH_A2_MEM, $SSH_A2_PASS, $SSH_A2_PAR) = (8192, 16, 1);   # KiB, passes, lanes
+
+# SSH curve id <-> CryptX curve_name. Kept as self-contained subs (no file-scope
+# lexicals) so the test harness can extract the engine subs individually.
+sub _ssh_ssh2cx { my %m = ( nistp256=>'secp256r1', nistp384=>'secp384r1', nistp521=>'secp521r1' ); $m{ $_[0] } }
+sub _ssh_cx2ssh { my %m = ( secp256r1=>'nistp256', secp384r1=>'nistp384', secp521r1=>'nistp521' ); $m{ $_[0] } }
+
+sub _ssh_rand {                                   # $n CSPRNG bytes, fail-closed
+    my $n = shift;
+    my $hex = conv_rand_token($n);
+    die "entropy unavailable\n" unless defined $hex;
+    return pack('H*', $hex);
+}
+# SSH wire string (RFC 4251)
+sub _ssh_str  { pack('N', length $_[0]) . $_[0] }
+sub _ssh_mpint {                                  # SSH-2 mpint from big-endian bytes
+    my $b = shift;
+    $b =~ s/^\x00+//;
+    $b = "\x00" . $b if length($b) && ( ord(substr($b,0,1)) & 0x80 );
+    _ssh_str($b);
+}
+sub _ssh_h2b { my $h = shift; $h =~ s/^0x//i; $h = "0$h" if length($h) % 2; pack('H*',$h) }
+sub _ssh_bfix {                                   # big-endian hex -> exactly $n bytes
+    my ($hx,$n) = @_; my $b = _ssh_h2b($hx);
+    $b = ("\x00" x ($n - length $b)) . $b if length($b) < $n;
+    $b = substr($b, -$n)                   if length($b) > $n;
+    $b;
+}
+sub _ssh_wrap {                                   # base64, wrapped at $w columns
+    my ($bin,$w) = @_; require MIME::Base64;
+    my $b = MIME::Base64::encode_base64($bin,''); $b =~ s/(.{$w})/$1\n/g;
+    $b .= "\n" unless $b =~ /\n$/; $b;
+}
+sub _ssh_gs { my ($r,$o)=@_; my $l=unpack('N',substr($$r,$$o,4)); $$o+=4; my $s=substr($$r,$$o,$l); $$o+=$l; $s }
+sub _ssh_hx { my $b=shift; $b=~s/^\x00+//; unpack('H*',$b) }
+
+# --- per-type blobs: (alg, pubblob, ppk_priv, openssh_priv_fields) -----------#
+sub _ssh_rsa_blobs {
+    my ($pk) = @_;
+    require Math::BigInt;
+    my $h = $pk->key2hash;
+    my ($N,$e,$d) = map { Math::BigInt->from_hex($_) } @{$h}{qw/N e d/};
+    my ($p,$q)    = map { Math::BigInt->from_hex($_) } @{$h}{qw/p q/};
+    ($p,$q) = ($q,$p) if $p < $q;                 # PuTTY wants p = the larger prime
+    my $iqmp = $q->copy->bmodinv($p);
+    my $to = sub { _ssh_mpint(_ssh_h2b($_[0]->to_hex)) };
+    my $pub  = _ssh_str('ssh-rsa') . $to->($e) . $to->($N);
+    my $priv = $to->($d) . $to->($p) . $to->($q) . $to->($iqmp);
+    return ('ssh-rsa', $pub, $priv,
+            $to->($N).$to->($e).$to->($d).$to->($iqmp).$to->($p).$to->($q));
+}
+sub _ssh_ec_blobs {
+    my ($pk, $sshcurve) = @_;
+    my $h  = $pk->key2hash;
+    my $fb = $h->{curve_bytes};
+    my $point = "\x04" . _ssh_bfix($h->{pub_x},$fb) . _ssh_bfix($h->{pub_y},$fb);
+    my $d   = _ssh_h2b($h->{k});
+    my $alg = "ecdsa-sha2-$sshcurve";
+    my $pub = _ssh_str($alg) . _ssh_str($sshcurve) . _ssh_str($point);
+    return ($alg, $pub, _ssh_mpint($d),
+            _ssh_str($sshcurve) . _ssh_str($point) . _ssh_mpint($d));
+}
+sub _ssh_ed_blobs {
+    my ($pk) = @_;
+    # Ed25519 (32-byte) and Ed448 (57-byte) share the EdDSA layout: PuTTY stores
+    # the raw seed, OpenSSH stores pub then seed||pub. CryptX key2hash gives both.
+    my $alg  = ( ref $pk eq 'Crypt::PK::Ed448' ) ? 'ssh-ed448' : 'ssh-ed25519';
+    my $h    = $pk->key2hash;
+    my $pub  = pack('H*', $h->{pub});
+    my $seed = pack('H*', $h->{priv});
+    return ($alg, _ssh_str($alg) . _ssh_str($pub),
+            _ssh_str($seed), _ssh_str($pub) . _ssh_str($seed . $pub));
+}
+# DSA (ssh-dss): public = string(id) + mpint(p,q,g,y); private = mpint(x).
+# OpenSSH openssh-key-v1 private fields are p,q,g,y,x. Confirmed against a real
+# puttygen ssh-dss sample.
+sub _ssh_dsa_blobs {
+    my ($pk) = @_;
+    my $h = $pk->key2hash;                         # p,q,g,x,y (hex)
+    my $to = sub { _ssh_mpint(_ssh_h2b($_[0])) };
+    my $pub  = _ssh_str('ssh-dss') . $to->($h->{p}) . $to->($h->{q}) . $to->($h->{g}) . $to->($h->{y});
+    return ('ssh-dss', $pub, $to->($h->{x}),
+            $to->($h->{p}) . $to->($h->{q}) . $to->($h->{g}) . $to->($h->{y}) . $to->($h->{x}));
+}
+sub _ssh_blobs_for {
+    my ($pk) = @_; my $c = ref $pk;
+    return _ssh_rsa_blobs($pk) if $c eq 'Crypt::PK::RSA';
+    return _ssh_dsa_blobs($pk) if $c eq 'Crypt::PK::DSA';
+    return _ssh_ed_blobs($pk)  if $c eq 'Crypt::PK::Ed25519' || $c eq 'Crypt::PK::Ed448';
+    if ($c eq 'Crypt::PK::ECC') {
+        my $cn  = $pk->key2hash->{curve_name};
+        my $ssh = _ssh_cx2ssh($cn) or die "unsupported EC curve $cn (need nistp256/384/521)\n";
+        return _ssh_ec_blobs($pk, $ssh);
+    }
+    die "unsupported key type\n";
+}
+
+# --- OpenSSH public (authorized_keys line) -----------------------------------#
+sub _ssh_openssh_pub {
+    my ($blob,$c) = @_;
+    require MIME::Base64;
+    my $alg = substr($blob, 4, unpack('N', substr($blob,0,4)));
+    join(' ', $alg, MIME::Base64::encode_base64($blob,''), $c) . "\n";
+}
+# --- OpenSSH private (openssh-key-v1, unencrypted) ---------------------------#
+sub _ssh_openssh_priv {
+    my (%a) = @_;
+    my $ci  = unpack('N', _ssh_rand(4));
+    my $sec = pack('N',$ci).pack('N',$ci) . _ssh_str($a{alg}) . $a{fields} . _ssh_str($a{comment});
+    my $i = 1; $sec .= chr($i++) while length($sec) % 8;
+    my $blob = "openssh-key-v1\0" . _ssh_str('none') . _ssh_str('none') . _ssh_str('')
+             . pack('N',1) . _ssh_str($a{pub}) . _ssh_str($sec);
+    return "-----BEGIN OPENSSH PRIVATE KEY-----\n" . _ssh_wrap($blob,70)
+         . "-----END OPENSSH PRIVATE KEY-----\n";
+}
+
+# --- PPK v2 (SHA-1 KDF, HMAC-SHA-1, zero IV) ---------------------------------#
+sub _ssh_ppk_v2 {
+    my (%a) = @_;
+    require Crypt::Digest::SHA1; require Crypt::Mac::HMAC; require Crypt::Mode::CBC;
+    my $enc = ( defined $a{pass} && length $a{pass} ) ? 'aes256-cbc' : 'none';
+    my $priv = $a{priv};
+    if ($enc eq 'aes256-cbc') { my $pad = (16 - (length($priv)%16))%16; $priv .= _ssh_rand($pad) if $pad; }
+    my $mackey  = Crypt::Digest::SHA1::sha1('putty-private-key-file-mac-key' . ($a{pass}//''));
+    my $macdata = _ssh_str($a{alg})._ssh_str($enc)._ssh_str($a{comment})._ssh_str($a{pub})._ssh_str($priv);
+    my $mac     = unpack('H*', Crypt::Mac::HMAC::hmac('SHA1',$mackey,$macdata));
+    my $stored  = $priv;
+    if ($enc eq 'aes256-cbc') {
+        my $k = substr(Crypt::Digest::SHA1::sha1(pack('N',0).$a{pass}),0,20)
+              . substr(Crypt::Digest::SHA1::sha1(pack('N',1).$a{pass}),0,12);
+        $stored = Crypt::Mode::CBC->new('AES',0)->encrypt($priv,$k,"\0"x16);
+    }
+    my $pl = () = _ssh_wrap($a{pub},64) =~ /\n/g;
+    my $vl = () = _ssh_wrap($stored,64) =~ /\n/g;
+    return "PuTTY-User-Key-File-2: $a{alg}\n" . "Encryption: $enc\n" . "Comment: $a{comment}\n"
+         . "Public-Lines: $pl\n"  . _ssh_wrap($a{pub},64)
+         . "Private-Lines: $vl\n" . _ssh_wrap($stored,64) . "Private-MAC: $mac\n";
+}
+# --- PPK v3 (Argon2id KDF, HMAC-SHA-256; IV from the KDF block) ---------------#
+sub _ssh_ppk_v3 {
+    my (%a) = @_;
+    require Crypt::Mac::HMAC; require Crypt::Mode::CBC;
+    my $haspass = defined $a{pass} && length $a{pass};
+    my $enc = $haspass ? 'aes256-cbc' : 'none';
+    my $priv = $a{priv};
+    my ($kdf_hdr,$mackey,$ck,$iv) = ('', "\0"x32, undef, undef);
+    if ($haspass) {
+        die "PPK v3 encryption needs Crypt::Argon2 (not installed)\n" unless _ssh_have_argon2();
+        require Crypt::Argon2; Crypt::Argon2->import('argon2id_raw');
+        my $pad = (16 - (length($priv)%16))%16; $priv .= _ssh_rand($pad) if $pad;
+        my $salt  = _ssh_rand(16);
+        my $block = argon2id_raw($a{pass}, $salt, $SSH_A2_PASS, "${SSH_A2_MEM}k", $SSH_A2_PAR, 80);
+        ($ck,$iv,$mackey) = (substr($block,0,32),substr($block,32,16),substr($block,48,32));
+        $kdf_hdr = "Key-Derivation: Argon2id\n" . "Argon2-Memory: $SSH_A2_MEM\n"
+                 . "Argon2-Passes: $SSH_A2_PASS\n" . "Argon2-Parallelism: $SSH_A2_PAR\n"
+                 . "Argon2-Salt: " . unpack('H*',$salt) . "\n";
+    }
+    my $macdata = _ssh_str($a{alg})._ssh_str($enc)._ssh_str($a{comment})._ssh_str($a{pub})._ssh_str($priv);
+    my $mac     = unpack('H*', Crypt::Mac::HMAC::hmac('SHA256',$mackey,$macdata));
+    my $stored  = $haspass ? Crypt::Mode::CBC->new('AES',0)->encrypt($priv,$ck,$iv) : $priv;
+    my $pl = () = _ssh_wrap($a{pub},64) =~ /\n/g;
+    my $vl = () = _ssh_wrap($stored,64) =~ /\n/g;
+    return "PuTTY-User-Key-File-3: $a{alg}\n" . "Encryption: $enc\n" . "Comment: $a{comment}\n"
+         . "Public-Lines: $pl\n" . _ssh_wrap($a{pub},64) . $kdf_hdr
+         . "Private-Lines: $vl\n" . _ssh_wrap($stored,64) . "Private-MAC: $mac\n";
+}
+
+# --- PPK parsing (v2/v3) -> plaintext blobs, MAC-verified --------------------#
+sub _ssh_ppk_fld { my($t,$k)=@_; $t=~/^\Q$k\E:\s*(.*?)\s*$/m; $1 }
+sub _ssh_ppk_blk {
+    my ($t,$kind,$after) = @_; require MIME::Base64;
+    my ($b) = $t =~ /\Q$kind\E-Lines:\s*\d+\n(.*?)$after/s; $b =~ s/\s//g;
+    MIME::Base64::decode_base64($b);
+}
+sub _ssh_parse_ppk {
+    my ($text,$pass) = @_;
+    require Crypt::Digest::SHA1; require Crypt::Mac::HMAC; require Crypt::Mode::CBC;
+    $text =~ s/\r//g;
+    my ($ver,$alg) = $text =~ /PuTTY-User-Key-File-(\d):\s*(\S+)/ or die "not a PuTTY .ppk file\n";
+    my $enc = _ssh_ppk_fld($text,'Encryption'); my $cmt = _ssh_ppk_fld($text,'Comment');
+    my $pub = _ssh_ppk_blk($text,'Public', ($text=~/Key-Derivation/?'Key-Derivation':'Private-Lines'));
+    my $stored = _ssh_ppk_blk($text,'Private','Private-MAC');
+    my $filemac = _ssh_ppk_fld($text,'Private-MAC');
+    my ($ck,$iv,$mackey,$machash);
+    if ($ver==2) {
+        $machash='SHA1';
+        if ($enc eq 'aes256-cbc') {
+            $ck=substr(Crypt::Digest::SHA1::sha1(pack('N',0).$pass),0,20).substr(Crypt::Digest::SHA1::sha1(pack('N',1).$pass),0,12); $iv="\0"x16;
+        }
+        $mackey=Crypt::Digest::SHA1::sha1('putty-private-key-file-mac-key'.($pass//''));
+    } elsif ($ver==3) {
+        $machash='SHA256'; $mackey="\0"x32;
+        if ($enc eq 'aes256-cbc') {
+            die "this encrypted PPK v3 needs Crypt::Argon2 (not installed)\n" unless _ssh_have_argon2();
+            require Crypt::Argon2; Crypt::Argon2->import('argon2id_raw');
+            my $salt = pack('H*', _ssh_ppk_fld($text,'Argon2-Salt'));
+            my $blk = argon2id_raw($pass, $salt, _ssh_ppk_fld($text,'Argon2-Passes'),
+                                   _ssh_ppk_fld($text,'Argon2-Memory').'k', _ssh_ppk_fld($text,'Argon2-Parallelism'), 80);
+            ($ck,$iv,$mackey) = (substr($blk,0,32),substr($blk,32,16),substr($blk,48,32));
+        }
+    } else { die "unsupported PPK version $ver\n"; }
+    my $priv = ($enc eq 'aes256-cbc') ? Crypt::Mode::CBC->new('AES',0)->decrypt($stored,$ck,$iv) : $stored;
+    my $md = _ssh_str($alg)._ssh_str($enc)._ssh_str($cmt)._ssh_str($pub)._ssh_str($priv);
+    my $mac = unpack('H*', Crypt::Mac::HMAC::hmac($machash,$mackey,$md));
+    die "wrong passphrase, or the key file is corrupt\n" if lc($mac) ne lc($filemac//'');
+    return ($alg,$pub,$priv,$cmt);
+}
+sub _ssh_ppk_to_cryptx {
+    my ($alg,$pub,$priv) = @_;
+    # Rebuild the key as an openssh-key-v1 private blob from the PPK fields and let
+    # CryptX import that. Its OpenSSH import is robust for every curve, whereas the
+    # component import ({k,pub_x,pub_y} / {N,e,d,p,q}) mishandles leading-zero field
+    # elements (e.g. secp521r1 coordinates, whose top byte is 0x00 about half the
+    # time). _ssh_gs returns each value as its stored SSH-2 bytes, so _ssh_str (not
+    # _ssh_mpint) re-frames them without disturbing the sign byte.
+    my ($cls, $fields);
+    if ($alg eq 'ssh-rsa') {
+        my $o=0; _ssh_gs(\$pub,\$o); my $e=_ssh_gs(\$pub,\$o); my $N=_ssh_gs(\$pub,\$o);
+        my $p2=0; my $d=_ssh_gs(\$priv,\$p2); my $p=_ssh_gs(\$priv,\$p2);
+        my $q=_ssh_gs(\$priv,\$p2); my $iqmp=_ssh_gs(\$priv,\$p2);
+        # OpenSSH RSA private fields: n, e, d, iqmp, p, q
+        $fields = _ssh_str($N)._ssh_str($e)._ssh_str($d)._ssh_str($iqmp)._ssh_str($p)._ssh_str($q);
+        $cls = 'Crypt::PK::RSA';
+    } elsif ($alg =~ /^ecdsa-sha2-nistp\d+$/) {
+        my $o=0; _ssh_gs(\$pub,\$o); my $curve=_ssh_gs(\$pub,\$o); my $point=_ssh_gs(\$pub,\$o);
+        my $p2=0; my $d=_ssh_gs(\$priv,\$p2);
+        # OpenSSH ECDSA private fields: curve, Q (point), d
+        $fields = _ssh_str($curve)._ssh_str($point)._ssh_str($d);
+        $cls = 'Crypt::PK::ECC';
+    } elsif ($alg eq 'ssh-ed25519') {
+        my $o=0; _ssh_gs(\$pub,\$o); my $point=_ssh_gs(\$pub,\$o);
+        my $p2=0; my $seed=_ssh_gs(\$priv,\$p2);
+        # OpenSSH Ed25519 private fields: pub, seed||pub
+        $fields = _ssh_str($point)._ssh_str($seed.$point);
+        $cls = 'Crypt::PK::Ed25519';
+    } elsif ($alg eq 'ssh-dss') {
+        # DSA: public mpint(p,q,g,y), private mpint(x). Rebuilt from components
+        # (CryptX DSA import has no leading-zero fixed-width issue).
+        my $o=0; _ssh_gs(\$pub,\$o); my $p=_ssh_gs(\$pub,\$o); my $q=_ssh_gs(\$pub,\$o);
+        my $g=_ssh_gs(\$pub,\$o); my $y=_ssh_gs(\$pub,\$o);
+        my $p2=0; my $x=_ssh_gs(\$priv,\$p2);
+        my $pk=Crypt::PK::DSA->new;
+        $pk->import_key({ p=>_ssh_hx($p), q=>_ssh_hx($q), g=>_ssh_hx($g), x=>_ssh_hx($x), y=>_ssh_hx($y) });
+        return $pk;
+    } elsif ($alg eq 'ssh-ed448') {
+        # Ed448: OpenSSH has no ssh-ed448, so rebuild from the raw seed directly
+        # rather than via an openssh-key-v1 blob.
+        my $o=0; _ssh_gs(\$pub,\$o); my $point=_ssh_gs(\$pub,\$o);
+        my $p2=0; my $seed=_ssh_gs(\$priv,\$p2);
+        my $pk=Crypt::PK::Ed448->new; $pk->import_key_raw($seed,'private');
+        return $pk;
+    } else {
+        die "unsupported PPK key type: $alg\n";
+    }
+    my $ossh = _ssh_openssh_priv( alg=>$alg, pub=>$pub, fields=>$fields, comment=>'' );
+    my $pk = $cls->new; $pk->import_key(\$ossh);
+    return $pk;
+}
+# Parse any supported private key (PPK v2/v3, or OpenSSH/PEM) -> (CryptX, comment)
+sub _ssh_load_any {
+    my ($data,$pass) = @_;
+    if ($data =~ /PuTTY-User-Key-File-/) {
+        my ($alg,$pub,$priv,$cmt) = _ssh_parse_ppk($data,$pass);
+        return (_ssh_ppk_to_cryptx($alg,$pub,$priv), $cmt);
+    }
+    # OpenSSH (openssh-key-v1, unencrypted) or PEM PKCS#1/PKCS#8 (incl. encrypted
+    # PKCS#8); CryptX handles these. Encrypted openssh-key-v1 (bcrypt) is not
+    # supported by CryptX and lands in the die below.
+    for my $cls (qw(Crypt::PK::Ed25519 Crypt::PK::Ed448 Crypt::PK::ECC Crypt::PK::DSA Crypt::PK::RSA)) {
+        my $pk = eval {
+            my $x = $cls->new;
+            length($pass) ? $x->import_key(\$data,$pass) : $x->import_key(\$data);
+            $x->is_private ? $x : undef;
+        };
+        return ($pk, undef) if $pk;
+    }
+    die "could not read this key (unsupported format, encrypted OpenSSH key, or wrong passphrase)\n";
+}
+
+# Build all three output files from a CryptX key. Returns a hashref suitable for
+# a conv bundle: { priv, pub, ppk, base, pubtext, fp }.
+sub _ssh_emit {
+    my (%a) = @_;    # pk, comment, pass, ppkver
+    my $pass = defined $a{pass} ? $a{pass} : '';
+    my ($alg,$pub,$ppk_priv,$fields) = _ssh_blobs_for($a{pk});
+    my $ppk = $a{ppkver}==2
+        ? _ssh_ppk_v2(alg=>$alg,pub=>$pub,priv=>$ppk_priv,comment=>$a{comment},pass=>$pass)
+        : _ssh_ppk_v3(alg=>$alg,pub=>$pub,priv=>$ppk_priv,comment=>$a{comment},pass=>$pass);
+    my $pubtext = _ssh_openssh_pub($pub,$a{comment});
+
+    # OpenSSH private key. Unencrypted -> openssh-key-v1 (all key types). With a
+    # passphrase, encrypt it so the download is not an unprotected key: CryptX
+    # can passphrase-encrypt RSA/DSA/ECDSA PEM (OpenSSH loads these), but NOT the
+    # EdDSA keys (no password-protected PKCS#8 yet). For an encrypted Ed25519 /
+    # Ed448 we therefore withhold the OpenSSH private - the encrypted .ppk still
+    # carries it.
+    my $cls = ref $a{pk};
+    my $is_eddsa = ( $cls eq 'Crypt::PK::Ed25519' || $cls eq 'Crypt::PK::Ed448' );
+    my ($priv, $priv_enc, $priv_note, $priv_fmt) = (undef, 0, undef, 'openssh');
+    if ( length $pass )
+    {
+        if ( $is_eddsa )          # CryptX cannot passphrase-encrypt an EdDSA PEM yet
+        {
+            $priv_note = 'eddsa_no_enc';
+        }
+        else
+        {
+            my $pem = eval { $a{pk}->export_key_pem('private', $pass, 'AES-256-CBC') };
+            if ( defined $pem && length $pem ) { $priv = $pem; $priv_enc = 1; $priv_fmt = 'pem'; }
+            else { $priv_note = 'enc_failed'; }
+        }
+    }
+    elsif ( $cls eq 'Crypt::PK::Ed448' )
+    {
+        # OpenSSH has no ssh-ed448, so an openssh-key-v1 would be unreadable. Emit a
+        # PKCS#8 PEM instead (OpenSSL 1.1.1+/3.x and other libraries read Ed448).
+        $priv = eval { $a{pk}->export_key_pem('private') };
+        $priv_fmt = 'pem';
+        $priv_note = 'ed448_pem' if defined $priv;
+    }
+    else
+    {
+        $priv = _ssh_openssh_priv(alg=>$alg,pub=>$pub,fields=>$fields,comment=>$a{comment});
+    }
+
+    require Crypt::Digest::SHA256; require MIME::Base64;
+    my $fpb = MIME::Base64::encode_base64(Crypt::Digest::SHA256::sha256($pub),''); $fpb =~ s/=+$//;
+    return { priv=>$priv, priv_enc=>$priv_enc, priv_note=>$priv_note, priv_fmt=>$priv_fmt,
+             pub=>$pubtext, ppk=>$ppk, pubtext=>$pubtext, fp=>"SHA256:$fpb", alg=>$alg };
+}
+
+# The SSH Key-tools form (rendered inside the shared tool-page frame).
+sub _form_sshkey
+{
+  my $query = shift;
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">SSH Key-tools</h2>\n};
+  print qq{<p class="rev-detail">Generate a new SSH key, or convert an existing one between }
+      . qq{OpenSSH and PuTTY (<code>.ppk</code>) format. Both formats are produced at once, }
+      . qq{with an optional passphrase. Everything runs locally with CryptX.</p>\n};
+
+  unless ( is_https($query) )
+  {
+    print qq{<div class="conv-caution">}
+        . esc( 'SSH Key-tools are available over HTTPS only, because they produce '
+             . 'private-key material.' )
+        . qq{</div>\n</div>\n};
+    return;
+  }
+
+  my $no_argon = _ssh_have_argon2() ? 0 : 1;
+  my $enc_note = $no_argon
+    ? qq{ <span class="rev-detail">(v3 <em>encryption</em> needs <code>Crypt::Argon2</code>, }
+      . qq{not installed here &ndash; an encrypted v3 request is written as a }
+      . qq{v2-encrypted <code>.ppk</code> instead)</span>}
+    : '';
+
+  # ---- Generate -----------------------------------------------------------
+  print qq{<h3 class="tool-subhead">Generate a new key</h3>\n};
+  # Dated key-type advisory. Worded neutrally; nothing is publicly broken. Edit
+  # $SSH_KEYTYPE_ADVISORY (below the engine) to change the text/date in one place.
+  print qq{<div class="ssh-advisory">} . $SSH_KEYTYPE_ADVISORY . qq{</div>\n}
+      if defined $SSH_KEYTYPE_ADVISORY && length $SSH_KEYTYPE_ADVISORY;
+  print qq{<div class="ssh-note">} . $SSH_DEFAULT_NOTE . qq{</div>\n}
+      if defined $SSH_DEFAULT_NOTE && length $SSH_DEFAULT_NOTE;
+  print $query->start_form( -method => 'POST' );
+  print qq{<input type="hidden" name="p_sshkey_gen" value="1">\n};
+  print qq{<div class="file-row"><label for="p_ssh_type">Key type: </label>}
+      . qq{<select name="p_ssh_type" id="p_ssh_type">}
+      . qq{<option value="rsa">RSA</option>}
+      . qq{<option value="eddsa">EdDSA</option>}
+      . qq{<option value="ecdsa">ECDSA (NIST)</option>}
+      . qq{<option value="dsa">DSA (legacy)</option></select></div>\n};
+  # Sub-option per key type (shown by JS to match the key type; all visible without JS).
+  print qq{<div class="file-row ssh-subrow" data-for="eddsa" id="ssh-row-eddsa">}
+      . qq{<label for="p_ssh_eddsa">EdDSA curve: </label>}
+      . qq{<select name="p_ssh_eddsa" id="p_ssh_eddsa">}
+      . qq{<option value="ed25519">Ed25519 (255 bits)</option>}
+      . qq{<option value="ed448">Ed448 (448 bits)</option></select></div>\n};
+  print qq{<div class="file-row ssh-subrow" data-for="ecdsa" id="ssh-row-ecdsa">}
+      . qq{<label for="p_ssh_curve">ECDSA curve: </label>}
+      . qq{<select name="p_ssh_curve" id="p_ssh_curve">}
+      . qq{<option value="nistp256">nistp256</option>}
+      . qq{<option value="nistp384">nistp384</option>}
+      . qq{<option value="nistp521">nistp521</option></select></div>\n};
+  print qq{<div class="file-row ssh-subrow" data-for="rsa" id="ssh-row-rsa">}
+      . qq{<label for="p_ssh_bits">RSA size: </label>}
+      . qq{<select name="p_ssh_bits" id="p_ssh_bits">}
+      . qq{<option value="2048">2048</option>}
+      . qq{<option value="3072">3072</option>}
+      . qq{<option value="4096" selected>4096</option></select></div>\n};
+  # Deprecation / interoperability warnings (revealed by JS for the selected type).
+  print qq{<div class="conv-caution ssh-warn" id="ssh-warn-ed448" hidden>}
+      . esc( 'Ed448 is a standard SSH key type (RFC 8709) supported by PuTTY / Pageant, '
+           . 'but OpenSSH does not implement ssh-ed448 (as of 2026). The .ppk works with '
+           . 'PuTTY; the private key is provided as a PKCS#8 PEM for OpenSSL and other '
+           . 'libraries that accept Ed448.' ) . qq{</div>\n};
+  print qq{<div class="conv-caution ssh-warn" id="ssh-warn-dsa" hidden>}
+      . esc( 'DSA (ssh-dss) is obsolete and weak: OpenSSH disabled it by default in '
+           . '7.0 (2015) and removed it entirely in 10.0 (2025). It is fixed at 1024 '
+           . 'bits. Generate it only for legacy systems that still require ssh-dss.' )
+      . qq{</div>\n};
+  print qq{<div class="file-row"><label for="p_ssh_comment">Comment: </label>}
+      . qq{<input type="text" name="p_ssh_comment" id="p_ssh_comment" class="pw-input" }
+      . qq{value="decode_cer" maxlength="120"></div>\n};
+  print qq{<div class="file-row"><label for="p_ssh_pass">Passphrase: </label>}
+      . qq{<input type="password" name="p_ssh_pass" id="p_ssh_pass" class="pw-input" }
+      . qq{autocomplete="off" maxlength="128"> }
+      . qq{<span class="rev-detail">(optional; encrypts the private key)</span></div>\n};
+  print qq{<div class="file-row"><label for="p_ssh_ppkver">PPK version: </label>}
+      . qq{<select name="p_ssh_ppkver" id="p_ssh_ppkver">}
+      . qq{<option value="3">3 (modern; Argon2id)</option>}
+      . qq{<option value="2">2 (legacy; wide compatibility)</option></select>$enc_note</div>\n};
+  print qq{<div class="action-row">};
+  print $query->submit( -name => 'p_sshkey_gen', -value => 'Generate key', -class => 'btn' );
+  print qq{</div>\n};
+  print $query->end_form;
+
+  # Make the sub-option and the warnings follow the chosen key type.
+  print qq{<script nonce="$CSP_NONCE">\n};
+  print <<'SSHJS';
+(function(){
+  var t = document.getElementById('p_ssh_type');
+  var ed = document.getElementById('p_ssh_eddsa');
+  if (!t) return;
+  function upd(){
+    var v = t.value, rows = document.querySelectorAll('.ssh-subrow'), i;
+    for (i = 0; i < rows.length; i++){
+      var on = (rows[i].getAttribute('data-for') === v);
+      rows[i].classList.toggle('ssh-disabled', !on);     /* gray it out */
+      var sel = rows[i].querySelector('select');
+      if (sel) sel.disabled = !on;                       /* and skip it on submit */
+    }
+    var wd = document.getElementById('ssh-warn-dsa');   if (wd) wd.hidden = (v !== 'dsa');
+    var we = document.getElementById('ssh-warn-ed448');
+    if (we) we.hidden = !(v === 'eddsa' && ed && ed.value === 'ed448');
+  }
+  t.addEventListener('change', upd);
+  if (ed) ed.addEventListener('change', upd);
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', upd);
+  upd();
+  })();
+SSHJS
+  print qq{</script>\n};
+
+  # ---- Convert ------------------------------------------------------------
+  print qq{<h3 class="tool-subhead">Convert an existing key</h3>\n};
+  print qq{<p class="rev-detail">Upload or paste a private key &ndash; a PuTTY }
+      . qq{<code>.ppk</code> (v2 or v3), or an OpenSSH / PEM private key &ndash; and download it }
+      . qq{in the other format. The output passphrase may differ from the input, so this also }
+      . qq{sets, changes or removes a passphrase. (Encrypted <code>openssh-key-v1</code> input }
+      . qq{is not supported; use an unencrypted OpenSSH key, a PEM, or a <code>.ppk</code>.)</p>\n};
+  print $query->start_multipart_form( -method => 'POST' );
+  print qq{<input type="hidden" name="p_sshkey_conv" value="1">\n};
+  print qq{<div class="file-row"><label for="p_sshkey_file">Key file: </label>}
+      . qq{<input type="file" name="p_sshkey_file" id="p_sshkey_file"></div>\n};
+  print _upload_limit_hint();
+  print qq{<div class="file-row"><label for="p_sshkey_text">or paste key: </label>}
+      . qq{<textarea name="p_sshkey_text" id="p_sshkey_text" class="cer-input" rows="8" }
+      . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+  print qq{<div class="file-row"><label for="p_sshkey_inpass">Input passphrase: </label>}
+      . qq{<input type="password" name="p_sshkey_inpass" id="p_sshkey_inpass" class="pw-input" }
+      . qq{autocomplete="off" maxlength="128"> <span class="rev-detail">(if the input is encrypted)</span></div>\n};
+  print qq{<div class="file-row"><label for="p_ssh_pass2">Output passphrase: </label>}
+      . qq{<input type="password" name="p_ssh_pass2" id="p_ssh_pass2" class="pw-input" }
+      . qq{autocomplete="off" maxlength="128"> <span class="rev-detail">(optional; blank = unencrypted output)</span></div>\n};
+  print qq{<div class="file-row"><label for="p_ssh_ppkver2">Output PPK version: </label>}
+      . qq{<select name="p_ssh_ppkver2" id="p_ssh_ppkver2">}
+      . qq{<option value="3">3 (modern; Argon2id)</option>}
+      . qq{<option value="2">2 (legacy)</option></select>$enc_note</div>\n};
+  print qq{<div class="action-row">};
+  print $query->submit( -name => 'p_sshkey_conv', -value => 'Convert key', -class => 'btn' );
+  print qq{</div>\n};
+  print $query->end_form;
+
+  print qq{</div>\n};
+}
+
+# A small styled error page for the SSH Key-tools, with a link back to the form.
+sub _sshkey_err
+{
+  my ( $query, $msg ) = @_;
+  $msg =~ s/\s+$//;
+  page_head( $query, no_store => 1 );
+  print "<h1>SSH Key-tools</h1>\n";
+  print qq{<div class="tool-section"><div class="cert-error">} . esc($msg) . qq{</div>\n}
+      . qq{<p class="rev-detail"><a class="btn" href="} . _tool_url('sshkey')
+      . qq{">Back to SSH Key-tools</a></p></div>\n};
+  page_foot( $query, new_query => 1 );
+}
+
+# Process a generate or convert submission and render the results + download panel.
+sub sshkey_result_page
+{
+  my $query = shift;
+  unless ( is_https($query) && _ssh_have() )
+  {
+    return _sshkey_err( $query,
+        $ENABLE_SSH_KEY
+          ? 'SSH Key-tools require HTTPS and the CryptX modules, which are not available.'
+          : 'SSH Key-tools are disabled on this server ($ENABLE_SSH_KEY is off).' );
+  }
+
+  my $is_conv = defined $query->param('p_sshkey_conv');
+
+  my $ppkver = $is_conv ? $query->param('p_ssh_ppkver2') : $query->param('p_ssh_ppkver');
+  $ppkver = ( defined $ppkver && $ppkver eq '2' ) ? 2 : 3;
+  my $pass = $is_conv ? $query->param('p_ssh_pass2') : $query->param('p_ssh_pass');
+  $pass = '' unless defined $pass;
+  $pass = substr( $pass, 0, 128 );
+
+  my $comment = $query->param('p_ssh_comment');
+  $comment = '' unless defined $comment;
+  $comment =~ s/[\x00-\x1f\x7f]+/ /g;
+  $comment =~ s/^\s+|\s+$//g;
+  $comment = substr( $comment, 0, 120 );
+
+  my ( $pk, $err, @notes );
+  if ( $is_conv )
+  {
+    my $data = '';
+    my $fh = eval { $query->upload('p_sshkey_file') };
+    if ($fh) { local $/; binmode $fh; my $d = <$fh>; $data = $d if defined $d; }
+    unless ( length $data )
+    {
+      my $txt = $query->param('p_sshkey_text');
+      $data = $txt if defined $txt && length $txt;
+    }
+    unless ( length $data ) { return _sshkey_err( $query, 'No key provided - upload a file or paste a key.' ); }
+    my $inpass = $query->param('p_sshkey_inpass'); $inpass = '' unless defined $inpass;
+    $inpass = substr( $inpass, 0, 128 );
+    my $srccmt;
+    eval { ( $pk, $srccmt ) = _ssh_load_any( $data, $inpass ); 1 } or $err = $@;
+    _ssh_wipe( $inpass );        # input passphrase no longer needed
+    _ssh_wipe( $data );          # uploaded/pasted key bytes (may be an unenc. private key)
+    $comment = $srccmt if !length($comment) && defined $srccmt && length $srccmt;
+    $comment = 'decode_cer' unless length $comment;
+  }
+  else
+  {
+    $comment = 'decode_cer' unless length $comment;
+    my $type = lc( $query->param('p_ssh_type') // 'rsa' );
+    $type = 'rsa' unless $type =~ /^(rsa|dsa|ecdsa|eddsa)$/;
+    eval {
+      if ( $type eq 'rsa' )
+      {
+        my $bits = $query->param('p_ssh_bits');
+        $bits = 4096 unless defined $bits && $bits =~ /^(2048|3072|4096)$/;
+        $pk = Crypt::PK::RSA->new; $pk->generate_key( $bits / 8, 65537 );
+      }
+      elsif ( $type eq 'dsa' )
+      {
+        # ssh-dss is standardised at 1024-bit p / 160-bit q (the only size any
+        # SSH implementation ever interoperated on).
+        $pk = Crypt::PK::DSA->new; $pk->generate_key( 20, 128 );
+      }
+      elsif ( $type eq 'ecdsa' )
+      {
+        my $cv = $query->param('p_ssh_curve');
+        $cv = 'nistp256' unless defined $cv && $cv =~ /^nistp(256|384|521)$/;
+        $pk = Crypt::PK::ECC->new; $pk->generate_key($cv);
+      }
+      else   # eddsa: Ed25519 (default) or Ed448
+      {
+        my $ed = lc( $query->param('p_ssh_eddsa') // 'ed25519' );
+        if ( $ed eq 'ed448' ) { $pk = Crypt::PK::Ed448->new;   $pk->generate_key; }
+        else                  { $pk = Crypt::PK::Ed25519->new; $pk->generate_key; }
+      }
+      1;
+    } or $err = $@;
+  }
+
+  return _sshkey_err( $query, $err ) if $err;
+  return _sshkey_err( $query, 'Key generation failed.' ) unless $pk;
+
+  # Graceful degrade: a v3-ENCRYPTED request without Crypt::Argon2 -> v2.
+  if ( $ppkver == 3 && length($pass) && !_ssh_have_argon2() )
+  {
+    $ppkver = 2;
+    push @notes, 'PPK v3 encryption needs Crypt::Argon2 (not installed here); '
+               . 'produced a v2-encrypted .ppk instead.';
+  }
+
+  my $out;
+  eval { $out = _ssh_emit( pk => $pk, comment => $comment, pass => $pass, ppkver => $ppkver ); 1 }
+    or return _sshkey_err( $query, $@ );
+
+  # Predictable OpenSSH-style filenames from the algorithm.
+  my %idn = ( 'ssh-rsa' => 'id_rsa', 'ssh-dss' => 'id_dsa',
+              'ssh-ed25519' => 'id_ed25519', 'ssh-ed448' => 'id_ed448' );
+  my $base = $idn{ $out->{alg} } || ( $out->{alg} =~ /ecdsa/ ? 'id_ecdsa' : 'id_key' );
+  $out->{base} = $base;
+
+  if ( $out->{priv_note} && $out->{priv_note} eq 'eddsa_no_enc' )
+  {
+    push @notes, 'The OpenSSH private key for an encrypted EdDSA (Ed25519 / Ed448) '
+               . 'key is not offered here (CryptX cannot passphrase-encrypt it yet). '
+               . 'The encrypted .ppk carries the key; or generate without a passphrase '
+               . 'to get an OpenSSH private key.';
+  }
+  elsif ( $out->{priv_note} && $out->{priv_note} eq 'enc_failed' )
+  {
+    push @notes, 'Could not passphrase-encrypt the OpenSSH private key on this host; '
+               . 'it is not offered. The encrypted .ppk carries the key.';
+  }
+
+  # Deprecation / interoperability notes, by algorithm (shown for both generate
+  # and convert, since the key type is what matters).
+  if ( $out->{alg} eq 'ssh-dss' )
+  {
+    push @notes, 'DSA (ssh-dss) is obsolete: OpenSSH disabled it by default in 7.0 '
+               . '(2015) and removed it entirely in 10.0 (2025). It is fixed at 1024 '
+               . 'bits. Use it only for legacy systems that still require ssh-dss.';
+  }
+  elsif ( $out->{alg} eq 'ssh-ed448' )
+  {
+    push @notes, 'Ed448 is a standard SSH key type (RFC 8709) supported by PuTTY / '
+               . 'Pageant, but OpenSSH does not implement ssh-ed448 (as of 2026). The '
+               . '.ppk works with PuTTY; the private key is provided as a PKCS#8 PEM for '
+               . 'OpenSSL and other libraries that accept Ed448.';
+  }
+
+  # Stash the three files server-side; the browser gets only an opaque token.
+  conv_tmp_reap();
+  my $tok = conv_bundle_store( {
+      ssh => { ppk => $out->{ppk}, priv => $out->{priv}, pub => $out->{pub}, base => $base },
+      cn  => $comment,
+  } );
+
+  page_head( $query, no_store => 1 );
+  print _tool_topnav( $query, 'sshkey' );
+  print "<h1>SSH key ready</h1>\n";
+  print qq{<div class="tool-section conv-section">\n};
+  print qq{<div class="conv-caution">The <strong>private key</strong> files below contain your }
+      . qq{key material. They are built on demand and streamed only to you over this HTTPS }
+      . qq{connection (<code>Cache-Control: no-store</code>). The key is held server-side }
+      . qq{<strong>only as ciphertext</strong> for about } . esc( _conv_ttl_human() )
+      . qq{, then discarded.</div>\n};
+  for my $n (@notes) { print qq{<p class="rev-detail">} . esc($n) . qq{</p>\n}; }
+
+  print qq{<h2 class="tool-section-title">} . esc( $is_conv ? 'Converted key' : 'New key' )
+      . qq{ &ndash; } . esc( $out->{alg} ) . qq{</h2>\n};
+  print qq{<p class="rev-detail">Fingerprint: <code>} . esc( $out->{fp} ) . qq{</code></p>\n};
+  print qq{<p class="rev-detail">Public key (safe to share):</p>\n};
+  print qq{<pre class="ssh-pub">} . esc( $out->{pubtext} ) . qq{</pre>\n};
+
+  unless ( defined $tok )
+  {
+    print qq{<div class="cert-error">Could not create a secure download session &ndash; }
+        . qq{please retry.</div>\n</div>\n};
+    page_foot( $query, new_query => 1 );
+    return;
+  }
+
+  print $query->start_form( -method => 'POST' );
+  print qq{<input type="hidden" name="p_allowconv" value="1">\n};
+  print qq{<input type="hidden" name="cv_token" value="$tok">\n};
+  my $item = sub {
+    my ( $val, $label, $desc ) = @_;
+    print qq{<div class="conv-item">}
+        . qq{<button type="submit" name="dl" value="$val" class="btn conv-btn">} . esc($label) . qq{</button>}
+        . qq{<span class="conv-desc">$desc</span></div>\n};
+  };
+  my $penc = length($pass) ? ', passphrase-protected' : '';
+  $item->( 'ssh_ppk', 'PuTTY .ppk', "PuTTY private key (<code>$base.ppk</code>), v$ppkver$penc" );
+  if ( defined $out->{priv} )
+  {
+    my ( $label, $pd );
+    if ( $out->{priv_fmt} eq 'pem' && !$out->{priv_enc} )
+    {
+      $label = 'PEM private';
+      $pd = "PKCS#8 PEM private key (<code>$base</code>) &ndash; for OpenSSL / libraries "
+          . "(OpenSSH has no ssh-ed448 as of 2026)";
+    }
+    elsif ( $out->{priv_enc} )
+    {
+      $label = 'OpenSSH private';
+      $pd = "OpenSSH private key (<code>$base</code>), passphrase-protected (encrypted PEM)";
+    }
+    else
+    {
+      $label = 'OpenSSH private';
+      $pd = "OpenSSH private key (<code>$base</code>)";
+    }
+    $item->( 'ssh_priv', $label, $pd );
+  }
+  $item->( 'ssh_pub', 'OpenSSH public', "OpenSSH public key (<code>$base.pub</code>) &ndash; for <code>authorized_keys</code>" );
+  print $query->end_form;
+  print qq{</div>\n};
+  print ttl_countdown_html();            # server-side key bundle: show its TTL
+
+  # Best-effort scrub of the plaintext passphrase and private-key scalars before
+  # they leave scope. The at-rest copy in the conv bundle is ciphertext (0600,
+  # TTL-reaped); this just shortens how long plaintext lingers in a persistent
+  # (mod_perl) interpreter. It is NOT a hard guarantee - Perl may hold copies we
+  # cannot reach (CGI param store, copy-on-write, realloc).
+  _ssh_wipe( $pass );
+  _ssh_wipe( $out->{priv} ) if defined $out->{priv};
+  _ssh_wipe( $out->{ppk} );
+
+  page_foot( $query, new_query => 1 );
+}
+
+# Overwrite a scalar's buffer in place with NULs (best-effort; see caller).
+sub _ssh_wipe { return unless defined $_[0] && length $_[0]; substr( $_[0], 0 ) = "\0" x length $_[0]; }
+
 sub handle_download
 {
   my $query = shift;
@@ -14827,6 +15671,34 @@ sub handle_download
     page_foot( $query, new_query => 1 );
     return 1;
   }
+
+  # SSH Key-tools downloads: the bundle carries an {ssh} sub-hash with the three
+  # rendered files. Served here (HTTPS + p_allowconv already enforced above).
+  if ( $act =~ /^ssh_(ppk|priv|pub)$/ )
+  {
+    my $s = $bundle->{ssh};
+    unless ( $s && ref $s eq 'HASH' )
+    {
+      page_head( $query, no_store => 1 );
+      print "<h1>Download session expired</h1>\n";
+      print qq{<div class="tool-section conv-section"><div class="conv-caution">}
+          . esc( 'This download link has expired or is no longer valid. SSH key '
+               . 'material is kept on the server only for a short time.' )
+          . qq{</div></div>\n};
+      page_foot( $query, new_query => 1 );
+      return 1;
+    }
+    my $base = ( defined $s->{base} && length $s->{base} ) ? $s->{base} : 'id_key';
+    if ( $act eq 'ssh_ppk' ) {
+      stream_download( $query, "$base.ppk", 'application/octet-stream', $s->{ppk} );
+    } elsif ( $act eq 'ssh_priv' ) {
+      stream_download( $query, $base, 'application/octet-stream', $s->{priv} );
+    } else {
+      stream_download( $query, "$base.pub", 'text/plain; charset=us-ascii', $s->{pub} );
+    }
+    return 1;
+  }
+
   my $key   = defined $bundle->{key}   ? $bundle->{key}   : '';
   my $leaf  = defined $bundle->{cert}  ? $bundle->{cert}  : '';
   my $inter = defined $bundle->{inter} ? $bundle->{inter} : '';
@@ -17831,6 +18703,12 @@ if ( defined $query->param('p_cms')
 if ( defined $query->param('p_jwk')
      || _norm_tool( scalar $query->param('tool') ) eq 'jwk' )
 { jwk_decode_page($query); %CRL_MEM = (); exit 0; }
+
+# SSH Key-tools: a generate or convert submission renders its own results page
+# (with the download panel) and exits. The empty ?tool=sshkey form is rendered
+# by the shared tool-page frame via _form_sshkey, like the other tile forms.
+if ( defined $query->param('p_sshkey_gen') || defined $query->param('p_sshkey_conv') )
+{ sshkey_result_page($query); %CRL_MEM = (); exit 0; }
 
 # Input may be pasted text and/or uploaded files, each of which may be PEM,
 # PKCS#7, or binary DER. normalize_blob() converts everything to PEM text; the

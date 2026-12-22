@@ -103,6 +103,24 @@ code,.mono{font-family:var(--font-mono);}
 .conv-desc code{font-size:0.95em;}
 .pw-sm{min-width:11em;margin-left:0.3em;}
 @media(max-width:640px){.conv-item{flex-wrap:wrap;}.conv-btn{min-width:0;width:100%;}}
+/* SSH Key-tools: sub-section heading and the inline public-key block */
+.tool-subhead{margin:1.2em 0 0.5em;font-size:1.05em;color:var(--color-accent-dark);
+  border-top:1px solid var(--color-border);padding-top:0.9em;}
+.ssh-pub{font-family:var(--font-mono);font-size:0.85em;white-space:pre-wrap;word-break:break-all;
+  background:var(--color-code-bg,#f4f6f8);border:1px solid var(--color-border);
+  border-radius:4px;padding:0.6em 0.8em;margin:0.3em 0 0.9em;}
+/* a key-type sub-option that does not apply to the selected type: visible but grayed */
+.ssh-subrow.ssh-disabled{opacity:0.45;}
+.ssh-subrow.ssh-disabled label{color:var(--color-muted);}
+/* neutral, dated key-type advisory above the generator */
+.ssh-advisory{font-size:0.9em;line-height:1.45;color:var(--color-fg,#222);
+  background:var(--color-code-bg,#f4f6f8);border:1px solid var(--color-border);
+  border-left:4px solid var(--color-accent,#2d8fef);border-radius:4px;
+  padding:0.6em 0.8em;margin:0.4em 0 0.9em;}
+.ssh-advisory code{font-size:0.95em;}
+.ssh-note{font-size:0.85em;line-height:1.4;color:var(--color-muted,#555);
+  margin:-0.5em 0 0.9em;padding:0 0.1em;}
+.ssh-note code{font-size:0.95em;}
 /* file picker row under the PEM textarea */
 .file-row{margin-top:0.5em;display:flex;flex-wrap:wrap;align-items:center;gap:0.4em;}
 /* upload-size hint + client-side "too large" message */
@@ -361,6 +379,14 @@ footer.app-footer a:focus-visible,
 .tool-tile-head .tile-ic{width:20px;height:20px;flex:0 0 auto;}
 .tool-tile-body{padding:0.7em 0.75em;color:#3a4a42;font-size:0.9em;line-height:1.5;flex:1;}
 .tool-tile-foot{padding:0 0.75em 0.8em;}
+/* Security notice below the tile grid: key material is cached encrypted (HTTPS). */
+.tiles-seznote{display:flex;align-items:flex-start;gap:0.8em;margin:1.1em 0 0;
+     background:var(--color-warn-bg);color:var(--color-warn);
+     border:1px solid var(--color-warn-border);border-left:5px solid var(--color-warn-border);
+     border-radius:4px;padding:0.75em 1em;font-size:0.9em;line-height:1.5;}
+.tiles-seznote .warn-ic{width:26px;height:26px;flex:0 0 auto;margin-top:0.05em;}
+.tiles-seznote strong{color:#6b5500;}
+.tiles-seznote .ttl{font-weight:700;color:#6b5500;}
 .tool-topnav{display:flex;align-items:center;gap:0.7em;margin:0 0 1rem;}
 .btn-tools{background:#fff;color:var(--color-accent);border:1px solid var(--color-accent-border);}
 .btn-tools:hover{background:var(--color-accent-bg);color:var(--color-accent-dark);}

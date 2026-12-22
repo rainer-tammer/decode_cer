@@ -1,4 +1,4 @@
-decode_cer version 1.4.4
+decode_cer version 1.4.5
 
 decode_cer in a container
 =========================
@@ -139,7 +139,7 @@ build context.
   Fetched by: dnf
 
   What: Perl modules, Crypt::X509, Crypt::OpenSSL::X509/PKCS12, Crypt::PKCS10,
-	CryptX, CGI, IO::Socket::SSL, LWP, …
+	CryptX, Crypt::Argon2 (SSH PPK v3), CGI, IO::Socket::SSL, LWP, …
   From: CPAN
   Fetched by: cpanm
 
@@ -216,6 +216,13 @@ set here.
   Notes: 1 shows the "Check a live server" tab (live TLS inspector). Off by
 	 default - it makes the container open outbound TLS connections; egress
 	 uses the proxy above
+
+  Key: ENABLE_SSH_KEY
+  Edit?: optional
+  Notes: The "SSH Key-tools" tab (generate/convert SSH keys, OpenSSH + PuTTY
+	 .ppk). On by default; set 0 to hide. Entirely local (no outbound),
+	 HTTPS-only. PPK v3 encryption uses Crypt::Argon2 (installed in the
+	 image)
 
   Key: ENABLE_AIA_FETCH
   Edit?: optional

@@ -161,7 +161,12 @@ function lives and what it returns.
     (`Crypt::X509::CRL`), `$HAVE_PKCS12`, `$HAVE_JSON`, `$HAVE_OPENSSL` and
     `$OPENSSL_VER`, `$HAVE_KEYTOOL`, `$HAVE_PDF` (`PDF::API2`, for the PDF report
     export). Features gate on these so a missing dependency hides a tool instead
-    of crashing it.
+    of crashing it. The **SSH Key-tools** add two *lazy* probes used only when
+    `$ENABLE_SSH_KEY` is set — `_ssh_have()` (the CryptX key classes +
+    `Crypt::Mode::CBC`/`Crypt::Mac::HMAC`/`Crypt::PRNG`) and `_ssh_have_argon2()`
+    (`Crypt::Argon2`, required for PuTTY PPK v3 *encryption*; without it an
+    encrypted v3 request degrades to v2). Both are memoised (`$_SSH_HAVE`,
+    `$_SSH_ARGON2`).
   - **Request-scoped globals**, marked with a comment "request-scoped" at their
     declaration: `$CHECK_HOST`, `$IDENTITY_STRICT`, `$CHECK_PURPOSE`,
     `$VALIDATE_TRUST`, `$REQ_TOOL`, `$REQ_WRITE_OK`, `%OCSP_MEM`,
@@ -708,6 +713,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `95-email-config` | `prime_trust.pl --email` config fallback (`_merge_smtp_cfg`) |
 | `89-e2e-cgi` | end-to-end: run the real CGI with a pasted cert, assert the HTML |
 | `96-pdf-report` | end-to-end PDF report export (`cert_fields` -> `report_pdf` -> `?pdf=`) |
+| `97-sshkey` | SSH Key-tools engine: generate/convert RSA/ECDSA/Ed25519 in OpenSSH + PuTTY `.ppk` (v2/v3), MAC self-check, round-trips (`_ssh_*`) |
 
 ## 15. How to add things
 

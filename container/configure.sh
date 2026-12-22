@@ -106,6 +106,7 @@ put "$ENV_FILE" PRIME_ARGS "$PRIME_ARGS" "="   # always write (empty clears it)
 echo
 echo "-- application (decode_cer.cfg) --"
 ask ENABLE_ONLINE_CHECK "Enable the online TLS inspector tab (1/0)" "$(cur "$CFG_FILE" ENABLE_ONLINE_CHECK)"
+ask ENABLE_SSH_KEY      "Enable the SSH Key-tools tab (generate/convert SSH keys) (1/0)" "$(cur "$CFG_FILE" ENABLE_SSH_KEY)"
 ask ENABLE_AIA_FETCH    "Offer AIA caIssuers fetch of missing issuers (1/0)" "$(cur "$CFG_FILE" ENABLE_AIA_FETCH)"
 ask RATE_CIPHERS        "Rate cipher suites against the Mozilla TLS profiles (1/0)" "$(cur "$CFG_FILE" RATE_CIPHERS)"
 ask ENABLE_PROXY        "Use a forward proxy for outbound checks (1/0)" "$(cur "$CFG_FILE" ENABLE_PROXY)"
@@ -114,6 +115,7 @@ ask LOCAL_NETWORK       "Internal domains/subnets (proxy exclude, comma-sep)" "$
 ask CONTACT_EMAIL       "Contact e-mail (shown in the UI footer)"   "$(cur "$CFG_FILE" CONTACT_EMAIL)"
 
 put "$CFG_FILE" ENABLE_ONLINE_CHECK "$ENABLE_ONLINE_CHECK" " = "
+put "$CFG_FILE" ENABLE_SSH_KEY      "$ENABLE_SSH_KEY"      " = "
 put "$CFG_FILE" ENABLE_PROXY        "$ENABLE_PROXY"        " = "
 put "$CFG_FILE" PROXY               "$PROXY"               " = "
 put "$CFG_FILE" LOCAL_NETWORK       "$LOCAL_NETWORK"       " = "

@@ -18,6 +18,9 @@ BEGIN {
 require "$FindBin::Bin/testlib.pl";
 
 our ( $ProgName, $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK, $HAVE_JSON );
+# SSH Key-tools tile is gated by _ssh_have(), which returns 0 unless
+# $ENABLE_SSH_KEY is set - so the tile stays hidden in these tile tests.
+our ( $ENABLE_SSH_KEY, $_SSH_HAVE );
 $ProgName = 'decode_cer.mpl';
 
 our $CA_VIEWER_ON = 1;                 # gates the Cached CA Viewer tile in tests
@@ -29,6 +32,7 @@ our $CA_VIEWER_ON = 1;                 # gates the Cached CA Viewer tile in test
 our $CIPHER_POLICY_FILE = '';
 our $CIPHER_POLICY_URL  = '';
 our $TRUSTED_CA_DIR     = '/nonexistent-trust-dir';
+our $CONV_BUNDLE_TTL    = 600;         # drives the "N minutes" key-cache notice
 no warnings 'redefine', 'once';
 *main::esc        = sub { my $s = $_[0]; defined $s ? $s : '' };
 *main::is_https   = sub { $_[0] && $_[0]->{https} ? 1 : 0 };
@@ -37,7 +41,8 @@ use warnings 'redefine', 'once';
 
 main::load_decls(
     'sub _norm_tool', 'sub _tool_url', 'sub _current_tool',
-    'sub _tool_defs', 'sub _tile_icon', 'sub _render_tiles',
+    'sub _tool_defs', 'sub _tile_icon', 'sub _render_tiles', 'sub _conv_ttl_human',
+    'sub _ssh_have',
     'sub _deploy_env',   # _render_tiles' probe gate uses this for the mode
     'sub _rwprobe_enabled',   # _render_tiles' ?rwprobe=1 gate calls this
     'sub _primed_data_alerts', 'sub _primed_data_status',  # reference-data warning box
@@ -118,6 +123,31 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     like( $out, qr/<svg class="tile-ic"/,     'tile carries an inline icon' );
     is( scalar( () = $out =~ /class="tool-tile"/g ), 8,
         'one tile per available tool (decode + csr + online + cms + cisco + truststore + refdata + glossary here)' );
+    unlike( $out, qr/tiles-seznote/, 'no key-cache security notice over plain HTTP' );
+}
+
+#--- key-cache security notice (HTTPS only) -----------------------------------
+{
+    is( _conv_ttl_human(), '10 minutes', '_conv_ttl_human renders the 600 s default as "10 minutes"' );
+    local $CONV_BUNDLE_TTL = 90;
+    is( _conv_ttl_human(), '90 seconds', '_conv_ttl_human falls back to seconds for a non-minute TTL' );
+    local $CONV_BUNDLE_TTL = 300;
+
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 0, 1 );
+    local $HAVE_JSON = 0;
+    my $q = MockQ->new({}); $q->{https} = 1;
+    my @a = grep { $_->{avail} } _tool_defs($q);
+    my $out = '';
+    open my $fh, '>', \$out or die;
+    my $old = select $fh;
+    _render_tiles( $q, \@a );
+    select $old; close $fh;
+    like( $out, qr/class="tiles-seznote"/,     'key-cache notice shown over HTTPS' );
+    like( $out, qr/only as ciphertext/,        'notice states the material is stored only as ciphertext' );
+    like( $out, qr/SHA-256 keystream cipher/,  'notice names the cipher' );
+    like( $out, qr/128-bit key/,               'notice names the key size' );
+    like( $out, qr/5 minutes/,             'notice carries the configured TTL (300 s -> "5 minutes")' );
+    like( $out, qr/<svg class="warn-ic"/,  'notice carries the warning-triangle icon' );
 }
 
 done_testing();

@@ -558,7 +558,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.4</span>
+      <span class="pill">v1.4.5</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -575,6 +575,7 @@
 <div class="nav-group"><a href="#removing-everything-again">Removing everything again</a></div>
 <div class="nav-group"><a href="#other-sles-15-service-packs">Other SLES 15 service packs</a></div>
 <div class="nav-group"><a href="#alternative-without-the-ignored-dependency">Alternative without the ignored dependency</a></div>
+<div class="nav-group"><div class="nav-group-label">Optional: Crypt::Argon2 (SSH Key-tools, PuTTY PPK v3)</div><a href="#sles-15-sp7">SLES 15 SP7</a><a href="#rocky--rhel-and-other-el-clones">Rocky / RHEL (and other EL clones)</a></div>
     </nav>
   </aside>
 
@@ -725,6 +726,31 @@ zypper rr devel_languages_perl</code></pre>
 <pre><code>zypper in gcc make libopenssl-devel
 cpan Crypt::OpenSSL::X509</code></pre>
 <p>On a stock SLES 15 SP7 box <code>libopenssl-devel</code> (OpenSSL 3.x headers) conflicts with the already-installed <code>libopenssl-1_1-devel</code>. Accept the removal of <code>libopenssl-1_1-devel</code> (zypper &quot;Solution 1&quot;): only the 1.1 dev headers go, the 1.1 runtime libraries stay, and the XS module then builds against the 3.x headers that match the system OpenSSL. The same prerequisite covers the optional XS module <code>Crypt::OpenSSL::PKCS12</code>; see the SLES notes in <code>README.md</code>.</p>
+</section>
+<section id="optional-cryptargon2-ssh-key-tools-putty-ppk-v3">
+<div class="section-kicker">13</div>
+<h2>Optional: Crypt::Argon2 (SSH Key-tools, PuTTY PPK v3)</h2>
+<p><code>Crypt::Argon2</code> is needed <strong>only</strong> for the optional <strong>SSH Key-tools</strong> (<code>ENABLE_SSH_KEY = 1</code>) when writing a <strong>PuTTY PPK v3</strong> file with a passphrase (the Argon2id KDF). Without it the tool still runs and an encrypted v3 request degrades to a v2-encrypted <code>.ppk</code>, so you only need this if you enable that feature and want PPK v3 encryption.</p>
+<p>Unlike the two modules above, it needs <strong>no OBS repository and no system Argon2 package</strong>: the CPAN distribution <strong>bundles its own copy of libargon2</strong> and compiles it privately, so it builds with nothing more than a C toolchain. No <code>libargon2</code>/<code>libargon2-devel</code> has to be installed.</p>
+<h3 id="sles-15-sp7">SLES 15 SP7</h3>
+<p>Confirmed to build and install straight from CPAN:</p>
+<span class="file-label">code</span>
+<pre><code>zypper in gcc make            # C toolchain, if not already present
+cpanm Crypt::Argon2</code></pre>
+<p><code>cpanm</code> pulls the build-time prerequisite (<code>Dist::Build</code>) in automatically. If <code>cpanm</code> itself is missing, SUSE ships <code>perl-App-cpanminus</code> in the same <code>devel:languages:perl</code> OBS repository used above (see <code>README.md</code>).</p>
+<p>Verify:</p>
+<span class="file-label">code</span>
+<pre><code>perl -MCrypt::Argon2 -e &#x27;print &quot;Crypt::Argon2 $Crypt::Argon2::VERSION OK\n&quot;&#x27;</code></pre>
+<h3 id="rocky--rhel-and-other-el-clones">Rocky / RHEL (and other EL clones)</h3>
+<p>The same CPAN build works there too:</p>
+<span class="file-label">code</span>
+<pre><code>dnf install gcc make perl-devel perl-App-cpanminus   # perl-App-cpanminus is in EPEL
+cpanm Crypt::Argon2</code></pre>
+<p>If you prefer a distribution RPM over a CPAN build, enable EPEL and check whether it carries the module for your release — it is packaged for Fedora and EPEL, though the exact availability varies by EL version:</p>
+<span class="file-label">code</span>
+<pre><code>dnf install epel-release
+dnf install perl-Crypt-Argon2        # name/availability may vary by EL release</code></pre>
+<p>Either route installs the same module; the <code>cpanm</code> build is the portable fallback when no RPM is available. Because the distribution bundles libargon2, neither route needs a separate system Argon2 library.</p>
 </section>
 
     </div>

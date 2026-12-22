@@ -134,7 +134,7 @@ build context.
 |------|------|-----------|
 | Base image `ubi9/ubi` | registry.access.redhat.com (public, no subscription) | podman |
 | OS packages, gcc, perl-devel, httpd, mod_ssl, openssl-devel, … | public UBI repos in the base image | `dnf` |
-| Perl modules, Crypt::X509, Crypt::OpenSSL::X509/PKCS12, Crypt::PKCS10, CryptX, CGI, IO::Socket::SSL, LWP, … | CPAN | `cpanm` |
+| Perl modules, Crypt::X509, Crypt::OpenSSL::X509/PKCS12, Crypt::PKCS10, CryptX, Crypt::Argon2 (SSH PPK v3), CGI, IO::Socket::SSL, LWP, … | CPAN | `cpanm` |
 | OpenSSL 3.5.9 source + cpanm | github.com / cpanmin.us | `build.sh` |
 
 No Red Hat subscription is needed, UBI repositories are public.
@@ -204,6 +204,7 @@ be set here.
 |-----|-------|-------|
 | `PFX_EXPORT_LEGACY` | optional | `1` allows legacy-encrypted PFX export |
 | `ENABLE_ONLINE_CHECK` | optional | `1` shows the **"Check a live server"** tab (live TLS inspector). Off by default - it makes the container open outbound TLS connections; egress uses the proxy above |
+| `ENABLE_SSH_KEY` | optional | The **"SSH Key-tools"** tab (generate/convert SSH keys, OpenSSH + PuTTY `.ppk`). **On by default**; set `0` to hide. Entirely local (no outbound), HTTPS-only. PPK v3 encryption uses `Crypt::Argon2` (installed in the image) |
 | `ENABLE_AIA_FETCH` | optional | `1` offers AIA caIssuers fetch of a missing issuer. Off by default (outbound) |
 | `AIA_MAX_URLS`, `AIA_MAX_FETCHES`, `REQ_BUDGET` | optional | bounds on AIA chasing and on one request's total outbound wall-clock time (defaults 3 / 10 / 90 s) |
 | `ENABLE_PROXY`, `PROXY` | **edit** | your egress proxy, or `ENABLE_PROXY = 0` for a direct route |

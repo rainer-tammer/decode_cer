@@ -86,6 +86,7 @@ RUN chmod 0755 /usr/local/bin/cpanm \
         Crypt::OpenSSL::PKCS12 \
         Crypt::PKCS10 \
         CryptX \
+        Crypt::Argon2 \
         URI \
         IO::Socket::SSL \
         Net::SSLeay \

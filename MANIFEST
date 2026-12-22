@@ -184,6 +184,7 @@ t/93-config-view.t
 t/94-proxy-exclude.t
 t/95-email-config.t
 t/96-pdf-report.t
+t/97-sshkey.t
 t/testlib.pl
 tools/gen-help-pdf.sh
 tools/gen-syntax-diagrams.py

@@ -7,6 +7,75 @@ the project aims to follow [Semantic Versioning](https://semver.org/).
 The `$VERSION` string in `decode_cer.mpl` is the authoritative build number and
 is stamped into the rendered documentation.
 
+## [1.4.5] - 2026-12-22
+
+### SSH Key-tools
+- A new **SSH Key-tools** tile (after *Cisco config*) **generates** and **converts**
+  SSH keys in both **OpenSSH** and **PuTTY (`.ppk`)** format, entirely with CryptX —
+  no `ssh-keygen`, `puttygen` or `openssl` binary.
+  - **Generate**: **RSA** (2048/3072/4096), **DSA** (ssh-dss, 1024-bit), **ECDSA**
+    (nistp256/384/521) and **EdDSA** — **Ed25519** or **Ed448** — with an optional
+    passphrase and a choice of PPK **v3** (modern; Argon2id + HMAC-SHA-256, the default)
+    or **v2** (legacy; SHA-1 KDF/MAC). The key-type menu drives a **dependent sub-option**
+    (RSA size / ECDSA curve / EdDSA Ed25519-or-Ed448), and deprecation / interoperability
+    **warnings** are shown for the legacy or OpenSSH-unsupported types (see below).
+  - **Convert**: upload or paste a PuTTY `.ppk` (v2 or v3) or an OpenSSH / PEM private
+    key and download it in the other format — now for **all** supported types including
+    ssh-dss and ssh-ed448. The output passphrase may differ from the input, so the same
+    flow **sets, changes or removes** a passphrase. (Encrypted `openssh-key-v1` (bcrypt)
+    input is not supported; use an unencrypted OpenSSH key, a PEM, or a `.ppk`.)
+- **DSA (ssh-dss)** is provided for legacy interop only: OpenSSH disabled it by default in
+  7.0 (2015) and **removed** it entirely in 10.0 (2025); it is fixed at 1024 bits. The UI
+  warns accordingly.
+- **Default key type is RSA 4096**, with no type tagged "recommended". Following the
+  December 2026 NSA/industry advisories about a possible classical weakness in 256-bit
+  elliptic curves, the generator shows a short, dated, neutral advisory above the
+  key-type menu (nothing is publicly broken; for long-lived keys consider RSA 3072+,
+  ECDSA nistp384/521 or Ed448; OpenSSH's development branch has moved its `ssh-keygen`
+  default to ECDSA nistp384; some platforms, e.g. AWS, do not accept P-384 SSH keys), and
+  a short note explains why this tool defaults to RSA 4096 rather than following that
+  pick (maximum compatibility and full EC-avoidance, at the cost of a slower keygen and
+  larger keys). RSA 4096 is untouched by the EC advisory and accepted everywhere,
+  including legacy and enterprise platforms; all other types remain selectable. The
+  advisory and note text/date each live in one place (`$SSH_KEYTYPE_ADVISORY`,
+  `$SSH_DEFAULT_NOTE`); set either empty to hide it.
+- A **progress spinner** covers the wait on submit ("Generating private key…" /
+  "Converting key…"), since RSA-4096 keygen takes a few seconds.
+- **Ed448** is a standard SSH key type (RFC 8709) that **PuTTY/Pageant** support but
+  **OpenSSH does not** (no ssh-ed448, as of 2026). Its `.ppk` works with PuTTY; its private
+  key is emitted as a **PKCS#8 PEM** (readable by OpenSSL 1.1.1+/3.x and other libraries)
+  rather than a dead `openssh-key-v1`. The UI warns accordingly.
+- Wire formats follow the PuTTY source (`sshpubk.c` / `sshecc.c`) and OpenSSH
+  `PROTOCOL.key`, and were cross-checked byte-for-byte against real **puttygen 0.84**
+  output (RSA/DSA PPK v2, ECDSA PPK v3 plain and Argon2id-encrypted; the DSA converter is
+  validated against the real puttygen ssh-dss sample) and against OpenSSH via CryptX
+  round-trips (`t/97-sshkey.t`).
+- Private-key material is handled exactly like the other tools that produce keys: it is
+  held **server-side only as ciphertext** in the token-keyed conversion bundle, streamed
+  to the browser with `Cache-Control: no-store`, and discarded after the bundle TTL. The
+  tile and all key material are **HTTPS-only**. The OpenSSH private key is written
+  unencrypted (`openssh-key-v1`) when no passphrase is set; with a passphrase it is an
+  **encrypted PEM** for RSA/DSA/ECDSA, and for EdDSA (Ed25519 / Ed448, which CryptX cannot
+  yet passphrase-encrypt) the OpenSSH private is withheld — the encrypted `.ppk` still
+  carries it. As a best-effort defence-in-depth, the plaintext passphrase and key scalars
+  are overwritten in place at the end of the request (not a hard guarantee under mod_perl).
+- Controlled by **`ENABLE_SSH_KEY`** (**on by default**); the CryptX modules are loaded
+  only on first use. PPK **v3 encryption** additionally needs the **`Crypt::Argon2`**
+  module; without it the tool still runs and degrades an encrypted v3 request to a
+  v2-encrypted `.ppk`. The container `configure.sh` offers the toggle, the image installs
+  `Crypt::Argon2`, and `decode_cer.cfg.container` documents it.
+
+> **Upgrade note.** The SSH Key-tools are **on by default** in 1.4.5, so after upgrading
+> the **"SSH Key-tools"** tile appears on any **HTTPS** deployment where `CryptX` is
+> present. It is self-contained (no outbound connections) and all key material is
+> HTTPS-only and held server-side as ciphertext. To keep it hidden, set
+> **`ENABLE_SSH_KEY = 0`**.
+
+### Fixed
+- The read-only config viewer (`?config`) now shows the **&#8592; Tools** back-navigation
+  at the top of the page, like every other tool screen; previously it had no way back to
+  the tool picker except the browser's Back button.
+
 ## [1.4.4] - 2026-12-18
 
 A new **Cisco configuration certificate extractor**, a **Structure** view for
@@ -77,6 +146,15 @@ every certificate, and detection of **Merkle Tree Certificates** (MTC).
   weak-key / MD5 / SHA-1 / over-length-validity / CT-count / must-staple /
   intercepting-proxy warnings) is now also included in the **PDF report**, driven
   by the same captured list so the HTML page and the PDF never disagree.
+
+### Security notice on the landing page
+- Below the tool tiles (over HTTPS, where conversion is possible) a short amber
+  notice states how sensitive key material is handled: a generated or extracted
+  private key is stored server-side **only as ciphertext**, encrypted with a
+  SHA-256 keystream cipher (counter mode) under a random 128-bit key held only in
+  the browser form; it stays usable for `$CONV_BUNDLE_TTL` (default 10 minutes),
+  after which the key is discarded and the encrypted file is deleted on the next
+  request. The duration is read from the configured TTL.
 
 ### Fixes
 - Mermaid is now aligned on **12.4.1** across all three render paths: the

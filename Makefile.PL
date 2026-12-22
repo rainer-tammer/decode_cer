@@ -39,6 +39,7 @@ my @FEATURE = (
     [ 'URI'                    => 'SSRF guard + IP pinning on outbound fetches' ],
     [ 'Math::BigInt'           => 'large CRL serial numbers' ],
     [ 'PDF::API2'              => 'PDF report export (decode / PFX / JKS / online)' ],
+    [ 'Crypt::Argon2'          => 'PuTTY PPK v3 encryption in the SSH Key-tools (ENABLE_SSH_KEY)' ],
 );
 
 sub _module_available {

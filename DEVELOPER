@@ -1,4 +1,4 @@
-decode_cer version 1.4.4
+decode_cer version 1.4.5
 
 decode_cer internals (DEVELOPER.md)
 ===================================
@@ -147,7 +147,12 @@ function lives and what it returns.
     (Crypt::X509::CRL), $HAVE_PKCS12, $HAVE_JSON, $HAVE_OPENSSL and
     $OPENSSL_VER, $HAVE_KEYTOOL, $HAVE_PDF (PDF::API2, for the PDF report
     export). Features gate on these so a missing dependency hides a tool instead
-    of crashing it.
+    of crashing it. The SSH Key-tools add two lazy probes used only when
+    $ENABLE_SSH_KEY is set — _ssh_have() (the CryptX key classes +
+    Crypt::Mode::CBC/Crypt::Mac::HMAC/Crypt::PRNG) and _ssh_have_argon2()
+    (Crypt::Argon2, required for PuTTY PPK v3 encryption; without it an
+    encrypted v3 request degrades to v2). Both are memoised ($_SSH_HAVE,
+    $_SSH_ARGON2).
   - Request-scoped globals, marked with a comment "request-scoped" at their
     declaration: $CHECK_HOST, $IDENTITY_STRICT, $CHECK_PURPOSE, $VALIDATE_TRUST,
     $REQ_TOOL, $REQ_WRITE_OK, %OCSP_MEM, @REQ_CERT_DERS, $AIA_WANTED,
@@ -968,6 +973,10 @@ Validity, email & end-to-end
 
   File: 96-pdf-report
   Covers: end-to-end PDF report export (cert_fields -> report_pdf -> ?pdf=)
+
+  File: 97-sshkey
+  Covers: SSH Key-tools engine: generate/convert RSA/ECDSA/Ed25519 in OpenSSH +
+	  PuTTY .ppk (v2/v3), MAC self-check, round-trips (_ssh_*)
 
 15. How to add things
 =====================

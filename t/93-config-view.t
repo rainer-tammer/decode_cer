@@ -41,6 +41,8 @@ like  ( $probe, qr/configuration viewer is disabled/i,
         'viewer is disabled without ALLOW_CONFIG_DISPLAY' );
 unlike( $probe, qr/<th>Current value<\/th>/,
         'no config table is rendered when disabled' );
+like  ( $probe, qr/class="btn btn-tools"[^>]*>[^<]*Tools<\/a>/,
+        'disabled viewer still offers the back-nav to Tools' );
 
 #--- 2 + 3. ON, with secrets --------------------------------------------------
 my $on = run_config(
@@ -53,6 +55,8 @@ my $on = run_config(
 
 like( $on, qr/<th>Current value<\/th>/, 'config table rendered when enabled' );
 like( $on, qr/<th>Default<\/th>/,       'default column present' );
+like( $on, qr/class="btn btn-tools"[^>]*>[^<]*Tools<\/a>/,
+      'config viewer offers the back-nav to Tools' );
 like( $on, qr/\bCRL_CACHE\b/,           'lists a whitelisted variable' );
 like( $on, qr{/tmp/mycrl},              'shows the current (overridden) value' );
 like( $on, qr/\*\*\*/,                  'a set secret is masked as ***' );
