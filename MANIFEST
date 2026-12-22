@@ -77,16 +77,12 @@ js/mermaid.min.js
 LICENSE
 Makefile.PL
 MANIFEST			This list of files
-MANIFEST.SKIP
 prime_trust.pl
 README
 README.html
 README.md
 render-doc.pl
 SECURITY.md
-stubs/CGI.pm
-stubs/Crypt/OpenSSL/X509.pm
-stubs/Crypt/X509.pm
 style.md
 t/00-compile.t
 t/01-dn-host.t

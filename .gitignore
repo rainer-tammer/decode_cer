@@ -30,6 +30,12 @@ __pycache__/
 # release tarballs
 /decode_cer-*.tar.gz
 
+# local-only files: compile stubs for `perl -c` without the real modules, and
+# the maintainer's dist-exclude list. Both are build-time helpers, not part of
+# the shipped source, so they are neither committed nor listed in MANIFEST.
+/stubs/
+/MANIFEST.SKIP
+
 # container build context / output
 /container/build/
 
