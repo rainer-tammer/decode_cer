@@ -2,11 +2,11 @@
 
 A self-contained Apache/Perl **certificate toolbox**: decode, inspect, match,
 convert and validate X.509 certificates, PKCS#10 CSRs, CRLs and RSA/EC/DSA keys
-â open PKCS#12 and Java keystores, verify a chain's trust across every root
+— open PKCS#12 and Java keystores, verify a chain's trust across every root
 store, look up revocation via CRL and OCSP, fetch a live server's chain, and
-inspect JSON Web Keys (JWK / JWKS) â all on one page.
+inspect JSON Web Keys (JWK / JWKS) — all on one page.
 
-Author: Rainer Tammer Â· License: GNU GPL v3 (see `LICENSE`)
+Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
 
 ---
 
@@ -90,11 +90,11 @@ the container files that bundle them, such as **PKCS#12** (`.p12`/`.pfx`) and
 
 ## Scope and trust model
 
-decode_cer is a **self-hosted inspection toolbox** â **not** a certificate
+decode_cer is a **self-hosted inspection toolbox** — **not** a certificate
 authority and **not** a browser. It reads, inspects, converts and cross-checks
 certificates and related PKI objects; it **makes no third-party service calls**
-and **issues no certificates**. Knowing exactly what its trust verdict does â and
-does not â mean keeps it from being mistaken for a browser-grade path validator.
+and **issues no certificates**. Knowing exactly what its trust verdict does — and
+does not — mean keeps it from being mistaken for a browser-grade path validator.
 
 **What the trust verdict means.** For each root store (Mozilla, Chrome, Microsoft,
 Apple, and any customer store) the tool reports **store membership + a
@@ -102,11 +102,11 @@ signature-verified chain + a defined subset of RFC 5280 path validation**:
 
 - the chain is built by **signature-verified** issuer resolution and must **reach
   an anchor in that store** (matched by fingerprint *or* public key, so a
-  cross-signed root counts) â otherwise **UNTRUSTED**;
+  cross-signed root counts) — otherwise **UNTRUSTED**;
 - it is checked for **validity dates**, **name constraints** (permitted/excluded
   dNSName, iPAddress, rfc822Name, URI, directoryName), **path length**
   (`pathLenConstraint`) and **CA capability** (`basicConstraints cA:TRUE` with
-  `keyCertSign`) â a violation is **REJECTED**;
+  `keyCertSign`) — a violation is **REJECTED**;
 - a store's own **distrust metadata** (e.g. Chrome's SCTNotAfter) can mark an
   otherwise-member certificate **DISTRUSTED**.
 
@@ -116,24 +116,24 @@ Separately from the verdict it also surfaces a **service-identity match**
 lookup that cannot complete is a **warning**, never a silent `good`), and the full
 extension set.
 
-**What it deliberately does *not* do â so a pass is _not_ a browser's verdict:**
+**What it deliberately does *not* do — so a pass is _not_ a browser's verdict:**
 
-- **Browser-specific acceptance policy** â it reports store *membership*, not any
+- **Browser-specific acceptance policy** — it reports store *membership*, not any
   single browser's full accept/reject decision.
-- **Certificate Transparency enforcement** â each embedded SCT's **signature is
+- **Certificate Transparency enforcement** — each embedded SCT's **signature is
   verified** against the CT log list (display only, when primed), and Chrome's
   SCTNotAfter *distrust* is applied, but the CT **policy** (SCT count/diversity,
   log qualification, inclusion proofs) is **not** evaluated: the SCT badge says
   "signature valid", never "CT compliant", and it never changes the trust verdict.
-- **Full certificate-policy-tree processing** â policy OIDs are decoded and their
-  leafâroot continuity is shown, but policy mappings/constraints and the valid-
+- **Full certificate-policy-tree processing** — policy OIDs are decoded and their
+  leaf→root continuity is shown, but policy mappings/constraints and the valid-
   policy-tree are not processed (open item). **EKU nesting** and
   **unknown-critical-extension** handling *are* now applied in the path check
-  (configurable â see the trust-flow section).
+  (configurable — see the trust-flow section).
 - **Issuance** (self-sign, sign-a-CSR, ACME) and **private-key storage**
   (PKCS#11 / HSM).
 
-See **Validation & check flows â Trust verification** below for the exact
+See **Validation & check flows → Trust verification** below for the exact
 per-verdict rules and the "membership is not a browser verdict" note.
 
 ---
@@ -157,7 +157,7 @@ per-verdict rules and the "membership is not a browser verdict" note.
   `-----BEGIN/END-----` markers is ignored.
 - Input by **paste and/or file**, in **PEM, binary DER, or PKCS#7**: paste PEM
   text, and/or select one or more files (`.pem`, `.crt`, `.cer`, `.der`, `.key`,
-  `.p7b`, `.p7c`, `.crl`, â¦). Binary DER certs / keys / CRLs and `.p7b`/`.p7c`
+  `.p7b`, `.p7c`, `.crl`, …). Binary DER certs / keys / CRLs and `.p7b`/`.p7c`
   bundles are converted to PEM (via `openssl`) and combined with any pasted
   text before decoding. Binary DER must be **uploaded as a file** (it cannot be
   pasted into the text box). A passphrase-encrypted PKCS#8 DER private key is
@@ -177,7 +177,7 @@ per-verdict rules and the "membership is not a browser verdict" note.
   signature, over-long validity (configurable schedule, see below), self-signed
   end-entity, expired / not-yet-valid.
 - **Validity-period warning by issue date** (`VALIDITY_PERIODE`): the maximum
-  allowed leaf lifetime has changed over time (825 â 398 â 200 â 100 â 47 days),
+  allowed leaf lifetime has changed over time (825 → 398 → 200 → 100 → 47 days),
   so the cap is a schedule keyed on the certificate's `notBefore` rather than a
   fixed 398. A longer-than-allowed leaf is flagged with the applicable cap and
   the window it falls in. The check applies only to **publicly-anchored** leaves;
@@ -202,36 +202,36 @@ per-verdict rules and the "membership is not a browser verdict" note.
   Shown only for end-entity (leaf) certificates.
 - **Purpose-aware validation**: optionally select an application purpose
   (`serverAuth`, `clientAuth`, `codeSigning`, `emailProtection`, `timeStamping`,
-  `OCSPSigning`) for an explicit **"Suitable for *purpose*"** verdict â the leaf
+  `OCSPSigning`) for an explicit **"Suitable for *purpose*"** verdict — the leaf
   EKU must assert it (or be EKU-unrestricted) and the leaf KeyUsage must be
   compatible. This is leaf *suitability* for a requested use, distinct from EKU
   nesting (does a purpose survive the chain) and from certificate-policy processing.
 - **SPKI pin** (`pin-sha256`, base64) shown per certificate, alongside the
   MD5/SHA-1/SHA-256 fingerprints.
-- **Trust verification** â pure Perl, **no** `openssl verify`. When the
+- **Trust verification** — pure Perl, **no** `openssl verify`. When the
   **"Validate trust"** box is ticked, each end-entity leaf (and a self-signed root
   uploaded on its own) is checked for *membership* against **every** available
   trust store. *Shown only when at least one store exists; full detail under
   **Multi-store trust verification** below.*
-  - **Verdict** â *trusted / untrusted / distrusted / expired / rejected*, per
+  - **Verdict** — *trusted / untrusted / distrusted / expired / rejected*, per
     store.
-  - **Checks** â the chain, validity dates, and RFC 5280 name constraints, path
+  - **Checks** — the chain, validity dates, and RFC 5280 name constraints, path
     length, CA key usage and **EKU nesting** (certificate policies are shown but
-    not fully processed â see *Scope*).
-  - **Not a trust anchor** â deliberately distinct from cache completion: the
+    not fully processed — see *Scope*).
+  - **Not a trust anchor** — deliberately distinct from cache completion: the
     individual `$CA_CACHE` entries are a completion aid and are **never** used as
     anchors; only the trust stores and `$CUSTOMER_TRUSTED_CA_DIR` decide trust.
 - **Cross-signing aware trust.** Trust anchors are matched by **public key
   (SPKI)**, not only by fingerprint.
-  - **Why** â a cross-signed CA that shares a trusted root's key (e.g. *USERTrust
+  - **Why** — a cross-signed CA that shares a trusted root's key (e.g. *USERTrust
     RSA*, cross-signed by *AAA Certificate Services*) is itself recognised as
     trusted and the chain stops there, instead of following a legacy cross-sign to
     an anchor that is not in the store.
-  - **Issuer selection** â when several certificates sign a child, the trust walk
+  - **Issuer selection** — when several certificates sign a child, the trust walk
     picks the issuer that best reaches an anchor: a **trusted** candidate first
     (stop there), otherwise a **cross-signed** (non-self-signed) candidate that
     keeps climbing toward a trusted root in preference to a self-signed dead-end.
-  - **Effect** â a **brand-new cross-signed root** validates before it lands in
+  - **Effect** — a **brand-new cross-signed root** validates before it lands in
     the trust stores, e.g. Let's Encrypt's *Generation Y* **ISRG Root YR** (RSA) /
     **Root YE** (ECDSA), cross-signed by the already-trusted ISRG Root X1 / X2: the
     chain must include the **cross-signed** Root YR (issuer *ISRG Root X1*), not
@@ -248,62 +248,62 @@ per-verdict rules and the "membership is not a browser verdict" note.
   **millisecond precision** (`YYYY-MM-DD HH:MM:SS.mmm UTC`), so several SCTs
   logged within the same second are distinguishable. SCTs are embedded in leaf
   certificates only, so roots and intermediates show none.
-- **SCT signature verification** (RFC 6962 Â§3.2) â *display only*, never changes
+- **SCT signature verification** (RFC 6962 §3.2) — *display only*, never changes
   the trust verdict.
-  - **How** â when a CT log list has been primed, each embedded SCT is verified:
+  - **How** — when a CT log list has been primed, each embedded SCT is verified:
     its log is matched by log ID to a public key, and the signature is checked
     against the issuing CA key (`issuer_key_hash`) and the log key, over the
     reconstructed precertificate `TBSCertificate` (the SCT-list extension removed).
-  - **Badge** â **â signature valid**, **â signature INVALID**, or **â  not
+  - **Badge** — **✓ signature valid**, **✗ signature INVALID**, or **⚠ not
     verified** (the log is not in the list, or the issuing CA is not in the input),
     with the log's name.
-  - **Requirements / safety** â needs `CryptX` and a primed list; without them,
+  - **Requirements / safety** — needs `CryptX` and a primed list; without them,
     timestamps are shown as before. An unknown log reads *not verified*, never
     *invalid*, so a stale list under-claims. The list is fetched and processed by
     `prime_trust.pl`; see **Certificate Transparency** below.
-- **CT policy verdict** (RFC 6962 / browser CT policy) â *display only*, separate
+- **CT policy verdict** (RFC 6962 / browser CT policy) — *display only*, separate
   from per-SCT signature validity; never changes the trust verdict.
-  - **Verdict** â a leaf-level row reports **compliant / not-compliant /
+  - **Verdict** — a leaf-level row reports **compliant / not-compliant /
     indeterminate**.
-  - **Threshold** â the signature-valid SCTs from a **currently-qualified** log
+  - **Threshold** — the signature-valid SCTs from a **currently-qualified** log
     (usable/qualified/readonly; retired/rejected excluded) must meet the Chrome
-    **count-by-lifetime** threshold (2 for â¤180-day leaves, otherwise 3) **and**
-    span **â¥2 distinct log operators** (from the log list's operator column).
-  - **Degrades, never false-fails** â reads **indeterminate** when the list isn't
+    **count-by-lifetime** threshold (2 for ≤180-day leaves, otherwise 3) **and**
+    span **≥2 distinct log operators** (from the log list's operator column).
+  - **Degrades, never false-fails** — reads **indeterminate** when the list isn't
     primed, lacks the operator column (re-run `prime_trust.pl`), or the leaf
     carries no embedded SCTs.
-  - **Out of scope** â SCTs delivered via the **TLS handshake** or **OCSP
+  - **Out of scope** — SCTs delivered via the **TLS handshake** or **OCSP
     stapling**, and **inclusion-proof** verification (a later increment), so a cert
     that relies on those channels reads *indeterminate*, not *not-compliant*.
 - **Multi-store trust verification.** Each leaf (or, if only self-signed
   certificates were uploaded, each root on its own) is validated against **every**
   available store, as a per-store table. The **"Validate trust"** checkbox
   (default on) controls the section.
-  - **Stores** â the configured store (`$TRUST_CA` / Mozilla), plus **Chrome**,
+  - **Stores** — the configured store (`$TRUST_CA` / Mozilla), plus **Chrome**,
     **Microsoft** and **Apple** when primed (`prime_trust.pl`), plus your own
     **Customer / Enterprise** roots via `$CUSTOMER_TRUSTED_CA_DIR` (see below).
   - **Per-store result**:
-    - **TRUSTED** â the chain reaches an anchor in that store and passes RFC 5280
+    - **TRUSTED** — the chain reaches an anchor in that store and passes RFC 5280
       path validation.
-    - **UNTRUSTED** â no anchor reached.
-    - **REJECTED** â an anchor is reached but path validation fails (name
+    - **UNTRUSTED** — no anchor reached.
+    - **REJECTED** — an anchor is reached but path validation fails (name
       constraints, path length, a CA certificate missing `cA:TRUE`/`keyCertSign`,
       EKU nesting, or a strict critical-extension).
-    - **DISTRUSTED** â the anchor *is* in the store but that browser rejects this
+    - **DISTRUSTED** — the anchor *is* in the store but that browser rejects this
       certificate via distrust metadata (e.g. Chrome's SCTNotAfter, labelled
       "Chrome 153+").
-  - **One view** â so a Sectigo chain can read TRUSTED under Mozilla/Microsoft/
+  - **One view** — so a Sectigo chain can read TRUSTED under Mozilla/Microsoft/
     Apple yet DISTRUSTED under Chrome for a post-cutoff SCT. One validity note and
     one distrust note are shown under the table.
-  - **Membership, not a browser verdict** â validation is a chain-and-dates
+  - **Membership, not a browser verdict** — validation is a chain-and-dates
     *membership* check plus RFC 5280 name/path-length/key-usage enforcement and the
     curated distrust metadata; it does **not** enforce certificate policies or CT
     logging.
 - **Customer / enterprise trust anchors (`$CUSTOMER_TRUSTED_CA_DIR`).** A drop-in
   directory of `*.pem` roots your organisation trusts but no public program ships
   (e.g. an internal `ACME Group Root CA 1`). Each appears as its own **Customer /
-  Enterprise** column in the per-leaf trust table â a chain that reaches one
-  validates **TRUSTED** â and the roots also feed chain auto-completion. It is
+  Enterprise** column in the per-leaf trust table — a chain that reaches one
+  validates **TRUSTED** — and the roots also feed chain auto-completion. It is
   deliberately distinct from the `$CA_CACHE` completion cache, which only fills
   chain gaps and never decides trust. Set-up, permissions and the full comparison
   are in the **Customer / enterprise trust anchors** subsection under
@@ -321,7 +321,7 @@ per-verdict rules and the "membership is not a browser verdict" note.
   read from the `basicConstraints` **cA** BOOLEAN in the DER (authoritative per
   RFC 5280, and present even on roots that carry no KeyUsage extension). A
   certificate with KeyUsage `keyCertSign` but **without** `cA:TRUE` is *not*
-  treated as a CA â it is a mis-issued certificate that OpenSSL also rejects. A
+  treated as a CA — it is a mis-issued certificate that OpenSSL also rejects. A
   certificate pulled from the CA cache to complete a chain additionally carries a
   grey *Cached* pill.
 - **Extended key usage** OIDs are shown by their readable name and purpose
@@ -330,32 +330,32 @@ per-verdict rules and the "membership is not a browser verdict" note.
   in `%EKU_NAME`; unknown OIDs fall back to the dotted OID.
 - **PKCS#10 CSRs** (`-----BEGIN CERTIFICATE REQUEST-----`): subject, key
   algorithm/size, signature algorithm, requested extensions (SAN, key usage,
-  â¦) and a self-signature check.
+  …) and a self-signature check.
 - **Private keys** (`PRIVATE KEY`, `RSA/EC/DSA PRIVATE KEY`,
   `ENCRYPTED PRIVATE KEY`).
-  - **Reports** â type, key size / curve, and **public parameters only** (RSA
+  - **Reports** — type, key size / curve, and **public parameters only** (RSA
     modulus + exponent, EC public point, DSA p/q/g/y) plus a public-key SHA-256.
     Encrypted keys are decoded with the passphrase field.
-  - **Safety** â **processed over HTTPS only**; the private scalar is never
+  - **Safety** — **processed over HTTPS only**; the private scalar is never
     displayed; PEM and PFX inputs are never mixed.
-  - **Passphrase fields** â native masked `type=password` inputs; to stop the
+  - **Passphrase fields** — native masked `type=password` inputs; to stop the
     browser offering to save them, a small script moves each value into a hidden
     field on submit and neutralises the password input. With JavaScript disabled
-    the field still submits and masks â only the browser's save prompt reappears.
+    the field still submits and masks — only the browser's save prompt reappears.
 - **Key / request matcher.** When a certificate, a private key and/or a PKCS#10
   CSR are pasted together, a **Key / request match** section reports whether they
   share a public key (comparing the SubjectPublicKeyInfo SHA-256), answering
-  "is this the right key/CSR for this certificate?". It covers certâkey,
-  certâCSR and keyâCSR; key rows appear over HTTPS only.
+  "is this the right key/CSR for this certificate?". It covers cert↔key,
+  cert↔CSR and key↔CSR; key rows appear over HTTPS only.
 - **Copy-to-clipboard buttons** on the fingerprints (MD5/SHA-1/SHA-256) and the
   SPKI pin, with a plain-`execCommand` fallback and a brief "copied" flash;
   hidden when printing.
-- **PKCS#12 / PFX upload** â HTTPS only.
-  - **Decodes** â verifies the MAC/password, decodes the bundled certificate(s)
+- **PKCS#12 / PFX upload** — HTTPS only.
+  - **Decodes** — verifies the MAC/password, decodes the bundled certificate(s)
     (reusing the certificate view and chain analysis) and the private key's public
     parameters, and checks that the key matches the leaf certificate (standard SPKI
     SHA-256). The private key itself is never shown.
-  - **Reader** â the **openssl binary** when available (a 3.x build reads both
+  - **Reader** — the **openssl binary** when available (a 3.x build reads both
     modern AES-256/PBKDF2 and legacy RC2-40/3DES containers), falling back to the
     in-process `Crypt::OpenSSL::PKCS12`. If only a 1.0.2 reader is present and the
     container is modern, a note points the admin at a 3.x `OPENSSL_BIN`.
@@ -367,44 +367,44 @@ per-verdict rules and the "membership is not a browser verdict" note.
   with no `keytool` installed the pure-Perl engine is used automatically. Both
   engines present the same two tiers (the `keytool` commands below are skipped
   entirely by the pure-Perl engine, which parses the store bytes directly).
-  - **Tier A â list all certificates** (`keytool -list -rfc`, store password
-    alone) â in JKS a certificate carries no password of its own (only private keys
+  - **Tier A — list all certificates** (`keytool -list -rfc`, store password
+    alone) — in JKS a certificate carries no password of its own (only private keys
     do), so one password reads a whole truststore, and each cert flows into the
     normal certificate view, chain analysis and trust table. Certificates are
     **grouped by alias/slot**, each labelled with its alias and whether it is a
     private-key entry, so in a multi-key store you can see which alias (and key
     password) holds which certificate.
-  - **Tier B â extract one private key, by alias** (`keytool -importkeystore` â
-    PKCS#12) â read back with the **openssl binary** (not `Crypt::OpenSSL::PKCS12`,
+  - **Tier B — extract one private key, by alias** (`keytool -importkeystore` →
+    PKCS#12) — read back with the **openssl binary** (not `Crypt::OpenSSL::PKCS12`,
     which rejects keytool's IBM `1.3.18.0.2.28.24` bag attribute); its **public
     parameters are shown over HTTPS just like a PFX decode**, and the **"Allow
     conversion"** checkbox gates only the download buttons.
-  - **Fields** â *store password* (required), *key password* (optional; blank â
+  - **Fields** — *store password* (required), *key password* (optional; blank ⇒
     store password), *key alias* (optional). `keytool` applies one key password per
     run, so a keystore holding several keys under **different** key passwords is
     handled one alias at a time: submit with no alias and the result lists the
     private-key aliases to choose from.
-  - **Requirements / limits** â needs *either* `keytool` at run time *or* CryptX
+  - **Requirements / limits** — needs *either* `keytool` at run time *or* CryptX
     for the pure-Perl engine (the upload block is hidden only when neither is
     available); HTTPS is required in both cases. Magic-sniffed (JKS `0xFEEDFEED`,
     JCEKS `0xCECECECE`); a PKCS#12 is redirected to the PFX upload; BKS/UBER are not
     supported.
 - **Chain analysis**: links are matched by *Issuer DN = Subject DN* and drawn
-  as a Mermaid diagram (leaf â â¦ â root), with a plain-text fallback. The
+  as a Mermaid diagram (leaf → … → root), with a plain-text fallback. The
   "Analyze chain" button is active only when more than one certificate is
   decoded.
-- **Optional CRL revocation check** â opt-in checkbox, offered on both the PEM and
+- **Optional CRL revocation check** — opt-in checkbox, offered on both the PEM and
   the PFX form.
-  - **Caching** â a CRL is fetched server-side, parsed once, and a compact **serial
+  - **Caching** — a CRL is fetched server-side, parsed once, and a compact **serial
     index** is cached on disk (`$CRL_CACHE`); subsequent checks reload the index
     (fast) until the CRL's `nextUpdate`, with no re-parse.
-  - **Routing** â follows the proxy configuration automatically (`PROXY` +
+  - **Routing** — follows the proxy configuration automatically (`PROXY` +
     `LOCAL_NETWORK`): local distribution points go direct, everything else via the
     proxy.
-  - **Result** â per certificate: *good / REVOKED / unknown*; revoked certificates
+  - **Result** — per certificate: *good / REVOKED / unknown*; revoked certificates
     are highlighted red in the chain. No revocation of CSRs. A full-page spinner is
     shown while the form is processed.
-  - **Size cap** â a CRL larger than `$CRL_MAX` (8 MB) is reported "not checked" and
+  - **Size cap** — a CRL larger than `$CRL_MAX` (8 MB) is reported "not checked" and
     that decision is remembered for `$CRL_TOOBIG_TTL` so it is not re-downloaded
     every request. The first fetch of a large (but under-cap) CRL is slow in pure
     Perl, after which the cached index is fast; OCSP remains the quickest option for
@@ -413,19 +413,19 @@ per-verdict rules and the "membership is not a browser verdict" note.
   is queried live from its OCSP responder (routed per `PROXY` + `LOCAL_NETWORK`): the request is
   built and the signed response verified with `openssl` against the issuer's
   **full chain to a trusted root** (so a shared/delegated responder that chains
-  above the immediate issuer still verifies â see *Revocation (OCSP)* under
+  above the immediate issuer still verifies — see *Revocation (OCSP)* under
   [Validation & check flows](#validation--check-flows)), the HTTP POST goes via
   `LWP`. Result per certificate: *good / revoked / unknown*, or a *warning* when
   the responder is unreachable or returns a soft `tryLater` after one retry.
-- **Online certificate check** â opt-in, **off by default** (set
+- **Online certificate check** — opt-in, **off by default** (set
   `$ENABLE_ONLINE_CHECK = 1`). A **Check a live server** form opens a TLS
   connection to a `host:port` and decodes the certificate **chain the server
   actually serves**, running it through the same chain analysis, trust table and
   optional CRL/OCSP checks as pasted input. `$ONLINE_TIMEOUT` (default 15 s) bounds
-  the whole fetch. The flow is **read-only** â it only inspects what a server
+  the whole fetch. The flow is **read-only** — it only inspects what a server
   presents, so **no private keys are involved** and the conversion/download panel
   does not apply.
-  - **Server panel** â the negotiated TLS version, cipher (with its IANA code),
+  - **Server panel** — the negotiated TLS version, cipher (with its IANA code),
     key-exchange group, handshake signature, ALPN protocol, TLS compression,
     secure-renegotiation and (TLS 1.2) extended-master-secret status, plus
     **OCSP-stapling** (`s_client -status`: *not stapled* / *stapled (status:
@@ -433,26 +433,26 @@ per-verdict rules and the "membership is not a browser verdict" note.
     box (only when the local openssl was built with `enable-ssl-trace`) adds, via
     `s_client -trace`, the groups, signature algorithms and TLS versions the client
     offered and the cipher's full IANA name.
-  - **StartTLS** â supported for `smtp` / `imap` / `pop3` / `ftp` (implicit TLS
+  - **StartTLS** — supported for `smtp` / `imap` / `pop3` / `ftp` (implicit TLS
     otherwise, e.g. 443/465/636/993).
-  - **Fetch & proxy routing** â uses the system `openssl s_client`; when `PROXY` is
+  - **Fetch & proxy routing** — uses the system `openssl s_client`; when `PROXY` is
     set, non-local targets are tunnelled through it by a **built-in Perl `CONNECT`
     forwarder** (`_connect_tunnel_fork`, core modules only), so it works even on
     **OpenSSL 1.0.2u**, which has no `s_client -proxy`. Routing follows `PROXY` +
     `LOCAL_NETWORK` (see *Forward proxy and the local network* below): local-network
     targets go direct, everything else via the proxy.
-  - **Per-request Proxy override** (shown whenever a proxy is active) â **Auto**
+  - **Per-request Proxy override** (shown whenever a proxy is active) — **Auto**
     (follow `PROXY` + `LOCAL_NETWORK`, the default); **Force direct** (bypass the
     proxy for this target, even one that would be proxied); **Force proxy** (route
-    *via* the proxy even if the target is in `LOCAL_NETWORK` â for a split-horizon
+    *via* the proxy even if the target is in `LOCAL_NETWORK` — for a split-horizon
     internal host the proxy can reach but a direct connection cannot).
-  - **Revocation routing + fallback** â revocation lookups ignore the override and
+  - **Revocation routing + fallback** — revocation lookups ignore the override and
     always follow `PROXY` + `LOCAL_NETWORK`, but gain an **automatic fallback**: if
     a CRL/AIA fetch cannot connect on the route the config picked, it retries once
-    via the other route (proxyâdirect), so a split-horizon distribution point still
-    resolves without a manual switch. A real HTTP status (404, 403, â¦) is a
+    via the other route (proxy↔direct), so a split-horizon distribution point still
+    resolves without a manual switch. A real HTTP status (404, 403, …) is a
     definitive answer and never triggers the fallback.
-  - **SSRF guard** â on the direct path (including a direct fallback), loopback,
+  - **SSRF guard** — on the direct path (including a direct fallback), loopback,
     link-local and multicast are **always** refused, and a private
     (RFC1918/CGNAT/ULA) target is refused unless `LOCAL_NETWORK` covers it. The
     direct path also **pins the vetted IP**: the connection is made to the address
@@ -460,88 +460,88 @@ per-verdict rules and the "membership is not a browser verdict" note.
     the check and the connection cannot redirect it (the CRL/OCSP `http` fetches pin
     the same way, carrying the original name in `Host:`).
   - **Protocol & cipher enumeration** (optional **"Enumerate supported protocols &
-    ciphers"** box, off by default) â offers the server every TLS version the local
+    ciphers"** box, off by default) — offers the server every TLS version the local
     OpenSSL was **built** with (decided by a local `openssl ciphers -<proto>` probe,
     not a handshake) and lists, per accepted version, the cipher suites it will
-    negotiate (elimination via repeated `s_client -<proto> -cipher` for â¤ TLS 1.2;
+    negotiate (elimination via repeated `s_client -<proto> -cipher` for ≤ TLS 1.2;
     the fixed `-ciphersuites` set for TLS 1.3), in negotiation order (the server's
     preference when it enforces one, otherwise the probe's offer order). Probes run
     under a **relaxed policy** so a stock `openssl.cnf` (`MinProtocol = TLSv1.2`,
     `SECLEVEL=2`) does not mask legacy versions the build supports: each probe
-    appends `@SECLEVEL=0` to its cipher list, and â when `TLS_ENUM_OPENSSL_CONF` is
-    set â runs with a permissive `OPENSSL_CONF` (`MinProtocol=None`, `@SECLEVEL=0`,
+    appends `@SECLEVEL=0` to its cipher list, and — when `TLS_ENUM_OPENSSL_CONF` is
+    set — runs with a permissive `OPENSSL_CONF` (`MinProtocol=None`, `@SECLEVEL=0`,
     legacy provider) applied to the **enumeration probe children only**; every other
     openssl call keeps the strict config. A version reported *not compiled into this
     OpenSSL build* was **not checked** (an info note names the skipped versions and
     the flags a legacy build needs: `enable-ssl3 enable-ssl3-method
     enable-weak-ssl-ciphers`), as opposed to one the server *declines*. It is an
-    **inventory, not a security assessment** â no suite is graded, flagged weak or
-    vulnerability-tested â and each probe reuses the same SSRF vetting and proxy
+    **inventory, not a security assessment** — no suite is graded, flagged weak or
+    vulnerability-tested — and each probe reuses the same SSRF vetting and proxy
     routing as the chain fetch. Opt-in because it opens one connection per protocol
     plus one per cipher found.
   - **Cipher rating (Mozilla SST)** (optional **"Rate cipher suites (Mozilla SST)"**
-    box, only when `RATE_CIPHERS` is on) â rates that inventory against the
+    box, only when `RATE_CIPHERS` is on) — rates that inventory against the
     **Mozilla Server-Side TLS** profiles (*modern* / *intermediate*; *old* was
-    removed in Mozilla v6). Each suite gets a four-tier verdict â
+    removed in Mozilla v6). Each suite gets a four-tier verdict —
     **recommended** (modern) / **acceptable** (intermediate) / **legacy** (outside
     the profiles but not broken: CBC, no forward secrecy, SHA-1) / **forbidden** (a
-    hard break: RC4, 3DES, single DES, NULL, export, anonymous, MD5) â with the
+    hard break: RC4, 3DES, single DES, NULL, export, anonymous, MD5) — with the
     reason. A summary shows the **matched profile** (and, when the set is not a clean
     subset, the profile the forward-secret core would reach once the extras are
     dropped), a **forward-secrecy count**, per-tier counts, a legacy-protocol
-    warning, and the **oldest compatible clients**. It is **display only** â ratings
+    warning, and the **oldest compatible clients**. It is **display only** — ratings
     never change the trust verdict, and reflect the suites the server *offered*, not
     an endorsement to connect. The policy JSON is primed by `prime_trust.pl`
-    (`CIPHER_POLICY_URL` â `CIPHER_POLICY_FILE`, default `mozilla-tls.json`) and
+    (`CIPHER_POLICY_URL` → `CIPHER_POLICY_FILE`, default `mozilla-tls.json`) and
     parsed with core `JSON::PP`; until it is present the checkbox is disabled with a
     warning.
-  - **Reference data tile** (next to the glossary) â shows what the prime script has
+  - **Reference data tile** (next to the glossary) — shows what the prime script has
     downloaded (CT log list, Mozilla TLS policy, trust/distrust stores) with
     presence, age and the feature each feeds; when a needed list is missing or stale
     a light-red box appears below the tiles and links there.
 
-- **CMS / PKCS#7** â decode a CMS message (a `.p7b`/`.p7c` certificate bundle, a
+- **CMS / PKCS#7** — decode a CMS message (a `.p7b`/`.p7c` certificate bundle, a
   signed `.p7s`/`.p7m`, or an enveloped message), supplied as **DER or PEM**
   (upload or paste). *Available when `openssl` is present.*
-  - **Reports** â the content type (`SignedData` / `EnvelopedData` / â¦), the
+  - **Reports** — the content type (`SignedData` / `EnvelopedData` / …), the
     digest and content-encryption algorithms, attached vs. detached content, and
     per **signer / recipient**: issuer + serial (or subject-key-id), the
     digest / signature / key-encryption algorithm, and the signing time.
-  - **Embedded certificates** â extracted (`openssl pkcs7 -print_certs`) and
+  - **Embedded certificates** — extracted (`openssl pkcs7 -print_certs`) and
     decoded in full through the normal per-certificate view. Each carries an
     **"Open in decoder"** button that re-posts it into the main decoder with trust
     validation on, for a full decode + trust/revocation check in one click (the
     same button appears on certificates shown by the live-server, PFX/JKS,
     cached-CA and AIA views).
-  - **Signed content** (attached `SignedData`) â extracts the encapsulated payload
+  - **Signed content** (attached `SignedData`) — extracts the encapsulated payload
     straight from the DER (works even with no embedded signer certificate) and
     inspects it: detected type (HTML / XML / JSON / PEM / `.eml` / plain text, or a
-    recognised binary â PDF / PNG / ZIP / ELF / â¦ by magic bytes), size, charset
-    and SHA-256. Textual content is shown as **escaped source** (never rendered â
+    recognised binary — PDF / PNG / ZIP / ELF / … by magic bytes), size, charset
+    and SHA-256. Textual content is shown as **escaped source** (never rendered —
     inspection and XSS-safe) up to **128 KiB**; an `.eml` lists its
     From / To / Subject / Date / Message-ID headers plus a body preview; binary
     shows a short hex preview.
-  - **Safety** â a read-only structural inspector, parsed straight from the DER via
+  - **Safety** — a read-only structural inspector, parsed straight from the DER via
     the existing `_tlv()` reader: **nothing is verified and no content is
     decrypted** (the signed content is extracted without validating the signature
     against any trust store), so no private-key material is involved.
 
-- **Cisco config** â extract the certificates embedded in a Cisco **IOS /
+- **Cisco config** — extract the certificates embedded in a Cisco **IOS /
   IOS-XE / ASA** configuration. Paste the configuration or upload one or more
   config files (the picker is unfiltered, since Cisco TFTP dumps are commonly
   extensionless such as `router-confg`).
-  - **What it extracts** â every certificate stored as **hex DER**: the blocks
+  - **What it extracts** — every certificate stored as **hex DER**: the blocks
     under `crypto pki/ca certificate chain <name>`, between a `certificate [ca |
-    self-signed | â¦] <serial>` line and `quit`. The hex is unpacked to DER and
+    self-signed | …] <serial>` line and `quit`. The hex is unpacked to DER and
     accepted when it is an even length and begins with a DER `SEQUENCE` long-form
     length (`30 81/82/83/84`); the serial on the `certificate` line is metadata,
     not part of the DER. If the pasted text has no Cisco blocks it falls back to
     the normal PEM/DER handling.
-  - **Decode & check** â each certificate is decoded in full through the normal
+  - **Decode & check** — each certificate is decoded in full through the normal
     per-certificate view, so chain building, trust verification and the hygiene
     **Security warnings** apply exactly as for a pasted PEM (the extractor is just
     a front end that feeds the shared pipeline).
-  - **Save** â each certificate carries **PEM** and **DER** download buttons in
+  - **Save** — each certificate carries **PEM** and **DER** download buttons in
     its header. They are public certificates (no key material), so the download
     is a client-side `data:` URI and needs none of the HTTPS / *Allow conversion*
     gating used for key-bearing conversions.
@@ -595,16 +595,16 @@ per-verdict rules and the "membership is not a browser verdict" note.
   trust** (anchors come only from the trust stores; each cache entry was verified
   to have signed its child before being kept).
 
-- **JWK / JWKS viewer** â paste or upload a JSON Web Key or key set (RFC 7517).
+- **JWK / JWKS viewer** — paste or upload a JSON Web Key or key set (RFC 7517).
   *Available when `JSON::PP` is present (core Perl since 5.14); pasting a JWK into
   the main decoder points here.*
-  - **Reports** â per key: the type and curve/size, `use`, `alg`, `kid` and
+  - **Reports** — per key: the type and curve/size, `use`, `alg`, `kid` and
     `key_ops`, the RSA public exponent, and the **RFC 7638 thumbprint** (SHA-256).
-    If `use` and `key_ops` are both present it notes the RFC 7517 Â§4.3 advisory.
-  - **Safety** â private and secret members (`d`, `p`, `q`, â¦, `k`) are **detected
+    If `use` and `key_ops` are both present it notes the RFC 7517 §4.3 advisory.
+  - **Safety** — private and secret members (`d`, `p`, `q`, …, `k`) are **detected
     and never echoed**; the key is flagged private instead. Nothing is fetched from
     `x5u`.
-  - **`x5c` certificate chain** â each certificate is decoded and trust-checked
+  - **`x5c` certificate chain** — each certificate is decoded and trust-checked
     through the normal certificate path (chain diagram and trust table included);
     the JWK's public key is checked against the leaf (**certificate binding**), and
     `x5t` / `x5t#S256` are verified against it. A malformed `x5c` gets a **precise
@@ -634,7 +634,7 @@ per-verdict rules and the "membership is not a browser verdict" note.
   returns a certificate the **proxy minted**, not the origin server's, easy to
   mistake for the real thing. List the inspecting proxy's CA name(s) in
   `INTERCEPT_CA` and any decoded certificate **issued by** (or that **is**) one
-  of them raises a prominent red banner, *"â  WARNING: Certificate generated by
+  of them raises a prominent red banner, *"⚠ WARNING: Certificate generated by
   intercepting proxy."*, plus a per-certificate warning. Matched
   case-insensitively against the Issuer CN (the intercepted leaf) or Subject CN
   (the proxy CA itself); it fires in every flow (online check, paste, PFX, JKS).
@@ -648,39 +648,39 @@ per-verdict rules and the "membership is not a browser verdict" note.
 - **CA-certificate cache / chain auto-completion.** Every decoded CA (intermediate
   or root) certificate is stored in a web-writable cache dir (`$CA_CACHE`,
   deduplicated by SHA-256). Set `$CA_CACHE=''` to disable.
-  - **Fills gaps only** â when a decoded chain is missing an issuer it is filled
+  - **Fills gaps only** — when a decoded chain is missing an issuer it is filled
     from the cache, but a cached CA is only ever added when it is
     **cryptographically verified to have signed** the child (RSA/ECDSA via CryptX),
     matched by Authority/Subject Key Identifier or issuer/subject DN. This is **not**
     a trust validation.
-  - **Display** â auto-completed certificates are drawn as dashed nodes in the chain
+  - **Display** — auto-completed certificates are drawn as dashed nodes in the chain
     diagram, shown as full decoded boxes marked with a grey *Cached* pill, and
     included in full-chain / PFX downloads. Because intermediates are cached too, a
     later upload of just a leaf + its private key can often be completed to a full
     chain (and so converted to PFX / full-chain formats) from the cache alone.
-  - **Lifetime** â entries are kept **until they expire**: an entry past its
+  - **Lifetime** — entries are kept **until they expire**: an entry past its
     `notAfter` is dropped the next time the cache is read.
-  - **Flood-cap** â `$CA_CACHE_MAX` counts only genuinely **harvested** entries: the
+  - **Flood-cap** — `$CA_CACHE_MAX` counts only genuinely **harvested** entries: the
     trust-store roots that `prime_trust.pl --cache` seeds, and the `*_trust.pem`
     bundles, are exempt, so seeding all four stores (~200+ roots) never consumes the
     cap or starves the harvest of a real upload.
 - **PDF report export** (opt-in checkbox **"Generate PDF report"**; shown only
   when `PDF::API2` is installed).
-  - **What** â ticking the box on the **decode**, **PFX**, **JKS** or
+  - **What** — ticking the box on the **decode**, **PFX**, **JKS** or
     **live-server** form renders the whole result as a single PDF: every
-    certificate in the chain (leaf â intermediate â root) in full, plus the
+    certificate in the chain (leaf → intermediate → root) in full, plus the
     certification path, the per-store **Trust verification** table, **revocation**
     results, any **private keys** and the **key / request match**. The PFX and JKS
     reports also note the source container; the live-server (**Check a live
     server**) report adds the full **Server** box and the **Supported protocols &
     ciphers** inventory (with the Mozilla ratings when rating was run). An
     **Export PDF** button appears on the result page and streams the file.
-  - **How** â the report is built from the same per-certificate model the HTML
+  - **How** — the report is built from the same per-certificate model the HTML
     page renders (`cert_fields()`), so the PDF never disagrees with the screen; it
     is generated once from the decoded data, stashed under a short-lived download
     token, and served as `application/pdf`. Pure-Perl `PDF::API2` with base-14
     fonts (no font files), so it renders identically on AIX and in the container.
-    No private-key material is involved â the report shows the same public details
+    No private-key material is involved — the report shows the same public details
     as the page. Degrades silently (no checkbox) when `PDF::API2` is absent.
 - **Conversion / download** (opt-in checkbox "Allow conversion", default off,
   HTTPS only). On the decoded page:
@@ -729,16 +729,16 @@ revocation, Certificate Transparency and trust checks work. (They render in
 
 **Printable A3 versions.** Each diagram is also shipped as a single-page A3 PDF
 under `help/` (served next to this page), handy for printing:
-[Input pipeline](01-input-pipeline.a3.pdf) Â·
-[Chain building](02-chain-building.a3.pdf) Â·
-[Revocation â CRL](03-revocation-crl.a3.pdf) Â·
-[Revocation â OCSP](04-revocation-ocsp.a3.pdf) Â·
-[SCT verification](05-sct-verification.a3.pdf) Â·
-[CT log list (prime)](06-ct-log-list-prime.a3.pdf) Â·
-[Trust verification](07-trust-verification.a3.pdf) Â·
-[JWK / JWKS](08-jwk-jwks-decode.a3.pdf) Â·
-[Cipher rating](09-cipher-rating.a3.pdf) Â·
-[CRL priming](10-crl-priming.a3.pdf) Â·
+[Input pipeline](01-input-pipeline.a3.pdf) ·
+[Chain building](02-chain-building.a3.pdf) ·
+[Revocation — CRL](03-revocation-crl.a3.pdf) ·
+[Revocation — OCSP](04-revocation-ocsp.a3.pdf) ·
+[SCT verification](05-sct-verification.a3.pdf) ·
+[CT log list (prime)](06-ct-log-list-prime.a3.pdf) ·
+[Trust verification](07-trust-verification.a3.pdf) ·
+[JWK / JWKS](08-jwk-jwks-decode.a3.pdf) ·
+[Cipher rating](09-cipher-rating.a3.pdf) ·
+[CRL priming](10-crl-priming.a3.pdf) ·
 [Cisco extraction](11-cisco-extraction.a3.pdf).
 They are generated from this file by `make help-pdf`; see `help-pdf.md`.
 
@@ -797,7 +797,7 @@ flowchart TD
   TB -->|"no"| IX{"fresh serial index cached?"}
   IX -->|"yes"| LK["look up serial (fast)"]
   IX -->|"no"| FE["fetch on the configured route<br/>(proxy or direct per LOCAL_NETWORK)<br/>max_size = CRL_MAX"]
-  FE -->|"connection fails"| FB["flip route once (proxyâdirect),<br/>budget permitting"]
+  FE -->|"connection fails"| FB["flip route once (proxy↔direct),<br/>budget permitting"]
   FB --> FE2["fetch via the other route"]
   FE -->|"over CRL_MAX"| WM["write 'too big' marker -> not checked"]
   FE -->|"ok"| PA["parse once, cache serial index"]
@@ -810,44 +810,44 @@ flowchart TD
   Q -->|"no"| GD["good (not revoked)"]
 ```
 
-**Revocation (OCSP) â how a response is trusted.** The request is built with
+**Revocation (OCSP) — how a response is trusted.** The request is built with
 `openssl`, POSTed to the certificate's OCSP responder via `LWP` (routed per
-`PROXY` + `LOCAL_NETWORK`, with a one-shot proxyâdirect fallback on a connection
+`PROXY` + `LOCAL_NETWORK`, with a one-shot proxy↔direct fallback on a connection
 failure, as for CRL/AIA), and the signed response is verified with `openssl`
 before its `good`/`revoked` status is believed. The question is *who is allowed
-to sign that response for the certificate's issuer*. RFC 6960 Â§4.2.2.2 defines
+to sign that response for the certificate's issuer*. RFC 6960 §4.2.2.2 defines
 three trust models:
 
-1. **The issuing CA signs directly** â the response is signed with the issuer's
+1. **The issuing CA signs directly** — the response is signed with the issuer's
    own key (its `Responder Id` is the issuer's key hash).
-2. **A delegated responder** â a separate certificate, issued *by that same
+2. **A delegated responder** — a separate certificate, issued *by that same
    issuer* and carrying the `id-kp-OCSPSigning` EKU; the response bundles it.
-3. **A trusted responder (VA)** â a responder whose certificate is **not** issued
+3. **A trusted responder (VA)** — a responder whose certificate is **not** issued
    by the certificate's issuer, but is trusted *out-of-band* because it was
    explicitly configured as trusted.
 
-The tool covers **models 1 and 2** â i.e. every public CA (Let's Encrypt,
-Sectigo, DigiCert, â¦). In both, the signer's certificate chains **into the
-certificate's own issuer hierarchy** (issuer â â¦ â root), so OpenSSL is given the
+The tool covers **models 1 and 2** — i.e. every public CA (Let's Encrypt,
+Sectigo, DigiCert, …). In both, the signer's certificate chains **into the
+certificate's own issuer hierarchy** (issuer → … → root), so OpenSSL is given the
 **full chain to a self-signed root** as the verification trust bundle (`-CAfile`),
 while `-issuer` stays the immediate issuer so the delegated-responder
-authorization is still enforced. Handing OpenSSL only the immediate issuer â as
-before 1.2.2 â makes a response whose signer chains *above* that issuer (a shared
+authorization is still enforced. Handing OpenSSL only the immediate issuer — as
+before 1.2.2 — makes a response whose signer chains *above* that issuer (a shared
 responder, or the issuer's own key under a non-root issuer, as with Sectigo) fail
 with *"signer certificate not found / unable to get local issuer certificate"*
 and a **false UNKNOWN**, even for a `good` response.
 
 A responder that is unreachable or returns a soft `tryLater` / `internalError` is
 retried once (`OCSP_RETRY_DELAY`) and then shown as a **warning**; a hard status
-(`unauthorized`, â¦) is reported as its own reason. **Model 3 (an explicitly
-trusted VA responder, via OpenSSL's `-VAfile`) is a deliberate non-goal** â it is
+(`unauthorized`, …) is reported as its own reason. **Model 3 (an explicitly
+trusted VA responder, via OpenSSL's `-VAfile`) is a deliberate non-goal** — it is
 only needed for an internal responder that is not a delegate of the issuing CA and
 does not chain to a known root.
 
 ```mermaid
 flowchart TD
   O["OCSP check (opt-in)"] --> F["build request, POST on the configured route (LWP)"]
-  F -->|"cannot connect"| FB["flip route once (proxyâdirect),<br/>budget permitting"]
+  F -->|"cannot connect"| FB["flip route once (proxy↔direct),<br/>budget permitting"]
   F -->|"soft tryLater / internalError"| RT["retry once after OCSP_RETRY_DELAY"]
   FB -->|"still unreachable"| WARN["warning"]
   RT -->|"still failing"| WARN
@@ -861,7 +861,7 @@ flowchart TD
 ```
 
 **SCT signature verification (Certificate Transparency, RFC 6962).** Each
-embedded SCT is verified against the log that issued it â **display only**, it
+embedded SCT is verified against the log that issued it — **display only**, it
 never changes the trust verdict. The check needs `VERIFY_SCT` on, `CryptX`
 present, and a primed CT log list; otherwise the SCTs are listed but not
 verified. An **unknown log** or an **absent issuer** shows *not verified*, never
@@ -877,7 +877,7 @@ flowchart TD
   LM -->|"yes"| IS{"issuer certificate<br/>available?"}
   IS -->|"no"| NOISS["badge: not verified<br/>(issuer absent)"]
   IS -->|"yes"| RB["rebuild precert TBSCertificate<br/>(SCT-list ext stripped) +<br/>issuer_key_hash = SHA-256(issuer SPKI)"]
-  RB --> BL["assemble the RFC 6962 Â§3.2<br/>digitally-signed CertificateTimestamp blob"]
+  RB --> BL["assemble the RFC 6962 §3.2<br/>digitally-signed CertificateTimestamp blob"]
   BL --> VF{"verify with the log's key<br/>(RSA / ECDSA, per the SCT)"}
   VF -->|"ok"| VAL["badge: signature valid<br/>(+ log name)"]
   VF -->|"bad"| INV["badge: INVALID"]
@@ -900,10 +900,10 @@ SCTs; the aggregate **CT policy** verdict is computed for the leaf only and, lik
 the per-SCT check, is **display only** and never changes the trust verdict.
 
 **Where the CT log list comes from (`prime_trust.pl`).** The verifier is inert
-until a `log_id â public key` table (`ct-logs.tsv`) has been primed. The primer
+until a `log_id → public key` table (`ct-logs.tsv`) has been primed. The primer
 fetches the list and its detached signature, verifies the signature
 **fail-closed** (an invalid signature rejects the download and keeps the previous
-table), and only then rewrites the table â covering both RFC 6962 `logs[]` and
+table), and only then rewrites the table — covering both RFC 6962 `logs[]` and
 Static-CT-API `tiled_logs[]`. The signing key is resolved through a fixed ladder,
 and the summary and `--email` report carry its SHA-256 fingerprint so a key
 change is visible.
@@ -943,8 +943,8 @@ Each cell is one of three verdicts:
 |---|---|
 | **TRUSTED** | The built chain reaches a certificate that is **in that store** (matched by fingerprint *or* public key, so a cross-signed root counts), and every certificate in the chain is within its validity dates. |
 | **UNTRUSTED** | The chain **does not reach any anchor in that store**: the root it ends at is not present (e.g. a brand-new root not yet shipped, or the wrong hierarchy). This is about *store membership*, nothing else. |
-| **DISTRUSTED** | The anchor **is** in the store, so membership passes, **but that browser rejects this specific certificate via distrust metadata** that is not part of the certificate. Today that means Chrome's **SCTNotAfter**: a Sectigo legacy root (USERTrust/COMODO) whose SCTNotAfter date has passed for this leaf's earliest SCT. Labelled **"(Chrome 153+)"** because the constraint is version-gated; older Chrome still trusts it. It is applied **only to the affected store(s)** (SCTNotAfter â Chrome only; a reached full-distrust date â Chrome + Mozilla). |
-| **REJECTED** | A signature path **reaches an anchor in that store, but RFC 5280 path validation fails** â a name-constraint violation, a `pathLenConstraint` overrun, an issuer whose KeyUsage omits `keyCertSign`, an **EKU-nesting** violation that leaves the leaf with no usable purpose (`ENFORCE_EKU`), or a strict unknown-critical-extension (`STRICT_CRITICAL_EXT`). Distinct from UNTRUSTED (which means *no* anchor was reached). The **Path validation** panel (below) names the failing check; policy-continuity and non-strict findings are shown as **cautions** and do not reject. |
+| **DISTRUSTED** | The anchor **is** in the store, so membership passes, **but that browser rejects this specific certificate via distrust metadata** that is not part of the certificate. Today that means Chrome's **SCTNotAfter**: a Sectigo legacy root (USERTrust/COMODO) whose SCTNotAfter date has passed for this leaf's earliest SCT. Labelled **"(Chrome 153+)"** because the constraint is version-gated; older Chrome still trusts it. It is applied **only to the affected store(s)** (SCTNotAfter → Chrome only; a reached full-distrust date → Chrome + Mozilla). |
+| **REJECTED** | A signature path **reaches an anchor in that store, but RFC 5280 path validation fails** — a name-constraint violation, a `pathLenConstraint` overrun, an issuer whose KeyUsage omits `keyCertSign`, an **EKU-nesting** violation that leaves the leaf with no usable purpose (`ENFORCE_EKU`), or a strict unknown-critical-extension (`STRICT_CRITICAL_EXT`). Distinct from UNTRUSTED (which means *no* anchor was reached). The **Path validation** panel (below) names the failing check; policy-continuity and non-strict findings are shown as **cautions** and do not reject. |
 
 A chain that is **expired** or **not yet valid** shows **EXPIRED** / **NOT YET
 VALID** in every cell instead (validity is a property of the certificates, not
@@ -952,23 +952,23 @@ the anchors). One validity note and one browser-distrust note are shown once
 under each leaf's table.
 
 **Path validation (RFC 5280).** Beyond membership, the walk runs a top-down
-validation pass over the built leafâanchor chain **as the acceptance test** inside
+validation pass over the built leaf→anchor chain **as the acceptance test** inside
 its backtracking climb: when a signature path reaches an anchor, it is accepted
-only if it also passes name-constraint, path-length and CA-key-usage checks â
+only if it also passes name-constraint, path-length and CA-key-usage checks —
 otherwise it is rejected and the walk tries another path (so a cross-signed chain
 whose *alternate* path is valid still passes). A **"Path validation (RFC 5280)"**
 panel under each leaf's table shows all three checks:
 
-- **Name constraints** â permitted/excluded subtrees (dNSName, iPAddress,
+- **Name constraints** — permitted/excluded subtrees (dNSName, iPAddress,
   rfc822Name, URI, directoryName) accumulated down the chain and checked against
   every subordinate's subject DN and SANs, intersected across all constraining
   CAs. A violation names the offending name, the subtree and the imposing CA.
-- **Path length** â non-self-issued intermediates counted against each CA's
+- **Path length** — non-self-issued intermediates counted against each CA's
   `pathLenConstraint`.
-- **CA certificate** â an issuer that does not assert `basicConstraints`
+- **CA certificate** — an issuer that does not assert `basicConstraints`
   **cA:TRUE** is rejected (a `keyCertSign` KeyUsage alone is not a CA), and an
   issuer whose KeyUsage is present but omits `keyCertSign` is rejected too.
-- **Critical extensions** (RFC 5280 Â§6.1.3(f)) â a leaf/intermediate carrying a
+- **Critical extensions** (RFC 5280 §6.1.3(f)) — a leaf/intermediate carrying a
   *critical* extension the validator cannot process is flagged: either an unknown
   OID, **or** a known one whose value will not parse. A malformed critical
   `nameConstraints` or `keyUsage`, for instance, is treated as unprocessable rather
@@ -976,28 +976,28 @@ panel under each leaf's table shows all three checks:
   a real check). By default this is a **caution** (so an unusual-but-benign
   critical extension does not flip the chain to REJECTED); set
   `STRICT_CRITICAL_EXT = 1` to make it **REJECTED**.
-- **Extended Key Usage** â EKU *nesting* (the CA/Browser-Forum + Microsoft rule,
+- **Extended Key Usage** — EKU *nesting* (the CA/Browser-Forum + Microsoft rule,
   not core RFC 5280), applied to the standard PKIX `id-kp` purposes
-  (`1.3.6.1.5.5.7.3.*`: serverAuth, clientAuth, codeSigning, â¦). The effective EKU
+  (`1.3.6.1.5.5.7.3.*`: serverAuth, clientAuth, codeSigning, …). The effective EKU
   is the leaf's standard purposes intersected with every CA above it that
   constrains EKU (`anyExtendedKeyUsage`, or no EKU extension, imposes no limit). A
-  leaf left with **no** usable standard purpose â all of them forbidden somewhere
-  up the chain â is **REJECTED** (`ENFORCE_EKU = 1`, the default; `0` downgrades it
+  leaf left with **no** usable standard purpose — all of them forbidden somewhere
+  up the chain — is **REJECTED** (`ENFORCE_EKU = 1`, the default; `0` downgrades it
   to a caution). A leaf that keeps a usable purpose (e.g. `serverAuth`) but carries
-  an *extra* standard one its issuer omits is **not** rejected â it stays valid for
+  an *extra* standard one its issuer omits is **not** rejected — it stays valid for
   the survivors and the dropped one is a **caution**, as browsers treat it.
-  **Vendor/application EKUs** outside the `id-kp` arc (Microsoft, Intel AMT, â¦) are
+  **Vendor/application EKUs** outside the `id-kp` arc (Microsoft, Intel AMT, …) are
   validated by their own ecosystem and are **exempt** from nesting (shown as
   informational): an Intel AMT remote-configuration cert carrying
   `2.16.840.1.113741.1.2.3` under a public serverAuth/clientAuth CA passes cleanly.
-- **Certificate policies** â *informational.* The panel reports which policy OIDs
-  run contiguously leafâroot (anyPolicy acting as a wildcard). The full policy
+- **Certificate policies** — *informational.* The panel reports which policy OIDs
+  run contiguously leaf→root (anyPolicy acting as a wildcard). The full policy
   tree, policy mappings and policy constraints are **not** processed, so this
   never rejects a path.
 
 Full certificate-policy-tree processing (mappings, constraints, inhibit-anyPolicy)
-is **not** performed â a deliberate scope decision, explained under
-**[Certificate policies: why the full RFC 5280 Â§6.1 tree is not implemented](#certificate-policies-why-the-full-rfc-5280-61-tree-is-not-implemented)**.
+is **not** performed — a deliberate scope decision, explained under
+**[Certificate policies: why the full RFC 5280 §6.1 tree is not implemented](#certificate-policies-why-the-full-rfc-5280-61-tree-is-not-implemented)**.
 
 > **Membership is not a browser verdict.** TRUSTED here means "an anchor for this
 > chain is in that store **and** the path passes the RFC 5280 checks above": the
@@ -1022,8 +1022,8 @@ flowchart TD
   VD -->|"expired / not yet valid"| EX["EXPIRED / NOT YET VALID<br/>(all cells)"]
 ```
 
-**JWK / JWKS decode.** The JWK viewer parses the JSON, analyses each key, and â
-when a key carries an `x5c` chain â hands the embedded certificate to the very
+**JWK / JWKS decode.** The JWK viewer parses the JSON, analyses each key, and —
+when a key carries an `x5c` chain — hands the embedded certificate to the very
 same certificate path (and therefore the trust flow above), so a key and its
 certificate are checked together.
 
@@ -1110,7 +1110,7 @@ For a **TLS-server end-entity** certificate (serverAuth, or no EKU):
 
 - a **KeyUsage that cannot serve TLS** (neither `digitalSignature` nor
   `keyEncipherment`);
-- **`dataEncipherment` without `keyEncipherment`** â `dataEncipherment` is unused
+- **`dataEncipherment` without `keyEncipherment`** — `dataEncipherment` is unused
   by TLS and RSA key-exchange suites need `keyEncipherment`, so this is usually a
   misconfiguration;
 - **`nonRepudiation`** (contentCommitment), which has no role in TLS;
@@ -1130,22 +1130,22 @@ For a **CA** certificate:
 
 ---
 
-## Certificate policies: why the full RFC 5280 Â§6.1 tree is not implemented
+## Certificate policies: why the full RFC 5280 §6.1 tree is not implemented
 
 The certificate-policies verdict is **informational by design**. This section
-explains what the check does, what the full RFC 5280 Â§6.1 algorithm would add,
+explains what the check does, what the full RFC 5280 §6.1 algorithm would add,
 and why that algorithm is deliberately left out.
 
-**What the tool does.** For every leafâanchor chain the path-validation walk
+**What the tool does.** For every leaf→anchor chain the path-validation walk
 reports which `certificatePolicies` OIDs run contiguously from leaf to root, with
 `anyPolicy` (`2.5.29.32.0`) acting as a wildcard that satisfies any policy below
 it. The per-certificate display additionally decodes and shows the raw
 `certificatePolicies`, `policyConstraints`, `inhibitAnyPolicy` and `policyMappings`
-extension values. This answers the practical question â *does this chain assert a
-coherent policy, and what does each certificate claim?* â and it never rejects a
+extension values. This answers the practical question — *does this chain assert a
+coherent policy, and what does each certificate claim?* — and it never rejects a
 path.
 
-**What the full algorithm is.** RFC 5280 Â§6.1.2â6.1.5 defines a stateful
+**What the full algorithm is.** RFC 5280 §6.1.2–6.1.5 defines a stateful
 **policy-tree** processor: a `valid_policy_tree` grown and pruned at every
 certificate, three counters (`explicit_policy`, `policy_mapping`,
 `inhibit_anyPolicy`), a `user-initial-policy-set` supplied by the relying party,
@@ -1159,19 +1159,19 @@ path is **invalid**.
 
 - **It almost never fires on real certificates.** Policy mappings and policy
   constraints exist essentially only in federal bridge PKIs (US FPKI, defence,
-  cross-certified government CAs). Commercial and private CAs â public web certs,
-  inhouse CAs, device/MDM CAs â assert a single DV/OV/EV policy OID with no
+  cross-certified government CAs). Commercial and private CAs — public web certs,
+  inhouse CAs, device/MDM CAs — assert a single DV/OV/EV policy OID with no
   mapping and no constraints. The hard parts of the engine would sit unexercised
   on every certificate this tool is realistically pointed at.
-- **The existing informational check already covers that reality.** Leafâroot
+- **The existing informational check already covers that reality.** Leaf→root
   continuity plus the decoded extension values give full visibility into what a
   certificate claims. A policy tree adds correctness only for the mapping /
   constraint interactions that the tool's certificate population does not contain.
-- **It is the highest-cost, highest-risk item for the least benefit.** The Â§6.1
+- **It is the highest-cost, highest-risk item for the least benefit.** The §6.1
   state machine is the most intricate algorithm in RFC 5280 (self-issued-certificate
   counter handling, `anyPolicy` gating, mapping inhibition), it is only meaningfully
-  validatable against the NIST PKITS Â§4.8â4.12 vectors, and its payoff â turning a
-  chain **REJECTED** â only materialises in an enforcing mode, which is exactly
+  validatable against the NIST PKITS §4.8–4.12 vectors, and its payoff — turning a
+  chain **REJECTED** — only materialises in an enforcing mode, which is exactly
   where a subtle bug would produce a wrong verdict on an otherwise good certificate.
 - **The tool is a decoder with validation, not a path-validation authority.** The
   trust-store verdict is explicitly a *membership + core-RFC-5280* check and does
@@ -1181,12 +1181,12 @@ path is **invalid**.
 
 By contrast, CT policy (RFC 6962 / browser policy) **is** enforced as a separate
 verdict, because embedded SCTs appear on essentially every publicly issued
-certificate â the opposite of the policy-mapping case.
+certificate — the opposite of the policy-mapping case.
 
 If a future deployment genuinely needs policy-tree adjudication, the smaller step
 is a *display* enhancement (fully decode and label mappings/constraints and print
 the effective policy set) rather than a verdict-changing enforcement engine. Full
-Â§6.1 enforcement remains intentionally out of scope.
+§6.1 enforcement remains intentionally out of scope.
 
 ---
 
@@ -1198,16 +1198,16 @@ EKU combination that is being phased out of the public web PKI.
 
 ### KeyUsage (KU) vs. Extended Key Usage (EKU)
 
-**KeyUsage** is a bit-field over the *key operation* â what the key is allowed to
+**KeyUsage** is a bit-field over the *key operation* — what the key is allowed to
 do cryptographically. For TLS it is typically:
 
 | Role | Usual KeyUsage |
 |------|----------------|
 | RSA leaf | `digitalSignature`, `keyEncipherment` |
-| ECDSA leaf | `digitalSignature` only (no `keyEncipherment` â ECDHE signs, it does not encipher) |
+| ECDSA leaf | `digitalSignature` only (no `keyEncipherment` — ECDHE signs, it does not encipher) |
 | CA (intermediate or root) | `digitalSignature`, `keyCertSign`, `cRLSign` |
 
-`keyEncipherment` on an RSA leaf is normal and still issued â Let's Encrypt, for
+`keyEncipherment` on an RSA leaf is normal and still issued — Let's Encrypt, for
 example, issues RSA leaves with `digitalSignature, keyEncipherment`. KU is not
 affected by the sunset described below.
 
@@ -1221,7 +1221,7 @@ OID. The two that matter for TLS are:
 
 A browser validating a web server presents the leaf for `serverAuth`; it never
 uses `clientAuth` on a server certificate. `clientAuth` is for the *other*
-direction â mutual TLS, where the connecting party authenticates itself.
+direction — mutual TLS, where the connecting party authenticates itself.
 
 The two extensions are orthogonal: the clientAuth sunset is an **EKU** rule and
 says nothing about KeyUsage. A leaf keeps `digitalSignature, keyEncipherment` in
@@ -1230,21 +1230,21 @@ its KU whether or not it drops `clientAuth` from its EKU.
 ### The clientAuth sunset (CA/Browser Forum SC-081)
 
 Historically, public CAs issued TLS leaves with **both** `serverAuth` and
-`clientAuth` by default â "dual-use" certificates â even though the server side
+`clientAuth` by default — "dual-use" certificates — even though the server side
 only ever needs `serverAuth`. Ballot **SC-081** and the Chrome Root Program are
 removing `clientAuth` from publicly-trusted TLS server certificates:
 
-- **2025-06-15** â intermediates in the TLS server-auth hierarchy must be
+- **2025-06-15** — intermediates in the TLS server-auth hierarchy must be
   single-purpose (`serverAuth` only); the dedicated multi-purpose root policy
   takes effect.
-- **2026-06-15** â single-purpose root policy milestone.
-- **2027-03-15** â a publicly-trusted TLS **leaf** issued on or after this date
+- **2026-06-15** — single-purpose root policy milestone.
+- **2027-03-15** — a publicly-trusted TLS **leaf** issued on or after this date
   must assert `serverAuth` only. Chrome rejects a leaf issued on/after this date
   that still carries `clientAuth`.
 
 This affects only the **public** web PKI. `clientAuth` on an **internal**
-certificate â one anchored in a private/enterprise CA, not in a browser root
-store â is legitimate and unaffected; mutual TLS inside an organisation relies on
+certificate — one anchored in a private/enterprise CA, not in a browser root
+store — is legitimate and unaffected; mutual TLS inside an organisation relies on
 it. If you need both server and client authentication publicly, use two separate
 certificates: a `serverAuth`-only leaf from the browser-trusted hierarchy, and a
 `clientAuth` certificate from a non-browser (private) hierarchy.
@@ -1256,16 +1256,16 @@ browser root store) and carries both `serverAuth` and `clientAuth`, the decoder
 emits a **Dual-use EKU** note. The wording is date-aware against the leaf's
 `notBefore`:
 
-- **Issued on or after 2027-03-15** â a present-tense warning: Chrome rejects a
+- **Issued on or after 2027-03-15** — a present-tense warning: Chrome rejects a
   publicly-trusted leaf issued on/after that date that still carries `clientAuth`;
   reissue it `serverAuth`-only.
-- **Issued before 2027-03-15** â a forward-looking advisory: the certificate is
+- **Issued before 2027-03-15** — a forward-looking advisory: the certificate is
   valid today, but a future reissue will have to drop `clientAuth`.
 
 The note is **not** shown for:
 
 - a `serverAuth`-only leaf (already compliant);
-- a leaf that is not publicly anchored (internal mTLS â `clientAuth` is fine);
+- a leaf that is not publicly anchored (internal mTLS — `clientAuth` is fine);
 - a CA certificate (the note is about end-entity leaves).
 
 This is distinct from the **multi-purpose / single-purpose-root** advisory, which
@@ -1279,7 +1279,7 @@ alongside `serverAuth`) and ties the finding to the single-purpose-root policy.
 When the **"Rate cipher suites (Mozilla SST)"** box is ticked on the online check,
 the protocol/cipher **inventory** the scan enumerates is rated against the
 [Mozilla Server-Side TLS](https://wiki.mozilla.org/Security/Server_Side_TLS)
-profiles. It is **display only** â it never changes the trust verdict, it reflects
+profiles. It is **display only** — it never changes the trust verdict, it reflects
 the suites the server *offered* (not an endorsement to connect), and it rates the
 inventory the scan already produced rather than probing further. The box appears
 only when `RATE_CIPHERS` is on, and is disabled with a warning until the Mozilla
@@ -1288,10 +1288,10 @@ policy has been primed (see the **Reference data** page and `prime_trust.pl`).
 **The Mozilla profiles.** Mozilla publishes recommended server configurations,
 chosen by the oldest clients you must still support:
 
-- **Modern** â TLS 1.3 only, AEAD suites; newest clients.
-- **Intermediate** â TLS 1.2 + 1.3, forward-secret AEAD only (no CBC, no non-PFS,
+- **Modern** — TLS 1.3 only, AEAD suites; newest clients.
+- **Intermediate** — TLS 1.2 + 1.3, forward-secret AEAD only (no CBC, no non-PFS,
   no RSA key exchange); the general-purpose choice.
-- **Old** â adds TLS 1.0/1.1 and CBC for very old clients. **Removed in Mozilla
+- **Old** — adds TLS 1.0/1.1 and CBC for very old clients. **Removed in Mozilla
   v6.0**, so a current policy file has only *modern* and *intermediate* (the
   Reference data page shows which profiles the primed file contains).
 
@@ -1312,13 +1312,13 @@ flowchart TD
   B -->|"no"| LEG["legacy<br/>(CBC / no PFS / SHA-1 MAC)"]
 ```
 
-So **legacy** (amber) means "outside Mozilla's profiles but not broken" â a CBC or
-non-forward-secret suite you should retire but that is not dangerous â while
+So **legacy** (amber) means "outside Mozilla's profiles but not broken" — a CBC or
+non-forward-secret suite you should retire but that is not dangerous — while
 **forbidden** (red) is reserved for a genuine break. This split matters since
 Mozilla v6 dropped *Old*: without the legacy tier every legacy suite would collapse
 to *forbidden* and a well-configured server offering a few compatibility suites
-would look alarming. (If you need a stricter policy â e.g. treating non-PFS as
-forbidden â that is what a future BSI TR-02102 profile would add.)
+would look alarming. (If you need a stricter policy — e.g. treating non-PFS as
+forbidden — that is what a future BSI TR-02102 profile would add.)
 
 **Suite reasons** come from a name classifier (no forward secrecy, CBC, SHA-1 MAC,
 3DES, single DES, RC4, export-grade, NULL, anonymous, MD5) and are shown next to a
@@ -1329,16 +1329,16 @@ shows a *forward secrecy: N of M suites* count, and any suite lacking it is tagg
 **Matched profile, and what "none" means.** A server *matches* a profile only when
 **every** offered suite is contained in it (Mozilla's configs are exact lists). Most
 real servers keep a few compatibility suites, so the strict match is often **none**
-â which does **not** mean "bad". When the strict match is none, the summary also
+— which does **not** mean "bad". When the strict match is none, the summary also
 reports the profile the server's forward-secret core would reach once the
-out-of-profile suites were removed, shown as *none â Intermediate* with a note like
+out-of-profile suites were removed, shown as *none → Intermediate* with a note like
 *"the forward-secret core is Intermediate-grade; N suites sit outside Modern and
-Intermediate â a clean Mozilla Intermediate means dropping them."* The summary also
+Intermediate — a clean Mozilla Intermediate means dropping them."* The summary also
 lists any legacy protocols still offered (TLS 1.0/1.1, SSLv3) and the oldest
 compatible clients for the matched (or closest) profile.
 
 **Policy data.** The policy JSON is fetched by `prime_trust.pl`
-(`CIPHER_POLICY_URL` â `CIPHER_POLICY_FILE`, default `mozilla-tls.json`) and parsed
+(`CIPHER_POLICY_URL` → `CIPHER_POLICY_FILE`, default `mozilla-tls.json`) and parsed
 at decode time with core `JSON::PP`; the fetch refuses a download whose version is
 older than the pinned copy. `RATE_CIPHERS = 0` hides the feature entirely. The
 rating is inert until the policy is present.
@@ -1347,45 +1347,45 @@ rating is inert until the policy is present.
 
 ## Certificate Transparency (SCT signature verification)
 
-Embedded SCTs (RFC 6962) are not just displayed â when a CT **log list** has been
+Embedded SCTs (RFC 6962) are not just displayed — when a CT **log list** has been
 primed, each SCT's **signature is verified** and the SCT row shows a per-SCT badge
-(**â signature valid**, **â INVALID**, **â  not verified**) with the log's name.
+(**✓ signature valid**, **✗ INVALID**, **⚠ not verified**) with the log's name.
 This is **display only**: it never changes the trust verdict, and it verifies each
 SCT's *signature*, not the CT *policy* (SCT count/diversity, log qualification,
 inclusion proofs stay out of scope). It needs `CryptX`; without a primed list it
 falls back to timestamps only.
 
 **How it verifies.** For each embedded SCT, the log is matched by its 32-byte log
-ID to a public key in the list; the RFC 6962 Â§3.2 signed structure is rebuilt from
+ID to a public key in the list; the RFC 6962 §3.2 signed structure is rebuilt from
 the issuing CA key (`issuer_key_hash` = SHA-256 of the issuer SPKI) and the
 precertificate `TBSCertificate` (the final certificate's TBS with the SCT-list
 extension removed); and the ECDSA/RSA-SHA256 signature is checked with the log
 key. An unknown log reads **not verified**, never **invalid**, so a stale list
 only ever under-claims; the issuing CA must be in the input or CA cache (otherwise
-**not verified â issuer absent**).
+**not verified — issuer absent**).
 
 **Priming the list.** `prime_trust.pl` fetches Google's v3 **all-logs** list
 (`$CT_LOG_LIST_URL`, the most complete source for verification), verifies its
 detached signature (`$CT_LOG_SIG_URL`) over the exact file bytes against the
-Google signing key â `$CT_LOG_SIG_ALG` selects the key algorithm, `auto` by
+Google signing key — `$CT_LOG_SIG_ALG` selects the key algorithm, `auto` by
 default (Google's current key is **RSA**/SHA-256; it survives a future switch to
-ECDSA) â and writes a **processed** `log_id â key` table (tab-separated, *not* the
+ECDSA) — and writes a **processed** `log_id → key` table (tab-separated, *not* the
 raw JSON) to `$TRUSTED_CA_DIR/ct-logs.tsv`, beside `chrome_distrust.tsv`. The TSV
 is what the decoder reads (no JSON parser needed at decode time); the raw JSON is
 what gets signature-checked before it is reduced. Both RFC 6962 `logs[]` and the
 newer Static-CT-API `tiled_logs[]` are included, so SCTs from tiled log shards
-verify too. The summary â and the `--email` report â carry the **signing-key
-SHA-256 fingerprint** (identical to `openssl pkey -pubin â¦ -outform DER | openssl
+verify too. The summary — and the `--email` report — carry the **signing-key
+SHA-256 fingerprint** (identical to `openssl pkey -pubin … -outform DER | openssl
 dgst -sha256`), so you can verify it and spot a key change at a glance.
 `--no-ct` skips it; an Apple list can be unioned in with `$CT_LOG_LIST_URL_APPLE`.
 New logs appear only a few times a year (annual / semi-annual temporal shards),
 so the nightly prime keeps the list fresh; a log's key never rotates, and retired
 logs keep their keys so old SCTs still verify.
 
-**`CT_LOG_PUBKEY` â the list signing key.** This is the Google log-list signing
+**`CT_LOG_PUBKEY` — the list signing key.** This is the Google log-list signing
 key `prime_trust.pl` uses to verify `$CT_LOG_SIG_URL` over the fetched list, so a
 tampered or mirror-swapped list is rejected (fail-closed) before it is trusted. It
-is a **trust anchor** and is **not fetched at verify time** â fetching the
+is a **trust anchor** and is **not fetched at verify time** — fetching the
 verification key over the same channel as the signed data would give no
 protection. `prime_trust.pl` resolves it in this order: an explicit
 `$CT_LOG_PUBKEY`; a key bundled with the package
@@ -1395,7 +1395,7 @@ failing all of those, it **bootstrap-fetches** the key once from
 trust dir (`ct-log-pubkey.pem`), so list-signature verification works out of the
 box and the pinned key then detects a later list swap. **Verify the pinned key's
 SHA-256 fingerprint out-of-band** (e.g. against Google's `ct-policy@chromium.org`
-announcement) â `prime_trust.pl` flags the bootstrap in its summary. Set
+announcement) — `prime_trust.pl` flags the bootstrap in its summary. Set
 `$CT_LOG_PUBKEY` to pin your own copy (e.g. an air-gapped install, or after Google
 rotates the key); set `$CT_LOG_SIG_URL=''` to turn list-signature checking off (the
 list is still fetched over HTTPS and SCTs are still verified).
@@ -1420,7 +1420,7 @@ bootstrap pins it), or bundled beside the script as
 > **A note on Google's Acceptable Use Policy.** Google publishes the CT log list
 > so monitors know which logs exist; using it to drive CT *enforcement* in a
 > non-Chrome application is outside that policy. This feature is **monitoring-style
-> signature display only** â it never enforces CT or changes the trust verdict â
+> signature display only** — it never enforces CT or changes the trust verdict —
 > which is why that line is held deliberately.
 
 ---
@@ -1435,7 +1435,7 @@ renewal starts from the values already in use:
   certificate's subject and are all editable (only the CN is required). The DN
   fields are restricted to **plain ASCII** and validated server-side: non-ASCII
   input (umlauts/accents) is rejected with a message suggesting the portable
-  substitutes (Ã¶âoe, Ã¼âue, Ã¤âae, Ãâss), each field is held to its X.509 upper
+  substitutes (ö→oe, ü→ue, ä→ae, ß→ss), each field is held to its X.509 upper
   bound (CN/O/OU 64, ST/L 128, e-mail 255), and the e-mail must be a plausible
   address. OpenSSL would otherwise store non-ASCII as a `UTF8String`, which public
   CAs commonly reject or transliterate. The **Country** is chosen from a dropdown
@@ -1478,17 +1478,17 @@ whitelist, so no field value can inject an `openssl.cnf` directive.
 
 When `ALLOW_CSR_MAIL=1`, the generated-CSR page adds an **Email this request**
 section so the requester can send the CSR straight to the CA / IT team. It is a
-plain mail composer â it builds and sends one e-mail â **not** a request
+plain mail composer — it builds and sends one e-mail — **not** a request
 automation or ticketing API.
 
-The flow is **compose â preview â confirm â send**:
+The flow is **compose → preview → confirm → send**:
 
-1. **Compose** â From (your address; mandatory, format-checked), To (one or more
+1. **Compose** — From (your address; mandatory, format-checked), To (one or more
    recipients, comma-separated), Subject (defaults to `Certificate request for
    <DN>`) and Body (the cover note; fully editable).
-2. **Preview** â the actual HTML message is rendered exactly as it will go out,
+2. **Preview** — the actual HTML message is rendered exactly as it will go out,
    with the attachment named. Nothing has been sent yet.
-3. **Confirm send** â only this actually sends. A result banner reports success
+3. **Confirm send** — only this actually sends. A result banner reports success
    (with the recipients) or the SMTP error (nothing delivered).
 
 The e-mail uses the **same branded styling as the trust-store priming summary**
@@ -1498,7 +1498,7 @@ as the table (derived server-side from the PEM, not from the editable body), and
 the raw `.csr` is attached (`application/octet-stream`, named from the CN).
 Addresses:
 
-- **Envelope** sender (`MAIL FROM`) is `SMTP_ENVELOPE_FROM` â the service mailbox.
+- **Envelope** sender (`MAIL FROM`) is `SMTP_ENVELOPE_FROM` — the service mailbox.
 - **From:** header is the requester's address, so the CA replies to the human.
 - The requester is always **Cc'd** (their own copy).
 - **Reply-To:** follows `SMTP_REPLY_TO` (`from` or `envelope`).
@@ -1506,7 +1506,7 @@ Addresses:
 > **DMARC/SPF note.** Putting the requester in the **From:** header while the
 > envelope is your service mailbox is fine on an internal relay, but a
 > DMARC/SPF-checking relay may flag the mismatch. In that case set
-> `SMTP_REPLY_TO=envelope` is not enough â instead point `SMTP_ENVELOPE_FROM` at
+> `SMTP_REPLY_TO=envelope` is not enough — instead point `SMTP_ENVELOPE_FROM` at
 > a mailbox your relay authorises and rely on **Reply-To** reaching the requester
 > (they are Cc'd regardless).
 
@@ -1528,7 +1528,7 @@ Decode, generate or convert SSH keys in both **OpenSSH** and **PuTTY (`.ppk`)**
 format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
 **HTTPS-only**. CryptX loads only when the feature is enabled.
 
-- **Decode** â upload or paste an OpenSSH or PuTTY key (**public or private**; OpenSSH
+- **Decode** — upload or paste an OpenSSH or PuTTY key (**public or private**; OpenSSH
   `authorized_keys` lines, RFC 4716 / SSH2 public keys, `openssh-key-v1`, PEM, and PuTTY
   `.ppk` v2/v3) and inspect it: format (PPK version, encrypted or not), key type,
   algorithm / size, comment, whether
@@ -1539,7 +1539,7 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
   still inspected without the passphrase (which only verifies the MAC and unlocks the
   private half). **Convert this key &rarr;** hands the decoded key to *Convert*; **Copy
   public key** copies the `authorized_keys` line.
-- **Key strength rating** â the decode view adds a colour-coded **`Rating`** row that
+- **Key strength rating** — the decode view adds a colour-coded **`Rating`** row that
   grades the key from its **type and size**, together with its **security strength in
   bits** (the symmetric-equivalent strength, per **NIST SP 800-57 Part 1 Rev 5**). There
   is no SSL-Labs-style letter grade for SSH keys; this is a type/size assessment, the same
@@ -1566,7 +1566,7 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
   | DSA | `ssh-dss` | 1024 only | 80 | **weak** |
 
   Notes on the numbers and the edges:
-  - **RSA key size â bits** follows the NIST strength bands (2048 &rarr; 112-bit, 3072 &rarr;
+  - **RSA key size → bits** follows the NIST strength bands (2048 &rarr; 112-bit, 3072 &rarr;
     128-bit, 7680 &rarr; 192-bit, 15360 &rarr; 256-bit). NIST only credits RSA with 128-bit
     strength until 7680 bits, so **RSA-4096 is reported as the 128-bit class** (a little
     above 128, not 192) rather than being rounded up.
@@ -1588,19 +1588,19 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
     about 256-bit elliptic curves &ndash; the two are deliberately independent: a key can be
     *good* by classical strength while the advisory still suggests RSA-3072+/P-384/Ed448 for
     long-lived keys.
-- **Generate** â **RSA** (2048/3072/4096), **DSA** (ssh-dss, 1024-bit),
+- **Generate** — **RSA** (2048/3072/4096), **DSA** (ssh-dss, 1024-bit),
   **ECDSA** (nistp256/384/521) and **EdDSA** (**Ed25519** or **Ed448**), with an
   optional passphrase and a choice of PPK **v3** (modern; Argon2id + HMAC-SHA-256,
   the default) or **v2** (legacy; SHA-1 KDF/MAC). The key-type menu reveals a
   dependent sub-option (RSA size / ECDSA curve / EdDSA variant). Both formats are
   produced at once, and the public key and its SHA-256 fingerprint are shown on
   the page. Deprecation / interoperability warnings are shown for the legacy and
-  OpenSSH-unsupported types (DSA, Ed448 â see below).
-- **Convert** â upload or paste a PuTTY `.ppk` (v2 or v3) or an OpenSSH / PEM
-  private key, and download it in the other format â for **all** supported types
+  OpenSSH-unsupported types (DSA, Ed448 — see below).
+- **Convert** — upload or paste a PuTTY `.ppk` (v2 or v3) or an OpenSSH / PEM
+  private key, and download it in the other format — for **all** supported types
   (RSA, DSA, ECDSA, Ed25519, Ed448). The output passphrase may differ from the
   input, so the same flow **sets, changes or removes** a passphrase. Encrypted
-  `openssh-key-v1` (bcrypt) input is not supported â use an unencrypted OpenSSH
+  `openssh-key-v1` (bcrypt) input is not supported — use an unencrypted OpenSSH
   key, a PEM (incl. encrypted PKCS#8), or a `.ppk`.
 - **DSA** is for legacy interop only: OpenSSH disabled it by default in 7.0
   (2015) and removed it entirely in 10.0 (2025), and it is fixed at 1024 bits.
@@ -1608,28 +1608,28 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
   **OpenSSH does not** (no ssh-ed448, as of 2026). Its `.ppk` works with PuTTY;
   its private key is emitted as a **PKCS#8 PEM** (OpenSSL 1.1.1+/3.x and other
   libraries) rather than a dead `openssh-key-v1`.
-- **Key-type advisory** â following the December 2026 NSA/industry advisories about
+- **Key-type advisory** — following the December 2026 NSA/industry advisories about
   a possible classical weakness in 256-bit elliptic curves, no type is tagged
   "recommended"; a short dated note above the key-type menu summarises the situation
   (nothing is publicly broken; for long-lived keys consider RSA 3072+, ECDSA
   nistp384/521 or Ed448; OpenSSH's development branch moved its `ssh-keygen` default to
   ECDSA nistp384; some platforms, e.g. AWS, reject P-384 keys). Edit or clear the note
   via `$SSH_KEYTYPE_ADVISORY`.
-- The **default key type is RSA 4096** â untouched by the EC advisory, accepted
+- The **default key type is RSA 4096** — untouched by the EC advisory, accepted
   everywhere (legacy and enterprise included), and supported for the long term; the
   cost is a slower keygen (a few seconds) and larger keys. All other types stay
-  selectable. A progress spinner ("Generating private keyâ¦" / "Converting keyâ¦")
+  selectable. A progress spinner ("Generating private key…" / "Converting key…")
   covers the wait.
-- **Key material** â held **server-side only as ciphertext** in the token-keyed
+- **Key material** — held **server-side only as ciphertext** in the token-keyed
   conversion bundle, streamed with `Cache-Control: no-store`, and discarded
   after the bundle TTL, exactly like the CSR / PFX / JKS key downloads. The
   OpenSSH private is unencrypted (`openssh-key-v1`) when no passphrase is set;
   with a passphrase it is an **encrypted PEM** for RSA/DSA/ECDSA, and for EdDSA
-  (which CryptX cannot yet passphrase-encrypt) it is withheld â the encrypted
+  (which CryptX cannot yet passphrase-encrypt) it is withheld — the encrypted
   `.ppk` still carries the key. As defence-in-depth, the plaintext passphrase and
   key scalars are overwritten in place at the end of the request (best-effort;
   not a hard guarantee under mod_perl).
-- **Dependencies** â CryptX (loaded only when the feature is enabled). PPK
+- **Dependencies** — CryptX (loaded only when the feature is enabled). PPK
   **v3 encryption** additionally needs **`Crypt::Argon2`**; without it an
   encrypted v3 request degrades to a v2-encrypted `.ppk`.
 
@@ -1637,31 +1637,31 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
 ## SSH cipher test (server audit)
 
 The **SSH cipher test** tile (`SSH_AUDIT_ENABLE=1`, **off by default**, **HTTPS
-only**) connects to an SSH server and rates the algorithms it offers â host-key,
-key-exchange, cipher and MAC for SSHv2, or the cipher set for SSHv1 â as **good /
+only**) connects to an SSH server and rates the algorithms it offers — host-key,
+key-exchange, cipher and MAC for SSHv2, or the cipher set for SSHv1 — as **good /
 legacy / weak**. It is an ssh-audit-style standard audit in pure Perl, with no
 runtime dependency on `ssh-audit` or Python.
 
 Only the **cleartext** part of the handshake is read: the identification banner
-(`SSH-2.0-â¦` / `SSH-1.5-â¦`), the SSHv2 `KEXINIT` (RFC 4253 Â§7.1) and â to learn
-the SSHv2 **host-key size** â a minimal key exchange driven just far enough for
+(`SSH-2.0-…` / `SSH-1.5-…`), the SSHv2 `KEXINIT` (RFC 4253 §7.1) and — to learn
+the SSHv2 **host-key size** — a minimal key exchange driven just far enough for
 the server to send its host key in `KEXDH_REPLY` (like `ssh-keyscan`; no
 signature is verified and the exchange is never completed). For SSHv1 the
 `SMSG_PUBLIC_KEY` packet gives the cipher bitmask and the host-key size. No
 encryption, authentication or login is performed; the tool never sends
 credentials and never gets past algorithm negotiation.
 
-The result shows a **Supported SSH versions** line with each version's host key â
+The result shows a **Supported SSH versions** line with each version's host key —
 e.g. `SSHv2 (3072-bit RSA) and SSHv1 (1024-bit RSA)`. A host that offers **both**
 (an `SSH-1.99` banner) is probed on two connections and the output is split into
-**SSHv2** and **SSHv1** subsections â SSHv1 has its own, always-RSA host key,
+**SSHv2** and **SSHv1** subsections — SSHv1 has its own, always-RSA host key,
 separate from the SSHv2 host keys. **SSHv1 is always weak**: the protocol has
 broken integrity (the CRC-32 "insertion attack", CVE-1999-1085) and was removed
 from modern SSH, so its mere availability is the finding. A provenance footnote
 shows when the ratings table was generated and from which ssh-audit version.
 
 **Target validation (SSRF).** decode_cer is usually on an internal host, so the
-SSH servers worth auditing are on RFC1918 / IPv6 ULA networks â those are
+SSH servers worth auditing are on RFC1918 / IPv6 ULA networks — those are
 **allowed**. Always blocked (hardcoded, not operator-disableable):
 
 | Range | Why |
@@ -1686,11 +1686,11 @@ The ratings come from a pipe-delimited table
 (`category|algname|tier|since|reason`; categories `kex` / `key` / `enc` / `mac` /
 `ssh1`) that the tool reads at `$SSH_AUDIT_DB`
 (default `/www/certcache/ssh_rating/ssh_audit_db.txt`, admin-owned `0644`; keep it
-out of the web-user-owned `$CA_CACHE`). Tier mapping: any ssh-audit *failure* â
-**weak**; else any *hard warning* â **legacy**; else **good** (post-quantum-only
+out of the web-user-owned `$CA_CACHE`). Tier mapping: any ssh-audit *failure* →
+**weak**; else any *hard warning* → **legacy**; else **good** (post-quantum-only
 "soft" warnings annotate the reason but do not demote). A ready-made table ships
 in the tarball at `data/ssh_audit_db.txt`; build or refresh it with
-`gen_ssh_audit_db.pl` (next section). Ratings derived from **ssh-audit** (MIT, Â©
+`gen_ssh_audit_db.pl` (next section). Ratings derived from **ssh-audit** (MIT, ©
 Joe Testa; see `COPYING`).
 
 ---
@@ -1752,7 +1752,7 @@ It emits:
 my $LOGO_PNG_BASE64 = do {
     local $/;
     my $raw = <<'B64';
-    â¦base64, wrapped at 80 columnsâ¦
+    …base64, wrapped at 80 columns…
 B64
     $raw =~ s/\s+//g;
     $raw;
@@ -1782,21 +1782,21 @@ Perl 5 with the following modules.
 - `Crypt::OpenSSL::X509`
 - `MIME::Base64` (core)
 
-**Optional â CSR decoding:**
+**Optional – CSR decoding:**
 - `Crypt::PKCS10`
 
-**Optional â private-key decoding:**
+**Optional – private-key decoding:**
 - `CryptX` (`Crypt::PK::RSA`, `Crypt::PK::ECC`, `Crypt::PK::DSA`);
   `Digest::SHA` (core). Only used over HTTPS.
 
-**Optional â PKCS#12 / PFX upload:**
+**Optional – PKCS#12 / PFX upload:**
 - `Crypt::OpenSSL::PKCS12` (plus `CryptX`, as above, for the key). Only used
   over HTTPS.
 
-**Optional â JWK / JWKS viewer:**
+**Optional – JWK / JWKS viewer:**
 - `JSON::PP` (core since Perl 5.14). When absent the JWK tile is hidden.
 
-**Optional â conversion / download:**
+**Optional – conversion / download:**
 - the `openssl` command-line binary (for PKCS#8, encrypted-key and PKCS#12
   output); `CryptX` and `Crypt::OpenSSL::PKCS12` as above; `IPC::Open3`,
   `File::Temp`, `File::Spec` (all core). Traditional-PEM and plain certificate
@@ -1807,24 +1807,24 @@ Perl 5 with the following modules.
   `$KEYTOOL` defaults to `''` = **auto-discover** (`$PATH`, then the usual JDK
   layouts: Linux `/usr/lib/jvm/*`, Oracle `/usr/java/*`, AIX `/usr/java*`); set an
   absolute path to pin one, an explicit config value always wins. Both are hidden
-  when `keytool` is not found. Verified with IBM SDK Java 8 (AIX) and OpenJDK 17â21
+  when `keytool` is not found. Verified with IBM SDK Java 8 (AIX) and OpenJDK 17–21
   (Linux). JKS *import* reads the extracted key with the `openssl` binary, not
   `Crypt::OpenSSL::PKCS12`.
 
-**Optional â SSH Key-tools (`ENABLE_SSH_KEY`, on by default, HTTPS only):**
+**Optional – SSH Key-tools (`ENABLE_SSH_KEY`, on by default, HTTPS only):**
 - `CryptX` (`Crypt::PK::RSA`, `Crypt::PK::ECC`, `Crypt::PK::DSA`, `Crypt::PK::Ed25519`,
   `Crypt::PK::Ed448`, `Crypt::Mode::CBC`, `Crypt::Mac::HMAC`, `Crypt::PRNG`);
   `Digest::SHA` (core). Loaded only when the feature is enabled.
-- `Crypt::Argon2` â **only** for **PuTTY PPK v3 encryption** (Argon2id KDF). Without it
+- `Crypt::Argon2` — **only** for **PuTTY PPK v3 encryption** (Argon2id KDF). Without it
   the tool still runs and an encrypted v3 request degrades to a v2-encrypted `.ppk`.
 
-**Optional â CRL revocation check:**
+**Optional – CRL revocation check:**
 - `LWP::UserAgent`
 - `Crypt::X509::CRL` (pulls in `Convert::ASN1`, already required by
   `Crypt::X509`)
 - `Digest::MD5`, `File::Path` (both core)
 
-**Optional â PDF report export:**
+**Optional – PDF report export:**
 - `PDF::API2` (pure Perl; base-14 fonts only, so no font files and no `Font::TTF`
   on the runtime path). When absent the **"Generate PDF report"** checkbox and the
   **Export PDF** button are hidden.
@@ -1832,15 +1832,15 @@ Perl 5 with the following modules.
 If an optional module is missing, the corresponding feature is disabled
 gracefully and the rest of the tool keeps working.
 
-> **SLES 15 SP7 â required modules.** The two required modules
+> **SLES 15 SP7 — required modules.** The two required modules
 > (`Crypt::OpenSSL::X509`, `Crypt::X509`) are not in the base SLES channels. You
 > can install them as RPMs from the openSUSE `devel:languages:perl` repository
-> instead of building them with `cpan` â see
+> instead of building them with `cpan` — see
 > **`INSTALL-additional-Perl-modules-SLES15-SP7.md`** for the full procedure
 > (repository, signing key, the `Convert::ASN1` version quirk, and how to disable
 > the repo again afterwards).
 >
-> **SLES 15 SP7 â optional modules.** The optional feature modules are likewise
+> **SLES 15 SP7 — optional modules.** The optional feature modules are likewise
 > absent from the SLES channels. SUSE does ship **`perl-App-cpanminus`** (in the
 > same `devel:languages:perl` repository), so install `cpanm` from there and pull
 > the optional modules from CPAN:
@@ -1872,7 +1872,7 @@ gracefully and the rest of the tool keeps working.
 >  Solution 2: do not install libopenssl-devel-3.5.0
 > ```
 >
-> Take **Solution 1** â build the XS module against the OpenSSL 3.x headers that
+> Take **Solution 1** — build the XS module against the OpenSSL 3.x headers that
 > match the system OpenSSL. Only the 1.1 *dev headers* are removed; the 1.1
 > runtime libraries (`libopenssl1_1`) stay, so nothing that links against 1.1 at
 > run time is affected. (`libopenssl-devel` pulls in `libopenssl-3-devel`, which
@@ -1916,20 +1916,20 @@ Notes:
   OCSP, AIA chasing and the live-server check); omit them for a fully offline
   decoder.
 - **`JSON`** (the CPAN front-end) is *not* required: the JWK/JWKS viewer uses
-  core **`JSON::PP`** (Perl â¥ 5.14). It appears in the closure above only because
-  the reference host happened to have `JSON` installed â a host without it runs
+  core **`JSON::PP`** (Perl ≥ 5.14). It appears in the closure above only because
+  the reference host happened to have `JSON` installed — a host without it runs
   the JWK viewer unchanged.
 - Core modules used but not listed above (on 5.28): `MIME::Base64`,
   `Digest::SHA`, `Digest::MD5`, `File::Path`, `Encode`, `JSON::PP`.
 - Verified on **AIX 7.2 TL5** with Perl 5.28.1 (the primary native platform):
   `perlmods.pl --noncore --dist` resolves exactly these 15 distributions.
 - On some hosts `perlmods.pl` leaves a few rows' distribution **unresolved**
-  (`?`) or marks **`Storable::Limit`** as *removed* â e.g. the `Convert::ASN1::*`
+  (`?`) or marks **`Storable::Limit`** as *removed* — e.g. the `Convert::ASN1::*`
   submodules (already covered by the `Convert-ASN1` distribution listed above)
   and `Storable::Limit` (pulled in by the core `Storable`, depending on the
   host's `Module::CoreList` data). Neither adds any install requirement beyond
   the 15 distributions above.
-- **Hard vs. recommended:** `PREREQ_PM` holds only three hard prerequisites â
+- **Hard vs. recommended:** `PREREQ_PM` holds only three hard prerequisites —
   `CGI`, `Crypt-X509`, `Crypt-OpenSSL-X509`; MakeMaker flags these when missing.
   The feature modules (`CryptX`, `Crypt-PKCS10`, `Crypt-OpenSSL-PKCS12`,
   `Crypt-X509-CRL`, `LWP::UserAgent` + `URI`, `Math::BigInt`, `PDF::API2`,
@@ -2070,16 +2070,16 @@ make install         # PRINT a pointer to the install guide - copies nothing
 under `t/` that exercises the pure helpers directly from `decode_cer.mpl`
 (without a web server): DN normalisation for chain linking, hostname/SAN
 matching with wildcards, the ASN.1 TLV / SPKI / signature-field parsing behind
-SPKI pinning and signature verification, PEMâDER round-trips, filename
+SPKI pinning and signature verification, PEM↔DER round-trips, filename
 sanitising, the revocation-timing formatter, and the OpenSSL password-argument
 selector. A source file that fails to compile only because an optional module
 is missing on the build host is skipped rather than failed.
 
 A handful of tests shell out to a real `openssl` (and one to `keytool`) to
 cross-check the pure-Perl parsers; they skip themselves when no binary is found.
-By default the binary is resolved as `$DECODE_CER_OPENSSL` â `$OPENSSL` â the
+By default the binary is resolved as `$DECODE_CER_OPENSSL` → `$OPENSSL` → the
 usual locations (`/usr/bin`, `/usr/local/openssl/bin`, `/opt/freeware/bin`,
-`/usr/local/bin`) â `$PATH`. To run them against a specific build, e.g. the
+`/usr/local/bin`) → `$PATH`. To run them against a specific build, e.g. the
 `/usr/local/openssl` 3.5.x build on AIX rather than a system `openssl`: pass
 its path on the `make` command line or in the environment:
 
@@ -2113,9 +2113,9 @@ file-placement guide shown below. Copy the files by hand:
    </Directory>
    ```
 
-   Two ready-to-adapt **mod_perl vhost samples** ship with the package â
-   `certtool.conf-sample-apache-2.2.x` and `certtool.conf-sample-apache-2.4.x` â
-   each a name-based TLS vhost (with an HTTPâHTTPS redirect) that auto-loads the
+   Two ready-to-adapt **mod_perl vhost samples** ship with the package —
+   `certtool.conf-sample-apache-2.2.x` and `certtool.conf-sample-apache-2.4.x` —
+   each a name-based TLS vhost (with an HTTP→HTTPS redirect) that auto-loads the
    tool and runs `decode_cer.mpl` under `ModPerl::RegistryPrefork`. Copy the one
    matching your Apache version and adjust the hostnames and certificate paths.
 
@@ -2169,7 +2169,7 @@ file-placement guide shown below. Copy the files by hand:
 
    The app emits the `@font-face` rules from `$FONTS_BASE`; the static
    stylesheet carries none. The font stacks fall back to system fonts, so this
-   step is cosmetic â set `$FONTS_BASE =` (empty) to skip local fonts entirely
+   step is cosmetic — set `$FONTS_BASE =` (empty) to skip local fonts entirely
    (no `/fonts` requests, no 404s). The fonts are OFL-1.1 licensed; see
    `COPYING` and `fonts/OFL.txt`.
 
@@ -2185,7 +2185,7 @@ file-placement guide shown below. Copy the files by hand:
 ### Runtime directories
 
 The tool keeps its caches, temp files and (optional) mail spool under one cache
-root â `/www/certcache` by default; change the paths in the config if you prefer
+root — `/www/certcache` by default; change the paths in the config if you prefer
 another location. **The parent must be root-owned**, and because the app does
 **not** create directories under a root-owned parent, the administrator
 pre-creates them: the web-writable ones owned by the Apache run user (e.g.
@@ -2205,11 +2205,11 @@ install -d -m 0755 -o root     -g root     /www/certcache/trusted-ca.d  # $TRUST
 install -d -m 0755 -o root     -g root     /www/certcache/ssh_rating    # $SSH_AUDIT_DB dir  ratings table (gen_ssh_audit_db.pl)
 ```
 
-Create only what the features you enable need: no mail â no `spool/`; CRL checks
-off â no `crl/`; `SSH_AUDIT_ENABLE = 0` â no `ssh_rating/`. The app creates the
+Create only what the features you enable need: no mail → no `spool/`; CRL checks
+off → no `crl/`; `SSH_AUDIT_ENABLE = 0` → no `ssh_rating/`. The app creates the
 cache **files** inside these directories itself; it never creates the
 directories. The enterprise trust-anchor directory (`$CUSTOMER_TRUSTED_CA_DIR`)
-is a seventh, admin-owned directory â covered next.
+is a seventh, admin-owned directory — covered next.
 
 ### Customer / enterprise trust anchors
 
@@ -2277,14 +2277,14 @@ baked, read-only file while keeping the admin-mounted config limited to the keys
 an operator tunes. The container build uses exactly this: image-fixed keys live
 in `/opt/decode_cer/etc/decode_cer.base.cfg` (shipped as
 `container/decode_cer.base.cfg`) and the mounted `decode_cer.cfg` holds only
-tunable keys â see CONTAINER.install.md Â§4. On an ordinary install the variable
+tunable keys — see CONTAINER.install.md §4. On an ordinary install the variable
 is unset and nothing changes.
 
 **Inspecting the live configuration.** With `ALLOW_CONFIG_DISPLAY = 1` (default
 `0`), a read-only viewer is served at `?config` (e.g.
 `/cgi-bin/decode_cer.mpl?config`). It lists every whitelisted variable with its
 current value, the compiled-in **default**, the allowed values/type, and whether
-the value came from the config or the default â handy for confirming what the
+the value came from the config or the default — handy for confirming what the
 running instance actually uses (for example that `CRL_CACHE` matches the primer).
 Secret values are redacted (passwords shown as `***`, proxy `user:pass@` stripped
 to `***@`) and nothing can be changed through it. When the flag is off, `?config`
@@ -2296,7 +2296,7 @@ admin probe is served at `?rwprobe=1`. It writes a test file **as the web user**
 into each cache and trust path and reports the owner, whether it is writable, and
 a verdict: the caches (`CA_CACHE`, `CRL_CACHE`, `CONV_TMP`, the mail spool) must be
 web-user-writable, and the root-seeded trust stores (`TRUSTED_CA_DIR`,
-`CUSTOMER_TRUSTED_CA_DIR`) must stay read-only to it â so it catches exactly the
+`CUSTOMER_TRUSTED_CA_DIR`) must stay read-only to it — so it catches exactly the
 ownership mistakes that stop the web app updating its caches, or that would let it
 rewrite the trust anchors. It works on a native AIX/Linux install and inside a
 container (where it also doubles as the read-only-root-FS check, and the container
@@ -2325,7 +2325,7 @@ not):
 | `$CA_CACHE`      | `/www/certcache/cache`          | CA-cert cache dir for chain auto-completion; create it `0700` owned by the web user (`''` = off). Stored files are PEM, named `<sha256>.pem`, mode `0600`|
 | `$CA_CACHE_MAX`  | `500`                           | Max number of **harvested** CA `.pem` files; once reached, new CAs are not persisted (caps disk only; trust stays bounded to `$TRUST_CA`). Primed trust-store roots and `*_trust.pem` bundles are exempt. `0` = no cap |
 | `$CHROME_CA`     | `''`                            | PEM bundle of the **Chrome Root Store** (written by `prime_trust.pl`). When `''`, falls back to `$TRUSTED_CA_DIR/chrome_trust.pem` if present. Every primed store becomes a column in the **"Validate trust"** results table |
-| `$CHROME_DISTRUST`| `''`                           | Chrome **SCTNotAfter** dates (`sha256_hex â epoch`) from `prime_trust.pl`. When present, these override the hard-coded `%CT_DISTRUST` dates for the flagged roots, so the dates stay current without a code edit. `''` falls back to `$TRUSTED_CA_DIR/chrome_distrust.tsv` |
+| `$CHROME_DISTRUST`| `''`                           | Chrome **SCTNotAfter** dates (`sha256_hex → epoch`) from `prime_trust.pl`. When present, these override the hard-coded `%CT_DISTRUST` dates for the flagged roots, so the dates stay current without a code edit. `''` falls back to `$TRUSTED_CA_DIR/chrome_distrust.tsv` |
 | `$CIPHER_POLICY_FILE` | `''` → `$TRUSTED_CA_DIR/mozilla-tls.json` | Mozilla TLS-policy JSON used to rate cipher suites on the online check. `''` derives it under `$TRUSTED_CA_DIR`. Primed by `prime_trust.pl`; the rating stays inert until it is present |
 | `$CIPHER_POLICY_URL` | `https://ssl-config.mozilla.org/guidelines/latest.json` | Source URL `prime_trust.pl` fetches into `$CIPHER_POLICY_FILE`. Point it at an internal mirror when the host has no direct Internet access |
 | `$CONTACT_EMAIL` | `change.me@acme.com`            | **Reserved, not shown as of 1.0.1.** The footer contact line was removed; the footer now reads **`decode_cer vX.Y.Z \| openssl vX.Y.Z`** (the `openssl` segment appears when the `$OPENSSL_BIN` binary is present and its version detected). Version, OpenSSL, run mode, copyright and licence moved to the **About dialog** (click the title-bar logo). The key is still parsed. Key name is `CONTACT_EMAIL` (underscore: the parser accepts only `\w+` key names) |
@@ -2337,31 +2337,31 @@ not):
 | `$CRL_TIMEOUT`   | `30`                            | CRL fetch timeout in seconds (download of a large CRL)|
 | `$CRL_TOOBIG_TTL`| `21600` (6 h)                   | How long to remember that a distribution point is over `$CRL_MAX`, so an oversized CRL is not re-downloaded every request (a small marker file in `$CRL_CACHE`). `0` disables |
 | `$CRL_URL_MANIFEST` | `''` | Optional CRL-priming feed. Set to a **web-user-writable** path and each decode appends the CRL distribution-point URLs seen on submitted certificates, so a nightly `prime_trust.pl --crl` run can pre-fetch and index those (large issuing-CA) CRLs. `''` = off |
-| `$CSR_DEFAULT_DIGEST`  | `sha256`                  | CSR generator: pre-selected signature digest (`sha256` / `sha384` / `sha512`). Out-of-range â `sha256`. These are only the form's defaults; the user can change them per request |
-| `$CSR_DEFAULT_EC_CURVE` | `P-384`                  | CSR generator: pre-selected EC curve (`P-256` / `P-384` / `P-521`). Out-of-range â `P-384`. (P-384 = CNSA 1.0 floor, ahead of the 2030 P-256 deprecation; set `P-256` for maximum legacy reach) |
-| `$CSR_DEFAULT_KEY_ALG` | `rsa`                     | CSR generator: pre-selected key algorithm (`rsa` or `ec`). Out-of-range â `rsa` |
-| `$CSR_DEFAULT_RSA_BITS` | `3072`                   | CSR generator: pre-selected RSA size (`2048` / `3072` / `4096`). Out-of-range â `3072`. (3072 = 128-bit security / CNSA 1.0, ahead of the 2030 RSA-2048 deprecation; set `2048` for maximum legacy reach) |
+| `$CSR_DEFAULT_DIGEST`  | `sha256`                  | CSR generator: pre-selected signature digest (`sha256` / `sha384` / `sha512`). Out-of-range → `sha256`. These are only the form's defaults; the user can change them per request |
+| `$CSR_DEFAULT_EC_CURVE` | `P-384`                  | CSR generator: pre-selected EC curve (`P-256` / `P-384` / `P-521`). Out-of-range → `P-384`. (P-384 = CNSA 1.0 floor, ahead of the 2030 P-256 deprecation; set `P-256` for maximum legacy reach) |
+| `$CSR_DEFAULT_KEY_ALG` | `rsa`                     | CSR generator: pre-selected key algorithm (`rsa` or `ec`). Out-of-range → `rsa` |
+| `$CSR_DEFAULT_RSA_BITS` | `3072`                   | CSR generator: pre-selected RSA size (`2048` / `3072` / `4096`). Out-of-range → `3072`. (3072 = 128-bit security / CNSA 1.0, ahead of the 2030 RSA-2048 deprecation; set `2048` for maximum legacy reach) |
 | `$CSR_MAIL_MAX_RCPT` | `5`                          | Maximum number of **To:** recipients accepted per message |
 | `$CSR_MAIL_RECIPIENTS` | `''`                       | Comma-separated recipient allow-list: fixed addresses (`pki@acme.com`) and/or domains (`acme.com` or `@acme.com`). When set, every **To:** recipient must match an entry. Empty = unrestricted (legacy) |
 | `$CSR_MAIL_SENDER_DOMAINS` | `''`                  | Comma-separated allow-list of sender (**From:**) domains. When set, the composer no longer takes a free-form From: the user types only the local part and picks a domain from this list, and the server rebuilds `From` as `localpart@domain`, so the sender domain can never be an arbitrary one. Empty = free-form From (legacy) |
 | `$CSR_MAIL_TOKEN_TTL` | `3600`                      | Seconds a preview's single-use send token stays valid before a fresh preview is required. Every send must carry the token the preview issued (bound to a hash of the fields and same-origin), which ties each send to a preview, makes it one-shot and refuses a replay or any post-preview tampering |
 | `$CSS_BASE`      | `/css`                          | Stylesheet sub-path, under `$URL_BASE` (`decode_cer.css`) |
-| `$CT_LOG_LIST`   | `''`                            | Processed `log_id â key` table the decoder reads. `''` = `$TRUSTED_CA_DIR/ct-logs.tsv` (root-owned, written by `prime_trust.pl` beside `chrome_distrust.tsv`) |
+| `$CT_LOG_LIST`   | `''`                            | Processed `log_id → key` table the decoder reads. `''` = `$TRUSTED_CA_DIR/ct-logs.tsv` (root-owned, written by `prime_trust.pl` beside `chrome_distrust.tsv`) |
 | `$CT_LOG_LIST_URL` | Google v3 `all_logs_list.json` | Where `prime_trust.pl` fetches the CT log list. Editable for an internal mirror or a Google path change |
 | `$CT_LOG_LIST_URL_APPLE` | `''`                    | Optional Apple list to union in (`''` = off). Set to `https://valid.apple.com/ct/log_list/current_log_list.json` |
-| `$CT_LOG_PUBKEY` | `''`                            | Path to the Google log-list **signing key** (PEM) â a **trust anchor** used by `prime_trust.pl` to verify the list signature; **not fetched at verify time**. `''` resolves to: the bundled key, else a previously **pinned** key, else a one-time **bootstrap-fetch** from `$CT_LOG_PUBKEY_URL` pinned under the trust dir. Set a path to pin your own copy. See the *Certificate Transparency* section |
+| `$CT_LOG_PUBKEY` | `''`                            | Path to the Google log-list **signing key** (PEM) — a **trust anchor** used by `prime_trust.pl` to verify the list signature; **not fetched at verify time**. `''` resolves to: the bundled key, else a previously **pinned** key, else a one-time **bootstrap-fetch** from `$CT_LOG_PUBKEY_URL` pinned under the trust dir. Set a path to pin your own copy. See the *Certificate Transparency* section |
 | `$CT_LOG_PUBKEY_URL` | Google v3 `log_list_pubkey.pem` | Official URL `prime_trust.pl` **bootstrap-fetches** the signing key from when none is configured/bundled/pinned. **Verify the pinned key's fingerprint out-of-band** before relying on list-signature verification |
 | `$CT_LOG_SIG_ALG` | `auto`                          | Signing-key algorithm for the list signature: `auto` detects RSA vs ECDSA from the key (Google's current key is **RSA**, SHA-256); pin `rsa-sha256` / `ecdsa-sha256` if Google changes the key type |
 | `$CT_LOG_SIG_URL` | Google v3 `all_logs_list.sig`  | Detached signature `prime_trust.pl` verifies over the list (with `$CT_LOG_PUBKEY`). `''` = skip the list-signature check (list still fetched over HTTPS, SCTs still verified) |
 | `$CUSTOMER_TRUSTED_CA_DIR` | `''`                  | Drop-in **directory** of `*.pem` enterprise roots to trust (e.g. `/etc/decode_cer/customer-trusted-ca.d`). Its own **Customer / Enterprise** column in the trust table, and an extra chain-completion source. A **trust anchor** set, so it must be **admin-owned and read-only to the web user** (dir `0755 root:root`, files `0644 root:root`), never web-writable. `''` = off |
-| `$EMAIL_LOG`     | `''` â `<SPOOL_DIR>/email.log`  | Path of the per-send TSV log (time, remote IP, envelope/header from, To, Cc, subject, result). Its directory is created if missing and must be writable by the web user. `''` places it under `$SPOOL_DIR` |
-| `$ENABLE_AIA_FETCH` | `0`                          | `1` offers an opt-in **"Fetch missing issuers via AIA (caIssuers)"** checkbox. When ticked, a missing intermediate is fetched from the certificate's AIA caIssuers URL (a DER cert or PKCS#7 `.p7c`), harvested into the CA cache and used to complete the chain (marked *Fetched via AIA*). **Off by default** â it makes outbound connections; the fetch follows the same proxy/SSRF rules, `$CRL_TIMEOUT` and `$CRL_MAX` as the CRL/OCSP lookups, with a hop cap, the per-certificate URL cap and the per-request fetch cap and wall-clock budget below. Gated to a same-origin POST. Needs the CA cache and `LWP::UserAgent` |
+| `$EMAIL_LOG`     | `''` → `<SPOOL_DIR>/email.log`  | Path of the per-send TSV log (time, remote IP, envelope/header from, To, Cc, subject, result). Its directory is created if missing and must be writable by the web user. `''` places it under `$SPOOL_DIR` |
+| `$ENABLE_AIA_FETCH` | `0`                          | `1` offers an opt-in **"Fetch missing issuers via AIA (caIssuers)"** checkbox. When ticked, a missing intermediate is fetched from the certificate's AIA caIssuers URL (a DER cert or PKCS#7 `.p7c`), harvested into the CA cache and used to complete the chain (marked *Fetched via AIA*). **Off by default** — it makes outbound connections; the fetch follows the same proxy/SSRF rules, `$CRL_TIMEOUT` and `$CRL_MAX` as the CRL/OCSP lookups, with a hop cap, the per-certificate URL cap and the per-request fetch cap and wall-clock budget below. Gated to a same-origin POST. Needs the CA cache and `LWP::UserAgent` |
 | `$ENABLE_ONLINE_CHECK` | `0`                       | `1` shows the **Check a live server** form (online certificate check). **Off by default.** Needs `openssl`; non-local targets use `$PROXY` when set (via a built-in Perl `CONNECT` tunnel, so OpenSSL < 1.1.0 works). Read-only, no private keys |
-| `$ENABLE_SSH_KEY` | `1`                            | The **SSH Key-tools** form (decode / generate / convert SSH keys in OpenSSH and PuTTY `.ppk` format). **On by default**, **HTTPS-only**; set `0` to hide it. Entirely CryptX â no `ssh-keygen`/`puttygen`; the CryptX modules load only on first use. Default generated type is **RSA 4096**. PPK **v3** encryption additionally needs `Crypt::Argon2` (without it an encrypted v3 request degrades to v2). Private key material is held server-side only as ciphertext and streamed with `no-store` |
+| `$ENABLE_SSH_KEY` | `1`                            | The **SSH Key-tools** form (decode / generate / convert SSH keys in OpenSSH and PuTTY `.ppk` format). **On by default**, **HTTPS-only**; set `0` to hide it. Entirely CryptX — no `ssh-keygen`/`puttygen`; the CryptX modules load only on first use. Default generated type is **RSA 4096**. PPK **v3** encryption additionally needs `Crypt::Argon2` (without it an encrypted v3 request degrades to v2). Private key material is held server-side only as ciphertext and streamed with `no-store` |
 | `$ENABLE_PROXY`  | `1`                             | Master switch. The proxy is used iff this is true **and** `$PROXY` is non-empty; set `0` to disable a configured proxy quickly |
-| `$ENFORCE_EKU`   | `1`                             | `1` = an EKU-nested path whose leaf is left with **no** usable standard (PKIX `id-kp`) purpose is **REJECTED**; `0` = caution only. A leaf that keeps a usable purpose while carrying an extra standard one its issuer omits is a caution, never a reject; vendor EKUs (Microsoft, Intel AMT, â¦) are out of nesting scope |
+| `$ENFORCE_EKU`   | `1`                             | `1` = an EKU-nested path whose leaf is left with **no** usable standard (PKIX `id-kp`) purpose is **REJECTED**; `0` = caution only. A leaf that keeps a usable purpose while carrying an extra standard one its issuer omits is a caution, never a reject; vendor EKUs (Microsoft, Intel AMT, …) are out of nesting scope |
 | `$FONTS_BASE`    | `/fonts`                        | Absolute URL path where the IBM Plex `.woff2`/`.woff` are served (not joined under `$URL_BASE`, since fonts may sit at the server root or beside the tool). The app emits the `@font-face` rules from it; the static CSS has none. `''` disables local web fonts entirely (system stack, no `/fonts` requests). The package ships the fonts under `fonts/` (OFL-1.1); deploy them under this path to use them |
-| `$HELP_BASE`     | `/help`                         | `README.html` sub-path, under `$URL_BASE` â `/help/README.html` by default. The **Help** menu link is shown whenever a help location exists (`$HELP_BASE` or `$URL_BASE` non-empty); set **both** to `''` to omit it |
+| `$HELP_BASE`     | `/help`                         | `README.html` sub-path, under `$URL_BASE` → `/help/README.html` by default. The **Help** menu link is shown whenever a help location exists (`$HELP_BASE` or `$URL_BASE` non-empty); set **both** to `''` to omit it |
 | `$HSTS` | `max-age=63072000; includeSubDomains` | `Strict-Transport-Security` value, sent **only on HTTPS** responses (plain-HTTP intranet use unaffected). `''` disables it. Often set at the Apache vhost instead; the app also sends it as defense-in-depth |
 | `$INTERCEPT_CA`  | `''`                            | Names of TLS-intercepting proxy CAs (semicolon-separated, quotes optional). A certificate issued by, or that is, one of these raises a red "intercepting proxy" banner. Matched case-insensitively against Issuer/Subject CN. `''` = off |
 | `$JKS_ENGINE` | `keytool` | Java KeyStore (`.jks`/`.jceks`) engine: `keytool` (shell out to the JDK/JRE tool), `perl` (built-in pure-Perl CryptX codec, no Java) or `auto` (keytool if present, else perl). A per-request **"Do not use Java keytool"** tick always forces the pure-Perl engine, which is also used automatically when no keytool is found |
@@ -2379,7 +2379,7 @@ not):
 | `$OPENSSL_CONF`  | `''`                            | Injected as `$ENV{OPENSSL_CONF}` into the forked openssl **child only**, and **only when `$OPENSSL_BIN` is 3.x** (so a 1.0.2 CLI is never fed a 3.x `openssl.cnf`). `''` = the 3.x binary uses its burned-in `OPENSSLDIR`. Point it at the `openssl.cnf` that activates the `default` + `legacy` providers |
 | `$OPENSSL_MODULES` | `''`                          | Injected as `$ENV{OPENSSL_MODULES}` into the openssl child (same 3.x-only rule). `''` = burned-in `MODULESDIR`. Point it at the `ossl-modules` directory holding `legacy.so` |
 | `$OPENSSL_VER`   | `''` (auto-detect)              | Normally the version is auto-detected from `openssl version` and drives the capability model (provider env, `-legacy`, export encryption). Set this (`1`, `3`, `3.5.9`) **only** to override a misreporting/patched build; a value disagreeing with the detected major version is honoured but logged |
-| `$PERSIST_FORM_STATE` | `1`                        | Remember form option toggles (checkboxes, selects) in the browser between queries via **localStorage** â never a cookie, never sent to the server. A value is stored only once the user toggles a control, so server-side form defaults are untouched until then. `0` = never remember |
+| `$PERSIST_FORM_STATE` | `1`                        | Remember form option toggles (checkboxes, selects) in the browser between queries via **localStorage** — never a cookie, never sent to the server. A value is stored only once the user toggles a control, so server-side form defaults are untouched until then. `0` = never remember |
 | `$PFX_EXPORT_LEGACY` | `0`                         | `1` builds the **download** PFX with the old RC2-40/3DES + SHA-1-MAC scheme (adds `-legacy`; 3.x only, ignored on 1.0.2) for ancient consumers (legacy Windows import, old keytool). 3.x otherwise emits AES-256/PBKDF2/SHA-256-MAC. *Reading* old PFX is unaffected, that is handled by the legacy provider |
 | `$PRIMER_EMAIL_TO` | `''`                          | Default summary recipient (`to=`) for the CLI mailers `prime_trust.pl` **and** `gen_ssh_audit_db.pl`, so a scheduled run can be a bare `--run --email` (with `from=`/`smtp=` from `SMTP_ENVELOPE_FROM`/`SMTP_SERVER`). Not used by the web app |
 | `$PRIMER_EMAIL_FROM` | `''`                        | `From:` **header** for those CLI summaries, independent of the envelope sender. `''` = use `SMTP_ENVELOPE_FROM` for both header and envelope. The envelope `MAIL FROM` is always `SMTP_ENVELOPE_FROM`; a `header_from=` on `--email` overrides this per run. Not used by the web app |
@@ -2391,27 +2391,27 @@ not):
 | `$SMTP_ENVELOPE_FROM` | `''`                       | Envelope sender (`MAIL FROM`), i.e. the service mailbox; bounces go here. **Mandatory** when `ALLOW_CSR_MAIL=1`. Distinct from the **From:** header, which is the requester's address entered at send time |
 | `$SMTP_PASSWORD` | `''`                            | `AUTH LOGIN` password (inline). Used only with `SMTP_USER`. `AUTH LOGIN` sends the password base64-encoded (not encrypted), so set `SMTP_TLS` whenever the relay is off a trusted network |
 | `$SMTP_PASSWORD_FILE` | `''`                       | Read the `AUTH` password from this file (store it `0600`). **Wins over** `SMTP_PASSWORD`; keeps the secret out of a world-readable config. A single trailing newline is stripped; inner characters are kept verbatim |
-| `$SMTP_PORT`     | `0` (derive)                    | TCP port. Precedence: explicit `SMTP_PORT` > a `:port` in `SMTP_SERVER` > the TLS-mode default (25 for `off`/`starttls`, 465 for `ssl`). `0` = derive. Range 1â65535 |
-| `$SMTP_REPLY_TO` | `from`                          | `Reply-To:` policy: `from` (the requester â replies reach the human) or `envelope` (the service mailbox). The requester is always **Cc'd** regardless |
-| `$SMTP_SERVER`   | `''`                            | SMTP relay as `host` or `host:port` (plain host â port 25 by default). **Mandatory** when mail is enabled |
-| `$SMTP_TLS`      | `off`                           | Transport security: `off` (plain), `starttls` (connect clear, upgrade) or `ssl` (implicit TLS from the start). `starttls`/`ssl` need `IO::Socket::SSL` + `Net::SSLeay` (and `ssl` needs `Net::SMTP` 3.00+). **No plaintext fallback** â if TLS can't be established the mail is not sent |
+| `$SMTP_PORT`     | `0` (derive)                    | TCP port. Precedence: explicit `SMTP_PORT` > a `:port` in `SMTP_SERVER` > the TLS-mode default (25 for `off`/`starttls`, 465 for `ssl`). `0` = derive. Range 1–65535 |
+| `$SMTP_REPLY_TO` | `from`                          | `Reply-To:` policy: `from` (the requester — replies reach the human) or `envelope` (the service mailbox). The requester is always **Cc'd** regardless |
+| `$SMTP_SERVER`   | `''`                            | SMTP relay as `host` or `host:port` (plain host → port 25 by default). **Mandatory** when mail is enabled |
+| `$SMTP_TLS`      | `off`                           | Transport security: `off` (plain), `starttls` (connect clear, upgrade) or `ssl` (implicit TLS from the start). `starttls`/`ssl` need `IO::Socket::SSL` + `Net::SSLeay` (and `ssl` needs `Net::SMTP` 3.00+). **No plaintext fallback** — if TLS can't be established the mail is not sent |
 | `$SMTP_USER`     | `''`                            | `AUTH LOGIN` user. `AUTH` is attempted **only** when this is set |
-| `$SPOOL_DIR`     | `''` â `<cache root>/spool`     | Mail spool directory â a **sibling** of the `crl`/`cache`/`tmp` dirs (e.g. `/www/certcache/spool`), not nested under the CRL cache. `''` derives it as the parent of `$CRL_CACHE` plus `/spool`. Must be writable by the web user |
+| `$SPOOL_DIR`     | `''` → `<cache root>/spool`     | Mail spool directory — a **sibling** of the `crl`/`cache`/`tmp` dirs (e.g. `/www/certcache/spool`), not nested under the CRL cache. `''` derives it as the parent of `$CRL_CACHE` plus `/spool`. Must be writable by the web user |
 | `$SSH_AUDIT_BLOCK_EXTRA` | `''`                    | **SSH cipher test**: extra CIDRs (comma-separated, IPv4/IPv6) to refuse as targets, on top of the built-in special ranges (loopback, APIPA/link-local, multicast, broadcast, reserved). `''` = none |
 | `$SSH_AUDIT_CONNECT_TIMEOUT` | `7`                | **SSH cipher test**: TCP connect timeout in seconds for the probe |
 | `$SSH_AUDIT_DB`  | `/www/certcache/ssh_rating/ssh_audit_db.txt` | **SSH cipher test**: path to the ratings table the tool **reads** at run time (admin-owned, `0644`; the web app never writes it). Built/refreshed by `gen_ssh_audit_db.pl`. `''` falls back to `data/ssh_audit_db.txt` beside the script |
 | `$SSH_AUDIT_DB_URL` | ssh-audit `ssh2_kexdb.py` on GitHub `master` | Source URL the **`gen_ssh_audit_db.pl`** generator downloads to build the ratings table (override for an internal mirror). Not used by the web app |
 | `$SSH_AUDIT_ENABLE` | `0`                          | Master switch for the **SSH cipher test** tile (connect to an SSH server and rate its host-key / KEX / cipher / MAC algorithms, SSHv2 and SSHv1, from the cleartext handshake only). **Off by default**, **HTTPS-only**; it makes outbound SSH connections, so enable it only behind a network ACL |
-| `$SSH_AUDIT_PORTS` | `22`                           | **SSH cipher test**: allow-list of target ports â exact ports and `N-M` ranges, comma-separated (e.g. `22,2200-2299`). A target port must match or the probe is refused |
+| `$SSH_AUDIT_PORTS` | `22`                           | **SSH cipher test**: allow-list of target ports — exact ports and `N-M` ranges, comma-separated (e.g. `22,2200-2299`). A target port must match or the probe is refused |
 | `$SSH_AUDIT_READ_TIMEOUT` | `7`                    | **SSH cipher test**: read timeout in seconds for the banner + `KEXINIT` (or the SSHv1 public-key packet) |
 | `$SSH_AUDIT_TARGET_CIDRS` | `''`                    | **SSH cipher test**: optional **positive** allow-list of CIDRs (comma-separated) a target must fall in. `''` = any address that passes the SSRF block-list (RFC1918/ULA allowed, special ranges blocked) |
-| `$STRICT_CRITICAL_EXT` | `0`                       | `1` = a path whose leaf/intermediate carries a **critical** extension the validator cannot process â an unknown OID, or a known one whose value will not parse (e.g. a malformed critical `nameConstraints` or `keyUsage`) â is **REJECTED** (RFC 5280 Â§6.1.3(f)); `0` = flag it as a caution only |
+| `$STRICT_CRITICAL_EXT` | `0`                       | `1` = a path whose leaf/intermediate carries a **critical** extension the validator cannot process — an unknown OID, or a known one whose value will not parse (e.g. a malformed critical `nameConstraints` or `keyUsage`) — is **REJECTED** (RFC 5280 §6.1.3(f)); `0` = flag it as a caution only |
 | `$TLS_ENUM_OPENSSL_CONF` | `''`                    | Path to a permissive `openssl.cnf` (`MinProtocol=None`, `@SECLEVEL=0`, legacy provider) used **only** by the online check's protocol/cipher enumeration probes, so a strict system policy does not hide legacy TLS versions the build supports. Applied via `OPENSSL_CONF` to the probe children only; every other openssl call keeps the strict config. Empty = inline `@SECLEVEL=0` cipher list only (still unlocks TLS 1.0/1.1 on most builds), which is all a private build with no `MinProtocol` pin and the legacy provider already active needs. Only installs on a **system** OpenSSL that pins a floor (`MinProtocol=TLSv1.2` / `SECLEVEL>=1`) need the file. A ready-made `openssl-tls-enum.cnf` ships at the top of the tarball (copy it to e.g. `/etc/decode_cer/` and set this key); the container installs and wires `/usr/local/openssl/ssl/openssl-tls-enum.cnf` for you |
 | `$TRUST_CA`      | `''`                            | Optional **extra** admin trust-anchor bundle (PEM), added to the trust-verification store **alongside** the primed vendor stores (Mozilla / Chrome / Microsoft / Apple, each at `$TRUSTED_CA_DIR/<name>_trust.pem`) — not a replacement for them and with no default path of its own. `''` = none. The completion-cache entries are **not** used as a trust store |
 | `$TRUST_FORWARDED_PROTO` | `0`                     | `0` = detect HTTPS only via `$query->https` (this server terminates TLS). `1` = also trust `HTTPS=on` / `X-Forwarded-Proto: https`, **only** behind a trusted TLS-terminating reverse proxy |
 | `$URL_BASE`      | `''` (vhost root)               | Common base path for this tool's assets. The asset URLs are built as `$URL_BASE/$CSS_BASE/decode_cer.css`, `$URL_BASE/$JS_BASE/mermaid.min.js` and `$URL_BASE/$HELP_BASE/README.html` (redundant slashes collapsed). Default `''` assumes the tool owns its vhost, so assets resolve at the server root (`/css`, `/js`, `/help`). Set it to a prefix (e.g. `/decode_cer`) only when sharing a docroot with other content |
-| `$VALIDITY_PERIODE` | `2015-04-01/1185;2018-03-01/825;2020-09-01/398;2026-03-15/200;2027-03-15/100;2029-03-15/47` | Maximum-leaf-validity warning schedule, `YYYY-MM-DD/maxdays` breakpoints keyed on `notBefore`. Empty/unparseable â a single 398-day cap. Applies to publicly-anchored leaves only |
-| `$VERIFY_SCT`    | `1`                             | `1` = verify each embedded SCT's signature (RFC 6962, **display only** â never the trust verdict) when a CT log list is primed; `0` = show SCT timestamps only. Needs `CryptX`. |
+| `$VALIDITY_PERIODE` | `2015-04-01/1185;2018-03-01/825;2020-09-01/398;2026-03-15/200;2027-03-15/100;2029-03-15/47` | Maximum-leaf-validity warning schedule, `YYYY-MM-DD/maxdays` breakpoints keyed on `notBefore`. Empty/unparseable → a single 398-day cap. Applies to publicly-anchored leaves only |
+| `$VERIFY_SCT`    | `1`                             | `1` = verify each embedded SCT's signature (RFC 6962, **display only** — never the trust verdict) when a CT log list is primed; `0` = show SCT timestamps only. Needs `CryptX`. |
 
 Notes:
 - Proxy credentials are URL-encoded and embedded in the proxy URL, so they
@@ -2431,45 +2431,45 @@ Notes:
 The home page opens on a grid of **tool tiles**, one per tool. Click a tile's
 *Run tool* button to open its form. On any page, **New query** reopens the
 current tool's blank form and **Tools** returns to the tile picker. A tool whose
-prerequisites are missing â or, for the HTTPS-only tools, a request made over
-plain HTTP â is hidden from the grid rather than shown disabled.
+prerequisites are missing — or, for the HTTPS-only tools, a request made over
+plain HTTP — is hidden from the grid rather than shown disabled.
 
 The tiles, in the order they appear:
 
-- **Decode PEM / DER** â paste or upload one or more PEM/DER **certificates,
+- **Decode PEM / DER** — paste or upload one or more PEM/DER **certificates,
   PKCS#10 CSRs, CRLs or private keys** and press **Decode**; chains are built and
   verified. Tick **Check revocation via CRL** before decoding to add revocation
   status (requires the optional CRL modules and network/proxy access). With more
   than one certificate decoded, press **Analyze chain** to render the chain
   diagram. See *Validation &amp; check flows* and *Certificate structure view*.
-- **Generate CSR** â build a new certificate signing request from scratch:
+- **Generate CSR** — build a new certificate signing request from scratch:
   subject, SANs and a fresh or existing key. See *Generating a CSR*.
-- **PKCS#12 / PFX** â upload a `.pfx`/`.p12` bundle to list its certificate chain
+- **PKCS#12 / PFX** — upload a `.pfx`/`.p12` bundle to list its certificate chain
   and the public parameters of its key (HTTPS only).
-- **Java KeyStore** â list every certificate in a `.jks`/`.jceks` keystore, or
+- **Java KeyStore** — list every certificate in a `.jks`/`.jceks` keystore, or
   extract a private key to PEM/PFX (HTTPS only).
-- **Check a live server** â connect to a `host:port` and inspect the live TLS
+- **Check a live server** — connect to a `host:port` and inspect the live TLS
   chain, cipher and key exchange. See *Cipher-suite rating (online check)*.
-- **CMS / PKCS#7** â inspect a CMS / PKCS#7 message (SignedData / EnvelopedData):
+- **CMS / PKCS#7** — inspect a CMS / PKCS#7 message (SignedData / EnvelopedData):
   type, algorithms, signers, recipients and embedded certificates.
-- **Cisco config** â extract the certificates embedded in a Cisco IOS / IOS-XE /
+- **Cisco config** — extract the certificates embedded in a Cisco IOS / IOS-XE /
   ASA configuration and decode them, with PEM/DER download. See *Cisco
   configuration extraction*.
-- **SSH Key-tools** â decode, generate or convert SSH keys (RSA / ECDSA /
+- **SSH Key-tools** — decode, generate or convert SSH keys (RSA / ECDSA /
   Ed25519) in OpenSSH and PuTTY (`.ppk`) format (HTTPS only). See *SSH Key-tools*.
-- **SSH cipher test** â connect to an SSH server and rate the host-key,
+- **SSH cipher test** — connect to an SSH server and rate the host-key,
   key-exchange, cipher and MAC algorithms it offers, for SSHv2 and SSHv1 (HTTPS
   only). See *SSH cipher test (server audit)*.
-- **Trust Store Viewer** â browse the public root stores (Mozilla / Chrome /
+- **Trust Store Viewer** — browse the public root stores (Mozilla / Chrome /
   Microsoft / Apple, distrusted entries included) and your enterprise CAs.
-- **Cached CA Viewer** â browse the harvested intermediates and roots used to
+- **Cached CA Viewer** — browse the harvested intermediates and roots used to
   complete chains (shown when the CA cache is enabled).
-- **JWK / JWKS** â inspect a JSON Web Key or key set: type, curve/size, use, kid,
+- **JWK / JWKS** — inspect a JSON Web Key or key set: type, curve/size, use, kid,
   RFC 7638 thumbprint and any embedded `x5c` certificate chain.
-- **Reference data** â the health of the reference data the prime script
+- **Reference data** — the health of the reference data the prime script
   downloads (CT log list, Mozilla TLS policy, trust and distrust stores): what is
   present, its version and how fresh it is.
-- **Glossary** â plain-language definitions of the abbreviations and wider
+- **Glossary** — plain-language definitions of the abbreviations and wider
   PKI/TLS terms this tool uses.
 
 ---
@@ -2579,10 +2579,10 @@ config would not start at all (a syntax error); 1.0.5 fixes it.
 
 ### From 1.0.5 to 1.2.3
 
-A **drop-in** upgrade â no data or trust-store migration. Replace the scripts
+A **drop-in** upgrade — no data or trust-store migration. Replace the scripts
 (or pull the new container image) and you are current. (On 1.0.3 / 1.0.4, do the
-*"Upgrading â¦ to 1.0.5"* steps above first.) Everything added since 1.0.5 is
-additive, and every network-touching feature is **off by default** â switch on
+*"Upgrading … to 1.0.5"* steps above first.) Everything added since 1.0.5 is
+additive, and every network-touching feature is **off by default** — switch on
 only what you need:
 
 | Feature | Turn on with | Also needs |
@@ -2599,11 +2599,11 @@ and the upload-size limit shown and enforced client-side.
 Two small operational notes:
 
 - **Upload limit.** The forms now enforce `MAX_POST` client-side; make sure
-  Apache's `LimitRequestBody` is **â¥ `MAX_POST`** so a legitimate upload is not
+  Apache's `LimitRequestBody` is **≥ `MAX_POST`** so a legitimate upload is not
   cut off at the server before the tool sees it. The container config and its
   styled `ErrorDocument 413` already match.
 - **Favicon.** It is now an inline `data:` URI, so `css/decode_cer.svg` is no
-  longer served â you can delete it from the docroot. `decode_cer.svg` stays in
+  longer served — you can delete it from the docroot. `decode_cer.svg` stays in
   the package only as the e-mail logo master.
 
 If you deploy the container, just pull the new image: it rebuilds OpenSSL with
@@ -2611,13 +2611,13 @@ SSLv3 support, lays out `SPOOL_DIR`, and ships the updated Apache config.
 
 ### From 1.2.3 to 1.2.4
 
-A **drop-in** hardening upgrade (fixes for an external security audit) â no data
+A **drop-in** hardening upgrade (fixes for an external security audit) — no data
 or trust-store migration, and no new tools. Replace the scripts (or pull the new
 container image). Everything below is **optional and backward-compatible**: the
 defaults preserve 1.2.3 behaviour, so an upgrade needs no config change.
 
 **New: a sender-domain allow-list for the CSR e-mail composer.** When
-`ALLOW_CSR_MAIL=1`, you can now constrain who the composer can mail â most
+`ALLOW_CSR_MAIL=1`, you can now constrain who the composer can mail — most
 usefully, pin the **From:** domain so a user can only type the local part:
 
 | Key | Default | Effect |
@@ -2637,9 +2637,9 @@ CSR_MAIL_MAX_RCPT       = 3
 
 **Behavioural change to be aware of (only with the mail feature on).** A send now
 requires a **same-origin POST** and a **single-use token** that the preview
-issues and binds to the message fields. In practice the normal *compose â preview
-â confirm* flow is unchanged; what stops working is sending without previewing,
-replaying a send, or posting a send cross-site â the composer is no longer usable
+issues and binds to the message fields. In practice the normal *compose → preview
+→ confirm* flow is unchanged; what stops working is sending without previewing,
+replaying a send, or posting a send cross-site — the composer is no longer usable
 as an open relay. If you had automation that POSTed straight to the send step, it
 must now go through the preview to obtain a token.
 
@@ -2651,7 +2651,7 @@ same-origin POST, like the online check already did.
 **One trust-verdict change.** A certificate is now treated as a CA only when
 `basicConstraints` asserts **cA:TRUE** (a `keyCertSign` KeyUsage alone no longer
 qualifies), matching OpenSSL. A **mis-issued internal CA** that set `keyCertSign`
-but forgot `cA:TRUE` will now read as UNTRUSTED/REJECTED instead of TRUSTED â that
+but forgot `cA:TRUE` will now read as UNTRUSTED/REJECTED instead of TRUSTED — that
 is the corrected behaviour, but re-issue such a CA with `cA:TRUE` if you relied on
 it. Well-formed CAs are unaffected.
 
@@ -2663,26 +2663,26 @@ source checksum.
 
 ### From 1.2.4 to 1.2.5
 
-A **drop-in** upgrade â no application config change. Native installs are
+A **drop-in** upgrade — no application config change. Native installs are
 unaffected. For the **container**, the shipped Quadlet unit now runs with a
 read-only root filesystem by default (`ReadOnly=true`); all state stays on the
-cache volume, but Apache logs become ephemeral â use `podman logs decode_cer`.
+cache volume, but Apache logs become ephemeral — use `podman logs decode_cer`.
 Set `ReadOnly=false` to opt out. `make container` now pins the base image to a
 digest automatically. See CONTAINER.install.md 11.1.
 
 ### From 1.2.5 to 1.2.6
 
-A **drop-in** upgrade â no config change. The live-server check's "Disable proxy"
+A **drop-in** upgrade — no config change. The live-server check's "Disable proxy"
 checkbox becomes a 3-way **Proxy** choice (Auto / Force direct / Force proxy); the
 old `p_no_proxy=1` still maps to Force direct. Revocation (CRL/AIA) fetches gain
-an automatic proxyâdirect fallback on a connection failure. Replace the scripts
+an automatic proxy↔direct fallback on a connection failure. Replace the scripts
 (or pull the new container image); native and container behaviour is otherwise
 unchanged.
 
 ### From 1.2.6 to 1.2.7
 
-A **drop-in** upgrade â no config change. The OCSP responder fetch gains the same
-automatic proxyâdirect fallback that CRL and AIA got in 1.2.6, so a split-horizon
+A **drop-in** upgrade — no config change. The OCSP responder fetch gains the same
+automatic proxy↔direct fallback that CRL and AIA got in 1.2.6, so a split-horizon
 OCSP responder now resolves without a manual proxy switch; it applies to every
 decode path (paste, file, PKCS#12, online check). Replace the scripts (or pull the
 new container image); native and container behaviour is otherwise unchanged. The
@@ -2692,7 +2692,7 @@ why.
 
 ### From 1.2.7 to 1.2.8
 
-A **drop-in** upgrade â no config change. Adds a **JWK / JWKS** tile (a JSON Web
+A **drop-in** upgrade — no config change. Adds a **JWK / JWKS** tile (a JSON Web
 Key viewer: key type/size, `kid`, RFC 7638 thumbprint, and any embedded `x5c`
 chain decoded and trust-checked). The tile appears automatically when `JSON::PP`
 is present (core Perl since 5.14); if it is missing the tile stays hidden and the
@@ -2702,7 +2702,7 @@ the scripts (or pull the new container image); nothing else changes.
 
 ### From 1.2.8 to 1.3.0
 
-**Read this one before upgrading** â it can change a trust verdict. The RFC 5280
+**Read this one before upgrading** — it can change a trust verdict. The RFC 5280
 path check gains three steps shown in the Path-validation panel: unknown
 critical-extension handling, Extended Key Usage nesting, and certificate-policy
 continuity (display only). **`ENFORCE_EKU` defaults to `1`**, so a chain whose
@@ -2710,7 +2710,7 @@ leaf is left with **no** usable EKU purpose (every purpose it asserts forbidden 
 a CA above it) now reports **REJECTED** where it previously read TRUSTED; set
 `ENFORCE_EKU = 0` to keep that a caution. A leaf that keeps a usable purpose
 (e.g. `serverAuth`) while carrying an extra one its issuer does not list is a
-**caution**, not a reject â it stays TRUSTED.
+**caution**, not a reject — it stays TRUSTED.
 Unknown critical extensions are a **caution** by default (`STRICT_CRITICAL_EXT =
 0`). Both switches are documented in `decode_cer.cfg.sample`. Replace the scripts
 (or pull the new container image); nothing else changes.
@@ -2777,7 +2777,7 @@ How the tool uses the version:
 ### Building a private OpenSSL 3.x on AIX 7.2 / 7.3
 
 A worked recipe for a self-contained OpenSSL **3.5.x** under `/usr/local/openssl`,
-alongside (not replacing) the system 1.0.2 â built with legacy-protocol support
+alongside (not replacing) the system 1.0.2 — built with legacy-protocol support
 so the tool's PFX reads *and* the opt-in TLS protocol/cipher scan can reach SSLv3
 and weak ciphers. Verified on **AIX 7.2 and 7.3**.
 
@@ -2786,7 +2786,7 @@ and weak ciphers. Verified on **AIX 7.2 and 7.3**.
 - **make** and a **64-bit perl** (`/usr/opt/perl5/bin/perl_64bit`) to run
   `Configure`. The AIX Toolbox **`gmake`** is recommended, but the stock AIX
   `make` should work too.
-- **AIX Toolbox `zlib`** (e.g. `zlib-1.2.11`) â headers in `/opt/freeware/include`,
+- **AIX Toolbox `zlib`** (e.g. `zlib-1.2.11`) — headers in `/opt/freeware/include`,
   runtime in `/opt/freeware/lib`. Needed on the **build host and the target** (see
   the `-blibpath` note below), unless you drop `zlib` or use `zlib-dynamic`.
 - A compiler: **IBM XL C/C++ for AIX V16** (`cc_r`; V17 should work too) **or**
@@ -2800,7 +2800,7 @@ export PERL=/usr/opt/perl5/bin/perl_64bit
 export OBJECT_MODE=64
 ```
 
-**Configure â IBM XL C/C++ (`cc_r`):**
+**Configure — IBM XL C/C++ (`cc_r`):**
 
 ```sh
 /usr/opt/perl5/bin/perl_64bit ./Configure \
@@ -2814,7 +2814,7 @@ export OBJECT_MODE=64
   -Wl,-blibpath:/usr/local/openssl/lib:/usr/lib:/lib:/opt/freeware/lib
 ```
 
-**Configure â gcc 8.3.0:** identical, but replace the last two lines with the
+**Configure — gcc 8.3.0:** identical, but replace the last two lines with the
 `aix64-gcc` target (no `CC=` override):
 
 ```sh
@@ -2833,14 +2833,14 @@ export OBJECT_MODE=64
 **Build:**
 
 ```sh
-gmake            # (optional: gmake test â a few sub-tests may fail on AIX, non-fatal)
+gmake            # (optional: gmake test — a few sub-tests may fail on AIX, non-fatal)
 ```
 
-**Install.** A full `gmake install` is **not** required â copying the minimal
+**Install.** A full `gmake install` is **not** required — copying the minimal
 runtime set below into place is sufficient. Run `gmake install` only if you want
-the complete tree (headers, man pages, `c_rehash`, â¦) laid out under the prefix.
+the complete tree (headers, man pages, `c_rehash`, …) laid out under the prefix.
 
-The minimal runtime set (paths are under the `--prefix`, `/usr/local/openssl` â
+The minimal runtime set (paths are under the `--prefix`, `/usr/local/openssl` —
 not `/usr/local/bin`); the same list is what you copy when deploying to another
 AIX host:
 
@@ -2858,7 +2858,7 @@ built with `zlib-dynamic`. Keep `legacy.so` in **`MODULESDIR`**
 `lib/`.
 
 **Activate the legacy provider** in `/usr/local/openssl/ssl/openssl.cnf` with the
-full provider block from *"Activation is via the binary's `openssl.cnf`"* above â
+full provider block from *"Activation is via the binary's `openssl.cnf`"* above —
 note it needs the top-level `openssl_conf = openssl_init` **and** the
 `[openssl_init] providers = provider_sect` lines, not only `[provider_sect]`;
 without them the `legacy`/`default` sections are never read. Verify with
@@ -3011,7 +3011,7 @@ network or the cache. All paths and the proxy come from the auto-discovered
 `/etc/decode_cer.cfg`, so a normal line is just `prime_trust.pl --run` (plus
 `--email` to mail a summary). The full option list is the table below.
 
-The invocation as a syntax (railroad) diagram â follow the path leftâright; a
+The invocation as a syntax (railroad) diagram — follow the path left→right; a
 branch is an alternative, and an item the line can skip past is optional:
 
 ```railroad
@@ -3019,7 +3019,7 @@ prime-trust
 Exactly one of `--run` / `--dry-run` is required; every other option is optional and repeatable, in any order. `--help` prints the usage and exits.
 ```
 
-The `--email` value â a bare `--email` takes everything from the config:
+The `--email` value — a bare `--email` takes everything from the config:
 
 ```railroad
 prime-trust-email
@@ -3036,7 +3036,7 @@ In one run it writes, under the CA cache (`CA_CACHE`):
 | Store | Output | Extra |
 |---|---|---|
 | **Mozilla** (CCADB *Websites* roots) | `mozilla_trust.pem` | none |
-| **Chrome** (Chromium root store) | `chrome_trust.pem` | `chrome_distrust.tsv`, `fp` â¥ `SCTNotAfter epoch` â¥ `min_version` |
+| **Chrome** (Chromium root store) | `chrome_trust.pem` | `chrome_distrust.tsv`, `fp` ⇥ `SCTNotAfter epoch` ⇥ `min_version` |
 | **Microsoft** (CCADB TLS report) | `microsoft_trust.pem` | none |
 | **Apple** (CCADB TLS report) | `apple_trust.pem` | none |
 
@@ -3089,7 +3089,7 @@ flowchart TD
 
 Run it **as root**, nightly, through the proxy (root can write the root-owned
 trust bundles in `trusted-ca.d`; the web-writable caches `cache/` and `crl/` are
-chowned to the web user automatically â see *Ownership* below):
+chowned to the web user automatically — see *Ownership* below):
 
 ```sh
 # in root's crontab (crontab -e):
@@ -3111,7 +3111,7 @@ chowned to the web user automatically â see *Ownership* below):
 > to the web user via the ownership rules below. Set `WEB_USER` / `WEB_GROUP` in the
 > config (or `--owner=USER[:GROUP]`) so it knows who the web user is. You *can* run
 > it as the web user instead, but only if you make `trusted-ca.d` web-writable,
-> which gives up that protection â running as root is preferred. On AIX, put the
+> which gives up that protection — running as root is preferred. On AIX, put the
 > line in **root's crontab** (`crontab -e`); no `su` is needed.
 
 **Options.** Every `prime_trust.pl` option is listed below. All paths and the
@@ -3122,8 +3122,8 @@ no flags beyond the action and (optionally) `--email`.
 |---|---|---|
 | `--run` | **one of these two** | Perform the fetch and update the caches. A bare invocation (no `--run`/`--dry-run`) just prints the help, so an accidental run never touches the network or cache. |
 | `--dry-run` | **one of these two** | Fetch and verify but write **nothing** (a safe preview). With `--email` it prints the HTML instead of sending. Exactly one of `--run` / `--dry-run` must be given. |
-| `--config=FILE` | optional | Read `CA_CACHE`, `TRUSTED_CA_DIR`, `CRL_CACHE`, the proxy, `LOCAL_NETWORK` and the `CT_LOG_*` settings from this file. Omitted â `$DECODE_CER_CFG` then `/etc/decode_cer.cfg` are auto-discovered; `--config=''` skips that. |
-| `--dir=PATH` | optional | CA completion-cache dir (web-user owned). Default: `CA_CACHE` from the config, else `/www/certcache/cache`. Do **not** set it to the cache *parent* â see the cache-path note above. |
+| `--config=FILE` | optional | Read `CA_CACHE`, `TRUSTED_CA_DIR`, `CRL_CACHE`, the proxy, `LOCAL_NETWORK` and the `CT_LOG_*` settings from this file. Omitted → `$DECODE_CER_CFG` then `/etc/decode_cer.cfg` are auto-discovered; `--config=''` skips that. |
+| `--dir=PATH` | optional | CA completion-cache dir (web-user owned). Default: `CA_CACHE` from the config, else `/www/certcache/cache`. Do **not** set it to the cache *parent* — see the cache-path note above. |
 | `--trust-dir=PATH` | optional | Trust-anchor bundle dir (root-owned). Default: `TRUSTED_CA_DIR` from the config, else `/www/certcache/trusted-ca.d`. |
 | `--proxy=URL` | optional | Forward proxy, e.g. `http://proxy.acme:3128`. Default: `PROXY`/`ENABLE_PROXY` from the config (or the `*_proxy` env vars). |
 | `--proxy-exclude=LIST` | optional | Hosts/subnets reached **directly** (never via the proxy), added to the config's `LOCAL_NETWORK`. Comma or semicolon separated; hostname globs, single IPs or CIDRs. No effect without a proxy. |
@@ -3140,12 +3140,12 @@ no flags beyond the action and (optionally) `--email`.
 | `--force-crl` | optional | Re-fetch a CRL even if its cached index is still fresh. |
 | `--openssl=PATH` | optional | openssl binary for CRL verify/index. Default: `OPENSSL_BIN` from the config, else `/usr/local/openssl/bin/openssl`, else `PATH`. |
 | `--owner=USER[:GROUP]` | optional | chown the cache files/dirs this (root) prime writes to the web-server owner (see ownership below). Default: `WEB_USER`/`WEB_GROUP` from the config, else inherit the dir owner. |
-| `--email [to=â¦,from=â¦,smtp=â¦,user=â¦,tls=auto\|require\|off]` | optional | E-mail an HTML summary after the run (see below). The value is **optional**: a bare `--email` takes `to=` from `PRIMER_EMAIL_TO` and `from=`/`smtp=`/`tls=`/`user=`/password from the config's `SMTP_*` keys, so the nightly job can be `prime_trust.pl --run --email`. Anything given on `--email` wins. Omit the whole flag â summary to stdout only. |
+| `--email [to=…,from=…,smtp=…,user=…,tls=auto\|require\|off]` | optional | E-mail an HTML summary after the run (see below). The value is **optional**: a bare `--email` takes `to=` from `PRIMER_EMAIL_TO` and `from=`/`smtp=`/`tls=`/`user=`/password from the config's `SMTP_*` keys, so the nightly job can be `prime_trust.pl --run --email`. Anything given on `--email` wins. Omit the whole flag → summary to stdout only. |
 | `--timeout=SEC` | optional | HTTP timeout (default 60). |
 | `--version`, `-V` | optional | Print the version and exit. |
 | `--help`, `-h` | optional | Print the usage screen. Also shown for a bare invocation. |
 
-A `crl-cache` line always appears in the summary â the stats plus the resolved
+A `crl-cache` line always appears in the summary — the stats plus the resolved
 cache dir when on, or `off (set PRIME_CRL=1 or --crl)` when not.
 
 > **Cache path must match.** The primer writes the exact index the web app reads,
@@ -3161,7 +3161,7 @@ cache dir when on, or `off (set PRIME_CRL=1 or --crl)` when not.
 > pass `--owner=USER[:GROUP]`, and it chowns what it writes to that user/group (the
 > root-owned trust-anchor dir is left alone).
 
-**E-mail summary.** With `--email` (and `to=`/`from=`/`smtp=` resolved â see the
+**E-mail summary.** With `--email` (and `to=`/`from=`/`smtp=` resolved — see the
 **E-mail options** section for how), a short HTML table is sent after the run,
 one row per store with its root count, whether the bundle **changed** since the
 last run, and any error. It uses the shared CLI-summary design: the Certificate
@@ -3178,9 +3178,9 @@ trusted by Firefox/Chrome yet not by Windows. **Apple** is optional. Select a
 subset with `--only`.
 
 > **Air-gapped hosts.** Download the sources elsewhere and prime from copies with
-> `--file mozilla=â¦`, `--file chrome=â¦`, `--file chrome-distrust=â¦`,
-> `--file microsoft=â¦`, `--file apple=â¦`. The default sources are the CCADB
-> report engine (`â¦/ccadb/Report?Name=â¦TLSServerAuthenticationCSV`) and the
+> `--file mozilla=…`, `--file chrome=…`, `--file chrome-distrust=…`,
+> `--file microsoft=…`, `--file apple=…`. The default sources are the CCADB
+> report engine (`…/ccadb/Report?Name=…TLSServerAuthenticationCSV`) and the
 > Chromium root store on googlesource; override with `--url name=URL` as needed.
 
 > **Membership is not a browser verdict.** A store-membership pass is a
@@ -3198,13 +3198,13 @@ subset with `--only`.
 time (`data/ssh_audit_db.txt`). It downloads ssh-audit's algorithm database
 (`ssh2_kexdb.py`), distils each algorithm's verdict lists into a compact
 `category|algname|tier|since|reason` table, and adds the fixed SSHv1 rows. The
-ratings and reason texts are derived from **ssh-audit** (MIT, Â© Joe Testa; see
+ratings and reason texts are derived from **ssh-audit** (MIT, © Joe Testa; see
 `COPYING`).
 
 **Pass `--run`** to do the work (or `--dry-run` for a no-write preview); like
 `prime_trust.pl`, a bare invocation just prints the help, so an accidental run
 never touches the network or the table. The source URL, target directory, proxy
-and â for `--email` â the mail keys come from the auto-discovered
+and — for `--email` — the mail keys come from the auto-discovered
 `/etc/decode_cer.cfg`, so a normal line is just `gen_ssh_audit_db.pl --run` (plus
 `--email` to mail a summary).
 
@@ -3213,16 +3213,16 @@ download: the `ALGORITHMS`/`MASTER_DB` dict must be present, all four categories
 (`kex`/`key`/`enc`/`mac`) populated above minimum counts, enough `FAIL_`/`WARN_`
 reason constants must parse, and the algorithm count must not collapse versus the
 prior table. If any check fails the **existing table is kept unchanged**, a
-warning is logged (and mailed, with `--email`), and the script exits **2** â so a
+warning is logged (and mailed, with `--email`), and the script exits **2** — so a
 scheduled refresh can never overwrite a good table with a half-parsed one if
 ssh-audit changes the file's format. `--force` writes anyway (once the parser has
 been updated). The table is written atomically (temp file + rename).
 
-Run it **as the owner of the ratings-table directory** (usually root/admin â it is
+Run it **as the owner of the ratings-table directory** (usually root/admin — it is
 admin-owned reference data the web app only reads):
 
 ```sh
-# in root's crontab (crontab -e) â weekly, Mondays 04:20:
+# in root's crontab (crontab -e) — weekly, Mondays 04:20:
 20 4 * * 1  CERTCACHE_SMTP_PASSWORD=secret \
     /usr/bin/perl /path/gen_ssh_audit_db.pl --run --email
 #   --run is required (bare prints help; --dry-run previews). The source URL,
@@ -3232,7 +3232,7 @@ admin-owned reference data the web app only reads):
 
 In the **container**, use the `ssh-audit-db` oneshot instead (the
 `decode_cer-ctl.sh ssh-audit-db` subcommand, the in-container `SSH_AUDIT_SCHEDULE`,
-or the `decode_cer-ssh-audit` timer) â see `CONTAINER.install.md`.
+or the `decode_cer-ssh-audit` timer) — see `CONTAINER.install.md`.
 
 **Options.** Every `gen_ssh_audit_db.pl` option is listed below.
 
@@ -3240,11 +3240,11 @@ or the `decode_cer-ssh-audit` timer) â see `CONTAINER.install.md`.
 |---|---|---|
 | `--run` | **one of these two** | Fetch and update the table. A bare invocation (no `--run`/`--dry-run`) just prints the help, so an accidental run never touches the network or the table. |
 | `--dry-run` | **one of these two** | Fetch and verify but write **nothing** (a safe preview). With `--email` it prints the HTML (and the resolved addresses) instead of sending. |
-| `--config=FILE` | optional | Read `SSH_AUDIT_DB_URL`, `SSH_AUDIT_DB` (target dir), the proxy and the `SMTP_*` / `PRIMER_EMAIL_*` keys from this file. Omitted â `$DECODE_CER_CFG` then `/etc/decode_cer.cfg` are auto-discovered; `--config=''` skips that. |
+| `--config=FILE` | optional | Read `SSH_AUDIT_DB_URL`, `SSH_AUDIT_DB` (target dir), the proxy and the `SMTP_*` / `PRIMER_EMAIL_*` keys from this file. Omitted → `$DECODE_CER_CFG` then `/etc/decode_cer.cfg` are auto-discovered; `--config=''` skips that. |
 | `--url=URL` | optional | Source of `ssh2_kexdb.py`. Default: `SSH_AUDIT_DB_URL` from the config, else ssh-audit's `master` on GitHub. A local path or `file://` URL is read directly (offline builds). |
 | `--target-dir=DIR` | optional | Where to write `ssh_audit_db.txt`. Default: the directory of `SSH_AUDIT_DB` from the config, else the current directory. |
 | `--proxy=URL` | optional | HTTP(S) proxy for the download. Default: `HTTPS_PROXY` / `HTTP_PROXY` / `PROXY` from the config, or the `*_proxy` env vars. |
-| `--email ["to=â¦,from=â¦,header_from=â¦,smtp=â¦,user=â¦,tls=auto\|require\|off"]` | optional | E-mail a summary (counts, the diff vs the prior table, and the full table) â or a warning if the structure changed and the table was kept. The value is optional and may be a following argument or `--email=â¦`: a bare `--email` resolves everything from the config. See **E-mail options**. |
+| `--email ["to=…,from=…,header_from=…,smtp=…,user=…,tls=auto\|require\|off"]` | optional | E-mail a summary (counts, the diff vs the prior table, and the full table) — or a warning if the structure changed and the table was kept. The value is optional and may be a following argument or `--email=…`: a bare `--email` resolves everything from the config. See **E-mail options**. |
 | `--force` | optional | Write the table even if the structural check fails (overrides the keep-the-old-version safety). |
 | `--version`, `-V` | optional | Print the version and exit. |
 | `--help`, `-h` | optional | Print the usage screen. Also shown for a bare invocation. |
@@ -3265,28 +3265,28 @@ config.
 
 | Config key (or input) | CSR composer (web) | `prime_trust.pl` | `gen_ssh_audit_db.pl` |
 |---|:---:|:---:|:---:|
-| `ALLOW_CSR_MAIL`, `CSR_MAIL_*` | â | â | â |
-| `SMTP_SERVER`, `SMTP_PORT` | â | â | â |
-| `SMTP_TLS` | â | â | â |
-| `SMTP_USER`, `SMTP_PASSWORD[_FILE]` | â | â | â |
-| `$CERTCACHE_SMTP_PASSWORD` (env) | â | â | â |
+| `ALLOW_CSR_MAIL`, `CSR_MAIL_*` | ✓ | — | — |
+| `SMTP_SERVER`, `SMTP_PORT` | ✓ | ✓ | ✓ |
+| `SMTP_TLS` | ✓ | ✓ | ✓ |
+| `SMTP_USER`, `SMTP_PASSWORD[_FILE]` | ✓ | ✓ | ✓ |
+| `$CERTCACHE_SMTP_PASSWORD` (env) | — | ✓ | ✓ |
 | `SMTP_ENVELOPE_FROM` | envelope `MAIL FROM` | envelope `MAIL FROM` | envelope `MAIL FROM` |
-| `SMTP_REPLY_TO` | â | â | â |
-| `PRIMER_EMAIL_TO` | â | `To:` (bare `--email`) | `To:` (bare `--email`) |
-| `PRIMER_EMAIL_FROM` | â | `From:` header | `From:` header |
+| `SMTP_REPLY_TO` | ✓ | — | — |
+| `PRIMER_EMAIL_TO` | — | `To:` (bare `--email`) | `To:` (bare `--email`) |
+| `PRIMER_EMAIL_FROM` | — | `From:` header | `From:` header |
 | **`From:` header** | requester (form field) | `PRIMER_EMAIL_FROM`, else `SMTP_ENVELOPE_FROM` | `PRIMER_EMAIL_FROM`, else `SMTP_ENVELOPE_FROM` |
 
 The envelope sender (`MAIL FROM`) is always `SMTP_ENVELOPE_FROM`;
-`PRIMER_EMAIL_FROM` sets only the visible `From:` header (empty â same as the
+`PRIMER_EMAIL_FROM` sets only the visible `From:` header (empty → same as the
 envelope). Per-run `--email` keys (`to=`, `from=` = envelope, `header_from=`,
 `smtp=`, `user=`, `tls=`) override the matching config value. The password comes
 from `$CERTCACHE_SMTP_PASSWORD`, then `SMTP_PASSWORD_FILE`, then `SMTP_PASSWORD`
 (keep it out of the command line, where `ps` could read it). `--dry-run` prints
 the message and the resolved addresses instead of sending.
 
-Both CLI summaries share one design â the **Certificate Toolbox** lock logo
+Both CLI summaries share one design — the **Certificate Toolbox** lock logo
 embedded inline (`multipart/related`, `cid:ctblogo`, no external asset), a blue
-header, zebra rows and a matching footer â rendered reliably across clients
+header, zebra rows and a matching footer — rendered reliably across clients
 (fixed-width table, `bgcolor=` attributes, CRLF, quoted-printable HTML).
 
 ---
@@ -3294,7 +3294,7 @@ header, zebra rows and a matching footer â rendered reliably across clients
 ## Security notes
 
 - **Output escaping.** Every value taken from a certificate (DN, SAN, CN,
-  extension URLs/OIDs, CRL serials, error text, â¦) is HTML-escaped before it is
+  extension URLs/OIDs, CRL serials, error text, …) is HTML-escaped before it is
   written to the page, and Mermaid node labels are additionally stripped to a
   safe character set, so a hostile certificate cannot inject script into the
   decoded output.
@@ -3308,7 +3308,7 @@ header, zebra rows and a matching footer â rendered reliably across clients
   `securityLevel: 'strict'` and `htmlLabels: false`.
 - **No shell / no secrets on the command line.** `openssl` is always run via
   `IPC::Open3` with an argument list (never a shell), and passphrases are passed
-  through short-lived `0600` files (`-pass* file:â¦`), never via the environment
+  through short-lived `0600` files (`-pass* file:…`), never via the environment
   or `argv`. Private keys are processed only over HTTPS and only their public
   parameters are shown. Conversion key material is never placed in the page:
   when "Allow conversion" is on, the key/cert/chain are stored in a `0600`
@@ -3357,7 +3357,7 @@ header, zebra rows and a matching footer â rendered reliably across clients
   MITM foothold. The tool only needs **read** access to it; it never writes
   there. Populate it by hand, `cp` the root's PEM in to trust it, remove the
   file to untrust it.
-- **Container hardening â what is applied, and what is not.** The shipped Quadlet
+- **Container hardening — what is applied, and what is not.** The shipped Quadlet
   unit runs the image **rootless** (a user-namespace Podman service), with
   `NoNewPrivileges`, a dropped capability set, a **read-only root filesystem**
   (`ReadOnly=true`, state on the cache volume), and a base image **pinned to a
@@ -3368,7 +3368,7 @@ header, zebra rows and a matching footer â rendered reliably across clients
     process already maps to an unprivileged host UID, so the in-image user is not
     a privilege boundary here; `httpd` still needs to bind and hand off workers in
     the usual way. Adding an in-image `USER` would complicate the Apache start-up
-    for no real gain on this deployment. (On a *rootful* host it would matter â
+    for no real gain on this deployment. (On a *rootful* host it would matter —
     revisit it there.)
   - **A multi-stage build that drops the compiler/toolchain from the final
     image.** OpenSSL is compiled in an earlier stage, but the toolchain is not
@@ -3378,7 +3378,7 @@ header, zebra rows and a matching footer â rendered reliably across clients
     size/cosmetic improvement, not a security fix, so it is deferred.
 
   Neither item changes the request-time security posture above. See
-  CONTAINER.install.md for the unit, the read-only-FS probe (Â§11.1) and the
+  CONTAINER.install.md for the unit, the read-only-FS probe (§11.1) and the
   base-image pinning.
 
 ---
@@ -3434,174 +3434,174 @@ web-security terms that help place them in context. Grouped alphabetically.
 
 ### A
 
-- **ACME** â Automatic Certificate Management Environment. The protocol (RFC 8555)
+- **ACME** — Automatic Certificate Management Environment. The protocol (RFC 8555)
   that automates certificate issuance and renewal, popularised by Let's Encrypt.
-- **AIA** â Authority Information Access. A certificate extension (RFC 5280) that
-  tells a verifier where to find online information about the issuing CA â chiefly
+- **AIA** — Authority Information Access. A certificate extension (RFC 5280) that
+  tells a verifier where to find online information about the issuing CA — chiefly
   the *CA Issuers* URL (used to fetch a missing intermediate) and the *OCSP*
   responder URL.
-- **AKI** â Authority Key Identifier. Identifies the public key of the CA that
+- **AKI** — Authority Key Identifier. Identifies the public key of the CA that
   signed this certificate; pairs with the SKI to link a certificate to its issuer.
-- **ASN.1** â Abstract Syntax Notation One. The structure-definition language
+- **ASN.1** — Abstract Syntax Notation One. The structure-definition language
   X.509 is written in; DER is one way to encode it.
 
 ### B
 
-- **BasicConstraints (`cA`)** â The extension that marks whether a certificate may
+- **BasicConstraints (`cA`)** — The extension that marks whether a certificate may
   act as a CA (`cA:TRUE`) and, via `pathLenConstraint`, how many CAs may sit below
   it in a path.
 
 ### C
 
-- **CA** â Certificate Authority. An entity that issues and signs certificates; a
+- **CA** — Certificate Authority. An entity that issues and signs certificates; a
   trust anchor is a self-signed root CA.
-- **CAA** â Certification Authority Authorization. A DNS record naming which CAs
+- **CAA** — Certification Authority Authorization. A DNS record naming which CAs
   may issue certificates for a domain.
-- **CA/B Forum** â CA/Browser Forum. The body whose Baseline Requirements govern
+- **CA/B Forum** — CA/Browser Forum. The body whose Baseline Requirements govern
   publicly trusted certificates.
-- **CCADB** â Common CA Database. The shared root-program database behind the
+- **CCADB** — Common CA Database. The shared root-program database behind the
   Mozilla and Microsoft trust lists.
-- **CMS** â Cryptographic Message Syntax. The IETF successor to PKCS#7 for signed
+- **CMS** — Cryptographic Message Syntax. The IETF successor to PKCS#7 for signed
   and enveloped data.
-- **CN** â Common Name. The subject's primary name field (for TLS historically the
+- **CN** — Common Name. The subject's primary name field (for TLS historically the
   hostname, now carried in the SAN).
-- **CRL** â Certificate Revocation List. A CA-signed, periodically published list
+- **CRL** — Certificate Revocation List. A CA-signed, periodically published list
   of revoked certificate serial numbers. Its location is the *CRL distribution
   point* (CRL DP).
-- **CSR** â Certificate Signing Request (PKCS#10). A signed request carrying a
+- **CSR** — Certificate Signing Request (PKCS#10). A signed request carrying a
   public key and subject, submitted to a CA to obtain a certificate.
-- **CT** â Certificate Transparency. Public append-only logs of issued
+- **CT** — Certificate Transparency. Public append-only logs of issued
   certificates; see SCT.
 
 ### D
 
-- **DER** â Distinguished Encoding Rules. The binary encoding of an X.509
+- **DER** — Distinguished Encoding Rules. The binary encoding of an X.509
   structure; PEM is its base64 wrapping.
-- **DN** â Distinguished Name. The ordered set of RDNs naming a subject or issuer
-  (e.g. `CN=â¦, O=â¦, C=â¦`).
-- **DV / OV / EV** â Domain-, Organization- and Extended-Validation: the three
+- **DN** — Distinguished Name. The ordered set of RDNs naming a subject or issuer
+  (e.g. `CN=…, O=…, C=…`).
+- **DV / OV / EV** — Domain-, Organization- and Extended-Validation: the three
   assurance levels, by how thoroughly the CA verifies the subject.
 
 ### E
 
-- **ECDSA / EdDSA** â Elliptic Curve, and Edwards-curve, Digital Signature
-  Algorithms â the two elliptic-curve signature families (alongside RSA).
-- **EKU** â Extended Key Usage. Restricts the purposes a certificate may serve
+- **ECDSA / EdDSA** — Elliptic Curve, and Edwards-curve, Digital Signature
+  Algorithms — the two elliptic-curve signature families (alongside RSA).
+- **EKU** — Extended Key Usage. Restricts the purposes a certificate may serve
   (e.g. TLS server or client authentication).
 
 ### F
 
-- **FQDN** â Fully Qualified Domain Name. A complete hostname including every
+- **FQDN** — Fully Qualified Domain Name. A complete hostname including every
   domain label (e.g. `host.example.com`).
 
 ### H
 
-- **HSM** â Hardware Security Module. Tamper-resistant hardware that stores CA
+- **HSM** — Hardware Security Module. Tamper-resistant hardware that stores CA
   private keys and performs the signing.
-- **HSTS** â HTTP Strict Transport Security. A response header (RFC 6797) that
+- **HSTS** — HTTP Strict Transport Security. A response header (RFC 6797) that
   tells browsers to reach a site over HTTPS only.
-- **HTTPS** â HTTP over TLS.
+- **HTTPS** — HTTP over TLS.
 
 ### I
 
-- **IETF** â Internet Engineering Task Force. The body that publishes the RFC
+- **IETF** — Internet Engineering Task Force. The body that publishes the RFC
   standards, including RFC 5280.
-- **ITU-T** â The telecommunication standards body that defines X.509.
+- **ITU-T** — The telecommunication standards body that defines X.509.
 
 ### J
 
-- **JWK** â JSON Web Key (RFC 7517). A key represented as JSON (`kty`, `crv`/`n`,
-  `kid`, â¦), optionally carrying an X.509 chain in `x5c`. The **JWK / JWKS** tile
+- **JWK** — JSON Web Key (RFC 7517). A key represented as JSON (`kty`, `crv`/`n`,
+  `kid`, …), optionally carrying an X.509 chain in `x5c`. The **JWK / JWKS** tile
   decodes these.
-- **JWKS** â JSON Web Key Set. A JSON object with a `keys` array of JWKs, as served
+- **JWKS** — JSON Web Key Set. A JSON object with a `keys` array of JWKs, as served
   at an OIDC/OAuth `jwks_uri`.
-- **JWT** â JSON Web Token. A signed or encrypted JSON credential (RFC 7519);
+- **JWT** — JSON Web Token. A signed or encrypted JSON credential (RFC 7519);
   related to X.509 only in that both carry signed claims.
 
 ### K
 
-- **KU** â Key Usage. The low-level operations a key is permitted (e.g.
+- **KU** — Key Usage. The low-level operations a key is permitted (e.g.
   `keyCertSign`, `digitalSignature`, `keyEncipherment`).
 
 ### M
 
-- **MITM** â Man-in-the-Middle. An attacker who intercepts a connection; trust
+- **MITM** — Man-in-the-Middle. An attacker who intercepts a connection; trust
   validation exists to detect exactly this.
-- **mTLS** â Mutual TLS. TLS in which both client and server present certificates.
+- **mTLS** — Mutual TLS. TLS in which both client and server present certificates.
 
 ### O
 
-- **OCSP** â Online Certificate Status Protocol. A request/response protocol for
+- **OCSP** — Online Certificate Status Protocol. A request/response protocol for
   checking a single certificate's revocation status in real time.
-- **OID** â Object Identifier. The dotted-number namespace (e.g. `2.5.29.19`) that
+- **OID** — Object Identifier. The dotted-number namespace (e.g. `2.5.29.19`) that
   names X.509 extensions and algorithms.
 
 ### P
 
-- **PEM** â Privacy-Enhanced Mail. The base64 `-----BEGINâ¦-----` text encoding of
+- **PEM** — Privacy-Enhanced Mail. The base64 `-----BEGIN…-----` text encoding of
   DER.
-- **PFX / PKCS#12** â A password-protected container bundling a certificate (and
+- **PFX / PKCS#12** — A password-protected container bundling a certificate (and
   its chain) with the matching private key.
-- **PKCS** â Public Key Cryptography Standards. The RSA-authored family this tool
+- **PKCS** — Public Key Cryptography Standards. The RSA-authored family this tool
   meets often: #7 (messages), #8 (keys), #10 (CSRs), #12 (bundles).
-- **PKCS#7** â A container for certificates and/or signed data (a chain without
+- **PKCS#7** — A container for certificates and/or signed data (a chain without
   private keys).
-- **PKCS#8** â A standard private-key container, optionally encrypted.
-- **PKI** â Public Key Infrastructure. The whole system of CAs, certificates,
+- **PKCS#8** — A standard private-key container, optionally encrypted.
+- **PKI** — Public Key Infrastructure. The whole system of CAs, certificates,
   revocation and trust that lets parties verify each other's keys.
-- **PKIX** â The IETF profile of X.509 for the Internet (the working group behind
+- **PKIX** — The IETF profile of X.509 for the Internet (the working group behind
   RFC 5280).
 
 ### R
 
-- **RA** â Registration Authority. The entity that verifies a request before a CA
+- **RA** — Registration Authority. The entity that verifies a request before a CA
   issues; often combined with the CA.
-- **RDN** â Relative Distinguished Name. One component of a DN (e.g. `CN=example`).
-- **RFC** â Request for Comments. The IETF standards series; X.509 for the Internet
+- **RDN** — Relative Distinguished Name. One component of a DN (e.g. `CN=example`).
+- **RFC** — Request for Comments. The IETF standards series; X.509 for the Internet
   is profiled by RFC 5280.
-- **RSA / RSASSA-PSS** â The RivestâShamirâAdleman public-key algorithm; PSS is its
+- **RSA / RSASSA-PSS** — The Rivest–Shamir–Adleman public-key algorithm; PSS is its
   modern probabilistic signature scheme.
 
 ### S
 
-- **SAN** â Subject Alternative Name. The extension listing the names (DNS, IP,
+- **SAN** — Subject Alternative Name. The extension listing the names (DNS, IP,
   email, URI) a certificate is valid for.
-- **SCT** â Signed Certificate Timestamp. A CT log's signed proof that a
+- **SCT** — Signed Certificate Timestamp. A CT log's signed proof that a
   certificate was logged; Chrome's *SCTNotAfter* distrust keys off it.
-- **SHA** â Secure Hash Algorithm (e.g. SHA-256), the digest family used in
+- **SHA** — Secure Hash Algorithm (e.g. SHA-256), the digest family used in
   fingerprints and signatures.
-- **SKI** â Subject Key Identifier. A hash of this certificate's public key; pairs
+- **SKI** — Subject Key Identifier. A hash of this certificate's public key; pairs
   with the AKI.
-- **SNI** â Server Name Indication. The TLS handshake field naming the host, so a
+- **SNI** — Server Name Indication. The TLS handshake field naming the host, so a
   server can present the right certificate.
-- **SPKI** â Subject Public Key Info. The public-key structure; its fingerprint
+- **SPKI** — Subject Public Key Info. The public-key structure; its fingerprint
   links a cross-signed CA to its root.
-- **SPKI TLV** â The standard binary representation of a public key and its
+- **SPKI TLV** — The standard binary representation of a public key and its
   algorithm identifier: the SubjectPublicKeyInfo encoded with ASN.1 DER in
   Tag-Length-Value (TLV) form. The JWK tile builds this from a key to compare it
   byte-for-byte with a certificate's.
-- **SSL** â Secure Sockets Layer. The deprecated predecessor of TLS; the name
+- **SSL** — Secure Sockets Layer. The deprecated predecessor of TLS; the name
   persists colloquially.
-- **SSRF** â Server-Side Request Forgery. The attack class the online and
+- **SSRF** — Server-Side Request Forgery. The attack class the online and
   revocation fetchers are hardened against.
-- **STARTTLS** â An in-band upgrade from a plaintext protocol (SMTP, IMAP, â¦) to
+- **STARTTLS** — An in-band upgrade from a plaintext protocol (SMTP, IMAP, …) to
   TLS on the same port; the live-server check can drive it.
 
 ### T
 
-- **TLS** â Transport Layer Security. The protocol behind HTTPS that the
+- **TLS** — Transport Layer Security. The protocol behind HTTPS that the
   live-server check speaks.
 
 ### U
 
-- **URI / URL** â Uniform Resource Identifier / Locator. The address forms that
+- **URI / URL** — Uniform Resource Identifier / Locator. The address forms that
   appear in SAN, AIA and CRL-distribution-point entries.
 
 ### X
 
-- **X.509** â The ITU-T standard for public-key certificates, profiled for the
+- **X.509** — The ITU-T standard for public-key certificates, profiled for the
   Internet by RFC 5280.
-- **x5c** â X.509 Certificate Chain. An optional JWK parameter (RFC 7517 Â§4.7)
+- **x5c** — X.509 Certificate Chain. An optional JWK parameter (RFC 7517 §4.7)
   carrying a chain of one or more X.509 certificates that validate the public key
   the JWK represents; the JWK tile decodes and trust-checks it.
 
