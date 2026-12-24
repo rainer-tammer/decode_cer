@@ -8,6 +8,9 @@ CHANGELOG.md
 CONTAINER.install
 CONTAINER.install.html
 CONTAINER.install.md
+CONTAINER.publish
+CONTAINER.publish.html
+CONTAINER.publish.md
 container/build.sh
 container/configure.sh
 container/Containerfile
@@ -17,6 +20,8 @@ container/decode_cer-ctl.sh
 container/decode_cer-kube.yaml
 container/decode_cer-prime.container
 container/decode_cer-prime.timer
+container/decode_cer-ssh-audit.container
+container/decode_cer-ssh-audit.timer
 container/decode_cer.base.cfg
 container/decode_cer.cfg.container
 container/decode_cer.container
@@ -26,10 +31,12 @@ container/decode_cer.service
 container/entrypoint.sh
 container/httpd-decode_cer.conf
 container/install.sh
-container/openssl-tls-enum.cnf
+openssl-tls-enum.cnf
 container/openssl.cnf
 container/preflight.sh
 COPYING
+COPYING.html
+COPYING.md
 crl_proxy_test.pl
 decode_cer-100.png
 decode_cer-50.png
@@ -44,6 +51,7 @@ diag_cache.pl
 Features
 Features.html
 Features.md
+data/ssh_audit_db.txt
 fonts/IBMPlexMono-Regular.woff
 fonts/IBMPlexMono-Regular.woff2
 fonts/IBMPlexMono-SemiBold.woff
@@ -68,7 +76,7 @@ help/09-cipher-rating.a3.pdf
 help/10-crl-priming.a3.pdf
 help/11-cisco-extraction.a3.pdf
 imageconvert.pl
-INSTALL
+INSTALL.md
 INSTALL-additional-Perl-modules-SLES15-SP7
 INSTALL-additional-Perl-modules-SLES15-SP7.html
 INSTALL-additional-Perl-modules-SLES15-SP7.md
@@ -77,12 +85,18 @@ js/mermaid.min.js
 LICENSE
 Makefile.PL
 MANIFEST			This list of files
+META.json			Module JSON meta-data (added by MakeMaker)
+META.yml			Module YAML meta-data (added by MakeMaker)
 prime_trust.pl
 README
 README.html
 README.md
 render-doc.pl
+SECURITY
+SECURITY.html
 SECURITY.md
+style
+style.html
 style.md
 t/00-compile.t
 t/01-dn-host.t
@@ -181,11 +195,12 @@ t/94-proxy-exclude.t
 t/95-email-config.t
 t/96-pdf-report.t
 t/97-sshkey.t
+t/98-jks.t
+t/99-sshaudit.t
 t/testlib.pl
 tools/gen-help-pdf.sh
 tools/gen-syntax-diagrams.py
+tools/gen_ssh_audit_db.pl
 tools/syntax-cache/imageconvert.svg
-tools/syntax-cache/prime-trust.svg
 tools/syntax-cache/prime-trust-email.svg
-META.yml                                 Module YAML meta-data (added by MakeMaker)
-META.json                                Module JSON meta-data (added by MakeMaker)
+tools/syntax-cache/prime-trust.svg

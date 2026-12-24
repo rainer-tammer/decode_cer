@@ -31,6 +31,7 @@ CFG="${CFG:-/etc/decode_cer/decode_cer.cfg}"
 TLS_DIR="${TLS_DIR:-/etc/decode_cer/tls}"
 TRUST_DIR="${TRUST_DIR:-/etc/decode_cer/customer-trusted-ca.d}"
 PRIME_ARGS="${PRIME_ARGS:-}"
+SSH_AUDIT_ARGS="${SSH_AUDIT_ARGS:-}"
 CERTCACHE_SMTP_PASSWORD="${CERTCACHE_SMTP_PASSWORD:-}"
 # Container network. Empty NETWORK + empty SUBNET = Podman's default bridge
 # (10.88.0.0/16). Set SUBNET to a free range to avoid a clash with a routed LAN
@@ -109,7 +110,14 @@ case "$cmd" in
                   -e PRIME_ARGS="$PRIME_ARGS" \
                   -e CERTCACHE_SMTP_PASSWORD="$CERTCACHE_SMTP_PASSWORD" \
                   "$(rname)" /usr/local/bin/entrypoint.sh prime ;;
+    # Regenerate the SSH ratings table from ssh-audit upstream into the cache
+    # volume. Runs as root (the ssh_rating dir is root-owned). SSH_AUDIT_ARGS
+    # (e.g. --email) and the SMTP password are forwarded like the prime path.
+    ssh-audit-db) podman exec -u root \
+                  -e SSH_AUDIT_ARGS="$SSH_AUDIT_ARGS" \
+                  -e CERTCACHE_SMTP_PASSWORD="$CERTCACHE_SMTP_PASSWORD" \
+                  "$(rname)" /usr/local/bin/entrypoint.sh ssh-audit-db ;;
     *)
-        echo "usage: $0 {start|run-fg|stop|restart|reload|status|logs|prime}" >&2
+        echo "usage: $0 {start|run-fg|stop|restart|reload|status|logs|prime|ssh-audit-db}" >&2
         exit 2 ;;
 esac

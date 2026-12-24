@@ -56,7 +56,7 @@ like( $src, qr/Storable::thaw/,
       'the bundle is deserialised with Storable (hence the ownership guard)' );
 
 #--- L5: a keystore and its store password are HTTPS-only ----------------------
-like( $src, qr/avail => \( is_https\(\$query\) && \$HAVE_KEYTOOL \),/,
+like( $src, qr/avail => \( is_https\(\$query\) && \( \$HAVE_KEYTOOL \|\| \$HAVE_JKS_PERL \) \),/,
       'the JKS tile is offered only over HTTPS' );
 like( $src, qr/elsif \( !is_https\(\$query\) \)[\s\S]{0,400}?sent over HTTPS/,
       'the JKS handler refuses a plaintext connection' );

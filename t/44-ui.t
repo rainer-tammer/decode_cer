@@ -228,12 +228,27 @@ like( $src, qr/std\.textContent = 'Decoding/,
       'the decode tools set their own spinner text (no stale text bleed)' );
 
 #--- the SSH key tools show the spinner on submit (RSA-4096 keygen takes ~5 s)
-like( $src, qr/\[name="p_sshkey_gen"\], \[name="p_sshkey_conv"\]/,
+like( $src, qr/\[name="p_sshkey_gen"\], \[name="p_sshkey_conv"\], \[name="p_sshkey_decode"\]/,
       'the submit handler recognises the SSH key-tool forms' );
 like( $src, qr/'Generating private key/,
       'SSH generate shows the "Generating private key" spinner text' );
 like( $src, qr/'Converting key/,
       'SSH convert shows the "Converting key" spinner text' );
+like( $src, qr/'Decoding key/,
+      'SSH decode shows the "Decoding key" spinner text' );
+
+#--- the SSH "Decode key" section is present and comes first
+like( $src, qr/<h2 class="tool-section-title">SSH Key-tools &ndash; Decode key<\/h2>/,
+      'the Decode key box has its own SSH Key-tools title' );
+like( $src, qr/<h2 class="tool-section-title">SSH Key-tools &ndash; Generate a new key<\/h2>/,
+      'the Generate box has its own SSH Key-tools title' );
+like( $src, qr/<h2 class="tool-section-title" id="ssh-convert">SSH Key-tools &ndash; Convert an existing key<\/h2>/,
+      'the Convert box has its own SSH Key-tools title (and the hand-off anchor)' );
+like( $src, qr/name="p_sshkey_decode"/, 'the decode form posts p_sshkey_decode' );
+like( $src, qr/-value => 'Decode key'/, 'the decode submit button is labelled "Decode key"' );
+like( $src, qr/Decode key.*Generate a new key.*Convert an existing key/s,
+      'Decode comes before Generate and Convert' );
+like( $src, qr/name="cv_from"/, 'the Convert section accepts a cv_from hand-off token' );
 
 #--- RSA-4096 is the default generated key type (post Dec-2026 EC advisory)
 like( $src, qr/value="rsa">RSA<.*value="eddsa">EdDSA</s,

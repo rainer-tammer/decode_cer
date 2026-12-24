@@ -205,8 +205,12 @@ if ( $^O eq 'linux' ) {
         print "$bar\n\n";
     }
     elsif ( $below_rec ) {
-        print "decode_cer: test openssl is $ver at $bin; deployment uses >= $rec - installing\n";
-        print "that to /usr/local/openssl gives the test suite the same openssl as production.\n\n";
+        print "decode_cer: the test suite is using openssl $ver (at $bin).\n";
+        print "Deployment uses OpenSSL >= $rec. Installing $rec or newer to\n";
+        print "/usr/local/openssl would let the suite use it automatically (the resolver\n";
+        print "prefers /usr/local/openssl/bin/openssl when present), so the tests run\n";
+        print "against the same openssl as production. Optional - the suite also passes\n";
+        print "on $ver.\n\n";
     }
     else {
         print "decode_cer: test openssl is $ver at $bin (>= $rec).\n\n";
@@ -240,8 +244,12 @@ doc ::
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer README.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer DEVELOPER.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CHANGELOG.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer COPYING.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CONTAINER.install.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CONTAINER.publish.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer Features.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer SECURITY.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer style.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer INSTALL-additional-Perl-modules-SLES15-SP7.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer help-pdf.md
 
@@ -335,7 +343,7 @@ sub MY::install
 {
     return <<'MAKE';
 install ::
-	@$(NOECHO) $(FULLPERL) -e 'local(@ARGV,$$/) = ("INSTALL"); print <>;'
+	@$(NOECHO) $(FULLPERL) -e 'local(@ARGV,$$/) = ("INSTALL.md"); print <>;'
 
 MAKE
 }

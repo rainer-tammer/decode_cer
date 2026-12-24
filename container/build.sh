@@ -95,9 +95,12 @@ mkdir -p "$BUILD/app"
 
 echo ">> copying image config into the context"
 for f in Containerfile Containerfile.openssl entrypoint.sh httpd-decode_cer.conf \
-         openssl.cnf openssl-tls-enum.cnf decode_cer.base.cfg; do
+         openssl.cnf decode_cer.base.cfg; do
     cp -f "$HERE/$f" "$BUILD/$f"
 done
+# The TLS-enum probe config is the canonical top-level sample (shipped for
+# system-OpenSSL native installs); the image reuses the same bytes.
+cp -f "$PKG/openssl-tls-enum.cnf" "$BUILD/openssl-tls-enum.cnf"
 
 echo ">> staging application files"
 for f in decode_cer.mpl decode_cer.css README.html CHANGELOG.html \
@@ -112,6 +115,11 @@ cp -f "$PKG/help/"*.a3.pdf "$BUILD/app/help/"
 echo ">> staging IBM Plex web fonts"
 rm -rf "$BUILD/app/fonts"
 cp -R "$PKG/fonts" "$BUILD/app/fonts"
+
+# SSH cipher test: ship the ratings table and its generator into the image.
+mkdir -p "$BUILD/app/data" "$BUILD/app/tools"
+cp -f "$PKG/data/ssh_audit_db.txt"      "$BUILD/app/data/ssh_audit_db.txt"
+cp -f "$PKG/tools/gen_ssh_audit_db.pl"  "$BUILD/app/tools/gen_ssh_audit_db.pl"
 
 echo ">> staging OpenSSL ${OPENSSL_VERSION} source"
 if   [ -f "$HERE/$OSSL_TARBALL" ]; then

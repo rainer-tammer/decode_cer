@@ -321,6 +321,7 @@ working dirs are owned by the in-container web user (`apache`):
 | `crl/` | `apache 0700` | web app + primer (when `PRIME_CRL=1`) | downloaded/primed CRL indexes (`CRL_CACHE`) |
 | `tmp/` | `apache 0700` | web app | conversion scratch |
 | `trusted-ca.d/` | `root:root 0755` | the primer (as root) | primed public bundles (mozilla/chrome/microsoft/apple) |
+| `ssh_rating/` | `root:root 0755`, file `0644` | entrypoint (seeds from the image) | SSH cipher-test ratings table (`SSH_AUDIT_DB`); refresh with `gen_ssh_audit_db.pl` |
 | `spool/` | `apache 0700` | web app | CSR mail send log (`email.log`); a sibling of the caches, laid out by the entrypoint |
 
 So every writable path lives inside the one `decode_cer-cache` volume; everything
@@ -580,6 +581,39 @@ that host is covered by `LOCAL_NETWORK`. List your internal domains/subnets ther
 `PRIME_ARGS=--proxy-exclude=HOST,SUBNET` for a one-off. Without it the fetch is
 thrown at the proxy, which usually cannot reach an internal-only host, and the
 CRL shows as `failed`.
+
+### 7.5 Refreshing the SSH ratings table
+
+The **SSH cipher test** (`SSH_AUDIT_ENABLE=1`) rates a server's algorithms
+against a table seeded onto the cache volume at `/www/certcache/ssh_rating/`
+(see §6). The image refreshes it from ssh-audit's upstream source in place,
+writing as root (the dir is root-owned; the web app only reads it).
+
+**At startup:** when `SSH_AUDIT_ENABLE=1`, the entrypoint refreshes the table
+once as the container starts, so a freshly started container serves a current
+table rather than only the image seed. It never blocks startup — a failed
+refresh keeps the seeded (or previous) table.
+
+**On demand:**
+```
+./container/decode_cer-ctl.sh ssh-audit-db     # refresh now, in the running container
+```
+
+**Scheduled** (weekly by default): install the oneshot Quadlet unit + timer,
+parallel to the prime units:
+```
+systemctl --user daemon-reload
+systemctl --user enable --now decode_cer-ssh-audit.timer   # OnCalendar=Mon *-*-* 04:20:00
+```
+
+**E-mail + safety.** Set `SSH_AUDIT_ARGS=--email` in `decode_cer.env` (reusing
+the same `SMTP_*` / `PRIMER_EMAIL_TO` keys and `CERTCACHE_SMTP_PASSWORD` as the
+prime mailer) to mail a summary after each refresh: the counts, the diff against
+the prior table, and the full table. If ssh-audit changes `ssh2_kexdb.py`'s
+format so the parser no longer understands it, the refresh **keeps the existing
+table**, mails a **warning** instead, and exits 2 (the Quadlet unit treats 2 as
+success, so the timer does not flap) - a good table is never overwritten by a
+half-parsed one.
 
 ---
 

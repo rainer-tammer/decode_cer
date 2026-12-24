@@ -394,7 +394,8 @@ if ( length $config )
     # SMTP settings shared with the web app's CSR mailer, so --email can carry just
     # to= and take the server, envelope-from and auth from the config.
     for my $k (qw/SMTP_ENVELOPE_FROM SMTP_SERVER SMTP_PORT SMTP_TLS SMTP_USER
-                  SMTP_PASSWORD SMTP_PASSWORD_FILE SMTP_REPLY_TO PRIMER_EMAIL_TO/)
+                  SMTP_PASSWORD SMTP_PASSWORD_FILE SMTP_REPLY_TO PRIMER_EMAIL_TO
+                  PRIMER_EMAIL_FROM/)
     {
         $SMTPCFG{$k} = $c{$k} if defined $c{$k} && length $c{$k};
     }
@@ -839,6 +840,9 @@ sub _merge_smtp_cfg
         if !length( $cfg->{to}   // '' ) && length( $SMTPCFG{PRIMER_EMAIL_TO}    // '' );
     $cfg->{from} = $SMTPCFG{SMTP_ENVELOPE_FROM}
         if !length( $cfg->{from} // '' ) && length( $SMTPCFG{SMTP_ENVELOPE_FROM} // '' );
+    # Optional distinct From: header; the envelope sender stays {from}.
+    $cfg->{header_from} = $SMTPCFG{PRIMER_EMAIL_FROM}
+        if !length( $cfg->{header_from} // '' ) && length( $SMTPCFG{PRIMER_EMAIL_FROM} // '' );
     if ( !length( $cfg->{smtp} // '' ) && length( $SMTPCFG{SMTP_SERVER} // '' ) )
     {
         $cfg->{smtp} = $SMTPCFG{SMTP_SERVER};
@@ -965,7 +969,9 @@ sub send_mail
     # wrapping multipart/alternative + a Content-ID logo, boundary folded onto
     # a continuation line, HTML as quoted-printable) is the one proven to
     # render the inline logo in fetchconfig / fetchconfig-web - do not retidy.
-    $smtp->datasend("From: $cfg->{from}\r\n");
+    # From: header may differ from the envelope sender (PRIMER_EMAIL_FROM).
+    my $hfrom = length( $cfg->{header_from} // '' ) ? $cfg->{header_from} : $cfg->{from};
+    $smtp->datasend("From: $hfrom\r\n");
     $smtp->datasend( "To: " . join( ', ', @to ) . "\r\n" );
     $smtp->datasend("Subject: $subject\r\n");
     $smtp->datasend("MIME-Version: 1.0\r\n");

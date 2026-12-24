@@ -1,4 +1,4 @@
-decode_cer version 1.4.5
+decode_cer version 1.4.6
 
 Installing the Perl prerequisites on SLES 15 SP7 from a repository
 ==================================================================
@@ -17,7 +17,7 @@ One further module, Crypt::Argon2, is needed only for the optional SSH Key-tools
 Crypt::Argon2 builds it — and is covered in its own section at the end
 (Optional: Crypt::Argon2), with Rocky/RHEL notes.
 
-Tested on 2026-12-05 with SLES 15 SP7, x86_64, decode_cer 1.4.5.
+Tested on 2026-12-05 with SLES 15 SP7, x86_64, decode_cer 1.4.6.
 
     These specifics are a snapshot. The RPM versions, the repository signing-key
     fingerprint and its dates, and the exact dependency version numbers quoted
@@ -234,6 +234,43 @@ runtime libraries stay, and the XS module then builds against the 3.x headers
 that match the system OpenSSL. The same prerequisite covers the optional XS
 module Crypt::OpenSSL::PKCS12; see the SLES notes in README.md.
 
+Optional: a newer CryptX (SSH Key-tools)
+========================================
+
+CryptX (the Crypt::PK::, Crypt::Mode::CBC, ... modules) is required for the
+optional SSH Key-tools (ENABLE_SSH_KEY = 1) - decoding, generating and
+converting SSH keys is done entirely with CryptX. SLES 15 SP7 already ships
+perl-CryptX, but the stock build is too old for the SSH Key-tools, so make test
+skips t/97-sshkey.t with "CryptX (Crypt::PK:: / Crypt::Mode::CBC / ...) not
+installed" and the SSH tiles stay hidden. CryptX 0.093 (RPM perl-CryptX-0.93.0)
+or newer fixes it.
+
+SLES 15 SP7
+-----------
+
+The newer build is in SUSE Package Hub / the devel:languages:perl OBS project
+(the same one used above). Ask zypper first - it reports the update candidate
+and its exact RPM name:
+
+    zypper install perl-CryptX
+    #   -> 'perl-CryptX' is already installed, but an update candidate from
+    #      devel:languages:perl is offered, e.g.
+    #      perl-CryptX-0.93.0-150700.1.1.x86_64
+
+Then install that candidate explicitly. It is a vendor change (openSUSE ->
+obs://build.opensuse.org/devel:languages:perl), which zypper asks you to
+confirm:
+
+    zypper install perl-CryptX-0.93.0-150700.1.1.x86_64
+    #   -> accept the vendor change (openSUSE -> devel:languages:perl)
+
+The exact RPM release (-150700.1.1) may differ as the repository is updated;
+take the name zypper offers. Verify:
+
+    perl -MCryptX -e 'print "CryptX $CryptX::VERSION OK\n"'
+
+Re-run make test: t/97-sshkey.t now runs instead of being skipped.
+
 Optional: Crypt::Argon2 (SSH Key-tools, PuTTY PPK v3)
 =====================================================
 
@@ -251,7 +288,10 @@ libargon2/libargon2-devel has to be installed.
 SLES 15 SP7
 -----------
 
-Confirmed to build and install straight from CPAN:
+Unlike CryptX, there is no perl-Crypt-Argon2 RPM in the SLES 15 SP7 repos
+(including SUSE Package Hub and the devel:languages:perl OBS project) - zypper
+install perl-Crypt-Argon2 reports "Package 'perl-Crypt-Argon2' not found".
+Install it from CPAN instead, which is confirmed to build cleanly:
 
     zypper in gcc make            # C toolchain, if not already present
     cpanm Crypt::Argon2

@@ -713,7 +713,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `95-email-config` | `prime_trust.pl --email` config fallback (`_merge_smtp_cfg`) |
 | `89-e2e-cgi` | end-to-end: run the real CGI with a pasted cert, assert the HTML |
 | `96-pdf-report` | end-to-end PDF report export (`cert_fields` -> `report_pdf` -> `?pdf=`) |
-| `97-sshkey` | SSH Key-tools engine: generate/convert RSA/ECDSA/Ed25519 in OpenSSH + PuTTY `.ppk` (v2/v3), MAC self-check, round-trips (`_ssh_*`) |
+| `97-sshkey` | SSH Key-tools engine: generate/convert/**decode** RSA/DSA/ECDSA/Ed25519/Ed448 in OpenSSH + PuTTY `.ppk` (v2/v3), MAC self-check, round-trips, and `_ssh_decode_meta` (public-or-private introspection: type/size/comment/cipher/KDF/MAC/SHA256+MD5 fp) (`_ssh_*`) |
 
 ## 15. How to add things
 

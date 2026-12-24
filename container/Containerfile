@@ -109,6 +109,7 @@ RUN install -d -m 0755 \
         /opt/decode_cer/htdocs/help \
         /opt/decode_cer/htdocs/fonts \
         /opt/decode_cer/bin \
+        /opt/decode_cer/data \
         /opt/decode_cer/etc \
         /etc/decode_cer/tls
 
@@ -129,6 +130,10 @@ COPY app/CONTAINER.install.html        /opt/decode_cer/htdocs/help/CONTAINER.ins
 COPY app/help-pdf.html         /opt/decode_cer/htdocs/help/help-pdf.html
 # printable A3 diagram PDFs, served next to README.html at /help/*.a3.pdf
 COPY app/help/                 /opt/decode_cer/htdocs/help/
+# SSH cipher test: the ratings table (seeded onto the cache volume at start by
+# the entrypoint) and its generator (run via `podman exec` to refresh it).
+COPY app/data/ssh_audit_db.txt     /opt/decode_cer/data/ssh_audit_db.txt
+COPY app/tools/gen_ssh_audit_db.pl /opt/decode_cer/bin/gen_ssh_audit_db.pl
 COPY app/prime_trust.pl        /opt/decode_cer/bin/prime_trust.pl
 COPY app/diag_cache.pl         /opt/decode_cer/bin/diag_cache.pl
 COPY app/jks_probe.pl          /opt/decode_cer/bin/jks_probe.pl

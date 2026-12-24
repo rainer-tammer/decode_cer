@@ -1,4 +1,4 @@
-decode_cer version 1.4.5
+decode_cer version 1.4.6
 
 decode_cer — Feature Overview
 =============================
@@ -19,7 +19,7 @@ as a Podman container.
 
     This page lists what the tool can do. For installation, configuration keys
     and security internals, see the README and CONTAINER.install docs that ship
-    with the package. Reflects v1.4.5.
+    with the package. Reflects v1.4.6.
 
 --------------------------------------------------------------------------------
 
@@ -42,8 +42,8 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 		formats
 
   Tile: Java KeyStore
-  What it does: Read .jks / .jceks keystores via a keytool bridge (included by
-		default)
+  What it does: Read/build .jks / .jceks keystores - a built-in pure-Perl engine
+		(CryptX, no Java) or a keytool bridge, selectable per request
 
   Tile: Check a live server
   What it does: Open a TLS connection to host:port and inspect the chain the
@@ -60,15 +60,31 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 		like any PEM, with per-certificate PEM/DER download
 
   Tile: SSH Key-tools
-  What it does: Generate or convert SSH keys (RSA / DSA / ECDSA / Ed25519 /
-		Ed448) in OpenSSH and PuTTY .ppk (v2/v3) format with an optional
-		passphrase — CryptX-only, no ssh-keygen/puttygen. Default type
-		RSA 4096 with a dated key-type advisory (Dec 2026 EC guidance;
-		no type tagged "recommended"). Key-type-dependent options and
-		deprecation warnings (DSA removed from OpenSSH 10; Ed448 is
-		PuTTY/RFC 8709, not OpenSSH). Progress spinner during
-		keygen/convert. On by default (ENABLE_SSH_KEY; set 0 to hide),
-		HTTPS-only; PPK v3 encryption uses Crypt::Argon2
+  What it does: Decode, generate or convert SSH keys (RSA / DSA / ECDSA /
+		Ed25519 / Ed448) in OpenSSH and PuTTY .ppk (v2/v3) format with
+		an optional passphrase — CryptX-only, no ssh-keygen/puttygen.
+		Decode inspects a public or private key — OpenSSH, RFC 4716 /
+		SSH2 public, openssh-key-v1, PEM or PuTTY .ppk — (type, size,
+		comment, cipher/KDF, PuTTY Private-MAC, SHA256+MD5 fingerprints,
+		authorized_keys line), with a Convert this key hand-off. Default
+		generated type RSA 4096 with a dated key-type advisory (Dec 2026
+		EC guidance; no type tagged "recommended"). Key-type-dependent
+		options and deprecation warnings (DSA removed from OpenSSH 10;
+		Ed448 is PuTTY/RFC 8709, not OpenSSH). Progress spinner during
+		decode/keygen/convert. On by default (ENABLE_SSH_KEY; set 0 to
+		hide), HTTPS-only; PPK v3 encryption uses Crypt::Argon2
+
+  Tile: SSH cipher test
+  What it does: Connect to an SSH server and rate the algorithms it offers —
+		host-key, key-exchange, cipher and MAC for SSHv2, cipher set for
+		SSHv1 — as good / legacy / weak, reading only the cleartext
+		handshake (banner, KEXINIT, or the SSHv1 public-key packet; no
+		key exchange, encryption or login). Dual-stack SSH-1.99 hosts
+		are split by version. SSRF-safe targeting for an internal host
+		(RFC1918/ULA allowed, special ranges blocked, resolve-then-pin),
+		a port allow-list and timeouts. Ratings derived from ssh-audit
+		(MIT); the table ships and is refreshed by gen_ssh_audit_db.pl.
+		Off by default (SSH_AUDIT_ENABLE), HTTPS-only
 
   Tile: Trust Store Viewer
   What it does: Browse the public root stores (incl. distrusted) and your

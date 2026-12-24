@@ -259,10 +259,12 @@ SKIP: {
         # A pre-pinned @sha256 BASE_IMAGE is used verbatim (no lookup).
         like( $bs, qr/\*\@sha256:\*/,
               'build.sh passes a pre-pinned @sha256 base image through unchanged' );
-        # The pinned digest is folded into the OpenSSL base-image cache key, so a
-        # moved base forces the OpenSSL layer to rebuild on the new base.
-        like( $bs, qr/RECIPE_HASH=.*[\s\S]{0,200}BASE_IMAGE/,
-              'the OpenSSL recipe hash includes BASE_IMAGE' );
+        # The base image identity (repo:tag, with the volatile @sha256 digest
+        # deliberately stripped - see build.sh) is folded into the OpenSSL
+        # base-image cache key as BASE_ID, so changing the base tag or family
+        # rebuilds the OpenSSL layer while a moved UBI patch digest reuses it.
+        like( $bs, qr/RECIPE_HASH=.*[\s\S]{0,200}BASE_ID/,
+              'the OpenSSL recipe hash includes the base image identity (BASE_ID)' );
     }
 
     my $mk = slurp("$dir/Makefile");

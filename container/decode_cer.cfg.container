@@ -60,6 +60,18 @@ RATE_CIPHERS = 1
 # On by default (CryptX modules are loaded only when enabled); set 0 to hide the tab.
 ENABLE_SSH_KEY = 1
 
+# SSH cipher test: connect to an SSH server and rate the algorithms it offers
+# (host-key, KEX, cipher, MAC for SSHv2; cipher set for SSHv1) good/legacy/weak,
+# reading only the cleartext handshake (no key exchange, encryption or login).
+# HTTPS-gated. OFF by default (it makes outbound SSH connections). The ratings
+# table is seeded onto the cache volume at /www/certcache/ssh_rating/ and, when
+# this is 1, refreshed once at container startup, then kept current by the
+# "ssh-audit-db" oneshot (weekly via SSH_AUDIT_SCHEDULE / the timer unit).
+SSH_AUDIT_ENABLE = 0
+
+# Where the web app READS the ratings table from (seeded + refreshed there).
+SSH_AUDIT_DB = /www/certcache/ssh_rating/ssh_audit_db.txt
+
 # Bounds on AIA chasing and on a request's total outbound work, so a hostile
 # certificate cannot turn one request into a long series of slow fetches.
 AIA_MAX_URLS     = 3            # max caIssuers URLs tried per certificate
@@ -157,6 +169,7 @@ HSTS = max-age=63072000; includeSubDomains
 #SMTP_PASSWORD      =                   # AUTH LOGIN password (only with a user)
 #SMTP_PASSWORD_FILE =                   # read the password from this 0600 file instead
 #SMTP_REPLY_TO      = from              # from (requester) | envelope
-#PRIMER_EMAIL_TO    = ops@acme.com      # prime_trust.pl default summary recipient; lets PRIME_ARGS be a bare --email
+#PRIMER_EMAIL_TO    = ops@acme.com      # summary recipient (to=) for prime_trust.pl AND gen_ssh_audit_db.pl; lets PRIME_ARGS / SSH_AUDIT_ARGS be a bare --email
+#PRIMER_EMAIL_FROM  =                   # From: header for those CLI summaries (empty = use SMTP_ENVELOPE_FROM); the envelope MAIL FROM stays SMTP_ENVELOPE_FROM
 #SPOOL_DIR          =                   # empty = /www/certcache/spool (on the cache volume)
 #EMAIL_LOG          =                   # empty = <SPOOL_DIR>/email.log

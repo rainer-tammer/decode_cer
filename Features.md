@@ -16,7 +16,7 @@ Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.5**.
+> the package. Reflects **v1.4.6**.
 
 ---
 
@@ -30,11 +30,12 @@ shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 | **Decode PEM/DER** | Decode one or many certificates, keys, CSRs, CRLs and PKCS#7 bundles |
 | **Generate CSR** | Build a PKCS#10 CSR from a certificate's subject/SAN, with a new or existing key; optionally **email the request** (opt-in) |
 | **PKCS#12 / PFX** | Open a password-protected `.pfx`/`.p12`, decode its contents, export formats |
-| **Java KeyStore** | Read `.jks` / `.jceks` keystores via a `keytool` bridge (included by default) |
+| **Java KeyStore** | Read/build `.jks` / `.jceks` keystores &ndash; a built-in **pure-Perl engine** (CryptX, no Java) or a `keytool` bridge, selectable per request |
 | **Check a live server** | Open a TLS connection to `host:port` and inspect the chain the server actually serves; optionally **enumerate supported protocols & ciphers** (opt-in) |
 | **CMS / PKCS#7** | Inspect a CMS / PKCS#7 message — type, algorithms, signers, recipients and embedded certificates (structural view only) |
 | **Cisco config** | Extract the certificates embedded as hex DER in a Cisco IOS / IOS-XE / ASA configuration (paste or upload) and decode them like any PEM, with per-certificate PEM/DER download |
-| **SSH Key-tools** | Generate or convert SSH keys (RSA / DSA / ECDSA / Ed25519 / Ed448) in OpenSSH and PuTTY `.ppk` (v2/v3) format with an optional passphrase — CryptX-only, no `ssh-keygen`/`puttygen`. Default type **RSA 4096** with a dated key-type advisory (Dec 2026 EC guidance; no type tagged "recommended"). Key-type-dependent options and deprecation warnings (DSA removed from OpenSSH 10; Ed448 is PuTTY/RFC 8709, not OpenSSH). Progress spinner during keygen/convert. On by default (`ENABLE_SSH_KEY`; set `0` to hide), HTTPS-only; PPK v3 encryption uses `Crypt::Argon2` |
+| **SSH Key-tools** | Decode, generate or convert SSH keys (RSA / DSA / ECDSA / Ed25519 / Ed448) in OpenSSH and PuTTY `.ppk` (v2/v3) format with an optional passphrase — CryptX-only, no `ssh-keygen`/`puttygen`. **Decode** inspects a public or private key — OpenSSH, RFC 4716 / SSH2 public, `openssh-key-v1`, PEM or PuTTY `.ppk` — (type, size, comment, cipher/KDF, PuTTY Private-MAC, SHA256+MD5 fingerprints, `authorized_keys` line), with a *Convert this key* hand-off. Default generated type **RSA 4096** with a dated key-type advisory (Dec 2026 EC guidance; no type tagged "recommended"). Key-type-dependent options and deprecation warnings (DSA removed from OpenSSH 10; Ed448 is PuTTY/RFC 8709, not OpenSSH). Progress spinner during decode/keygen/convert. On by default (`ENABLE_SSH_KEY`; set `0` to hide), HTTPS-only; PPK v3 encryption uses `Crypt::Argon2` |
+| **SSH cipher test** | Connect to an SSH server and rate the algorithms it offers — host-key, key-exchange, cipher and MAC for **SSHv2**, cipher set for **SSHv1** — as good / legacy / weak, reading only the cleartext handshake (banner, `KEXINIT`, or the SSHv1 public-key packet; no key exchange, encryption or login). Dual-stack `SSH-1.99` hosts are split by version. SSRF-safe targeting for an internal host (RFC1918/ULA allowed, special ranges blocked, resolve-then-pin), a port allow-list and timeouts. Ratings derived from **ssh-audit** (MIT); the table ships and is refreshed by `gen_ssh_audit_db.pl`. **Off by default** (`SSH_AUDIT_ENABLE`), HTTPS-only |
 | **Trust Store Viewer** | Browse the public root stores (incl. distrusted) and your enterprise CAs; view any cert, download PEM |
 | **Cached CA Viewer** | Browse the harvested intermediates/roots used to complete chains; view any cert, download PEM |
 | **JWK / JWKS** | Inspect a JSON Web Key or key set — type, curve/RSA size, exponent, `use`/`alg`/`kid`/`key_ops`, **RFC 7638 thumbprint**, private/secret detection, and any embedded **`x5c`** chain decoded + trust-checked with an **exact-SPKI certificate binding** and `x5t`/`x5t#S256` verification (needs `JSON::PP`) |

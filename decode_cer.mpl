@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.5';
+our $VERSION = '1.4.6';
 
 # Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
 # is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer
@@ -268,6 +268,17 @@ our $ONLINE_TIMEOUT      = 15;         # seconds for the handshake/fetch
 # feature degrades to v2-encrypted .ppk without it). HTTPS-gated, like the other
 # tools that handle private-key material.
 our $ENABLE_SSH_KEY = 1;
+# --- SSH cipher test (server audit) -------------------------------------------
+our $SSH_AUDIT_ENABLE         = 0;        # master toggle (off by default; HTTPS only)
+our $SSH_AUDIT_PORTS          = '22';     # allow list: exact ports + N-M ranges, e.g. "22,2200-2299"
+our $SSH_AUDIT_TARGET_CIDRS   = '';       # optional positive allow list (comma-separated CIDRs)
+our $SSH_AUDIT_BLOCK_EXTRA    = '';       # extra CIDRs to block, on top of the built-in special ranges
+our $SSH_AUDIT_CONNECT_TIMEOUT = 7;       # TCP connect timeout (seconds)
+our $SSH_AUDIT_READ_TIMEOUT    = 7;       # banner + KEXINIT read timeout (seconds)
+our $SSH_AUDIT_DB           =           # path to the ratings table (0644, admin-owned)
+    '/www/certcache/ssh_rating/ssh_audit_db.txt';
+our $SSH_AUDIT_DB_URL         =           # source for tools/gen_ssh_audit_db.pl
+    'https://raw.githubusercontent.com/jtesta/ssh-audit/master/src/ssh_audit/ssh2_kexdb.py';
 
 # Dated, neutral key-type advisory shown above the SSH key generator (and omitted
 # if set empty). Edit the text/date here in one place. It is emitted as-is (it
@@ -428,7 +439,8 @@ our $SMTP_USER          = '';          # AUTH LOGIN user (optional; AUTH only wh
 our $SMTP_PASSWORD      = '';          # AUTH LOGIN password (inline; only with SMTP_USER)
 our $SMTP_PASSWORD_FILE = '';          # read the password from this file (0600; wins over SMTP_PASSWORD)
 our $SMTP_REPLY_TO      = 'from';      # Reply-To policy: 'from' (requester) | 'envelope'
-our $PRIMER_EMAIL_TO    = '';          # prime_trust.pl only: default summary recipient for a bare --email
+our $PRIMER_EMAIL_TO    = '';          # CLI mailers (prime_trust.pl, gen_ssh_audit_db.pl): default summary recipient for a bare --email
+our $PRIMER_EMAIL_FROM  = '';          # CLI mailers: From: header for the summary (default: SMTP_ENVELOPE_FROM); the envelope sender stays SMTP_ENVELOPE_FROM
 
 # S3: constrain the composer so it cannot act as an open mail relay. ----------
 # Allowed sender (From) domains, comma-separated. When set, the composer no
@@ -817,6 +829,9 @@ our $CSR_DEFAULT_DIGEST   = 'sha256';  # sha256 | sha384 | sha512
 # Passwords are passed to keytool via :file (0600 temp), the same channel as
 # openssl -pass file:, so they never appear on the process list.
 our $KEYTOOL = '';                     # '' = auto-discover (see _find_keytool)
+our $JKS_ENGINE = 'keytool';           # keystore engine: keytool | perl | auto
+                                       # (a per-request "Do not use Java keytool"
+                                       #  checkbox always forces the pure-Perl one)
 
 #------------------------------------------------------------------------------#
 # External configuration file: /etc/decode_cer.cfg                             #
@@ -854,6 +869,7 @@ our %CFG_VARMAP = (
 our %CFG_TYPE = (
   OPENSSL_BIN             => 's',
   KEYTOOL                 => 's',
+  JKS_ENGINE              => 's',
   OPENSSL_CONF            => 's',
   OPENSSL_MODULES         => 's',
   OPENSSL_VER             => 's',
@@ -876,6 +892,14 @@ our %CFG_TYPE = (
   INTERCEPT_CA            => 's',
   ENABLE_ONLINE_CHECK     => 'b',
   ENABLE_SSH_KEY          => 'b',
+  SSH_AUDIT_ENABLE        => 'b',
+  SSH_AUDIT_PORTS         => 's',
+  SSH_AUDIT_TARGET_CIDRS  => 's',
+  SSH_AUDIT_BLOCK_EXTRA   => 's',
+  SSH_AUDIT_CONNECT_TIMEOUT => 'i',
+  SSH_AUDIT_READ_TIMEOUT  => 'i',
+  SSH_AUDIT_DB          => 's',
+  SSH_AUDIT_DB_URL        => 's',
   ONLINE_TIMEOUT          => 'i',
   ENABLE_AIA_FETCH        => 'b',
   AIA_MAX_URLS            => 'i',
@@ -926,6 +950,7 @@ our %CFG_TYPE = (
   SMTP_PASSWORD_FILE      => 's',
   SMTP_REPLY_TO           => 's',
   PRIMER_EMAIL_TO         => 's',
+  PRIMER_EMAIL_FROM       => 's',
   SPOOL_DIR               => 's',
   EMAIL_LOG               => 's',
   URL_BASE                => 's',
@@ -1146,6 +1171,7 @@ conv_tmp_reap();
 $KEYTOOL = _find_keytool() unless defined $KEYTOOL && length $KEYTOOL;
 our $HAVE_OPENSSL = _have_exe($OPENSSL);
 our $HAVE_KEYTOOL = _have_exe($KEYTOOL);
+our $HAVE_JKS_PERL = _jks_have();      # pure-Perl keystore codec usable (CryptX)
 
 #------------------------------------------------------------------------------#
 # OpenSSL version / capability model                                           #
@@ -4276,12 +4302,14 @@ FPJS
 
     /* SSH key generation / conversion navigate away; RSA-4096 keygen can take
        several seconds, so show the spinner at once with a fitting message. */
-    if (form.querySelector('[name="p_sshkey_gen"], [name="p_sshkey_conv"]')){
-      var gen = !!form.querySelector('[name="p_sshkey_gen"]');
+    if (form.querySelector('[name="p_sshkey_gen"], [name="p_sshkey_conv"], [name="p_sshkey_decode"]')){
+      var msg = form.querySelector('[name="p_sshkey_gen"]') ? 'Generating private key…'
+              : form.querySelector('[name="p_sshkey_decode"]') ? 'Decoding key…'
+              : 'Converting key…';
       var ovs = document.getElementById('decode-spinner');
       if (ovs){
         var sts = ovs.querySelector('.spinner-text');
-        if (sts) sts.textContent = gen ? 'Generating private key…' : 'Converting key…';
+        if (sts) sts.textContent = msg;
         ovs.classList.add('on'); ovs.setAttribute('aria-hidden', 'false');
       }
     }
@@ -4619,6 +4647,7 @@ sub _form_jks { my $query = shift;
         . qq{<span class="rev-detail">(only when extracting one of several keys)</span>: </label>}
         . qq{<input type="text" name="p_jks_alias" id="p_jks_alias" class="pw-input" maxlength="255" }
         . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></div>\n};
+    print _jks_engine_checkbox($query);
     print validate_trust_checkbox();
     print crl_options_html();
     print pdf_report_checkbox();
@@ -5333,7 +5362,7 @@ sub _tool_defs
       avail => ( is_https($query) && $HAVE_PKCS12 ), render => \&_form_pfx },
     { id => 'jks', title => 'Java KeyStore', icon => 'jks',
       desc  => 'List every certificate in a .jks/.jceks keystore, or extract a private key to PEM/PFX.',
-      avail => ( is_https($query) && $HAVE_KEYTOOL ), render => \&_form_jks },   # L5: HTTPS only
+      avail => ( is_https($query) && ( $HAVE_KEYTOOL || $HAVE_JKS_PERL ) ), render => \&_form_jks },   # HTTPS only; keytool or pure-Perl engine
     { id => 'online', title => 'Check a live server', icon => 'online',
       desc  => 'Connect to a host:port and inspect the live TLS chain, cipher and key exchange.',
       avail => ( $ENABLE_ONLINE_CHECK && $HAVE_OPENSSL ), render => \&_form_online },
@@ -5346,6 +5375,9 @@ sub _tool_defs
     { id => 'sshkey', title => 'SSH Key-tools', icon => 'sshkey',
       desc  => 'Generate or convert SSH keys (RSA / ECDSA / Ed25519) in OpenSSH and PuTTY (.ppk) format, with an optional passphrase. HTTPS only.',
       avail => ( is_https($query) && _ssh_have() ), render => \&_form_sshkey },
+    { id => 'sshaudit', title => 'SSH cipher test', icon => 'sshkey',
+      desc  => 'Connect to an SSH server and rate the host-key, key-exchange, cipher and MAC algorithms it offers (SSHv2 and SSHv1). HTTPS only.',
+      avail => ( is_https($query) && $SSH_AUDIT_ENABLE ), render => \&_form_ssh_audit },
     { id => 'truststore', title => 'Trust Store Viewer', icon => 'truststore',
       desc  => 'Browse the public root stores (Mozilla / Chrome / Microsoft / Apple, incl. distrusted) and your enterprise CAs.',
       avail => 1, render => \&_form_truststore },
@@ -5373,7 +5405,7 @@ sub _norm_tool
   my $raw = shift;
   return '' unless defined $raw;
   $raw =~ s/^\s+|\s+$//g;
-  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|cisco|sshkey|jwk|refdata|glossary)$/ ? $raw : '';
+  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|cisco|sshkey|sshaudit|jwk|refdata|glossary)$/ ? $raw : '';
 }
 
 # The tool a results/error page belongs to, inferred from the action parameter
@@ -5394,7 +5426,10 @@ sub _current_tool
   return 'cisco'  if defined $query->param('p_cisco')
                   || defined $query->param('p_ciscobtn');
   return 'sshkey' if defined $query->param('p_sshkey_gen')
-                  || defined $query->param('p_sshkey_conv');
+                  || defined $query->param('p_sshkey_conv')
+                  || defined $query->param('p_sshkey_decode');
+  return 'sshaudit' if defined $query->param('p_sshaudit')
+                    || defined $query->param('ssh_ratings');
   return 'decode' if defined $query->param('p_query');
   return _norm_tool( scalar $query->param('tool') );
 }
@@ -5664,19 +5699,20 @@ sub _render_tiles
     # derived paths apply everywhere; the fixed container paths are added only in a
     # container (they are meaningless on a native install).
     my @rows = (
-      [ $CONV_TMP,                'conversion temp files',                       'rw' ],
-      [ $CA_CACHE,                'fetched CA cache',                            'rw' ],
-      [ $CRL_CACHE,               'fetched CRL cache',                           'rw' ],
-      [ _spool_dir(),             'mail spool (CSR-mail, if enabled)',           'rw' ],
-      [ $TRUSTED_CA_DIR,          'trusted CA store (root-seeded; web reads)',   'ro' ],
-      [ $CUSTOMER_TRUSTED_CA_DIR, 'customer CA store (admin-seeded; web reads)', 'ro' ],
-      [ $ASSET_DIR,               'static docroot (assets)',                     'ro' ],
+      [ $CONV_TMP,                'conversion temp files',                       'rw', 'CONV_TMP' ],
+      [ $CA_CACHE,                'fetched CA cache',                            'rw', 'CA_CACHE' ],
+      [ $CRL_CACHE,               'fetched CRL cache',                           'rw', 'CRL_CACHE' ],
+      [ _spool_dir(),             'mail spool (CSR-mail, if enabled)',           'rw', 'SPOOL_DIR' ],
+      [ _ssh_audit_db_dir(),      'SSH ratings table dir (admin-seeded; web reads)', 'ro', 'SSH_AUDIT_DB' ],
+      [ $TRUSTED_CA_DIR,          'trusted CA store (root-seeded; web reads)',   'ro', 'TRUSTED_CA_DIR' ],
+      [ $CUSTOMER_TRUSTED_CA_DIR, 'customer CA store (admin-seeded; web reads)', 'ro', 'CUSTOMER_TRUSTED_CA_DIR' ],
+      [ $ASSET_DIR,               'static docroot (assets)',                     'ro', 'ASSET_DIR' ],
     );
     if ($in_container) {
-      unshift @rows, [ '/opt/decode_cer', 'application install (root FS)', 'ro' ];
+      unshift @rows, [ '/opt/decode_cer', 'application install (root FS)', 'ro', '(fixed)' ];
       push    @rows,
-        [ '/tmp',       'generic tmp (tmpfs)',       'rw' ],
-        [ '/run/httpd', 'Apache runtime (pid/lock)', 'rw' ];
+        [ '/tmp',       'generic tmp (tmpfs)',       'rw', '(fixed)' ],
+        [ '/run/httpd', 'Apache runtime (pid/lock)', 'rw', '(fixed)' ];
     }
 
     my $probe_title = $in_container ? 'Read-only root-FS probe' : 'File-system permission probe';
@@ -5688,9 +5724,9 @@ sub _render_tiles
     print qq{<p>Writes a probe file into each path <b>as the web user</b> and reports the result. $mode_line<b>Owner</b> is the directory's owner:group and mode; <b>Root&nbsp;write</b> says whether <i>root</i> (the entrypoint / <code>prime_trust.pl</code>) can write it even where the web user cannot — <code>yes</code> on a read-write FS (e.g. a root-owned dir on the cache volume), <code>no</code> on a read-only mount.</p>\n};
     print qq{<table style="border-collapse:collapse;width:100%;">\n};
     print qq{<tr>} . join( '', map { qq{<th style="text-align:left;border-bottom:1px solid #ccc;padding:3px 8px;">$_</th>} }
-        'Path', 'Purpose', 'Needs', 'Result', 'Owner', 'Root write', 'Verdict', 'Note' ) . qq{</tr>\n};
+        'Config var', 'Path', 'Purpose', 'Needs', 'Result', 'Owner', 'Root write', 'Verdict', 'Note' ) . qq{</tr>\n};
     for my $r (@rows) {
-      my ( $path, $purpose, $want ) = @$r;
+      my ( $path, $purpose, $want, $var ) = @$r;
       my ( $res, $note, $perm, $rootw ) = $probe->($path);
       # Verdict: for 'rw' paths OK only if WRITABLE; for 'ro' OK if READ-ONLY/MISSING.
       my $ok = ( $want eq 'rw' ) ? ( $res eq 'WRITABLE' )
@@ -5701,6 +5737,7 @@ sub _render_tiles
                         : 'WRITABLE (unexpected)' );
       my $vcol    = $ok ? '#070' : '#b00';
       print qq{<tr>}
+          . qq{<td style="padding:3px 8px;font-family:monospace;color:#555;">} . esc( defined $var ? $var : '' ) . qq{</td>}
           . qq{<td style="padding:3px 8px;font-family:monospace;">} . esc( defined $path ? $path : '(unset)' ) . qq{</td>}
           . qq{<td style="padding:3px 8px;">} . esc($purpose) . qq{</td>}
           . qq{<td style="padding:3px 8px;">} . ( $want eq 'rw' ? 'RW' : 'RO' ) . qq{</td>}
@@ -6443,6 +6480,21 @@ sub allowconv_checkbox
   return '' unless is_https($query);
   return qq{<label class="checkbox-label"><input type="checkbox" name="p_allowconv" value="1"> }
        . qq{Allow conversion (download certificate / private key, build PFX)</label>\n};
+}
+
+# "Do not use Java keytool" - tick to parse/build keystores with the built-in
+# pure-Perl engine instead of shelling out to keytool. Pre-ticked and sticky
+# when keytool is not installed (the Perl engine is then the only option).
+sub _jks_engine_checkbox
+{
+  my $query = shift;
+  my $forced  = ! $HAVE_KEYTOOL;
+  my $checked = ( $forced || ( $query && $query->param('p_jks_perl') ) ) ? ' checked' : '';
+  my $html = qq{<label class="checkbox-label"><input type="checkbox" name="p_jks_perl" value="1"$checked> }
+           . qq{Do not use Java <code>keytool</code> (use the built-in pure-Perl engine)</label>\n};
+  $html .= qq{<p class="rev-detail">No Java <code>keytool</code> was found, so keystores are }
+         . qq{read and written with the pure-Perl engine.</p>\n} if $forced;
+  return $html;
 }
 
 #------------------------------------------------------------------------------#
@@ -8699,12 +8751,41 @@ sub report_pdf
   # these use the white-on-blue band (not $section), so they read as top-level
   # sections rather than sub-sections of the last certificate block.
   $band->('Certification path');
+  # Indent each certificate by its real depth in the issuer chain, NOT by its
+  # position in the list. A cert's level is its number of descendants within the
+  # set (certs whose issuer-chain climbs through it): a leaf is 0, its CA 1, the
+  # root 2, and so on. A bundle of independent self-signed roots (a truststore
+  # such as Java cacerts) then has every root at level 0 - all lined up on the
+  # left - instead of a staircase running off the page.
+  my @plevel = (0) x scalar @$metas;
+  {
+    my %subj2i;                                   # subject DN -> index (first CA wins)
+    for my $i ( 0 .. $#$metas ) {
+      my $sd = ( $metas->[$i]{fields} || {} )->{subject_dn};
+      next unless defined $sd && length $sd;
+      $subj2i{$sd} = $i unless exists $subj2i{$sd};
+    }
+    my @parent;                                   # parent[i] = issuer's index, if in set
+    for my $i ( 0 .. $#$metas ) {
+      my $f = $metas->[$i]{fields} || {};
+      next if $f->{selfsigned};
+      my $id = $f->{issuer_dn};
+      next unless defined $id && length $id;
+      my $j = $subj2i{$id};
+      $parent[$i] = $j if defined $j && $j != $i;
+    }
+    for my $i ( 0 .. $#$metas ) {                 # count descendants onto each ancestor
+      my %seen; my $cur = $parent[$i];
+      while ( defined $cur && !$seen{$cur}++ ) { $plevel[$cur]++; $cur = $parent[$cur]; }
+    }
+  }
   for my $i (0..$#$metas) {
     my $mm = $metas->[$i]; my $mf = $mm->{fields} || {};
     my $nm = ( defined $mf->{subject_cn} && length $mf->{subject_cn} ) ? $mf->{subject_cn} : ($mm->{cn}//'(cert)');
     my $rl = $mf->{is_root} ? 'root' : $mf->{is_intermediate} ? 'intermediate' : 'leaf';
     my $st = ( ($mm->{revocation}//'') eq 'revoked' ) ? 'bad' : 'ok';
-    $need->(15); my $ind=$ML+$i*16;
+    my $lvl = $plevel[$i]; $lvl = 12 if $lvl > 12;   # cap indent so deep chains still fit
+    $need->(15); my $ind=$ML+$lvl*16;
     $gfx->fillcolor($C{$st}); $gfx->circle($ind+3,$y+3,3); $gfx->fill;
     $txt->font($FB,9.5); $txt->fillcolor('#111111'); $txt->translate($ind+12,$y); $txt->text($nm);
     $txt->font($FN,9); $txt->fillcolor($C{soft});
@@ -9148,6 +9229,17 @@ sub render_chain
   my %is_parent;
   $is_parent{$_}++ for values %parent;
 
+  # A certificate is "linked" when it takes part in a real chain within this
+  # set: it has an issuer present here, it is some other certificate's issuer,
+  # or its issuer is referenced but missing. A self-signed root that is neither
+  # a parent nor a child of anything here is independent (a trust-store entry)
+  # and is listed on its own rather than drawn as a lone, disconnected node.
+  my %linked;
+  $linked{$_}++ for keys %parent;            # has an issuer present in the set
+  $linked{$_}++ for keys %is_parent;         # is some certificate's issuer
+  $linked{$_}++ for keys %missing_issuer;    # issuer referenced but absent
+  my $linked_n = scalar keys %linked;
+
   #--- Mermaid graph (plain text, single-line labels, no '<' or '#') -------
   # For the per-root browser-distrust badge: the leaf's earliest SCT is what
   # Chrome's SCTNotAfter comparison keys off. With a cross-signed fork (one path
@@ -9169,6 +9261,7 @@ sub render_chain
   for my $m (@c)
   {
     my $idx = $m->{idx};
+    next unless $linked{$idx};    # independent roots are listed, not graphed
     # Classify by the certificate's own basicConstraints (is_ca), not by whether
     # something in this set happens to be issued by it - so a CA cert with no
     # children here is still shown as a CA, never as an "end-entity".
@@ -9214,7 +9307,7 @@ sub render_chain
         }
       }
     }
-    push @nodes, sprintf( '  c%d["%d: %s (%s)"]',
+    push @nodes, sprintf( '  c%d("%d: %s (%s)")',   # ( ) = rounded node corners
         $idx, $idx, chain_label( $m->{cn} ), $tag );
     push @roots,     "c$idx" if $m->{selfsigned};
     push @leaves_id, "c$idx" if !$m->{selfsigned} && !$is_parent{$idx};
@@ -9222,7 +9315,7 @@ sub render_chain
   }
   for my $idx ( sort { $a <=> $b } keys %missing_issuer )
   {
-    push @nodes, sprintf( '  m%d["issuer not provided: %s"]',
+    push @nodes, sprintf( '  m%d("issuer not provided: %s")',   # rounded corners
         $idx, chain_label( $missing_issuer{$idx} ) );
     push @miss, "m$idx";
   }
@@ -9239,38 +9332,71 @@ sub render_chain
     }
   }
 
-  my @mm = ( 'graph TD', @nodes, @edges );
-  push @mm, '  classDef root fill:#e6ffec,stroke:#1a7f37,color:#16232e;';
-  push @mm, '  classDef leaf fill:#eaf2fb,stroke:#1a5fb4,color:#16232e;';
-  push @mm, '  classDef missing fill:#ffddd6,stroke:#c0362c,color:#7a1c14;';
-  push @mm, '  class ' . join( ',', @roots )     . ' root;'    if @roots;
-  push @mm, '  class ' . join( ',', @leaves_id ) . ' leaf;'    if @leaves_id;
-  push @mm, '  class ' . join( ',', @miss )      . ' missing;' if @miss;
-  # A distrusted terminal root is tinted red over its root fill (class applied
-  # after 'root', so it wins), matching the "distrusted <browser>" label badge.
-  if (@dis_id)
-  {
-    push @mm, '  classDef distrust fill:#ffddd6,stroke:#c0362c,color:#7a1c14;';
-    push @mm, '  class ' . join( ',', @dis_id ) . ' distrust;';
+  # Each connected chain is rendered as its OWN top-down ("graph TD") diagram,
+  # and the diagrams are stacked vertically on the page. A single combined graph
+  # would let Mermaid pack unrelated chains side by side (scroll sideways); one
+  # block per chain keeps every chain top-down and the page scrolls downward.
+  # Independent roots never reach here - they were filtered out above and are
+  # listed on their own below.
+  my %node_line;                                   # node id -> its definition line
+  for my $ln (@nodes) { $node_line{$1} = $ln if $ln =~ /^\s*([cm]\d+)[\[(]/; }
+  my @edge_ends;                                   # [ from_id, to_id, line ]
+  for my $ln (@edges) {
+    push @edge_ends, [ $1, $2, $ln ] if $ln =~ /^\s*(c\d+)\s+-\.?->.*?\s([cm]\d+)\s*$/;
   }
-  # cache-completed nodes (dashed) override the role colour
-  if (@cache_id)
-  {
-    push @mm, '  classDef cache fill:#fff8e6,stroke:#9a6700,stroke-dasharray:4 3,color:#16232e;';
-    push @mm, '  class ' . join( ',', @cache_id ) . ' cache;';
+  my %uf;                                          # union-find over node ids
+  $uf{$_} //= $_ for keys %node_line;
+  my $find = sub { my $x = shift; $uf{$x} //= $x; my $r = $x; $r = $uf{$r} while $uf{$r} ne $r; $uf{$x} = $r; return $r; };
+  for my $e (@edge_ends) { my ( $ra, $rb ) = ( $find->( $e->[0] ), $find->( $e->[1] ) ); $uf{$ra} = $rb if $ra ne $rb; }
+  my ( @comp_order, %comp_nodes, %comp_edges );    # components, in low-index-first order
+  for my $id ( sort { ( $a =~ /(\d+)/ )[0] <=> ( $b =~ /(\d+)/ )[0] } keys %node_line ) {
+    my $r = $find->($id);
+    push @comp_order, $r unless exists $comp_nodes{$r};
+    push @{ $comp_nodes{$r} }, $id;
   }
-  # revoked overrides the role colour (assigned last so it wins)
-  my @revoked_id = map { "c$_->{idx}" }
-      grep { ( $_->{revocation} // '' ) eq 'revoked' } @c;
-  if (@revoked_id)
-  {
-    push @mm, '  classDef revoked fill:#ffddd6,stroke:#c0362c,color:#7a1c14,stroke-width:3px;';
-    push @mm, '  class ' . join( ',', @revoked_id ) . ' revoked;';
+  push @{ $comp_edges{ $find->( $_->[0] ) } }, $_->[2] for @edge_ends;
+
+  my @classdefs = (
+    '  classDef root fill:#e6ffec,stroke:#1a7f37,color:#16232e;',
+    '  classDef leaf fill:#eaf2fb,stroke:#1a5fb4,color:#16232e;',
+    '  classDef missing fill:#ffddd6,stroke:#c0362c,color:#7a1c14;',
+    '  classDef distrust fill:#ffddd6,stroke:#c0362c,color:#7a1c14;',
+    '  classDef cache fill:#fff8e6,stroke:#9a6700,stroke-dasharray:4 3,color:#16232e;',
+    '  classDef revoked fill:#ffddd6,stroke:#c0362c,color:#7a1c14,stroke-width:3px;',
+  );
+  my @revoked_id = map { "c$_->{idx}" } grep { ( $_->{revocation} // '' ) eq 'revoked' } @c;
+  my %class_of;                                    # id -> ordered class list (later wins)
+  push @{ $class_of{$_} }, 'root'     for @roots;
+  push @{ $class_of{$_} }, 'leaf'     for @leaves_id;
+  push @{ $class_of{$_} }, 'missing'  for @miss;
+  push @{ $class_of{$_} }, 'distrust' for @dis_id;
+  push @{ $class_of{$_} }, 'cache'    for @cache_id;
+  push @{ $class_of{$_} }, 'revoked'  for @revoked_id;
+
+  my @mermaid_blocks;
+  for my $cr (@comp_order) {
+    my @blk = ( 'graph TD' );
+    push @blk, $node_line{$_} for @{ $comp_nodes{$cr} };
+    push @blk, @{ $comp_edges{$cr} } if $comp_edges{$cr};
+    push @blk, @classdefs;
+    for my $id ( @{ $comp_nodes{$cr} } ) {
+      push @blk, "  class $id $_;" for @{ $class_of{$id} || [] };
+    }
+    push @mermaid_blocks, join( "\n", @blk );
   }
-  my $mermaid = join( "\n", @mm );
+  # Draw the graph only when something is actually linked. A pure trust store
+  # (e.g. Java cacerts: 90+ independent roots, no chains) has nothing to draw,
+  # so the certificates are printed independently in the list below instead. A
+  # cap also guards the rare case of an unusually large linked graph.
+  my $diagram_n  = scalar @c;
+  my $diagram_ok = ( $linked_n > 0 && $linked_n <= 40 ) ? 1 : 0;
 
   #--- textual analysis (explicit result + no-JS fallback) ------------------
-  my @leaves = grep { !$_->{selfsigned} && !$is_parent{ $_->{idx} } } @c;
+  # Each "start" is the bottom of a path: a certificate that is nobody's issuer
+  # here. That is every true leaf AND every independent root (a self-signed root
+  # that issues nothing in the set), so a trust store lists every root on its
+  # own line, and a mixed store lists its chain and its stray roots alike.
+  my @leaves = grep { !$is_parent{ $_->{idx} } } @c;
   @leaves = @c unless @leaves;
   my @lines;
   for my $leaf (@leaves)
@@ -9311,7 +9437,12 @@ sub render_chain
            . qq{<p class="summary-line">Links matched by Issuer DN = Subject DN }
            . qq{(no revocation check). Each certificate points to its issuer; }
            . qq{the root / last certificate is at the bottom.</p>\n}
-           . qq{<pre class="mermaid">\n} . $mermaid . qq{\n</pre>\n}
+           . ( $diagram_ok
+               ? join( '', map { qq{<pre class="mermaid">\n$_\n</pre>\n} } @mermaid_blocks )
+               : qq{<p class="rev-detail">These $diagram_n certificates are independent }
+                 . qq{roots with no chain between them (for example a trust store of root }
+                 . qq{CAs), so each is listed on its own below rather than drawn as a }
+                 . qq{diagram.</p>\n} )
            . $cache_note
            . qq{<div class="chain-text"><p class="summary-line">Chain (text):</p>\n<ul>\n}
            . join( '', map { '<li><span class="v-mono">' . esc($_) . "</span></li>\n" } @lines )
@@ -12178,6 +12309,12 @@ sub conv_bundle_store
   # SSH Key-tools stash: the three rendered files ({priv,pub,ppk,base}). Added
   # only when present, so existing cert/key bundles keep their on-disk shape.
   $bundle{ssh} = $c->{ssh} if defined $c->{ssh};
+  # SSH "Decode -> Convert" hand-off: a normalized unencrypted private key, so the
+  # Convert tool can pick up a just-decoded key by token (added only when present).
+  $bundle{ssh_src} = $c->{ssh_src} if defined $c->{ssh_src};
+  # All-certificates PEM bundle (public certs only, no key) for a keystore
+  # export; added only when present, so other bundles keep their on-disk shape.
+  $bundle{certs_pem} = $c->{certs_pem} if defined $c->{certs_pem};
   my $frozen = eval { Storable::nfreeze( \%bundle ) };
   return unless defined $frozen;
   for ( 1 .. 5 )    # retry on the (vanishingly unlikely) token collision
@@ -12242,6 +12379,51 @@ sub pdf_report_download
   $name =~ s/[^A-Za-z0-9._-]+/_/g;
   $name = substr( $name, 0, 60 );
   stream_download( $query, "cert-report-$name.pdf", 'application/pdf', $c->{pdf} );
+  return 1;
+}
+
+# Serve the all-certificates PEM bundle of a keystore by token (?certs=<token>).
+# The bytes were stashed in a conv bundle at decode time. No private-key /
+# p_allowconv gate: these are the public certificates the page already displayed
+# (the same rationale as the PDF report above).
+sub emit_all_certs_button
+{
+  my ( $query, $metas ) = @_;
+  my ( @pem, %seen );
+  for my $m ( @$metas )
+  {
+    next unless defined $m->{der} && length $m->{der};
+    next if $m->{from_cache} || $m->{from_aia};       # only what is in the store
+    next if $seen{ $m->{der} }++;                      # de-duplicate shared CAs
+    push @pem, _jks_pem_cert( $m->{der} );
+  }
+  return unless @pem;
+  conv_tmp_reap();
+  my $tok = conv_bundle_store( { certs_pem => join( '', @pem ), cn => $metas->[0]{cn} } );
+  return unless defined $tok;
+  my $url = '/cgi-bin/' . esc($ProgName) . '?certs=' . $tok;
+  my $n   = scalar @pem;
+  print qq{<div class="tool-section conv-section">\n}
+      . qq{<h2 class="tool-section-title">Export all certificates</h2>\n}
+      . qq{<div class="action-row"><a class="btn" href="$url">Download all certificates (PEM)</a> }
+      . qq{<span class="rev-detail">All $n certificate}
+      . ( $n == 1 ? '' : 's' )
+      . qq{ in this keystore as a single PEM bundle (public certificates only, no private key).</span></div>\n}
+      . qq{</div>\n};
+}
+
+sub certs_report_download
+{
+  my ($query) = @_;
+  my $tok = $query->param('certs');
+  return 0 unless defined $tok && $tok =~ /\A[a-f0-9]{32}\z/;
+  my $c = conv_bundle_load($tok);
+  return 0 unless $c && defined $c->{certs_pem} && length $c->{certs_pem};
+  my $name = $c->{cn};
+  $name = 'keystore' unless defined $name && length $name;
+  $name =~ s/[^A-Za-z0-9._-]+/_/g;
+  $name = substr( $name, 0, 60 );
+  stream_download( $query, "certs-$name.pem", 'application/x-pem-file', $c->{certs_pem} );
   return 1;
 }
 
@@ -12389,11 +12571,380 @@ sub _jks_alias
   return $alias;
 }
 
+#===========================================================================#
+# Pure-Perl Java KeyStore (JKS / JCEKS) codec - a CryptX-only alternative to  #
+# the external `keytool`. The format is the documented, stable Sun keystore:  #
+# a FEEDFEED/CECECECE header, length-prefixed entries, and a trailing SHA-1    #
+# store MAC. JKS protects private keys with Sun's SHA-1 keystream; JCEKS with  #
+# PBEWithMD5AndTripleDES. Validated byte-for-byte against keytool both ways.   #
+#===========================================================================#
+
+# Minimal DER (the only shapes a keystore needs: SEQUENCE, OCTET STRING,       #
+# INTEGER, OID, NULL).                                                         #
+sub _jks_dlen { my $n = shift; return chr($n) if $n < 0x80; my $b = ''; while ($n) { $b = chr($n & 0xff) . $b; $n >>= 8; } return chr(0x80 | length $b) . $b; }
+sub _jks_der  { my ($t,$c) = @_; return chr($t) . _jks_dlen(length $c) . $c; }
+sub _jks_dseq { return _jks_der(0x30, join '', @_); }
+sub _jks_doct { return _jks_der(0x04, $_[0]); }
+sub _jks_dint { my $n = shift; my $b = ''; do { $b = chr($n & 0xff) . $b; $n >>= 8 } while $n; $b = chr(0) . $b if ord(substr($b,0,1)) & 0x80; return _jks_der(0x02, $b); }
+# Encode a dotted OID string to its DER value bytes (no tag/length).
+sub _jks_oid {
+    my @a = split /\./, shift;
+    my @o = ( 40 * shift(@a) + shift(@a) );
+    for my $n (@a) {
+        my @g; my $v = $n;
+        do { unshift @g, $v & 0x7f; $v >>= 7 } while $v;
+        $g[$_] |= 0x80 for 0 .. $#g - 1;
+        push @o, @g;
+    }
+    return pack 'C*', @o;
+}
+# Read one TLV at $off -> (tag, content, next-offset).
+sub _jks_dtlv {
+    my ($buf,$off) = @_;
+    my $tag = ord substr($buf,$off,1); $off++;
+    my $l = ord substr($buf,$off,1); $off++;
+    my $len; if ($l < 0x80) { $len = $l }
+    else { my $n = $l & 0x7f; $len = 0; $len = ($len << 8) | ord(substr($buf,$off,1)), $off++ for 1..$n; }
+    return ($tag, substr($buf,$off,$len), $off+$len);
+}
+
+our $JKS_OID_JKS   = pack('C*', 0x2B,6,1,4,1,0x2A,2,0x11,1,1);   # 1.3.6.1.4.1.42.2.17.1.1
+our $JKS_OID_JCEKS = pack('C*', 0x2B,6,1,4,1,0x2A,2,0x13,1);     # 1.3.6.1.4.1.42.2.19.1
+our $JKS_OID_RSA   = pack('C*', 0x2A,0x86,0x48,0x86,0xF7,0x0D,1,1,1);   # rsaEncryption
+our $JKS_OID_EC    = pack('C*', 0x2A,0x86,0x48,0xCE,0x3D,2,1);         # id-ecPublicKey
+our $JKS_MAC_SALT  = 'Mighty Aphrodite';
+
+# Password encodings: UTF-16BE for JKS keystream + the store MAC; 7-bit chars
+# for the JCEKS PBE (how SunJCE's PBEKey encodes a password).
+sub _jks_pw16 { join '', map { pack 'n', ord $_ } split //, ( defined $_[0] ? $_[0] : '' ); }
+sub _jks_pw7  { join '', map { chr( ord($_) & 0x7f ) } split //, ( defined $_[0] ? $_[0] : '' ); }
+
+# Are the CryptX pieces the codec needs present? (All ship with CryptX.)
+sub _jks_have {
+    return $HAVE_PK && eval {
+        require Crypt::Digest::SHA1; require Crypt::Digest::MD5;
+        require Crypt::Mode::CBC;    require Crypt::PRNG;  1;
+    } ? 1 : 0;
+}
+
+# JKS private-key protection: Sun's SHA-1 keystream, salt(20)|XOR|SHA1(pw|plain).
+sub _jks_jprotect {
+    my ( $plain, $keypass ) = @_;
+    require Crypt::Digest::SHA1; require Crypt::PRNG;
+    my $salt = Crypt::PRNG::random_bytes(20);
+    my $pw = _jks_pw16($keypass);
+    my $ks = ''; my $cur = $salt;
+    while ( length $ks < length $plain ) { $cur = Crypt::Digest::SHA1::sha1($pw.$cur); $ks .= $cur; }
+    my $enc = $plain ^ substr( $ks, 0, length $plain );
+    return _jks_dseq( _jks_dseq( _jks_der(0x06,$JKS_OID_JKS), "\x05\x00" ),
+                      _jks_doct( $salt . $enc . Crypt::Digest::SHA1::sha1($pw.$plain) ) );
+}
+sub _jks_junprotect {
+    my ( $blob, $keypass ) = @_;
+    require Crypt::Digest::SHA1;
+    my $salt = substr($blob,0,20); my $dig = substr($blob,-20);
+    my $enc  = substr($blob,20,length($blob)-40);
+    my $pw = _jks_pw16($keypass);
+    my $ks = ''; my $cur = $salt;
+    while ( length $ks < length $enc ) { $cur = Crypt::Digest::SHA1::sha1($pw.$cur); $ks .= $cur; }
+    my $plain = $enc ^ substr( $ks, 0, length $enc );
+    die "wrong key password (JKS integrity check failed)\n"
+        unless Crypt::Digest::SHA1::sha1($pw.$plain) eq $dig;
+    return $plain;
+}
+
+# JCEKS PBEWithMD5AndTripleDES: Sun's MD5 KDF (salt halves, reverse-if-equal)
+# -> 24-byte 3DES key + 8-byte IV; DES-EDE-CBC with PKCS#7 padding.
+sub _jks_kdf {
+    my ( $pw, $salt, $iter ) = @_;
+    require Crypt::Digest::MD5;
+    my ( $s0, $s1 ) = ( substr($salt,0,4), substr($salt,4,4) );
+    $s0 = reverse($s0) if $s0 eq $s1;
+    my $d = '';
+    for my $half ( $s0, $s1 ) { my $c = $half; $c = Crypt::Digest::MD5::md5($c.$pw) for 1..$iter; $d .= $c; }
+    return ( substr($d,0,24), substr($d,24,8) );
+}
+sub _jks_cprotect {
+    my ( $plain, $keypass ) = @_;
+    require Crypt::Mode::CBC; require Crypt::PRNG;
+    my $salt = Crypt::PRNG::random_bytes(8); my $iter = 200000;
+    my ( $key, $iv ) = _jks_kdf( _jks_pw7($keypass), $salt, $iter );
+    my $ct = Crypt::Mode::CBC->new('DES_EDE')->encrypt( $plain, $key, $iv );   # PKCS#7 pad
+    my $params = _jks_dseq( _jks_doct($salt), _jks_dint($iter) );
+    return _jks_dseq( _jks_dseq( _jks_der(0x06,$JKS_OID_JCEKS), $params ), _jks_doct($ct) );
+}
+sub _jks_cunprotect {
+    my ( $enc, $params, $keypass ) = @_;
+    require Crypt::Mode::CBC;
+    my ( undef, $pseq, undef ) = _jks_dtlv($params,0);
+    my ( undef, $salt, $so )   = _jks_dtlv($pseq,0);
+    my ( undef, $iterb, undef )= _jks_dtlv($pseq,$so);
+    my $iter = 0; $iter = ($iter << 8) | $_ for unpack 'C*', $iterb;
+    my ( $key, $iv ) = _jks_kdf( _jks_pw7($keypass), $salt, $iter );
+    my $pt = eval { Crypt::Mode::CBC->new('DES_EDE')->decrypt( $enc, $key, $iv ) };  # unpads
+    die "wrong key password (JCEKS decrypt failed)\n"
+        unless defined $pt && length $pt && substr($pt,0,1) eq "\x30";
+    return $pt;
+}
+
+# Parse an EncryptedPrivateKeyInfo -> (algorithm OID content, params DER, encData).
+sub _jks_epki {
+    my ($der) = @_;
+    my ( undef, $seq, undef ) = _jks_dtlv($der,0);
+    my ( undef, $alg, $o2 )   = _jks_dtlv($seq,0);
+    my ( undef, $oid, $o3 )   = _jks_dtlv($alg,0);
+    my $params = substr($alg,$o3);
+    my ( undef, $enc, undef ) = _jks_dtlv($seq,$o2);
+    return ( $oid, $params, $enc );
+}
+
+# A CryptX private key -> PKCS#8 PrivateKeyInfo DER (what a keystore stores).
+sub _jks_pkcs8 {
+    my ($pk) = @_;
+    my $ref = ref $pk;
+    my $der = $pk->export_key_der('private');
+    return $der if $ref =~ /Ed25519|Ed448/;          # CryptX already emits PKCS#8
+    if ( $ref =~ /RSA/ ) {                            # PKCS#1 -> PKCS#8
+        return _jks_dseq( _jks_dint(0),
+            _jks_dseq( _jks_der(0x06,$JKS_OID_RSA), "\x05\x00" ), _jks_doct($der) );
+    }
+    if ( $ref =~ /ECC/ ) {                            # SEC1 (RFC 5915) -> PKCS#8
+        # ECPrivateKey ::= SEQ { version, privateKey OCTET STRING,
+        #                        [0] ECParameters OPT, [1] publicKey BIT STRING OPT }
+        # The ECParameters (a named-curve OID *or* explicit params - CryptX emits
+        # the latter) move up into the AlgorithmIdentifier; the inner key written
+        # into the OCTET STRING keeps version+privateKey (+[1] pubkey), minus [0].
+        my ( undef, $seq, undef ) = _jks_dtlv($der,0);
+        my $o = 0;
+        ( undef, my $ver,  $o ) = _jks_dtlv($seq,$o);   # INTEGER version content
+        ( undef, my $priv, $o ) = _jks_dtlv($seq,$o);   # OCTET STRING privateKey content
+        my ( $params, $pub );
+        while ( $o < length $seq ) {
+            my ( $tt, $cc, $no ) = _jks_dtlv($seq,$o); $o = $no;
+            if    ( $tt == 0xA0 ) { $params = $cc; }     # ECParameters (already a complete TLV)
+            elsif ( $tt == 0xA1 ) { $pub = _jks_der(0xA1,$cc); }
+        }
+        # Prefer the NAMED-curve OID: CryptX emits explicit EC parameters, but
+        # Java keystores (and most consumers) accept only named curves. Fall
+        # back to whatever the SEC1 [0] carried if the OID is unavailable.
+        my $coid = eval { $pk->key2hash->{curve_oid} };
+        my $ecparams = ( defined $coid && $coid =~ /\A\d+(?:\.\d+)+\z/ )
+            ? _jks_der( 0x06, _jks_oid($coid) )
+            : ( defined $params ? $params : "\x05\x00" );
+        my $alg   = _jks_dseq( _jks_der(0x06,$JKS_OID_EC), $ecparams );
+        my $inner = _jks_dseq( _jks_der(0x02,$ver), _jks_der(0x04,$priv),
+                               defined $pub ? $pub : () );
+        return _jks_dseq( _jks_dint(0), $alg, _jks_doct($inner) );
+    }
+    return $der;                                      # DSA / other: best effort
+}
+
+# Parse a whole keystore. Returns { type, version, entries=>[{kind,alias,
+# der|pkcs8,chain}], mac_ok } or dies on a malformed store.
+sub _jks_parse {
+    my ( $buf, $storepass, $keypass ) = @_;
+    require Crypt::Digest::SHA1;
+    $storepass = '' unless defined $storepass;
+    $keypass   = $storepass unless defined $keypass && length $keypass;
+    my $p = 0;
+    my $magic = sprintf '%08x', unpack('N',substr($buf,$p,4)); $p += 4;
+    my $type  = $magic eq 'feedfeed' ? 'JKS' : $magic eq 'cececece' ? 'JCEKS'
+              : die "not a Java KeyStore (bad magic)\n";
+    my $ver = unpack('N',substr($buf,$p,4)); $p += 4;
+    die "unsupported keystore version $ver\n" unless $ver == 1 || $ver == 2;
+    my $cnt = unpack('N',substr($buf,$p,4)); $p += 4;
+    die "keystore entry count looks wrong\n" if $cnt < 0 || $cnt > 100000;
+    my @ent;
+    for ( 1 .. $cnt ) {
+        my $tag = unpack('N',substr($buf,$p,4)); $p += 4;
+        my $al  = unpack('n',substr($buf,$p,2)); $p += 2;
+        my $alias = substr($buf,$p,$al); $p += $al;
+        my ( $dhi, $dlo ) = unpack 'N2', substr($buf,$p,8); $p += 8;   # 8-byte creation date (ms)
+        my $created = $dhi * 4294967296 + $dlo;
+        if ( $tag == 1 ) {
+            my $kl = unpack('N',substr($buf,$p,4)); $p += 4;
+            my $prot = substr($buf,$p,$kl); $p += $kl;
+            my $nc = unpack('N',substr($buf,$p,4)); $p += 4;
+            my @chain;
+            for ( 1 .. $nc ) {
+                if ( $ver >= 2 ) { my $tl = unpack('n',substr($buf,$p,2)); $p += 2 + $tl; }
+                my $cl = unpack('N',substr($buf,$p,4)); $p += 4;
+                push @chain, substr($buf,$p,$cl); $p += $cl;
+            }
+            # Decrypt the key with the key password. A wrong/absent key
+            # password must NOT abort the whole parse: the chain certs are
+            # stored in clear and listing a store needs only the store
+            # password (keytool behaves the same). So capture a per-entry
+            # error and leave pkcs8 undef; the extractor reports it, the
+            # lister ignores it.
+            my ( $oid, $params, $enc ) = _jks_epki($prot);
+            my ( $pkcs8, $kerr );
+            eval {
+                $pkcs8 = $oid eq $JKS_OID_JKS   ? _jks_junprotect($enc,$keypass)
+                       : $oid eq $JKS_OID_JCEKS ? _jks_cunprotect($enc,$params,$keypass)
+                       : die "unsupported key-protection algorithm in keystore\n";
+                1;
+            } or do { $kerr = $@; $kerr =~ s/\n.*//s; };
+            push @ent, { kind=>'key', alias=>$alias, pkcs8=>$pkcs8, chain=>\@chain, keyerr=>$kerr, created=>$created };
+        }
+        elsif ( $tag == 2 ) {
+            if ( $ver >= 2 ) { my $tl = unpack('n',substr($buf,$p,2)); $p += 2 + $tl; }
+            my $cl = unpack('N',substr($buf,$p,4)); $p += 4;
+            push @ent, { kind=>'cert', alias=>$alias, der=>substr($buf,$p,$cl), created=>$created }; $p += $cl;
+        }
+        else { die "unknown keystore entry type $tag\n"; }
+    }
+    my $mac  = substr($buf,$p,20);
+    my $body = substr($buf,0,$p);
+    my $ok = Crypt::Digest::SHA1::sha1( _jks_pw16($storepass) . $JKS_MAC_SALT . $body ) eq $mac ? 1 : 0;
+    return { type=>$type, version=>$ver, entries=>\@ent, mac_ok=>$ok };
+}
+
+# Serialise a keystore. $entries: [{kind=>'key',alias,pkcs8,chain=>[DER..]} |
+# {kind=>'cert',alias,der}]. $type: 'JKS' or 'JCEKS'.
+sub _jks_build {
+    my ( $type, $entries, $storepass, $keypass ) = @_;
+    require Crypt::Digest::SHA1;
+    $storepass = '' unless defined $storepass;
+    $keypass   = $storepass unless defined $keypass && length $keypass;
+    my $magic = ( $type && uc $type eq 'JCEKS' ) ? "\xce\xce\xce\xce" : "\xfe\xed\xfe\xed";
+    my $jceks = $magic eq "\xce\xce\xce\xce";
+    # Entry creation date: Java stores it as a signed 8-byte big-endian count of
+    # milliseconds since the epoch. Use "now" (as keytool does) rather than 0,
+    # which keytool renders as 01.01.1970. Split into two 32-bit words so it
+    # packs correctly on a 32-bit Perl (no 'Q' template needed).
+    my $ms    = int( time() ) * 1000;
+    my $date  = pack 'N2', int( $ms / 4294967296 ), $ms % 4294967296;
+    my $body  = $magic . pack('N',2) . pack('N',scalar @$entries);
+    for my $e ( @$entries ) {
+        my $alias = $e->{alias}; $alias = '' unless defined $alias;
+        if ( $e->{kind} eq 'key' ) {
+            my $prot = $jceks ? _jks_cprotect($e->{pkcs8},$keypass) : _jks_jprotect($e->{pkcs8},$keypass);
+            $body .= pack('N',1) . pack('n',length $alias) . $alias . $date
+                   . pack('N',length $prot) . $prot . pack('N',scalar @{$e->{chain}});
+            $body .= pack('n',5) . 'X.509' . pack('N',length $_) . $_ for @{$e->{chain}};
+        }
+        else {
+            $body .= pack('N',2) . pack('n',length $alias) . $alias . $date
+                   . pack('n',5) . 'X.509' . pack('N',length $e->{der}) . $e->{der};
+        }
+    }
+    return $body . Crypt::Digest::SHA1::sha1( _jks_pw16($storepass) . $JKS_MAC_SALT . $body );
+}
+
+#---------------------------------------------------------------------------#
+# Integration glue between the pure-Perl codec and the decode/export paths.  #
+#---------------------------------------------------------------------------#
+
+# DER -> PEM (64-column base64 body), for a certificate or a PKCS#8 key.
+sub _jks_pem {
+    my ( $label, $der ) = @_;
+    require MIME::Base64;
+    ( my $b64 = MIME::Base64::encode_base64( $der, '' ) ) =~ s/(.{1,64})/$1\n/g;
+    return "-----BEGIN $label-----\n$b64-----END $label-----\n";
+}
+sub _jks_pem_cert { _jks_pem( 'CERTIFICATE', $_[0] ); }
+sub _jks_pem_key  { _jks_pem( 'PRIVATE KEY', $_[0] ); }   # PKCS#8
+
+# Which keystore engine to use for this request: an explicit "Do not use Java
+# keytool" tick (p_jks_perl) forces pure-Perl; otherwise $JKS_ENGINE decides
+# (keytool | perl | auto), and a missing keytool always falls back to Perl.
+sub _jks_engine {
+    my $query = shift;
+    return 'perl' if $query && $query->param('p_jks_perl');
+    my $cfg = lc( $JKS_ENGINE // 'keytool' );
+    return 'perl'    if $cfg eq 'perl'    && $HAVE_JKS_PERL;
+    return 'keytool' if $cfg eq 'keytool' && $HAVE_KEYTOOL;
+    return $HAVE_KEYTOOL ? 'keytool' : ( $HAVE_JKS_PERL ? 'perl' : 'keytool' );
+}
+
+# Pure-Perl parallel to jks_list(): same 5-tuple contract
+# ( \@certs_pem, \@key_aliases, \@all_aliases, $err, $entries ).
+sub _jks_list_perl {
+    my ( $der, $type, $store_pass, $key_pass ) = @_;
+    return ( undef, undef, undef, 'pure-Perl keystore engine needs CryptX' ) unless _jks_have();
+    my $st = eval { _jks_parse( $der, $store_pass, $key_pass ) };
+    if ( $@ ) { ( my $e = $@ ) =~ s/\n.*//s; return ( undef, undef, undef, $e || 'could not read the keystore' ); }
+    return ( undef, undef, undef, 'wrong store password (keystore integrity check failed)' )
+        unless $st->{mac_ok};
+    my ( @certs, @ka, @all, @entries );
+    for my $e ( @{ $st->{entries} } ) {
+        push @all, $e->{alias};
+        if ( $e->{kind} eq 'key' ) {
+            push @ka, $e->{alias};
+            my @pem = map { _jks_pem_cert($_) } @{ $e->{chain} };
+            push @entries, { alias => $e->{alias}, is_key => 1, certs => \@pem };
+            push @certs, @pem;
+        }
+        else {
+            my $pem = _jks_pem_cert( $e->{der} );
+            push @entries, { alias => $e->{alias}, is_key => 0, certs => [ $pem ] };
+            push @certs, $pem;
+        }
+    }
+    return ( \@certs, \@ka, \@all, undef, \@entries );
+}
+
+# Pure-Perl parallel to jks_extract_key()+jks_p12_components(): returns the
+# pfx_components()-shaped hashref for one key alias, or ( undef, $error ).
+sub _jks_extract_key_perl {
+    my ( $der, $store_pass, $key_pass, $alias ) = @_;
+    $key_pass = $store_pass unless defined $key_pass && length $key_pass;
+    my $st = eval { _jks_parse( $der, $store_pass, $key_pass ) };
+    if ( $@ ) { ( my $e = $@ ) =~ s/\n.*//s; return ( undef, $e || 'could not read the keystore' ); }
+    my ($ent) = grep { $_->{kind} eq 'key' && $_->{alias} eq $alias } @{ $st->{entries} };
+    return ( undef, "no private-key entry for alias '$alias'" ) unless $ent;
+    return ( undef, 'Wrong key password for this alias.' ) if $ent->{keyerr} || !defined $ent->{pkcs8};
+    my @blocks = ( _jks_pem_key( $ent->{pkcs8} ), map { _jks_pem_cert($_) } @{ $ent->{chain} } );
+    my $c = pem_components( \@blocks, undef );
+    return $c ? ( $c, undef ) : ( undef, "could not assemble the key for alias '$alias'" );
+}
+
+# Pure-Perl parallel to make_jks(): build a JKS (or JCEKS) store from PEM input.
+# Same ( $bytes, $error ) contract. $store_type is 'JKS' (default) or 'JCEKS'.
+sub make_jks_perl {
+    my ( $key, $leaf, $chain, $cn, $pass, $alias, $store_type ) = @_;
+    return ( undef, 'pure-Perl keystore engine needs CryptX' ) unless _jks_have();
+    my ( $pk ) = load_pk( $key, undef );         # load_pk returns ( $pk, $class )
+    return ( undef, 'could not read the private key' ) unless $pk;
+    my $pkcs8 = eval { _jks_pkcs8($pk) };
+    return ( undef, 'could not encode the private key (PKCS#8)' ) unless defined $pkcs8 && length $pkcs8;
+    my @chain_der;
+    for my $pem ( extract_blocks( join "\n", grep { defined && length } ( $leaf, $chain ) ) ) {
+        my $d = eval { MIME::Base64::decode_base64( $pem->[1] ) };
+        push @chain_der, $d if defined $d && length $d;
+    }
+    return ( undef, 'no leaf certificate to store with the key' ) unless @chain_der;
+    my $ent = [ { kind => 'key', alias => _jks_alias( $alias, $cn ),
+                  pkcs8 => $pkcs8, chain => \@chain_der } ];
+    my $bytes = eval { _jks_build( ( $store_type && uc $store_type eq 'JCEKS' ) ? 'JCEKS' : 'JKS',
+                                   $ent, defined $pass ? $pass : '', defined $pass ? $pass : '' ) };
+    return ( undef, 'keystore serialisation failed' ) unless defined $bytes && length $bytes;
+    return ( $bytes, undef );
+}
+
+# Export-path shim: pick the keytool or pure-Perl builder, and pass the chosen
+# store format (JKS default, JCEKS). Both builders take $store_type last.
+sub _jks_make_dispatch {
+    my ( $query, @args ) = @_;
+    my $fmt = uc( scalar $query->param('out_jksfmt') // 'JKS' );
+    $fmt = 'JKS' unless $fmt eq 'JCEKS';
+    push @args, $fmt;
+    return _jks_engine($query) eq 'perl' ? make_jks_perl(@args) : make_jks(@args);
+}
+
+# File extension for the chosen keystore format.
+sub _jks_fmt_ext {
+    my $query = shift;
+    return ( uc( scalar $query->param('out_jksfmt') // '' ) eq 'JCEKS' ) ? 'jceks' : 'jks';
+}
+
 sub make_jks
 {
-  my ( $key, $leaf, $chain, $cn, $pass, $alias ) = @_;
+  my ( $key, $leaf, $chain, $cn, $pass, $alias, $store_type ) = @_;
   return ( undef, 'OpenSSL not available' )  unless $HAVE_OPENSSL;
   return ( undef, 'keytool not available (set $KEYTOOL)' ) unless $HAVE_KEYTOOL;
+  my $dest = ( $store_type && uc $store_type eq 'JCEKS' ) ? 'JCEKS' : 'JKS';
   $pass = '' unless defined $pass;
   return ( undef, 'A keystore password of at least 6 characters is required (JKS/keytool minimum).' )
       unless length $pass >= 6;
@@ -12439,7 +12990,7 @@ sub make_jks
         [ '-importkeystore', '-noprompt',
           '-srckeystore',  $p12, '-srcstoretype',  'PKCS12',
           '-srcstorepass:file', $pwf, '-srckeypass:file',  $pwf,
-          '-destkeystore', $jks, '-deststoretype', 'JKS',
+          '-destkeystore', $jks, '-deststoretype', $dest,
           '-deststorepass:file', $pwf, '-destkeypass:file', $pwf,
           '-alias', $alias ] );
     if ( $rc2 != 0 || !( -s $jks ) )
@@ -12761,10 +13312,11 @@ sub jks_p12_components
 # does; the "Allow conversion" checkbox then gates only the download panel.
 sub decode_jks
 {
-  my ( $der, $type, $store_pass, $key_pass, $alias, $do_crl, $https ) = @_;
+  my ( $der, $type, $store_pass, $key_pass, $alias, $do_crl, $https, $engine ) = @_;
   $do_crl    = 0  unless $do_crl;
   $https     = 0  unless $https;
   $alias     = '' unless defined $alias;
+  $engine    = 'keytool' unless defined $engine && $engine eq 'perl';
   my @meta;
 
   require File::Temp;
@@ -12776,7 +13328,10 @@ sub decode_jks
 
   my ( $html, $conv );
   {
-    my ( $certs, $key_aliases, $all_aliases, $err, $entries ) = jks_list( $kpath, $type, $store_pass );
+    my ( $certs, $key_aliases, $all_aliases, $err, $entries ) =
+        $engine eq 'perl'
+        ? _jks_list_perl( $der, $type, $store_pass, $key_pass )
+        : jks_list( $kpath, $type, $store_pass );
     if ( defined $err )
     {
       $html = qq{<div class="cert-error">} . esc($err) . qq{</div>\n};
@@ -12886,7 +13441,13 @@ sub decode_jks
             $target = undef;
           }
 
-          if ( defined $target )
+          if ( defined $target && $engine eq 'perl' )
+          {
+            my ( $c, $e2 ) = _jks_extract_key_perl( $der, $store_pass, $key_pass, $target );
+            if ( defined $e2 ) { $conv = { error => "Alias '$target': " . $e2 }; }
+            else { $conv = { components => $c, alias => $target }; }
+          }
+          elsif ( defined $target )
           {
             my ( $p12, $p12pass, $e2 ) = jks_extract_key( $kpath, $type, $store_pass, $key_pass, $target );
             if ( defined $e2 ) { $conv = { error => "Alias '$target': " . $e2 }; }
@@ -14962,7 +15523,9 @@ sub _ssh_rsa_blobs {
     my ($p,$q)    = map { Math::BigInt->from_hex($_) } @{$h}{qw/p q/};
     ($p,$q) = ($q,$p) if $p < $q;                 # PuTTY wants p = the larger prime
     my $iqmp = $q->copy->bmodinv($p);
-    my $to = sub { _ssh_mpint(_ssh_h2b($_[0]->to_hex)) };
+    # as_hex (universal) rather than to_hex (Math::BigInt >= 1.9993 only), so this
+    # works on the Math::BigInt that ships with older perls, e.g. SLES 15 SP7.
+    my $to = sub { ( my $h = $_[0]->as_hex ) =~ s/^0x//; _ssh_mpint(_ssh_h2b($h)) };
     my $pub  = _ssh_str('ssh-rsa') . $to->($e) . $to->($N);
     my $priv = $to->($d) . $to->($p) . $to->($q) . $to->($iqmp);
     return ('ssh-rsa', $pub, $priv,
@@ -15248,18 +15811,923 @@ sub _ssh_emit {
              pub=>$pubtext, ppk=>$ppk, pubtext=>$pubtext, fp=>"SHA256:$fpb", alg=>$alg };
 }
 
+# --- Decode: inspect an SSH key (public or private, OpenSSH or PuTTY) ---------#
+# Both fingerprints (SHA256 base64, MD5 hex) from an SSH public blob.
+sub _ssh_fp {
+    my ($blob) = @_;
+    require Crypt::Digest::SHA256; require Crypt::Digest::MD5; require MIME::Base64;
+    my $s = MIME::Base64::encode_base64( Crypt::Digest::SHA256::sha256($blob), '' );
+    $s =~ s/=+$//;
+    my $m = join ':', map { sprintf '%02x', $_ } unpack 'C*', Crypt::Digest::MD5::md5($blob);
+    return ( "SHA256:$s", "MD5:$m" );
+}
+
+# Nominal key size in bits of a big-endian modulus/prime: byte count (after
+# dropping leading zero bytes, incl. the mpint sign byte) * 8. This matches how
+# puttygen, ssh-keygen and CryptX report RSA/DSA sizes - a 2048-bit key whose
+# modulus happens to have a clear top bit is still "2048-bit", not 2047.
+sub _ssh_keybits {
+    my $b = shift; $b =~ s/^\x00+//;
+    return length($b) * 8;
+}
+
+# From an SSH public blob -> (ssh key-type, human "algorithm (size)" label).
+sub _ssh_pub_info {
+    my ($blob) = @_;
+    my $o = 0;
+    my $alg = eval { _ssh_gs( \$blob, \$o ) };
+    return ( undef, undef ) unless defined $alg && length $alg;
+    my $label;
+    if ( $alg eq 'ssh-rsa' ) {
+        _ssh_gs( \$blob, \$o );                 # e
+        my $N = _ssh_gs( \$blob, \$o );
+        $label = 'RSA (' . _ssh_keybits($N) . '-bit)';
+    }
+    elsif ( $alg =~ /^ecdsa-sha2-(nistp(?:256|384|521))$/ ) {
+        my %b = ( nistp256 => 256, nistp384 => 384, nistp521 => 521 );
+        $label = "ECDSA $1 ($b{$1}-bit)";
+    }
+    elsif ( $alg eq 'ssh-ed25519' ) { $label = 'Ed25519 (255-bit)'; }
+    elsif ( $alg eq 'ssh-ed448' )   { $label = 'Ed448 (448-bit)'; }
+    elsif ( $alg eq 'ssh-dss' ) {
+        my $p = _ssh_gs( \$blob, \$o );
+        $label = 'DSA (' . _ssh_keybits($p) . '-bit)';
+    }
+    else { $label = $alg; }
+    return ( $alg, $label );
+}
+
+# Peek inside an openssh-key-v1 PEM without decrypting: (cipher, kdf, publicblob).
+# Lets us show the public parameters of an encrypted (bcrypt) OpenSSH key, which
+# CryptX cannot import. Returns () if the text is not an openssh-key-v1 blob.
+sub _ssh_openssh_v1_pub {
+    my ($pem) = @_;
+    require MIME::Base64;
+    my ($b64) = $pem =~
+        /-----BEGIN OPENSSH PRIVATE KEY-----\s*(.*?)\s*-----END OPENSSH PRIVATE KEY-----/s
+        or return;
+    $b64 =~ s/\s+//g;
+    my $blob = MIME::Base64::decode_base64($b64);
+    return unless substr( $blob, 0, 15 ) eq "openssh-key-v1\0";
+    my $o = 15;
+    my $cipher = eval { _ssh_gs( \$blob, \$o ) };
+    my $kdf    = eval { _ssh_gs( \$blob, \$o ) };
+    eval { _ssh_gs( \$blob, \$o ) };                 # kdf options
+    return unless defined $cipher;
+    $o += 4;                                          # uint32 number of keys
+    my $pub0 = eval { _ssh_gs( \$blob, \$o ) };
+    return ( $cipher, $kdf, $pub0 );
+}
+
+# Inspect an SSH key given its text and an optional passphrase. Returns a
+# metadata hashref (see keys below) or dies with a user-facing message. Public
+# SSH key strength rating: key type + size -> (tier, security-bits, note).
+# Tiers: 'good' (recommended), 'legacy' (works, plan to replace),
+#        'weak' (avoid / effectively broken). Rates the KEY (type + size);
+# the signature algorithm (ssh-rsa SHA-1 vs rsa-sha2-*) is judged separately.
+# Security bits are the symmetric-equivalent strength (NIST SP 800-57).
+sub _ssh_key_rating
+{
+    my ( $type, $bits ) = @_;          # type: rsa|dsa|ecdsa|ed25519|ed448
+    $type = lc( $type // '' );
+    $bits ||= 0;
+
+    return ( 'good', 128, 'Modern default; compact and fast' ) if $type eq 'ed25519';
+    return ( 'good', 224, 'Strong; client support is thinner' ) if $type eq 'ed448';
+
+    if ( $type eq 'ecdsa' ) {
+        return ( 'good', 256, 'NIST P-521' ) if $bits >= 521;
+        return ( 'good', 192, 'NIST P-384' ) if $bits >= 384;
+        return ( 'good', 128, 'NIST P-256' ) if $bits >= 256;
+        return ( 'weak',   0, 'Curve below P-256 / unrecognised' );
+    }
+    if ( $type eq 'rsa' ) {
+        return ( 'good',   256, '' )                               if $bits >= 15360;
+        return ( 'good',   192, '' )                               if $bits >= 7680;
+        return ( 'good',   128, 'Meets the 128-bit target' )       if $bits >= 3072;
+        return ( 'legacy', 112, 'Below 128-bit; plan to replace' ) if $bits >= 2048;
+        return ( 'weak',     0, 'Too small' );
+    }
+    return ( 'weak', 80, 'SHA-1, 1024-bit only; removed in OpenSSH 9.8' ) if $type eq 'dsa';
+
+    return ( 'weak', 0, 'Unrecognised key type' );
+}
+
+# Map a decoded key's SSH algorithm id + human size label to _ssh_key_rating.
+# The size label (e.g. "RSA (4096-bit)") carries the modulus bits for RSA/DSA;
+# EC and Ed sizes come from the algorithm id itself.
+sub _ssh_rate_from_meta
+{
+    my ( $alg, $size ) = @_;
+    $alg = lc( $alg // '' );
+    my ( $type, $bits );
+    if    ( $alg eq 'ssh-ed25519' )           { $type = 'ed25519'; }
+    elsif ( $alg eq 'ssh-ed448' )             { $type = 'ed448'; }
+    elsif ( $alg =~ /ecdsa-sha2-nistp(\d+)/ ) { $type = 'ecdsa'; $bits = $1; }
+    elsif ( $alg eq 'ssh-rsa' || $alg =~ /^rsa-sha2-/ ) { $type = 'rsa'; }
+    elsif ( $alg eq 'ssh-dss' )               { $type = 'dsa'; $bits = 1024; }
+    else { return; }                          # unknown type -> no rating row
+    $bits = $1 if !defined $bits && defined $size && $size =~ /(\d+)\s*-?\s*bit/i;
+    return _ssh_key_rating( $type, $bits // 0 );
+}
+
+#===========================================================================#
+# SSH cipher test (server audit) - connect to an SSH server and rate the      #
+# algorithms it offers. Only cleartext protocol data is read (the banner, the  #
+# SSHv2 KEXINIT, or the SSHv1 public-key packet); no key exchange, encryption  #
+# or authentication is performed. Ratings come from an external table derived  #
+# from ssh-audit (see tools/gen_ssh_audit_db.pl and COPYING.md).               #
+#===========================================================================#
+
+# Where the ratings table lives: $SSH_AUDIT_DB if set (default
+# /www/certcache/ssh_rating/ssh_audit_db.txt), else data/ssh_audit_db.txt beside
+# the running script.
+sub _ssh_audit_db_path {
+    return $SSH_AUDIT_DB if defined $SSH_AUDIT_DB && length $SSH_AUDIT_DB;
+    ( my $dir = $0 ) =~ s{/[^/]*$}{}; $dir = '.' if $dir eq '';
+    return "$dir/data/ssh_audit_db.txt";
+}
+
+# The DIRECTORY the ratings table lives in. The rwprobe checks directories (it
+# writes a test file inside), so it must be handed this, not the file path.
+sub _ssh_audit_db_dir {
+    ( my $d = _ssh_audit_db_path() ) =~ s{/[^/]+$}{};
+    return length $d ? $d : '.';
+}
+
+# Load and cache the ratings table. Returns ( \%db, \%meta ) where
+# $db{category}{algname} = { tier, since, reason } and %meta carries the header
+# provenance (generated, source, project).
+our ( %_SSH_AUDIT_DB, %_SSH_AUDIT_META, $_SSH_AUDIT_LOADED );
+sub _ssh_audit_db {
+    return ( \%_SSH_AUDIT_DB, \%_SSH_AUDIT_META ) if $_SSH_AUDIT_LOADED;
+    $_SSH_AUDIT_LOADED = 1;
+    my $path = _ssh_audit_db_path();
+    open my $fh, '<', $path or return ( \%_SSH_AUDIT_DB, \%_SSH_AUDIT_META );
+    while ( my $ln = <$fh> ) {
+        chomp $ln;
+        if ( $ln =~ /^#\s*(generated|source|source-project)\s*:\s*(.+)$/ ) {
+            $_SSH_AUDIT_META{$1} = $2; next;
+        }
+        next if $ln =~ /^\s*#/ || $ln !~ /\S/;
+        my ( $cat, $alg, $tier, $since, $reason ) = split /\|/, $ln, 5;
+        next unless defined $tier;
+        $_SSH_AUDIT_DB{$cat}{$alg} = { tier => $tier, since => $since // '', reason => $reason // '' };
+    }
+    close $fh;
+    return ( \%_SSH_AUDIT_DB, \%_SSH_AUDIT_META );
+}
+
+# Is $port allowed by $SSH_AUDIT_PORTS ("22,2200-2299"): exact ports and N-M
+# ranges, comma-separated, OR-matched.
+sub _ssh_audit_port_ok {
+    my $port = shift;
+    return 0 unless defined $port && $port =~ /\A\d+\z/ && $port >= 1 && $port <= 65535;
+    for my $term ( split /\s*,\s*/, ( $SSH_AUDIT_PORTS // '' ) ) {
+        if    ( $term =~ /\A(\d+)-(\d+)\z/ ) { return 1 if $port >= $1 && $port <= $2; }
+        elsif ( $term =~ /\A(\d+)\z/ )       { return 1 if $port == $1; }
+    }
+    return 0;
+}
+
+# CIDR membership for an IPv4/IPv6 address given as a packed in_addr/in6_addr.
+sub _ssh_in_cidr {
+    my ( $packed, $cidr ) = @_;
+    my ( $net, $bits ) = split m{/}, $cidr, 2;
+    require Socket;
+    my $fam = ( $net =~ /:/ ) ? Socket::AF_INET6() : Socket::AF_INET();
+    my $np = eval { Socket::inet_pton( $fam, $net ) };
+    return 0 unless defined $np && length $np == length $packed;
+    $bits = ( $fam == Socket::AF_INET6() ? 128 : 32 ) unless defined $bits && length $bits;
+    my $full = int( $bits / 8 );
+    my $rem  = $bits % 8;
+    return 0 if substr( $packed, 0, $full ) ne substr( $np, 0, $full );
+    return 1 if $rem == 0;
+    my $mask = ( 0xff << ( 8 - $rem ) ) & 0xff;
+    return ( ord( substr( $packed, $full, 1 ) ) & $mask ) == ( ord( substr( $np, $full, 1 ) ) & $mask );
+}
+
+# Hardcoded special ranges that are never a legitimate SSH target. RFC1918 and
+# IPv6 ULA are deliberately NOT here - on an internal host they are the targets.
+my @SSH_AUDIT_BLOCK = qw(
+    0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 224.0.0.0/4 240.0.0.0/4 255.255.255.255/32
+    ::/128 ::1/128 fe80::/10 ff00::/8 2001:db8::/32 64:ff9b::/96
+);
+
+# Validate a packed address: returns an error string if it must not be probed,
+# or undef if allowed.
+sub _ssh_audit_ip_blocked {
+    my ( $packed, $human ) = @_;
+    require Socket;
+    # Unwrap IPv4-mapped IPv6 (::ffff:a.b.c.d) and re-check against IPv4 rules.
+    if ( length $packed == 16 && substr( $packed, 0, 12 ) eq ( "\0" x 10 . "\xff\xff" ) ) {
+        $packed = substr( $packed, 12 );
+    }
+    for my $c ( @SSH_AUDIT_BLOCK, split /\s*,\s*/, ( $SSH_AUDIT_BLOCK_EXTRA // '' ) ) {
+        next unless length $c;
+        return "address $human is in a blocked range ($c)" if _ssh_in_cidr( $packed, $c );
+    }
+    # Optional positive allow list: if set, the address must be inside one of them.
+    if ( defined $SSH_AUDIT_TARGET_CIDRS && $SSH_AUDIT_TARGET_CIDRS =~ /\S/ ) {
+        my $ok = 0;
+        for my $c ( split /\s*,\s*/, $SSH_AUDIT_TARGET_CIDRS ) {
+            next unless length $c;
+            $ok = 1, last if _ssh_in_cidr( $packed, $c );
+        }
+        return "address $human is not in the permitted target networks" unless $ok;
+    }
+    return undef;
+}
+
+# Resolve a host (FQDN or IP literal) to a single validated, packed address +
+# its printable form. Returns ( $packed, $family, $printable, $err ).
+sub _ssh_audit_resolve {
+    my $host = shift;
+    require Socket;
+    my ( $err, @res ) = Socket::getaddrinfo( $host, undef,
+        { socktype => Socket::SOCK_STREAM() } );
+    return ( undef, undef, undef, "cannot resolve '$host'" ) if $err || !@res;
+    for my $ai (@res) {
+        my ( $e, $ip ) = Socket::getnameinfo( $ai->{addr}, Socket::NI_NUMERICHOST(), Socket::NIx_NOSERV() );
+        next if $e;
+        my $packed = $ai->{family} == Socket::AF_INET6()
+            ? ( Socket::unpack_sockaddr_in6( $ai->{addr} ) )[1]
+            : ( Socket::unpack_sockaddr_in( $ai->{addr} ) )[1];
+        my $blocked = _ssh_audit_ip_blocked( $packed, $ip );
+        return ( undef, undef, $ip, $blocked ) if $blocked;
+        return ( $packed, $ai->{family}, $ip, undef );   # first allowed address wins
+    }
+    return ( undef, undef, undef, "no usable address for '$host'" );
+}
+
+# Read exactly $n bytes from $sock before $deadline (epoch seconds). Returns the
+# bytes, or undef on timeout/EOF.
+sub _ssh_audit_read {
+    my ( $sel, $sock, $n, $deadline ) = @_;
+    my $buf = '';
+    while ( length $buf < $n ) {
+        my $left = $deadline - time;
+        return undef if $left <= 0;
+        return undef unless $sel->can_read($left);
+        my $chunk;
+        my $got = sysread( $sock, $chunk, $n - length $buf );
+        return undef if !defined $got || $got == 0;
+        $buf .= $chunk;
+    }
+    return $buf;
+}
+
+# Read the SSH identification line (up to a few preamble lines) before deadline.
+sub _ssh_audit_read_banner {
+    my ( $sel, $sock, $deadline ) = @_;
+    my $line = '';
+    for ( 1 .. 50 ) {                          # tolerate a few preamble lines
+        $line = '';
+        while ( $line !~ /\n/ ) {
+            my $b = _ssh_audit_read( $sel, $sock, 1, $deadline );
+            return undef unless defined $b;
+            $line .= $b;
+            return undef if length $line > 500;
+        }
+        $line =~ s/\r?\n\z//;
+        return $line if $line =~ /^SSH-/;
+    }
+    return undef;
+}
+
+# Parse one SSHv2 binary packet (pre-encryption framing). Returns the payload.
+sub _ssh_audit_v2_packet {
+    my ( $sel, $sock, $deadline ) = @_;
+    my $hdr = _ssh_audit_read( $sel, $sock, 4, $deadline ) or return undef;
+    my $plen = unpack 'N', $hdr;
+    return undef if $plen < 2 || $plen > 65536;
+    my $rest = _ssh_audit_read( $sel, $sock, $plen, $deadline ) or return undef;
+    my $pad = ord substr( $rest, 0, 1 );
+    return substr( $rest, 1, $plen - $pad - 1 );
+}
+
+# The probe. Returns a result hashref (see keys below) or { err => ... }.
+sub _ssh_audit_probe {
+    my ( $packed, $family, $port ) = @_;
+    unless ( eval { require IO::Socket::IP; require IO::Select; require Socket; 1 } ) {
+        return { err => 'SSH audit needs IO::Socket::IP' };
+    }
+    my $addr = Socket::inet_ntop( $family, $packed );
+    my $sock = IO::Socket::IP->new(
+        PeerHost => $addr, PeerPort => $port, Proto => 'tcp',
+        Timeout  => ( $SSH_AUDIT_CONNECT_TIMEOUT || 7 ),
+    );
+    return { err => "cannot connect to $addr:$port" } unless $sock;
+    binmode $sock;
+    my $sel = IO::Select->new($sock);
+    my $deadline = time + ( $SSH_AUDIT_READ_TIMEOUT || 7 );
+    my %r = ( addr => $addr, port => $port );
+
+    my $banner = _ssh_audit_read_banner( $sel, $sock, $deadline );
+    unless ( defined $banner ) { close $sock; return { err => "no SSH banner from $addr:$port" }; }
+    $r{banner} = $banner;
+    $r{software} = ( $banner =~ /^SSH-[\d.]+-(.+)$/ ) ? $1 : '';
+    my ($pv) = $banner =~ /^SSH-([\d.]+)-/;
+    $pv //= '';
+
+    if ( $pv eq '1.5' ) {                       # SSHv1 only
+        $r{proto} = '1';
+        _ssh_audit_v1( $sock, $sel, $deadline, \%r );
+        close $sock; return \%r;
+    }
+    # SSH-2.0 or SSH-1.99 (offers both) -> audit v2
+    $r{proto} = ( $pv eq '1.99' ) ? '1.99' : '2';
+    syswrite $sock, "SSH-2.0-decode_cer_audit\r\n";
+    my $kex;
+    for ( 1 .. 5 ) {                            # skip any pre-KEXINIT packets
+        my $p = _ssh_audit_v2_packet( $sel, $sock, $deadline );
+        last unless defined $p;
+        if ( length $p && ord( substr( $p, 0, 1 ) ) == 20 ) { $kex = $p; last; }
+    }
+    unless ( defined $kex ) { close $sock; $r{err} = "no KEXINIT from $addr:$port"; return \%r; }
+    my $p = _ssh_audit_parse_kexinit($kex);
+    %r = ( %r, %$p );
+    # Grab the SSHv2 host key (same connection, before close) so its size can be
+    # shown. Best-effort: any failure leaves it blank.
+    $r{v2_hostkey} = eval { _ssh_audit_v2_hostkey( $sock, $sel, $deadline, $p->{kex}, $p->{hostkey} ) } // '';
+    close $sock;
+
+    # A dual-stack SSH-1.99 host also speaks SSHv1 with a SEPARATE cipher set.
+    # Probe that on a fresh connection so the result can show which algorithms
+    # belong to which protocol version.
+    if ( $r{proto} eq '1.99' ) {
+        my $s2 = IO::Socket::IP->new(
+            PeerHost => $addr, PeerPort => $port, Proto => 'tcp',
+            Timeout  => ( $SSH_AUDIT_CONNECT_TIMEOUT || 7 ),
+        );
+        if ( $s2 ) {
+            binmode $s2;
+            my $sel2 = IO::Select->new($s2);
+            my $dl2  = time + ( $SSH_AUDIT_READ_TIMEOUT || 7 );
+            _ssh_audit_v1( $s2, $sel2, $dl2, \%r )
+                if defined _ssh_audit_read_banner( $sel2, $s2, $dl2 );
+            close $s2;
+        }
+    }
+    return \%r;
+}
+sub _ssh_audit_uniq { my %s; grep { length && !$s{$_}++ } @_; }
+
+# Parse a KEXINIT payload into { kex, hostkey, enc, mac } name lists. The enc
+# and mac lists merge the client->server and server->client directions (a server
+# almost always offers the same set both ways) and de-duplicate.
+sub _ssh_audit_parse_kexinit {
+    my $kex = shift;
+    my $o = 17;                                 # skip type(1) + cookie(16)
+    my @nl;
+    for ( 1 .. 10 ) {
+        last if $o + 4 > length $kex;
+        my $len = unpack 'N', substr( $kex, $o, 4 ); $o += 4;
+        push @nl, substr( $kex, $o, $len ); $o += $len;
+    }
+    return {
+        kex     => [ split /,/, ( $nl[0] // '' ) ],
+        hostkey => [ split /,/, ( $nl[1] // '' ) ],
+        enc     => [ _ssh_audit_uniq( ( split /,/, ( $nl[2] // '' ) ), ( split /,/, ( $nl[3] // '' ) ) ) ],
+        mac     => [ _ssh_audit_uniq( ( split /,/, ( $nl[4] // '' ) ), ( split /,/, ( $nl[5] // '' ) ) ) ],
+    };
+}
+
+# SSHv1 SMSG_PUBLIC_KEY: pull the supported-cipher mask and host-key size.
+sub _ssh_audit_v1 {
+    my ( $sock, $sel, $deadline, $r ) = @_;
+    syswrite $sock, "SSH-1.5-decode_cer_audit\n";
+    my $hdr = _ssh_audit_read( $sel, $sock, 4, $deadline ) or return;
+    my $len = unpack 'N', $hdr;
+    return if $len < 1 || $len > 65536;
+    my $pad = 8 - ( $len % 8 );
+    my $body = _ssh_audit_read( $sel, $sock, $pad + $len, $deadline ) or return;
+    my $data = substr( $body, $pad );           # drop padding
+    my $type = ord substr( $data, 0, 1 );
+    return unless $type == 2;                    # SSH_SMSG_PUBLIC_KEY
+    my $o = 1 + 8;                               # type + anti-spoofing cookie
+    # server_key and host_key: each is bits(u32) + e(mpint) + n(mpint)
+    my $read_key = sub {
+        my $bits = unpack 'N', substr( $data, $o, 4 ); $o += 4;
+        for ( 1 .. 2 ) {                         # e, then n
+            my $mb = unpack 'n', substr( $data, $o, 2 ); $o += 2;
+            $o += int( ( $mb + 7 ) / 8 );
+        }
+        return $bits;
+    };
+    $read_key->();                               # server key (ephemeral)
+    $r->{v1_hostbits} = $read_key->();           # host key size
+    $o += 4;                                      # protocol_flags
+    my $ciphers = unpack 'N', substr( $data, $o, 4 ); $o += 4;
+    my %bit = ( 1 => 'idea', 2 => 'des', 3 => '3des', 5 => 'rc4', 6 => 'blowfish' );
+    $r->{ssh1_ciphers} = [ map { $bit{$_} } grep { $ciphers & ( 1 << $_ ) } sort { $a <=> $b } keys %bit ];
+    return;
+}
+
+# --- SSHv2 host-key grab -----------------------------------------------------#
+# The KEXINIT only lists host-key ALGORITHMS, not the key, so the key size comes
+# from a minimal key exchange driven far enough for the server to send
+# KEXDH_REPLY (msg 31), whose first field is the host key K_S - exactly what
+# ssh-keyscan reads. No signature is verified and the exchange is never
+# completed; we send a throwaway client public value (a random in-range DH 'e', a
+# random curve25519 point, or an ephemeral ECDH point) only so the server emits
+# the host key. Returns a label like "2048-bit RSA" / "256-bit Ed25519", or ''
+# for a KEX method we do not drive.
+sub _ssh_wstr { my $s = defined $_[0] ? $_[0] : ''; return pack( 'N', length $s ) . $s; }
+sub _ssh_v2_wire {
+    my $payload = shift;
+    my $pad = 8 - ( ( 5 + length $payload ) % 8 );
+    $pad += 8 if $pad < 4;
+    my $pktlen = 1 + length($payload) + $pad;
+    return pack( 'N', $pktlen ) . chr($pad) . $payload . ( pack 'C*', map { int rand 256 } 1 .. $pad );
+}
+sub _ssh_mpbits {
+    my $mp = shift; $mp =~ s/^\x00+//;
+    return 0 unless length $mp;
+    my $top = ord substr( $mp, 0, 1 ); my $bits = ( length($mp) - 1 ) * 8;
+    while ($top) { $bits++; $top >>= 1; }
+    return $bits;
+}
+sub _ssh_hostkey_label {
+    my $ks = shift; my $o = 0;
+    my $rd = sub {
+        return undef if $o + 4 > length $ks;
+        my $l = unpack( 'N', substr( $ks, $o, 4 ) ); $o += 4;
+        return undef if $o + $l > length $ks;
+        my $s = substr( $ks, $o, $l ); $o += $l; return $s;
+    };
+    my $type = $rd->(); return '' unless defined $type;
+    if ( $type eq 'ssh-rsa' || $type =~ /^rsa-sha2-/ ) {
+        $rd->(); my $n = $rd->(); return defined $n ? _ssh_mpbits($n) . '-bit RSA' : 'RSA';
+    } elsif ( $type eq 'ssh-dss' ) {
+        my $p = $rd->(); return defined $p ? _ssh_mpbits($p) . '-bit DSA' : 'DSA';
+    } elsif ( $type =~ /^ecdsa-sha2-(\S+)$/ ) {
+        my $c = $rd->() // $1; my %b = ( nistp256 => 256, nistp384 => 384, nistp521 => 521 );
+        return ( $b{$c} || '?' ) . "-bit ECDSA ($c)";
+    } elsif ( $type eq 'ssh-ed25519' ) { return '256-bit Ed25519'; }
+    elsif ( $type eq 'ssh-ed448' ) { return '448-bit Ed448'; }
+    return $type;
+}
+sub _ssh_audit_v2_hostkey {
+    my ( $sock, $sel, $deadline, $srv_kex, $srv_hostkey ) = @_;
+    return '' unless $srv_kex && @$srv_kex && $srv_hostkey && @$srv_hostkey;
+    my @mykex = (
+        'curve25519-sha256', 'curve25519-sha256@libssh.org',
+        'ecdh-sha2-nistp256', 'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521',
+        'diffie-hellman-group14-sha256', 'diffie-hellman-group14-sha1',
+        'diffie-hellman-group1-sha1',
+    );
+    my %srv = map { $_ => 1 } @$srv_kex;
+    my ($kex) = grep { $srv{$_} } @mykex;
+    return '' unless $kex;
+    # our KEXINIT (msg 20): advertise the chosen KEX and echo the server's
+    # host-key list so we get its preferred key; the ciphers/MACs are only there
+    # to let negotiation succeed (we never encrypt).
+    my $enc = 'aes128-ctr,aes256-ctr,aes128-cbc,3des-cbc';
+    my $mac = 'hmac-sha2-256,hmac-sha1';
+    my $ki  = chr(20) . ( pack 'C*', map { int rand 256 } 1 .. 16 )
+        . _ssh_wstr($kex) . _ssh_wstr( join ',', @$srv_hostkey )
+        . _ssh_wstr($enc) . _ssh_wstr($enc)
+        . _ssh_wstr($mac) . _ssh_wstr($mac)
+        . _ssh_wstr('none') . _ssh_wstr('none')
+        . _ssh_wstr('') . _ssh_wstr('')
+        . chr(0) . pack( 'N', 0 );
+    syswrite $sock, _ssh_v2_wire($ki);
+    # our KEX init (msg 30) with a throwaway client value.
+    my $init;
+    if ( $kex =~ /^curve25519/ ) {
+        $init = chr(30) . _ssh_wstr( pack 'C*', map { int rand 256 } 1 .. 32 );
+    } elsif ( $kex =~ /^ecdh-sha2-(nistp\d+)$/ ) {
+        my $curve = $1;
+        return '' unless eval { require Crypt::PK::ECC; 1 };
+        my $pk = Crypt::PK::ECC->new;
+        return '' unless eval { $pk->generate_key($curve); 1 };
+        my $pt = eval { $pk->export_key_raw('public') } or return '';
+        $init = chr(30) . _ssh_wstr($pt);
+    } else {
+        # classic DH: a random 'e' one byte shorter than the group prime (so it
+        # is positive, in range and has many bits set - OpenSSH accepts it).
+        my %plen = (
+            'diffie-hellman-group1-sha1'    => 128,
+            'diffie-hellman-group14-sha1'   => 256,
+            'diffie-hellman-group14-sha256' => 256,
+        );
+        my $n = $plen{$kex} or return '';
+        my $e = pack 'C*', map { 1 + int rand 255 } 1 .. ( $n - 1 );
+        substr( $e, 0, 1 ) = chr( 0x40 | ( ord( substr( $e, 0, 1 ) ) & 0x3f ) );
+        $init = chr(30) . _ssh_wstr($e);
+    }
+    syswrite $sock, _ssh_v2_wire($init);
+    # read until KEXDH_REPLY / KEX_ECDH_REPLY (msg 31); first field is K_S.
+    my $reply;
+    for ( 1 .. 6 ) {
+        my $pl = _ssh_audit_v2_packet( $sel, $sock, $deadline );
+        last unless defined $pl && length $pl;
+        my $t = ord substr( $pl, 0, 1 );
+        if ( $t == 31 ) { $reply = $pl; last; }
+        last if $t == 1;    # DISCONNECT
+    }
+    return '' unless defined $reply;
+    my $o = 1;
+    return '' if $o + 4 > length $reply;
+    my $kl = unpack( 'N', substr( $reply, $o, 4 ) ); $o += 4;
+    return '' if $kl <= 0 || $kl > 100000 || $o + $kl > length $reply;
+    return _ssh_hostkey_label( substr( $reply, $o, $kl ) );
+}
+
+# Rate a list of algorithm names in a category -> ( \@rows, $worst_tier ).
+# Each row: { name, tier, reason }. Unknown names default to good with a note.
+sub _ssh_audit_rate {
+    my ( $cat, $names ) = @_;
+    my ( $db ) = _ssh_audit_db();
+    my %rank = ( good => 0, legacy => 1, weak => 2 );
+    my ( @rows, $worst ) = ();
+    for my $n ( @$names ) {
+        my $e = $db->{$cat}{$n};
+        my ( $tier, $reason ) = $e ? ( $e->{tier}, $e->{reason} ) : ( 'good', 'not in the ratings table' );
+        push @rows, { name => $n, tier => $tier, reason => $reason };
+        $worst = $tier if !defined $worst || $rank{$tier} > $rank{ $worst };
+    }
+    return ( \@rows, $worst // 'good' );
+}
+
+# A coloured tier badge (good / legacy / weak), shared by the result page and
+# the ratings list.
+sub _ssh_audit_badge {
+    my $tier = shift;
+    my %col = ( good => 'var(--color-success)', legacy => '#9a6700', weak => 'var(--color-danger)' );
+    my $c = $col{$tier} // 'var(--muted)';
+    return qq{<span style="color:$c;font-weight:600">} . esc($tier) . qq{</span>};
+}
+
+# The SSH cipher test input form.
+sub _form_ssh_audit {
+    my $query = shift;
+    print qq{<div class="tool-section">\n<h2 class="tool-section-title">SSH cipher test</h2>\n};
+    unless ( is_https($query) ) {
+        print qq{<div class="cert-error">This tool is available over HTTPS only.</div></div>\n};
+        return;
+    }
+    print qq{<p class="rev-detail">Connect to an SSH server and rate the host-key, key-exchange, }
+        . qq{cipher and MAC algorithms it offers. Only the cleartext handshake is read &ndash; no }
+        . qq{login is attempted. SSHv2 and SSHv1 are both detected.</p>\n};
+    print qq{<form method="post" action="/cgi-bin/} . esc($ProgName) . qq{" class="tool-form">\n};
+    print qq{<div class="conv-row"><label class="checkbox-label" style="margin:0">Host / IP: }
+        . qq{<input type="text" name="p_ssh_host" maxlength="255" class="pw-input" style="width:16em" }
+        . qq{placeholder="ssh01.rz.intern or 10.0.0.5" autocomplete="off"></label>}
+        . qq{ <label class="checkbox-label" style="margin:0">Port: }
+        . qq{<input type="text" name="p_ssh_port" maxlength="5" value="22" class="pw-input pw-sm" style="width:5em"></label></div>\n};
+    print qq{<p class="rev-detail">Permitted ports: <code>} . esc( $SSH_AUDIT_PORTS // '22' ) . qq{</code>.</p>\n};
+    print qq{<div class="action-row">};
+    print $query->submit( -name => 'p_sshaudit', -value => 'Run test', -class => 'btn btn-primary' );
+    print qq{ <a class="btn" href="/cgi-bin/} . esc($ProgName) . qq{?ssh_ratings=1">View rating list</a></div>\n};
+    print qq{</form>\n</div>\n};
+}
+
+# Render one rated section (host-key / kex / cipher / MAC) as a table.
+sub _ssh_audit_section {
+    my ( $title, $cat, $names ) = @_;
+    return '' unless $names && @$names;
+    my ( $rows ) = _ssh_audit_rate( $cat, $names );
+    my $h = qq{<div class="conv-row conv-note" style="font-weight:600;margin-top:10px">} . esc($title) . qq{</div>\n};
+    $h .= qq{<table class="kv"><tbody>\n};
+    for my $r (@$rows) {
+        $h .= qq{<tr><td><code>} . esc( $r->{name} ) . qq{</code></td>}
+            . qq{<td style="white-space:nowrap">} . _ssh_audit_badge( $r->{tier} ) . qq{</td>}
+            . qq{<td class="muted" style="font-size:12px">} . esc( $r->{reason} ) . qq{</td></tr>\n};
+    }
+    $h .= qq{</tbody></table>\n};
+    return $h;
+}
+
+# Run the audit and render the result.
+sub ssh_audit_page {
+    my $query = shift;
+    page_head( $query, no_store => 1 );
+    print _result_topnav($query);
+    print qq{<div class="tool-section">\n<h2 class="tool-section-title">SSH cipher test</h2>\n};
+    my $fail = sub {
+        print qq{<div class="cert-error">} . esc( $_[0] ) . qq{</div>\n</div>\n};
+        page_foot( $query, new_query => 1 );
+    };
+    return $fail->('This tool is available over HTTPS only.') unless is_https($query);
+    return $fail->('SSH cipher test is disabled.') unless $SSH_AUDIT_ENABLE;
+
+    my $host = $query->param('p_ssh_host'); $host = '' unless defined $host;
+    $host =~ s/^\s+|\s+$//g;
+    my $port = $query->param('p_ssh_port'); $port = '22' unless defined $port && length $port;
+    $port =~ s/\s+//g;
+    return $fail->('Please enter a host or IP address.') unless length $host;
+    return $fail->("Port '$port' is not permitted (allowed: " . ( $SSH_AUDIT_PORTS // '22' ) . ').')
+        unless _ssh_audit_port_ok($port);
+    return $fail->('Invalid host.') if $host =~ /[^A-Za-z0-9.:\-\[\]]/;
+    $host =~ s/^\[|\]$//g;                         # bare IPv6 brackets
+
+    my ( $packed, $family, $ip, $err ) = _ssh_audit_resolve($host);
+    return $fail->($err) if $err;
+
+    my $res = _ssh_audit_probe( $packed, $family, $port );
+    if ( $res->{err} && !$res->{banner} ) { return $fail->( $res->{err} ); }
+
+    print qq{<table class="kv"><tbody>\n};
+    print qq{<tr><th>Target</th><td><code>} . esc("$host ($ip):$port") . qq{</code></td></tr>\n};
+    print qq{<tr><th>Banner</th><td><code>} . esc( $res->{banner} // '' ) . qq{</code></td></tr>\n}
+        if defined $res->{banner};
+    print qq{<tr><th>Software</th><td>} . esc( $res->{software} // '' ) . qq{</td></tr>\n}
+        if defined $res->{software} && length $res->{software};
+    my $pv  = $res->{proto} // '';
+    my $v2l = 'SSHv2' . ( length( $res->{v2_hostkey} // '' ) ? " ($res->{v2_hostkey})" : '' );
+    my $v1l = 'SSHv1' . ( $res->{v1_hostbits} ? " ($res->{v1_hostbits}-bit RSA)" : '' );
+    my $vers = $pv eq '1'    ? $v1l
+             : $pv eq '1.99' ? "$v2l and $v1l"
+             : $pv eq '2'    ? $v2l
+             :                 '';
+    print qq{<tr><th>Supported SSH versions</th><td>} . esc($vers) . qq{</td></tr>\n}
+        if length $vers;
+    print qq{</tbody></table>\n};
+
+    if ( ( $res->{proto} // '' ) =~ /^1(\.99)?$/ ) {
+        my ( $rows, $tier ) = _ssh_audit_rate( 'ssh1', ['protocol'] );
+        print qq{<div class="cert-error" style="margin-top:10px">} . _ssh_audit_badge('weak')
+            . qq{ &ndash; } . esc( $rows->[0]{reason} ) . qq{</div>\n};
+    }
+    my $proto = $res->{proto} // '';
+    my $both  = $proto eq '1.99';
+    my $subhdr = sub {
+        qq{<h3 style="margin:18px 0 2px;font-size:15px;border-bottom:1px solid #ccd3da;padding-bottom:3px">}
+            . esc( $_[0] ) . qq{</h3>\n};
+    };
+    if ( $proto eq '1' ) {
+        # SSHv1 only
+        print qq{<p class="rev-detail">SSHv1 host key: } . esc( $res->{v1_hostbits} ) . qq{-bit RSA.</p>\n}
+            if $res->{v1_hostbits};
+        print _ssh_audit_section( 'SSHv1 ciphers', 'ssh1', $res->{ssh1_ciphers} );
+    }
+    else {
+        # SSHv2 (and, for an SSH-1.99 host, SSHv1 too) - split into subsections so
+        # it is clear which algorithms and which host key belong to each protocol.
+        print $subhdr->('SSHv2') if $both;
+        print qq{<p class="rev-detail">SSHv2 host key: } . esc( $res->{v2_hostkey} ) . qq{.</p>\n}
+            if length( $res->{v2_hostkey} // '' );
+        print _ssh_audit_section( 'Host-key algorithms', 'key', $res->{hostkey} );
+        print _ssh_audit_section( 'Key exchange',        'kex', $res->{kex} );
+        print _ssh_audit_section( 'Ciphers',             'enc', $res->{enc} );
+        print _ssh_audit_section( 'MACs',                'mac', $res->{mac} );
+        if ( $both ) {
+            print $subhdr->('SSHv1');
+            if ( $res->{ssh1_ciphers} && @{ $res->{ssh1_ciphers} } ) {
+                print qq{<p class="rev-detail">SSHv1 host key: } . esc( $res->{v1_hostbits} // '?' ) . qq{-bit RSA.</p>\n}
+                    if $res->{v1_hostbits};
+                print _ssh_audit_section( 'Ciphers', 'ssh1', $res->{ssh1_ciphers} );
+            }
+            else {
+                print qq{<p class="rev-detail">SSHv1 is also offered (see the banner) but its cipher set could not be read.</p>\n};
+            }
+        }
+    }
+
+    # Overall verdict.
+    my %rank = ( good => 0, legacy => 1, weak => 2 );
+    my $worst = 'good';
+    for my $sec ( [ 'key', $res->{hostkey} ], [ 'kex', $res->{kex} ], [ 'enc', $res->{enc} ],
+                  [ 'mac', $res->{mac} ], [ 'ssh1', $res->{ssh1_ciphers} ] ) {
+        next unless $sec->[1] && @{ $sec->[1] };
+        my ( undef, $t ) = _ssh_audit_rate( @$sec );
+        $worst = $t if $rank{$t} > $rank{$worst};
+    }
+    $worst = 'weak' if ( $res->{proto} // '' ) =~ /^1/;    # any v1 availability is weak
+    my %label = ( good => 'all algorithms good', legacy => 'legacy algorithms present', weak => 'weak algorithms present' );
+    print qq{<p class="conv-row" style="margin-top:12px"><strong>Result:</strong> }
+        . _ssh_audit_badge($worst) . qq{ &ndash; } . esc( $label{$worst} ) . qq{</p>\n};
+
+    # Ratings-table provenance footnote.
+    my ( undef, $meta ) = _ssh_audit_db();
+    if ( $meta->{generated} || $meta->{'source-project'} ) {
+        print qq{<p class="rev-detail" style="margin-top:14px;border-top:0.5px solid var(--border);padding-top:8px">}
+            . qq{Ratings table: generated } . esc( $meta->{generated} // '?' )
+            . ( $meta->{'source-project'} ? ' from ' . esc( $meta->{'source-project'} ) : '' )
+            . qq{. <a href="/cgi-bin/} . esc($ProgName) . qq{?ssh_ratings=1">View full list</a>.</p>\n};
+    }
+
+    print qq{</div>\n};
+    page_foot( $query, new_query => 1 );
+}
+
+# The complete ratings list, grouped by category (the "View rating list" button).
+sub ssh_audit_ratings_page {
+    my $query = shift;
+    page_head( $query, no_store => 1 );
+    print _result_topnav($query);
+    my ( $db, $meta ) = _ssh_audit_db();
+    print qq{<div class="tool-section">\n<h2 class="tool-section-title">SSH algorithm rating list</h2>\n};
+    unless ( %$db ) {
+        print qq{<div class="cert-error">The ratings table is not installed }
+            . qq{(expected at <code>} . esc( _ssh_audit_db_path() ) . qq{</code>). }
+            . qq{Generate it with <code>tools/gen_ssh_audit_db.pl</code>.</div>\n</div>\n};
+        return page_foot( $query, new_query => 1 );
+    }
+    print qq{<p class="rev-detail">Derived from } . esc( $meta->{'source-project'} // 'ssh-audit' )
+        . qq{, generated } . esc( $meta->{generated} // '?' ) . qq{.</p>\n};
+    my %title = ( key => 'Host-key algorithms', kex => 'Key exchange', enc => 'Ciphers',
+                  mac => 'MACs', ssh1 => 'SSHv1' );
+    for my $cat (qw( key kex enc mac ssh1 )) {
+        next unless $db->{$cat};
+        print qq{<div class="conv-row conv-note" style="font-weight:600;margin-top:12px">} . esc( $title{$cat} ) . qq{</div>\n};
+        print qq{<table class="kv"><tbody>\n};
+        for my $alg ( sort keys %{ $db->{$cat} } ) {
+            my $e = $db->{$cat}{$alg};
+            print qq{<tr><td><code>} . esc($alg) . qq{</code></td>}
+                . qq{<td style="white-space:nowrap">} . _ssh_audit_badge( $e->{tier} ) . qq{</td>}
+                . qq{<td class="muted" style="font-size:12px">} . esc( $e->{reason} ) . qq{</td></tr>\n};
+        }
+        print qq{</tbody></table>\n};
+    }
+    print qq{</div>\n};
+    page_foot( $query, new_query => 1 );
+}
+
+# parameters (type, size, fingerprints, comment) are derived from the always-
+# cleartext public blob, so an encrypted key still yields them without the pass;
+# the passphrase only verifies the PuTTY MAC and unlocks the private half.
+sub _ssh_decode_meta {
+    my ( $data, $pass ) = @_;
+    $pass = '' unless defined $pass;
+    $data =~ s/\A\x{EF}\x{BB}\x{BF}//;               # strip a UTF-8 BOM
+    my %m = ( notes => [] );
+
+    # ---- PuTTY .ppk (public block is cleartext; MAC/private need the pass) ----
+    if ( $data =~ /PuTTY-User-Key-File-(\d)/ ) {
+        my $ver = $1;
+        ( my $t = $data ) =~ s/\r//g;
+        my ($alg) = $t =~ /PuTTY-User-Key-File-\d:\s*(\S+)/;
+        my $enc = _ssh_ppk_fld( $t, 'Encryption' ); $enc = 'none' unless defined $enc;
+        my $cmt = _ssh_ppk_fld( $t, 'Comment' );
+        my $pub = _ssh_ppk_blk( $t, 'Public',
+            ( $t =~ /Key-Derivation/ ? 'Key-Derivation' : 'Private-Lines' ) );
+        die "this .ppk has no readable public block\n" unless length $pub;
+        my ( $kt, $label ) = _ssh_pub_info($pub);
+        my ( $f256, $fmd5 ) = _ssh_fp($pub);
+        $m{fmt}     = "PuTTY PPK v$ver";
+        $m{enc}     = ( $enc ne 'none' ) ? 1 : 0;
+        $m{cipher}  = ( $enc ne 'none' ) ? $enc : undef;
+        $m{haspriv} = 1;
+        $m{alg}     = $kt;
+        $m{size}    = $label;
+        $m{comment} = ( defined $cmt && length $cmt ) ? $cmt : undef;
+        $m{fp256}   = $f256;
+        $m{fpmd5}   = $fmd5;
+        $m{pubtext} = _ssh_openssh_pub( $pub, defined $cmt ? $cmt : '' );
+        $m{kdf}     = !$m{enc} ? undef
+                    : $ver == 2 ? 'SHA-1'
+                    : sprintf( 'Argon2id - memory %s KiB, passes %s, parallelism %s',
+                               _ssh_ppk_fld( $t, 'Argon2-Memory' )      // '?',
+                               _ssh_ppk_fld( $t, 'Argon2-Passes' )      // '?',
+                               _ssh_ppk_fld( $t, 'Argon2-Parallelism' ) // '?' );
+        # Verify the MAC (and unlock the private half) when we can: an unencrypted
+        # .ppk always, an encrypted one only with the passphrase.
+        if ( !$m{enc} || length $pass ) {
+            my $ok = eval {
+                my ( $a2, $pub2, $priv2, $c2 ) = _ssh_parse_ppk( $data, $pass );
+                $m{pk} = _ssh_ppk_to_cryptx( $a2, $pub2, $priv2 );
+                1;
+            };
+            if   ($ok) { $m{mac} = 'ok'; }
+            else {
+                my $e = $@ || 'verification failed';
+                if ( $e =~ /Argon2/i ) { $m{mac} = 'unverified';
+                    push @{ $m{notes} }, 'Encrypted PPK v3 needs Crypt::Argon2 to verify '
+                        . 'and unlock here (not installed); public parameters are shown.'; }
+                else { $m{mac} = 'failed'; chomp $e;
+                    push @{ $m{notes} }, "Private-MAC check failed: $e"; }
+            }
+        }
+        else { $m{mac} = 'unverified';
+            push @{ $m{notes} }, 'Enter the passphrase to verify the Private-MAC and '
+                . 'unlock the private key; public parameters are shown without it.'; }
+        return \%m;
+    }
+
+    # ---- RFC 4716 / SSH2 public key ("---- BEGIN SSH2 PUBLIC KEY ----") ----
+    # The wrapped base64 is the same wire blob as an authorized_keys line; the
+    # algorithm is inside it. puttygen's "public key for pasting" and ssh.com use
+    # this. Headers (Comment, Subject, ...) precede the body; a trailing backslash
+    # continues a header line.
+    if ( $data =~ /----[ ]*BEGIN SSH2 PUBLIC KEY[ ]*----(.*?)----[ ]*END SSH2 PUBLIC KEY[ ]*----/s ) {
+        require MIME::Base64;
+        ( my $body = $1 ) =~ s/\r//g;
+        $body =~ s/\\\n//g;                        # join continued header lines
+        my ( $cmt, @b64 );
+        for my $ln ( split /\n/, $body ) {
+            next if $ln =~ /^\s*$/;
+            if ( $ln =~ /^([A-Za-z][\w-]*):\s*(.*)$/ ) {   # header: tag: value
+                if ( lc $1 eq 'comment' ) { ( my $v = $2 ) =~ s/^"(.*)"$/$1/; $cmt = $v; }
+                next;
+            }
+            ( my $t = $ln ) =~ s/\s+//g;
+            push @b64, $t if $t =~ /^[A-Za-z0-9+\/=]+$/;
+        }
+        my $pub = MIME::Base64::decode_base64( join '', @b64 );
+        my ( $kt, $label ) = _ssh_pub_info($pub);
+        die "could not parse this SSH2 public key\n" unless defined $kt;
+        my ( $f256, $fmd5 ) = _ssh_fp($pub);
+        $m{fmt}     = 'RFC 4716 / SSH2 public key';
+        $m{enc}     = 0;
+        $m{haspriv} = 0;
+        $m{alg}     = $kt;
+        $m{size}    = $label;
+        $m{comment} = ( defined $cmt && length $cmt ) ? $cmt : undef;
+        $m{fp256}   = $f256;
+        $m{fpmd5}   = $fmd5;
+        $m{pubtext} = _ssh_openssh_pub( $pub, defined $cmt ? $cmt : '' );
+        return \%m;
+    }
+
+    # ---- OpenSSH public key line (authorized_keys) ----
+    if ( $data =~ /(?:^|\s)((?:ssh-(?:rsa|dss|ed25519|ed448)|ecdsa-sha2-nistp\d+))\s+([A-Za-z0-9+\/]+=*)(?:\s+(\S[^\r\n]*))?/ ) {
+        my ( $type, $b64, $cmt ) = ( $1, $2, $3 );
+        require MIME::Base64;
+        my $pub = MIME::Base64::decode_base64($b64);
+        my ( $kt, $label ) = _ssh_pub_info($pub);
+        die "could not parse this public key\n" unless defined $kt;
+        my ( $f256, $fmd5 ) = _ssh_fp($pub);
+        $m{fmt}     = 'OpenSSH public key';
+        $m{enc}     = 0;
+        $m{haspriv} = 0;
+        $m{alg}     = $kt;
+        $m{size}    = $label;
+        $m{comment} = ( defined $cmt && length $cmt ) ? $cmt : undef;
+        $m{fp256}   = $f256;
+        $m{fpmd5}   = $fmd5;
+        $m{pubtext} = _ssh_openssh_pub( $pub, defined $cmt ? $cmt : '' );
+        return \%m;
+    }
+
+    # ---- OpenSSH / PEM private key (CryptX reads these) ----
+    my ( $pk, $cmt );
+    my $loaded = eval { ( $pk, $cmt ) = _ssh_load_any( $data, $pass ); 1 };
+    if ( $loaded && $pk ) {
+        my ( $alg, $pub ) = _ssh_blobs_for($pk);
+        my ( $kt, $label ) = _ssh_pub_info($pub);
+        my ( $f256, $fmd5 ) = _ssh_fp($pub);
+        my $enc = ( $data =~ /-----BEGIN ENCRYPTED PRIVATE KEY-----/
+                 || $data =~ /Proc-Type:\s*4,ENCRYPTED/ ) ? 1 : 0;
+        $m{fmt}     = $data =~ /-----BEGIN OPENSSH PRIVATE KEY-----/ ? 'OpenSSH (openssh-key-v1)'
+                    : $data =~ /-----BEGIN ENCRYPTED PRIVATE KEY-----/ ? 'PEM (PKCS#8, encrypted)'
+                    : $data =~ /-----BEGIN PRIVATE KEY-----/           ? 'PEM (PKCS#8)'
+                    : $data =~ /-----BEGIN RSA PRIVATE KEY-----/       ? 'PEM (PKCS#1)'
+                    : $data =~ /-----BEGIN EC PRIVATE KEY-----/        ? 'PEM (SEC1)'
+                    : $data =~ /-----BEGIN DSA PRIVATE KEY-----/       ? 'PEM (DSA)'
+                    :                                                    'private key';
+        $m{enc}     = $enc;
+        $m{cipher}  = $enc ? 'PEM encryption' : undef;
+        $m{haspriv} = 1;
+        $m{alg}     = $kt;
+        $m{size}    = $label;
+        $m{comment} = ( defined $cmt && length $cmt ) ? $cmt : undef;
+        $m{fp256}   = $f256;
+        $m{fpmd5}   = $fmd5;
+        $m{pubtext} = _ssh_openssh_pub( $pub, defined $cmt ? $cmt : '' );
+        $m{pk}      = $pk;
+        return \%m;
+    }
+
+    # ---- Encrypted openssh-key-v1 (bcrypt): CryptX can't import, show public ----
+    if ( $data =~ /-----BEGIN OPENSSH PRIVATE KEY-----/ ) {
+        my ( $cipher, $kdf, $pub ) = _ssh_openssh_v1_pub($data);
+        if ( defined $pub && length $pub ) {
+            my ( $kt, $label ) = _ssh_pub_info($pub);
+            my ( $f256, $fmd5 ) = _ssh_fp($pub);
+            $m{fmt}     = 'OpenSSH (openssh-key-v1)';
+            $m{enc}     = ( defined $cipher && $cipher ne 'none' ) ? 1 : 0;
+            $m{cipher}  = ( defined $cipher && $cipher ne 'none' ) ? $cipher : undef;
+            $m{kdf}     = ( defined $kdf && $kdf ne 'none' ) ? $kdf : undef;
+            $m{haspriv} = 1;
+            $m{alg}     = $kt;
+            $m{size}    = $label;
+            $m{fp256}   = $f256;
+            $m{fpmd5}   = $fmd5;
+            $m{pubtext} = _ssh_openssh_pub( $pub, '' );
+            push @{ $m{notes} }, 'Encrypted OpenSSH private key (bcrypt): the public '
+                . 'parameters are shown, but CryptX cannot unlock a bcrypt-encrypted '
+                . 'openssh-key-v1 key, so the private half is not read. Convert it with '
+                . 'ssh-keygen -p to an unencrypted key or a .ppk to work with it here.';
+            return \%m;
+        }
+    }
+
+    chomp( my $why = $@ || '' );
+    die "could not read this key (unsupported format, or wrong passphrase)\n";
+}
+
 # The SSH Key-tools form (rendered inside the shared tool-page frame).
 sub _form_sshkey
 {
   my $query = shift;
-  print qq{<div class="tool-section">\n};
-  print qq{<h2 class="tool-section-title">SSH Key-tools</h2>\n};
-  print qq{<p class="rev-detail">Generate a new SSH key, or convert an existing one between }
-      . qq{OpenSSH and PuTTY (<code>.ppk</code>) format. Both formats are produced at once, }
-      . qq{with an optional passphrase. Everything runs locally with CryptX.</p>\n};
 
   unless ( is_https($query) )
   {
+    print qq{<div class="tool-section">\n};
+    print qq{<h2 class="tool-section-title">SSH Key-tools</h2>\n};
     print qq{<div class="conv-caution">}
         . esc( 'SSH Key-tools are available over HTTPS only, because they produce '
              . 'private-key material.' )
@@ -15274,8 +16742,36 @@ sub _form_sshkey
       . qq{v2-encrypted <code>.ppk</code> instead)</span>}
     : '';
 
-  # ---- Generate -----------------------------------------------------------
-  print qq{<h3 class="tool-subhead">Generate a new key</h3>\n};
+  # ---- Box 1: Decode (inspect an existing key) ----------------------------
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">SSH Key-tools &ndash; Decode key</h2>\n};
+  print qq{<p class="rev-detail">Load an OpenSSH or PuTTY key (public or private) and inspect it }
+      . qq{&ndash; key type, size, comment, fingerprints and the public key. Encrypted private }
+      . qq{keys and PPK v3 need the passphrase; nothing is uploaded or stored.</p>\n};
+  print $query->start_multipart_form( -method => 'POST' );
+  print qq{<input type="hidden" name="p_sshkey_decode" value="1">\n};
+  print qq{<div class="file-row"><label for="p_sshkey_dfile">Key file: </label>}
+      . qq{<input type="file" name="p_sshkey_dfile" id="p_sshkey_dfile"></div>\n};
+  print _upload_limit_hint();
+  print qq{<p class="file-hint">OpenSSH <code>id_*</code> / <code>*.pub</code> / PEM / }
+      . qq{<code>openssh-key-v1</code>, a PuTTY <code>.ppk</code> (v2 / v3), or an RFC 4716 }
+      . qq{(SSH2) public key. Public or private.</p>\n};
+  print qq{<div class="file-row"><label for="p_sshkey_dtext">or paste key: </label>}
+      . qq{<textarea name="p_sshkey_dtext" id="p_sshkey_dtext" class="cer-input" rows="6" }
+      . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+  print qq{<div class="file-row"><label for="p_sshkey_dpass">Passphrase: </label>}
+      . qq{<input type="password" name="p_sshkey_dpass" id="p_sshkey_dpass" class="pw-input" }
+      . qq{autocomplete="off" maxlength="128"> }
+      . qq{<span class="rev-detail">(only if the key is encrypted)</span></div>\n};
+  print qq{<div class="action-row">};
+  print $query->submit( -name => 'p_sshkey_decode', -value => 'Decode key', -class => 'btn' );
+  print qq{</div>\n};
+  print $query->end_form;
+  print qq{</div>\n};
+
+  # ---- Box 2: Generate ----------------------------------------------------
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">SSH Key-tools &ndash; Generate a new key</h2>\n};
   # Dated key-type advisory. Worded neutrally; nothing is publicly broken. Edit
   # $SSH_KEYTYPE_ADVISORY (below the engine) to change the text/date in one place.
   print qq{<div class="ssh-advisory">} . $SSH_KEYTYPE_ADVISORY . qq{</div>\n}
@@ -15362,25 +16858,49 @@ sub _form_sshkey
   })();
 SSHJS
   print qq{</script>\n};
+  print qq{</div>\n};
 
-  # ---- Convert ------------------------------------------------------------
-  print qq{<h3 class="tool-subhead">Convert an existing key</h3>\n};
+  # ---- Box 3: Convert -----------------------------------------------------
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title" id="ssh-convert">SSH Key-tools &ndash; Convert an existing key</h2>\n};
   print qq{<p class="rev-detail">Upload or paste a private key &ndash; a PuTTY }
       . qq{<code>.ppk</code> (v2 or v3), or an OpenSSH / PEM private key &ndash; and download it }
       . qq{in the other format. The output passphrase may differ from the input, so this also }
       . qq{sets, changes or removes a passphrase. (Encrypted <code>openssh-key-v1</code> input }
       . qq{is not supported; use an unencrypted OpenSSH key, a PEM, or a <code>.ppk</code>.)</p>\n};
+  # Hand-off from "Decode key": a validated token carries the just-decoded private
+  # key server-side, so the upload/paste fields may be left empty.
+  my $cv_from = $query->param('cv_from');
+  $cv_from = ( defined $cv_from && $cv_from =~ /\A[a-f0-9]{32}\z/ ) ? $cv_from : undef;
+  my $loaded = defined $cv_from;
   print $query->start_multipart_form( -method => 'POST' );
   print qq{<input type="hidden" name="p_sshkey_conv" value="1">\n};
+  if ($loaded)
+  {
+    print qq{<input type="hidden" name="cv_from" value="$cv_from">\n};
+    print qq{<div class="conv-caution"><strong>The key you just decoded is already loaded.</strong> }
+        . qq{You do <strong>not</strong> need to enter its passphrase again &ndash; just pick the }
+        . qq{output format and set an <em>output</em> passphrase below (leave it blank for an }
+        . qq{unencrypted key). To convert a <em>different</em> key instead, upload or paste it below; }
+        . qq{the loaded key is kept only briefly.</div>\n};
+  }
   print qq{<div class="file-row"><label for="p_sshkey_file">Key file: </label>}
-      . qq{<input type="file" name="p_sshkey_file" id="p_sshkey_file"></div>\n};
+      . qq{<input type="file" name="p_sshkey_file" id="p_sshkey_file">}
+      . ( $loaded ? qq{ <span class="rev-detail">(a key is already loaded &ndash; choose a file only to convert a different one)</span>} : '' )
+      . qq{</div>\n};
   print _upload_limit_hint();
+  my $ta_ph = $loaded
+      ? qq{ placeholder="A key is already loaded from your decode. Paste a key here only to convert a different one."}
+      : '';
   print qq{<div class="file-row"><label for="p_sshkey_text">or paste key: </label>}
       . qq{<textarea name="p_sshkey_text" id="p_sshkey_text" class="cer-input" rows="8" }
-      . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+      . qq{autocapitalize="off" autocorrect="off" spellcheck="false"$ta_ph></textarea></div>\n};
+  my $inpass_hint = $loaded
+      ? '(not needed for the loaded key; only for a different encrypted key you upload or paste above)'
+      : '(if the input is encrypted)';
   print qq{<div class="file-row"><label for="p_sshkey_inpass">Input passphrase: </label>}
       . qq{<input type="password" name="p_sshkey_inpass" id="p_sshkey_inpass" class="pw-input" }
-      . qq{autocomplete="off" maxlength="128"> <span class="rev-detail">(if the input is encrypted)</span></div>\n};
+      . qq{autocomplete="off" maxlength="128"> <span class="rev-detail">$inpass_hint</span></div>\n};
   print qq{<div class="file-row"><label for="p_ssh_pass2">Output passphrase: </label>}
       . qq{<input type="password" name="p_ssh_pass2" id="p_ssh_pass2" class="pw-input" }
       . qq{autocomplete="off" maxlength="128"> <span class="rev-detail">(optional; blank = unencrypted output)</span></div>\n};
@@ -15445,6 +16965,20 @@ sub sshkey_result_page
     {
       my $txt = $query->param('p_sshkey_text');
       $data = $txt if defined $txt && length $txt;
+    }
+    # Hand-off from "Decode key": no upload/paste, but a token carrying the
+    # just-decoded (unencrypted) private key. Load it from the conv bundle.
+    my $from = $query->param('cv_from');
+    if ( !length $data && defined $from && $from =~ /\A[a-f0-9]{32}\z/ )
+    {
+      my $c = conv_bundle_load($from);
+      if ( $c && defined $c->{ssh_src} && length $c->{ssh_src} )
+      {
+        $data = $c->{ssh_src};
+        my $cn = $query->param('p_ssh_comment');
+        $comment = $c->{cn} if ( !defined $cn || !length $cn ) && defined $c->{cn} && length $c->{cn};
+      }
+      else { return _sshkey_err( $query, 'The decoded key has expired - decode it again, then convert.' ); }
     }
     unless ( length $data ) { return _sshkey_err( $query, 'No key provided - upload a file or paste a key.' ); }
     my $inpass = $query->param('p_sshkey_inpass'); $inpass = '' unless defined $inpass;
@@ -15621,6 +17155,227 @@ sub sshkey_result_page
   page_foot( $query, new_query => 1 );
 }
 
+# Process a "Decode key" submission: inspect the uploaded/pasted key and render a
+# read-only metadata view (type, size, comment, fingerprints, public key), plus a
+# "Convert this key" hand-off when the private half is in hand.
+# Render one decoded key as a self-contained result box. $title is the green
+# title-bar heading (generic "SSH key decoded"[ #N]); the key type is shown on
+# the "Key type" row, not in the title, so multiple keys of differing types read
+# cleanly. $idx makes the public-key element id unique for the copy button.
+sub _sshkey_result_section
+{
+  my ( $query, $meta, $tok, $title, $idx ) = @_;
+  $idx = 1 unless defined $idx && $idx;
+  my $pubid = "ssh-decoded-pub-$idx";
+
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">} . esc($title) . qq{</h2>\n};
+  for my $n ( @{ $meta->{notes} || [] } ) { print qq{<p class="rev-detail">} . esc($n) . qq{</p>\n}; }
+
+  my @rows;
+  my $fmt = $meta->{fmt} // 'SSH key';
+  $fmt .= ' (encrypted)' if $meta->{enc};
+  push @rows, [ 'Format', esc($fmt) ];
+  push @rows, [ 'Key type', '<code>' . esc( $meta->{alg} ) . '</code>' ] if defined $meta->{alg};
+  push @rows, [ 'Algorithm / size', esc( $meta->{size} ) ] if defined $meta->{size};
+  if ( defined $meta->{alg} )
+  {
+    my ( $tier, $sbits, $note ) = _ssh_rate_from_meta( $meta->{alg}, $meta->{size} );
+    if ( defined $tier )
+    {
+      my %col = ( good => 'var(--color-success)', legacy => '#9a6700', weak => 'var(--color-danger)' );
+      my $txt = qq{<span style="color:$col{$tier};font-weight:600">} . esc($tier) . qq{</span>};
+      $txt .= qq{ &ndash; ~${sbits}-bit security} if $sbits;
+      $txt .= qq{ <span class="muted">($note)</span>} if defined $note && length $note;
+      push @rows, [ 'Rating', $txt ];
+    }
+  }
+  push @rows, [ 'Comment', defined $meta->{comment}
+                ? esc( $meta->{comment} ) : '<span class="muted">(none)</span>' ];
+  push @rows, [ 'Contains', $meta->{haspriv} ? 'public key + private key' : 'public key only' ];
+  push @rows, [ 'Encryption',
+                $meta->{enc} ? ( '<code>' . esc( $meta->{cipher} // 'yes' ) . '</code>' ) : 'none' ];
+  push @rows, [ 'Key derivation', esc( $meta->{kdf} ) ] if defined $meta->{kdf};
+  if ( defined $meta->{mac} )
+  {
+    my %mt = ( ok         => '<span style="color:var(--color-success)">OK &ndash; verified</span>',
+               failed     => '<span style="color:var(--color-danger)">verification failed</span>',
+               unverified => '<span class="muted">not verified (passphrase needed)</span>' );
+    push @rows, [ 'Private-MAC', $mt{ $meta->{mac} } // esc( $meta->{mac} ) ];
+  }
+  push @rows, [ 'Fingerprint (SHA256)', '<code>' . esc( $meta->{fp256} ) . '</code>' ] if defined $meta->{fp256};
+  push @rows, [ 'Fingerprint (MD5)',    '<code>' . esc( $meta->{fpmd5} ) . '</code>' ] if defined $meta->{fpmd5};
+
+  print qq{<table class="kv"><tbody>\n};
+  for my $r (@rows) { print qq{<tr><th>$r->[0]</th><td>$r->[1]</td></tr>\n}; }
+  print qq{</tbody></table>\n};
+
+  # The rating above judges the key itself. For an RSA key, add a separate,
+  # informational note on the signature algorithm: the key is fine, but the
+  # legacy ssh-rsa (SHA-1) signature is deprecated - modern servers sign with
+  # rsa-sha2-256/512 using this same key. The key blob does not record which is
+  # negotiated, so this is advisory, not a downgrade of the key's rating.
+  if ( ( $meta->{alg} // '' ) eq 'ssh-rsa' )
+  {
+    print qq{<p class="rev-detail">&#9432; The key is RSA (fine). The legacy }
+        . qq{<code>ssh-rsa</code> (SHA-1) <em>signature</em> algorithm is deprecated; }
+        . qq{modern servers sign with <code>rsa-sha2-256</code>/<code>rsa-sha2-512</code> }
+        . qq{using this same key.</p>\n};
+  }
+
+  if ( defined $meta->{pubtext} && length $meta->{pubtext} )
+  {
+    print qq{<p class="rev-detail">Public key (<code>authorized_keys</code>):</p>\n};
+    print qq{<pre class="ssh-pub" id="$pubid">} . esc( $meta->{pubtext} ) . qq{</pre>\n};
+  }
+
+  # Actions: Convert this key (when the private half is in hand), Copy public key.
+  print qq{<div class="action-row">};
+  if ( defined $tok )
+  {
+    print qq{<a class="btn" href="} . _tool_url('sshkey')
+        . qq{&cv_from=$tok#ssh-convert">Convert this key &rarr;</a> };
+  }
+  if ( defined $meta->{pubtext} && length $meta->{pubtext} )
+  {
+    print qq{<button type="button" class="btn ssh-copy-pub" }
+        . qq{data-target="$pubid">Copy public key</button>};
+  }
+  print qq{</div>\n};
+  print qq{</div>\n};
+}
+
+sub sshkey_decode_page
+{
+  my $query = shift;
+  unless ( is_https($query) && _ssh_have() )
+  {
+    return _sshkey_err( $query,
+        $ENABLE_SSH_KEY
+          ? 'SSH Key-tools require HTTPS and the CryptX modules, which are not available.'
+          : 'SSH Key-tools are disabled on this server ($ENABLE_SSH_KEY is off).' );
+  }
+
+  my $data = '';
+  my $fh = eval { $query->upload('p_sshkey_dfile') };
+  if ($fh) { local $/; binmode $fh; my $d = <$fh>; $data = $d if defined $d; }
+  unless ( length $data )
+  {
+    my $txt = $query->param('p_sshkey_dtext');
+    $data = $txt if defined $txt && length $txt;
+  }
+  return _sshkey_err( $query, 'No key provided - upload a file or paste a key.' ) unless length $data;
+
+  my $pass = $query->param('p_sshkey_dpass'); $pass = '' unless defined $pass;
+  $pass = substr( $pass, 0, 128 );
+
+  # Split the input into one unit per key. Public-key material (authorized_keys
+  # lines and RFC 4716 blocks) may hold several keys at once - decode them all.
+  # Single-key formats (PuTTY .ppk, PEM / OpenSSH private) decode as one unit.
+  my @chunks;
+  if ( $data =~ /PuTTY-User-Key-File-/ || $data =~ /-----BEGIN [^\n]*PRIVATE KEY-----/ )
+  {
+    @chunks = ( $data );
+  }
+  else
+  {
+    my $rest = $data;
+    while ( $rest =~ s/(----[ ]*BEGIN SSH2 PUBLIC KEY[ ]*----.*?----[ ]*END SSH2 PUBLIC KEY[ ]*----)//s )
+    {
+      push @chunks, $1;
+    }
+    for my $ln ( split /\r?\n/, $rest )
+    {
+      next if $ln =~ /^\s*$/ || $ln =~ /^\s*#/;
+      push @chunks, $ln
+        if $ln =~ /(?:^|\s)(?:ssh-(?:rsa|dss|ed25519|ed448)|ecdsa-sha2-nistp\d+)\s+[A-Za-z0-9+\/]+=*/;
+    }
+    @chunks = ( $data ) unless @chunks;   # let _ssh_decode_meta try the whole blob
+  }
+  my $single = ( @chunks == 1 );
+
+  my ( @items, @errs );
+  for my $chunk ( @chunks )
+  {
+    my ( $meta, $err );
+    eval { $meta = _ssh_decode_meta( $chunk, $pass ); 1 } or $err = $@;
+    if ( $meta )
+    {
+      # If the private half is in hand, stash a normalized unencrypted key so the
+      # Convert tool can pick it up by token (the private key never travels in the page).
+      my $tok;
+      if ( $meta->{pk} )
+      {
+        my $src = eval {
+          my $e = _ssh_emit( pk => $meta->{pk}, comment => ( $meta->{comment} // 'decode_cer' ),
+                             pass => '', ppkver => 3 );
+          $e->{priv};
+        };
+        if ( defined $src && length $src )
+        {
+          conv_tmp_reap();
+          $tok = conv_bundle_store( { ssh_src => $src, cn => ( $meta->{comment} // '' ) } );
+          _ssh_wipe( $src );
+        }
+      }
+      push @items, { meta => $meta, tok => $tok };
+    }
+    elsif ( $single )
+    {
+      _ssh_wipe( $pass ); _ssh_wipe( $data );
+      return _sshkey_err( $query, $err || 'Could not decode the key.' );
+    }
+    else { chomp( my $e = $err // 'could not decode' ); push @errs, $e; }
+  }
+  _ssh_wipe( $pass );
+  _ssh_wipe( $data );
+  return _sshkey_err( $query, 'Could not decode any key from the input.' ) unless @items;
+
+  page_head( $query, no_store => 1 );
+  print _tool_topnav( $query, 'sshkey' );
+
+  my $multi = ( @items > 1 );
+  if ( $multi )
+  {
+    my $n = scalar @items;
+    print qq{<p class="rev-detail">Decoded $n keys}
+        . ( @errs ? ' (' . scalar(@errs) . ' input line(s) could not be decoded)' : '' )
+        . qq{.</p>\n};
+  }
+
+  my $idx = 0;
+  for my $it ( @items )
+  {
+    $idx++;
+    my $title = $multi ? "SSH key decoded #$idx" : 'SSH key decoded';
+    _sshkey_result_section( $query, $it->{meta}, $it->{tok}, $title, $idx );
+  }
+
+  for my $e ( @errs )
+  {
+    print qq{<p class="rev-detail" style="color:var(--color-danger)">&#9888; } . esc($e) . qq{</p>\n};
+  }
+
+  # One copy-public-key handler wires every "Copy public key" button on the page.
+  print qq{<script nonce="$CSP_NONCE">\n};
+  print <<'COPYJS';
+(function(){
+  var bs = document.querySelectorAll('button.ssh-copy-pub'); if (!bs.length) return;
+  Array.prototype.forEach.call(bs, function(b){
+    b.addEventListener('click', function(){
+      var el = document.getElementById(b.getAttribute('data-target')); if (!el) return;
+      var txt = el.textContent, ok = function(){ var o=b.textContent; b.textContent='Copied'; setTimeout(function(){ b.textContent=o; }, 1200); };
+      if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(txt).then(ok, function(){}); }
+      else { var r=document.createRange(); r.selectNodeContents(el); var s=window.getSelection(); s.removeAllRanges(); s.addRange(r); try { document.execCommand('copy'); ok(); } catch(e){} s.removeAllRanges(); }
+    });
+  });
+  })();
+COPYJS
+  print qq{</script>\n};
+
+  page_foot( $query, new_query => 1 );
+}
+
 # Overwrite a scalar's buffer in place with NULs (best-effort; see caller).
 sub _ssh_wipe { return unless defined $_[0] && length $_[0]; substr( $_[0], 0 ) = "\0" x length $_[0]; }
 
@@ -15760,13 +17515,13 @@ sub handle_download
   elsif ( $act eq 'pfx_root' ) { $err = 'no root certificate available' unless length $root;
                                  unless ($err) { ( $bytes, $err ) = make_pfx( $key, $leaf, join( "\n", grep { length } ( $inter, $root ) ), $cn, scalar $query->param('out_pfxpass'), scalar $query->param('out_pfxalias') ); }
                                  $fname = "${base}_with_root.pfx"; $mime = 'application/x-pkcs12'; }
-  elsif ( $act eq 'jks' )      { ( $bytes, $err ) = make_jks( $key, $leaf, $inter, $cn,
+  elsif ( $act eq 'jks' )      { ( $bytes, $err ) = _jks_make_dispatch( $query, $key, $leaf, $inter, $cn,
                                      scalar $query->param('out_jkspass'), scalar $query->param('out_jksalias') );
-                                 $fname = "$base.jks"; $mime = 'application/octet-stream'; }
+                                 $fname = "$base." . _jks_fmt_ext($query); $mime = 'application/octet-stream'; }
   elsif ( $act eq 'jks_root' ) { $err = 'no root certificate available' unless length $root;
-                                 unless ($err) { ( $bytes, $err ) = make_jks( $key, $leaf, join( "\n", grep { length } ( $inter, $root ) ), $cn,
+                                 unless ($err) { ( $bytes, $err ) = _jks_make_dispatch( $query, $key, $leaf, join( "\n", grep { length } ( $inter, $root ) ), $cn,
                                      scalar $query->param('out_jkspass'), scalar $query->param('out_jksalias') ); }
-                                 $fname = "${base}_with_root.jks"; $mime = 'application/octet-stream'; }
+                                 $fname = "${base}_with_root." . _jks_fmt_ext($query); $mime = 'application/octet-stream'; }
   else { $err = 'unknown action'; }
 
   if ( defined $err || !defined $bytes || $bytes eq '' )
@@ -15816,7 +17571,7 @@ sub conv_disabled_notice
 
 sub conversion_panel
 {
-  my ( $query, $c ) = @_;
+  my ( $query, $c, $src_alias ) = @_;
   return unless is_https($query) && $query->param('p_allowconv');
   return unless defined $c->{key} && length $c->{key};   # need a private key
   $POST_CONTROLS_CONTENT = 1;                            # a panel will be emitted
@@ -15929,6 +17684,24 @@ sub conversion_panel
 
   my $alias_def = esc( defined $c->{cn} ? $c->{cn} : '' );   # alias fields prefill with the CN
 
+  #--- which identity is exported to a store (PKCS#12 / JKS) -----------------
+  # A PKCS#12 or Java KeyStore holds exactly one identity: the decoded key, its
+  # leaf certificate and the chain shown above. Name it and say so plainly, so a
+  # user who imported a multi-entry keystore is not surprised the other entries
+  # are not carried across.
+  if ( $HAVE_OPENSSL || $HAVE_KEYTOOL || $HAVE_JKS_PERL )
+  {
+    my $id_cn = ( defined $c->{cn} && length $c->{cn} ) ? $c->{cn} : 'this certificate';
+    print qq{<div class="conv-row conv-note"><strong>Store exports below carry one identity:</strong> }
+        . esc($id_cn)
+        . ( ( defined $src_alias && length $src_alias )
+            ? qq{ (source alias <code>} . esc($src_alias) . qq{</code>)} : '' )
+        . qq{ &ndash; this private key and its certificate chain. A PKCS#12 or Java KeyStore built here }
+        . qq{contains <strong>only this one key and chain</strong>; any other entries in a source }
+        . qq{keystore are not included. To keep every certificate, use the all-certificates PEM bundle }
+        . qq{on the import result.</div>\n};
+  }
+
   #--- PKCS#12 / PFX block ---------------------------------------------------
   if ($HAVE_OPENSSL)
   {
@@ -15944,19 +17717,27 @@ sub conversion_panel
   }
 
   #--- Java KeyStore (JKS) block --------------------------------------------
-  # Needs both openssl (PEM -> PKCS#12) and keytool (PKCS#12 -> JKS).
-  if ( $HAVE_OPENSSL && $HAVE_KEYTOOL )
+  # The keytool builder needs openssl (PEM -> PKCS#12) and keytool
+  # (PKCS#12 -> JKS); the pure-Perl builder needs only CryptX, so the block is
+  # offered whenever either route is available.
+  if ( ( $HAVE_OPENSSL && $HAVE_KEYTOOL ) || $HAVE_JKS_PERL )
   {
     print qq{<div class="conv-block"><span class="conv-label">Java KeyStore</span>\n};
     print qq{<div class="conv-row"><label class="checkbox-label" style="margin:0">Keystore password: }
         . qq{<input type="password" name="out_jkspass" maxlength="256" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" class="pw-input pw-sm"></label>}
         . qq{ <label class="checkbox-label" style="margin:0">Alias: }
-        . qq{<input type="text" name="out_jksalias" maxlength="255" value="$alias_def" class="pw-input pw-sm conv-alias"></label></div>\n};
-    $item->( 'jks', 'Build JKS (no root)', 'Legacy Java KeyStore (<code>.jks</code>) with key + leaf + intermediates. Password min. 6 chars.' );
-    $item->( 'jks_root', 'Build JKS (with root)', 'Java KeyStore including the root certificate (<code>.jks</code>).' )
+        . qq{<input type="text" name="out_jksalias" maxlength="255" value="$alias_def" class="pw-input pw-sm conv-alias"></label>}
+        . qq{ <label class="checkbox-label" style="margin:0">Format: }
+        . qq{<select name="out_jksfmt" class="pw-input pw-sm">}
+        . qq{<option value="JKS" selected>JKS</option>}
+        . qq{<option value="JCEKS">JCEKS</option></select></label></div>\n};
+    print qq{<div class="conv-row">} . _jks_engine_checkbox($query) . qq{</div>\n};
+    $item->( 'jks', 'Build keystore (no root)', 'Java KeyStore (<code>.jks</code>) or <code>.jceks</code> with key + leaf + intermediates. Password min. 6 chars.' );
+    $item->( 'jks_root', 'Build keystore (with root)', 'Keystore including the root certificate.' )
         if $has_root;
-    print qq{<div class="conv-row conv-note">Note: <code>.jks</code> is the legacy format. On Java 8+ the }
-        . qq{<code>.p12</code> above also loads directly as a keystore of type <code>PKCS12</code>.</div>\n};
+    print qq{<div class="conv-row conv-note">Note: <code>.jks</code> and <code>.jceks</code> are the legacy }
+        . qq{Sun keystore formats. On Java 8+ the <code>.p12</code> above also loads directly as a keystore }
+        . qq{of type <code>PKCS12</code>.</div>\n};
     print qq{</div>\n};
   }
 
@@ -18665,6 +20446,7 @@ if ( handle_download($query) ) { %CRL_MEM = (); exit 0; }
 if ( viewer_pem_download($query) ) { %CRL_MEM = (); exit 0; }
 if ( crl_csv_download($query) ) { %CRL_MEM = (); exit 0; }
 if ( pdf_report_download($query) ) { %CRL_MEM = (); exit 0; }
+if ( certs_report_download($query) ) { %CRL_MEM = (); exit 0; }
 # Read-only config viewer. Accept both ?config (a bare keyword query, which CGI
 # exposes via 'keywords', not as a param named 'config') and ?config=1 / ?tool=config.
 # config_page() itself shows a "disabled" notice unless ALLOW_CONFIG_DISPLAY is on.
@@ -18707,8 +20489,14 @@ if ( defined $query->param('p_jwk')
 # SSH Key-tools: a generate or convert submission renders its own results page
 # (with the download panel) and exits. The empty ?tool=sshkey form is rendered
 # by the shared tool-page frame via _form_sshkey, like the other tile forms.
+if ( defined $query->param('p_sshkey_decode') )
+{ sshkey_decode_page($query); %CRL_MEM = (); exit 0; }
 if ( defined $query->param('p_sshkey_gen') || defined $query->param('p_sshkey_conv') )
 { sshkey_result_page($query); %CRL_MEM = (); exit 0; }
+if ( defined $query->param('p_sshaudit') )
+{ ssh_audit_page($query); %CRL_MEM = (); exit 0; }
+if ( defined $query->param('ssh_ratings') )
+{ ssh_audit_ratings_page($query); %CRL_MEM = (); exit 0; }
 
 # Input may be pasted text and/or uploaded files, each of which may be PEM,
 # PKCS#7, or binary DER. normalize_blob() converts everything to PEM text; the
@@ -18865,10 +20653,11 @@ elsif ( length( $query->param('p_jks') // '' ) )
   print "<h1>Java KeyStore (JKS / JCEKS) import</h1>\n";
   print _result_topnav($query);
 
-  if ( !$HAVE_KEYTOOL )
+  if ( !$HAVE_KEYTOOL && !$HAVE_JKS_PERL )
   {
     print qq{<div class="cert-error">Java KeyStore import is unavailable &ndash; }
-        . qq{<code>keytool</code> was not found (set <code>\$KEYTOOL</code>).</div>\n};
+        . qq{neither <code>keytool</code> (set <code>\$KEYTOOL</code>) nor the }
+        . qq{pure-Perl engine (CryptX) is available.</div>\n};
     print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
         . esc($ProgName) . qq{">New query</a></p>\n};
   }
@@ -18912,7 +20701,7 @@ elsif ( length( $query->param('p_jks') // '' ) )
           scalar $query->param('p_jks_storepass'),
           scalar $query->param('p_jks_keypass'),
           scalar $query->param('p_jks_alias'),
-          $do_crl, is_https($query) );
+          $do_crl, is_https($query), _jks_engine($query) );
       print intercept_banner( [ map { $_->{der} } grep { $_->{der} } @{ $meta || [] } ] );
       print $h;
 
@@ -18947,6 +20736,10 @@ elsif ( length( $query->param('p_jks') // '' ) )
       emit_pdf_report_button( $query, \@pdf_meta,
           source => "Source: Java KeyStore ($type).",
           detail => 'Full report of this keystore (all certificates, trust, revocation, private key).' );
+      # Every certificate in the keystore as one PEM bundle. Shown for any
+      # keystore with certs - including a pure truststore (no private key), the
+      # case the single-identity store exports below cannot cover.
+      emit_all_certs_button( $query, $meta );
       print ocsp_section($meta) if _net_ocsp_wanted($query);
       print revocation_timing_html();
 
@@ -18976,7 +20769,7 @@ elsif ( length( $query->param('p_jks') // '' ) )
           # where the section belongs. Then, as for a PFX, the download buttons
           # appear only when "Allow conversion" is ticked.
           print $jks_key_html if defined $jks_key_html;
-          if ( $query->param('p_allowconv') ) { conversion_panel( $query, $conv->{components} ); }
+          if ( $query->param('p_allowconv') ) { conversion_panel( $query, $conv->{components}, $conv->{alias} ); }
           else                                { print conv_disabled_notice(); }
         }
       }

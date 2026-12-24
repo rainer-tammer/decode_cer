@@ -1,0 +1,40 @@
+# decode_cer - SSH ratings-table refresh, oneshot (Podman Quadlet)
+#
+# Runs the image in "ssh-audit-db" mode: it downloads ssh-audit's upstream
+# algorithm DB, structure-checks it, and (only if it still parses) rewrites the
+# SSH ratings table in the shared cache volume, then exits. If the upstream
+# format changed it KEEPS the existing table and exits non-zero. Triggered by
+# decode_cer-ssh-audit.timer (which holds the configurable execution time).
+#
+# Runs weekly by default - see decode_cer-ssh-audit.timer.
+#
+# Install: copy this and decode_cer-ssh-audit.timer next to decode_cer.container
+# in the systemd unit dir, `systemctl --user daemon-reload`, then
+# `systemctl --user enable --now decode_cer-ssh-audit.timer`.
+
+[Unit]
+Description=decode_cer SSH ratings-table refresh (oneshot)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/decode_cer:latest
+Exec=ssh-audit-db
+# SSH_AUDIT_ARGS (e.g. --email, which reuses the config's SMTP_* / PRIMER_EMAIL_TO
+# to mail the summary + diff) comes from the shared env file, exactly like
+# PRIME_ARGS for the prime oneshot.
+EnvironmentFile=/etc/decode_cer/decode_cer.env
+Network=decode_cer.network
+Volume=decode_cer-cache.volume:/www/certcache:Z
+Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,Z
+
+# Writes only the root-owned ssh_rating dir in the cache and fetches over the
+# network - same minimal cap set as the prime oneshot.
+NoNewPrivileges=true
+DropCapability=all
+AddCapability=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETUID CAP_SETGID
+
+[Service]
+Type=oneshot
+# rc=2 means "upstream format changed, old table kept" - a warning, not a crash.
+SuccessExitStatus=0 2

@@ -1,4 +1,4 @@
-decode_cer version 1.4.5
+decode_cer version 1.4.6
 
 decode_cer internals (DEVELOPER.md)
 ===================================
@@ -975,8 +975,11 @@ Validity, email & end-to-end
   Covers: end-to-end PDF report export (cert_fields -> report_pdf -> ?pdf=)
 
   File: 97-sshkey
-  Covers: SSH Key-tools engine: generate/convert RSA/ECDSA/Ed25519 in OpenSSH +
-	  PuTTY .ppk (v2/v3), MAC self-check, round-trips (_ssh_*)
+  Covers: SSH Key-tools engine: generate/convert/decode
+	  RSA/DSA/ECDSA/Ed25519/Ed448 in OpenSSH + PuTTY .ppk (v2/v3), MAC
+	  self-check, round-trips, and _ssh_decode_meta (public-or-private
+	  introspection: type/size/comment/cipher/KDF/MAC/SHA256+MD5 fp)
+	  (_ssh_*)
 
 15. How to add things
 =====================

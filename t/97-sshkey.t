@@ -30,6 +30,7 @@ our ( $_SSH_HAVE, $_SSH_ARGON2 );
 our ( $SSH_A2_MEM, $SSH_A2_PASS, $SSH_A2_PAR ) = ( 8192, 3, 1 );   # low cost for the test
 
 main::load_decls(
+    'sub _ssh_key_rating', 'sub _ssh_rate_from_meta',
     'sub _ssh_ssh2cx', 'sub _ssh_cx2ssh',
     'sub _ssh_rand', 'sub _ssh_str', 'sub _ssh_mpint', 'sub _ssh_h2b', 'sub _ssh_bfix',
     'sub _ssh_wrap', 'sub _ssh_gs', 'sub _ssh_hx',
@@ -40,6 +41,8 @@ main::load_decls(
     'sub _ssh_parse_ppk', 'sub _ssh_ppk_to_cryptx', 'sub _ssh_load_any', 'sub _ssh_emit',
     'sub _ssh_have_argon2',
     'sub conv_rand_token',
+    'sub _ssh_fp', 'sub _ssh_keybits', 'sub _ssh_pub_info',
+    'sub _ssh_openssh_v1_pub', 'sub _ssh_decode_meta',
 );
 
 my $have_argon2 = eval { require Crypt::Argon2; 1 } ? 1 : 0;
@@ -145,5 +148,92 @@ for my $et ( qw(ed25519 ed448) )
     my $o2 = eval { _ssh_emit( pk=>$pk2, comment=>'decode_cer', pass=>'', ppkver=>3 ) };
     is( $o2 && $o2->{pubtext}, $o->{pubtext}, 'OpenSSH -> PPK keeps the public key' );
 }
+
+#----------------------------------------------------------------------------
+# Decode key: inspect OpenSSH / PuTTY keys (public or private) and report their
+# type, size, comment, fingerprints, MAC verdict and public key.
+#----------------------------------------------------------------------------
+{
+    require Crypt::Digest::MD5;
+    my %gen = (
+        'ssh-rsa'             => sub { my $k = Crypt::PK::RSA->new; $k->generate_key( 256, 65537 ); $k },
+        'ecdsa-sha2-nistp384' => sub { my $k = Crypt::PK::ECC->new; $k->generate_key('secp384r1'); $k },
+        'ssh-ed25519'         => sub { my $k = Crypt::PK::Ed25519->new; $k->generate_key; $k },
+        'ssh-ed448'           => sub { my $k = Crypt::PK::Ed448->new; $k->generate_key; $k },
+        'ssh-dss'             => sub { my $k = Crypt::PK::DSA->new; $k->generate_key( 20, 128 ); $k },
+    );
+    for my $want ( sort keys %gen ) {
+        my $pk = $gen{$want}->();
+        my ( $alg, $pub, $ppkpriv, $fields ) = _ssh_blobs_for($pk);
+        my $e = _ssh_emit( pk => $pk, comment => "u\@h", pass => '', ppkver => 3 );
+
+        # (a) public key line (authorized_keys)
+        my $mp = _ssh_decode_meta( $e->{pubtext}, '' );
+        is( $mp->{alg}, $want, "decode: public-line type ($want)" );
+        is( $mp->{haspriv}, 0, "decode: public-line has no private ($want)" );
+        like( $mp->{fp256}, qr/^SHA256:[A-Za-z0-9+\/]+$/, "decode: SHA256 fp ($want)" );
+        like( $mp->{fpmd5}, qr/^MD5:([0-9a-f]{2}:){15}[0-9a-f]{2}$/, "decode: MD5 fp ($want)" );
+        like( $mp->{size}, qr/\d+-bit/, "decode: size label ($want)" );
+
+        # (b) private key (OpenSSH openssh-key-v1, or PKCS#8 PEM for Ed448)
+        my $mv = _ssh_decode_meta( $e->{priv}, '' );
+        is( $mv->{alg}, $want, "decode: private type ($want)" );
+        is( $mv->{haspriv}, 1, "decode: private has private ($want)" );
+        is( $mv->{fp256}, $mp->{fp256}, "decode: fp matches pub vs priv ($want)" );
+
+        # (c) PPK v3 unencrypted: MAC verifies, comment + fp recovered
+        my $ppk = _ssh_ppk_v3( alg => $alg, pub => $pub, priv => $ppkpriv, comment => "u\@h", pass => '' );
+        my $m3 = _ssh_decode_meta( $ppk, '' );
+        is( $m3->{alg}, $want, "decode: ppk v3 type ($want)" );
+        is( $m3->{mac}, 'ok', "decode: ppk v3 unenc MAC ok ($want)" );
+        is( $m3->{comment}, 'u@h', "decode: ppk comment ($want)" );
+        is( $m3->{fp256}, $mp->{fp256}, "decode: ppk fp matches ($want)" );
+
+        # (d) PPK v3 encrypted: public metadata without the pass, MAC with it
+      SKIP: {
+            skip "Crypt::Argon2 not installed", 4 unless $have_argon2;
+            my $ppke = _ssh_ppk_v3( alg => $alg, pub => $pub, priv => $ppkpriv, comment => "u\@h", pass => 'pw-123' );
+            my $nop = _ssh_decode_meta( $ppke, '' );
+            is( $nop->{enc}, 1, "decode: ppk v3 enc flagged ($want)" );
+            is( $nop->{mac}, 'unverified', "decode: ppk v3 enc unverified w/o pass ($want)" );
+            is( $nop->{fp256}, $mp->{fp256}, "decode: ppk v3 enc public fp w/o pass ($want)" );
+            my $wp = _ssh_decode_meta( $ppke, 'pw-123' );
+            is( $wp->{mac}, 'ok', "decode: ppk v3 enc MAC ok w/ pass ($want)" );
+        }
+
+        # (e) RFC 4716 / SSH2 public key ("---- BEGIN SSH2 PUBLIC KEY ----")
+        require MIME::Base64;
+        my $b64 = MIME::Base64::encode_base64( $pub, '' );
+        my $rfc = "---- BEGIN SSH2 PUBLIC KEY ----\nComment: \"rfc-$want\"\n"
+                . join( "\n", unpack '(A70)*', $b64 ) . "\n---- END SSH2 PUBLIC KEY ----\n";
+        my $mr = _ssh_decode_meta( $rfc, '' );
+        is( $mr->{alg}, $want, "decode: RFC4716 type ($want)" );
+        is( $mr->{haspriv}, 0, "decode: RFC4716 public only ($want)" );
+        is( $mr->{comment}, "rfc-$want", "decode: RFC4716 comment ($want)" );
+        is( $mr->{fp256}, $mp->{fp256}, "decode: RFC4716 fp matches ($want)" );
+    }
+
+    # A bad input is rejected cleanly.
+    my $bad = eval { _ssh_decode_meta( "not a key at all\n", '' ); 1 };
+    ok( !$bad, 'decode: garbage input dies' );
+}
+
+# --- SSH key strength rating ------------------------------------------------
+is( ( main::_ssh_key_rating('ed25519') )[0],  'good',   'ed25519 rates good' );
+is( ( main::_ssh_key_rating('ed448') )[1],    224,      'ed448 ~224-bit' );
+is( ( main::_ssh_key_rating('rsa',4096) )[0], 'good',   'RSA-4096 good' );
+is( ( main::_ssh_key_rating('rsa',3072) )[1], 128,      'RSA-3072 = 128-bit' );
+is( ( main::_ssh_key_rating('rsa',2048) )[0], 'legacy', 'RSA-2048 legacy' );
+is( ( main::_ssh_key_rating('rsa',1024) )[0], 'weak',   'RSA-1024 weak' );
+is( ( main::_ssh_key_rating('ecdsa',256) )[1], 128,     'ECDSA P-256 = 128-bit' );
+is( ( main::_ssh_key_rating('ecdsa',384) )[1], 192,     'ECDSA P-384 = 192-bit' );
+is( ( main::_ssh_key_rating('ecdsa',521) )[1], 256,     'ECDSA P-521 = 256-bit' );
+is( ( main::_ssh_key_rating('dsa',1024) )[0], 'weak',   'DSA weak' );
+# derivation from a decoded key's alg id + size label
+is( ( main::_ssh_rate_from_meta('ssh-rsa','RSA (4096-bit)') )[0], 'good',   'meta RSA-4096' );
+is( ( main::_ssh_rate_from_meta('ssh-rsa','RSA (2048-bit)') )[0], 'legacy', 'meta RSA-2048' );
+is( ( main::_ssh_rate_from_meta('ecdsa-sha2-nistp384','ECDSA nistp384 (384-bit)') )[1], 192, 'meta P-384' );
+is( ( main::_ssh_rate_from_meta('ssh-ed25519','Ed25519 (255-bit)') )[0], 'good', 'meta Ed25519' );
+is( scalar( main::_ssh_rate_from_meta('ssh-unknown','') ), undef, 'unknown alg -> no rating' );
 
 done_testing();

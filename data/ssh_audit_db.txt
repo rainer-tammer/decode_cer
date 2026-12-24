@@ -1,0 +1,336 @@
+# decode_cer SSH algorithm rating table
+# generated: 2026-12-24T09:42:43Z
+# source: /tmp/sshaudit_src/ssh2_kexdb.py
+# source-project: ssh-audit (jtesta) - MIT, (C) Joe Testa; see COPYING.md
+# format: category|algname|tier|since|reason
+enc|3des-cbc|weak|1.2.2|using broken & deprecated 3DES cipher
+enc|3des-cfb|weak||using broken & deprecated 3DES cipher
+enc|3des-ctr|weak||using broken & deprecated 3DES cipher
+enc|3des-ecb|weak||using broken & deprecated 3DES cipher
+enc|3des-ofb|weak||using broken & deprecated 3DES cipher
+enc|3des|weak||using broken & deprecated 3DES cipher
+enc|AEAD_AES_128_GCM|good||
+enc|AEAD_AES_256_GCM|good||
+enc|AEAD_CAMELLIA_128_GCM|good||
+enc|AEAD_CAMELLIA_256_GCM|good||
+enc|aes128-cbc|legacy|2.3.0|using weak cipher mode
+enc|aes128-ctr|good|3.7|
+enc|aes128-gcm@openssh.com|good|6.2|
+enc|aes128-gcm|good||
+enc|aes128-ocb@libassh.org|legacy||using weak cipher mode
+enc|aes192-cbc|legacy|2.3.0|using weak cipher mode
+enc|aes192-ctr|good|3.7|
+enc|aes192-gcm@openssh.com|good||despite the @openssh.com tag, this was never implemented in OpenSSH
+enc|aes256-cbc|legacy|2.3.0|using weak cipher mode
+enc|aes256-ctr|good|3.7|
+enc|aes256-gcm@openssh.com|good|6.2|
+enc|aes256-gcm|good||
+enc|arcfour128|weak|4.2|using broken RC4 cipher
+enc|arcfour256|weak|4.2|using broken RC4 cipher
+enc|arcfour|weak|2.1.0|using broken RC4 cipher
+enc|blowfish-cbc|weak|1.2.2|using weak & deprecated Blowfish cipher
+enc|blowfish-cfb|weak||using weak & deprecated Blowfish cipher
+enc|blowfish-ctr|weak||using weak & deprecated Blowfish cipher
+enc|blowfish-ecb|weak||using weak & deprecated Blowfish cipher
+enc|blowfish-ofb|weak||using weak & deprecated Blowfish cipher
+enc|blowfish|weak||using weak & deprecated Blowfish cipher
+enc|camellia128-cbc@openssh.org|legacy||using weak cipher mode
+enc|camellia128-cbc|legacy||using weak cipher mode
+enc|camellia128-ctr@openssh.org|good||
+enc|camellia128-ctr|good||
+enc|camellia192-cbc@openssh.org|legacy||using weak cipher mode
+enc|camellia192-cbc|legacy||using weak cipher mode
+enc|camellia192-ctr@openssh.org|good||
+enc|camellia192-ctr|good||
+enc|camellia256-cbc@openssh.org|legacy||using weak cipher mode
+enc|camellia256-cbc|legacy||using weak cipher mode
+enc|camellia256-ctr@openssh.org|good||
+enc|camellia256-ctr|good||
+enc|cast128-12-cbc@ssh.com|weak||using weak & deprecated CAST cipher
+enc|cast128-12-cbc|weak||using weak & deprecated CAST cipher
+enc|cast128-12-cfb|weak||using weak & deprecated CAST cipher
+enc|cast128-12-ecb|weak||using weak & deprecated CAST cipher
+enc|cast128-12-ofb|weak||using weak & deprecated CAST cipher
+enc|cast128-cbc|weak|2.1.0|using weak & deprecated CAST cipher
+enc|cast128-cfb|weak||using weak & deprecated CAST cipher
+enc|cast128-ctr|weak||using weak & deprecated CAST cipher
+enc|cast128-ecb|weak||using weak & deprecated CAST cipher
+enc|cast128-ofb|weak||using weak & deprecated CAST cipher
+enc|chacha20-poly1305@openssh.com|good|6.5|default cipher since OpenSSH 6.9
+enc|chacha20-poly1305|good||default cipher since OpenSSH 6.9
+enc|crypticore128@ssh.com|weak||using unproven algorithm
+enc|des-cbc-ssh1|weak||using broken DES cipher
+enc|des-cbc@ssh.com|weak||using broken DES cipher
+enc|des-cbc|weak||using broken DES cipher
+enc|des-cfb|weak||using broken DES cipher
+enc|des-ecb|weak||using broken DES cipher
+enc|des-ofb|weak||using broken DES cipher
+enc|des|weak||using broken DES cipher
+enc|grasshopper-ctr128|weak||using untrusted algorithm developed in secret by a government entity
+enc|idea-cbc|weak||using deprecated IDEA cipher
+enc|idea-cfb|weak||using deprecated IDEA cipher
+enc|idea-ctr|weak||using deprecated IDEA cipher
+enc|idea-ecb|weak||using deprecated IDEA cipher
+enc|idea-ofb|weak||using deprecated IDEA cipher
+enc|none|weak|1.2.2|no encryption/integrity
+enc|rijndael-cbc@lysator.liu.se|weak|2.3.0|using deprecated & non-standardized Rijndael cipher
+enc|rijndael-cbc@ssh.com|weak||using deprecated & non-standardized Rijndael cipher
+enc|rijndael128-cbc|weak|2.3.0|using deprecated & non-standardized Rijndael cipher
+enc|rijndael192-cbc|weak|2.3.0|using deprecated & non-standardized Rijndael cipher
+enc|rijndael256-cbc|weak|2.3.0|using deprecated & non-standardized Rijndael cipher
+enc|seed-cbc@ssh.com|weak||using deprecated SEED cipher
+enc|seed-ctr@ssh.com|weak||using deprecated SEED cipher
+enc|serpent128-cbc|weak||using deprecated Serpent cipher
+enc|serpent128-ctr|weak||using deprecated Serpent cipher
+enc|serpent128-gcm@libassh.org|weak||using deprecated Serpent cipher
+enc|serpent192-cbc|weak||using deprecated Serpent cipher
+enc|serpent192-ctr|weak||using deprecated Serpent cipher
+enc|serpent256-cbc|weak||using deprecated Serpent cipher
+enc|serpent256-ctr|weak||using deprecated Serpent cipher
+enc|serpent256-gcm@libassh.org|weak||using deprecated Serpent cipher
+enc|twofish-cbc|legacy||using weak cipher mode
+enc|twofish-cfb|legacy||using weak cipher mode
+enc|twofish-ctr|good||
+enc|twofish-ecb|legacy||using weak cipher mode
+enc|twofish-ofb|legacy||using weak cipher mode
+enc|twofish128-cbc|legacy||using weak cipher mode
+enc|twofish128-ctr|good||
+enc|twofish128-gcm@libassh.org|good||
+enc|twofish192-cbc|legacy||using weak cipher mode
+enc|twofish192-ctr|good||
+enc|twofish256-cbc|legacy||using weak cipher mode
+enc|twofish256-ctr|good||
+enc|twofish256-gcm@libassh.org|good||
+kex|Curve25519SHA256|good||does not provide protection against post-quantum attacks
+kex|curve25519-sha256@libssh.org|good|6.4|does not provide protection against post-quantum attacks
+kex|curve25519-sha256|good|7.4|does not provide protection against post-quantum attacks
+kex|curve448-sha512@libssh.org|good||does not provide protection against post-quantum attacks
+kex|curve448-sha512|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group-exchange-sha1|weak|2.3.0|using broken SHA-1 hash algorithm
+kex|diffie-hellman-group-exchange-sha224@ssh.com|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group-exchange-sha256@ssh.com|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group-exchange-sha256|good|4.4|does not provide protection against post-quantum attacks
+kex|diffie-hellman-group-exchange-sha384@ssh.com|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group-exchange-sha512@ssh.com|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group1-sha1|weak|2.3.0|using small 1024-bit modulus
+kex|diffie-hellman-group1-sha256|weak||using small 1024-bit modulus
+kex|diffie-hellman-group14-sha1|weak|3.9|using broken SHA-1 hash algorithm
+kex|diffie-hellman-group14-sha224@ssh.com|legacy||2048-bit modulus only provides 112-bits of symmetric strength
+kex|diffie-hellman-group14-sha256@ssh.com|legacy||2048-bit modulus only provides 112-bits of symmetric strength
+kex|diffie-hellman-group14-sha256|legacy|7.3|2048-bit modulus only provides 112-bits of symmetric strength
+kex|diffie-hellman-group15-sha256@ssh.com|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group15-sha256|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group15-sha384@ssh.com|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group15-sha512|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group16-sha256|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group16-sha384@ssh.com|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group16-sha512@ssh.com|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group16-sha512|good|7.3|does not provide protection against post-quantum attacks
+kex|diffie-hellman-group17-sha512|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group18-sha512@ssh.com|good||does not provide protection against post-quantum attacks
+kex|diffie-hellman-group18-sha512|good|7.3|does not provide protection against post-quantum attacks
+kex|diffie-hellman_group17-sha512|good||does not provide protection against post-quantum attacks
+kex|ecdh-nistp256-kyber-512r3-sha256-d00@openquantumsafe.org|good||
+kex|ecdh-nistp384-kyber-768r3-sha384-d00@openquantumsafe.org|good||
+kex|ecdh-nistp521-kyber-1024r3-sha512-d00@openquantumsafe.org|good||
+kex|ecdh-sha2-brainpoolp256r1@genua.de|weak||using unproven algorithm
+kex|ecdh-sha2-brainpoolp384r1@genua.de|weak||using unproven algorithm
+kex|ecdh-sha2-brainpoolp521r1@genua.de|weak||using unproven algorithm
+kex|ecdh-sha2-curve25519|good||does not provide protection against post-quantum attacks
+kex|ecdh-sha2-nistb233|weak||using unproven algorithm
+kex|ecdh-sha2-nistb409|weak||using unproven algorithm
+kex|ecdh-sha2-nistk163|weak||using unproven algorithm
+kex|ecdh-sha2-nistk233|weak||using unproven algorithm
+kex|ecdh-sha2-nistk283|weak||using unproven algorithm
+kex|ecdh-sha2-nistk409|weak||using unproven algorithm
+kex|ecdh-sha2-nistp192|good||does not provide protection against post-quantum attacks
+kex|ecdh-sha2-nistp224|good||does not provide protection against post-quantum attacks
+kex|ecdh-sha2-nistp256|good|5.7|does not provide protection against post-quantum attacks
+kex|ecdh-sha2-nistp384|good|5.7|does not provide protection against post-quantum attacks
+kex|ecdh-sha2-nistp521|good|5.7|does not provide protection against post-quantum attacks
+kex|ecdh-sha2-nistt571|weak||using unproven algorithm
+kex|ecmqv-sha2|weak||using unproven algorithm
+kex|kexAlgoCurve25519SHA256|good||does not provide protection against post-quantum attacks
+kex|kexAlgoDH14SHA1|weak||using broken SHA-1 hash algorithm
+kex|kexAlgoDH1SHA1|weak||using small 1024-bit modulus
+kex|kexAlgoECDH256|good||does not provide protection against post-quantum attacks
+kex|kexAlgoECDH384|good||does not provide protection against post-quantum attacks
+kex|kexAlgoECDH521|good||does not provide protection against post-quantum attacks
+kex|kexguess2@matt.ucc.asn.au|good||pseudo-algorithm used by Dropbear to enable kex guessing
+kex|m383-sha384@libassh.org|weak||using unproven algorithm
+kex|m511-sha512@libassh.org|weak||using unproven algorithm
+kex|mlkem1024nistp384-sha384|good||hybrid key exchange based on post-quantum resistant algorithm and proven NIST P-curve
+kex|mlkem768x25519-sha256|good|9.9|default key exchange since OpenSSH 10.0
+kex|rsa1024-sha1|weak||using small 1024-bit modulus
+kex|rsa2048-sha256|legacy||2048-bit modulus only provides 112-bits of symmetric strength
+kex|sm2kep-sha2-nistp256|weak||using untrusted algorithm developed in secret by a government entity
+kex|sntrup4591761x25519-sha512@tinyssh.org|legacy|8.0|using experimental algorithm
+kex|sntrup761x25519-sha512@openssh.com|good|8.5|default key exchange from OpenSSH 9.0 to 9.8
+kex|sntrup761x25519-sha512|good|9.9|default key exchange in OpenSSH 9.9
+kex|x25519-kyber-512r3-sha256-d00@amazon.com|legacy||using experimental algorithm
+kex|x25519-kyber512-sha512@aws.amazon.com|legacy||using experimental algorithm
+key|dsa2048-sha224@libassh.org|weak||using unproven algorithm
+key|dsa2048-sha256@libassh.org|weak||using unproven algorithm
+key|dsa3072-sha256@libassh.org|weak||using unproven algorithm
+key|ecdsa-sha2-1.3.132.0.10-cert-v01@openssh.com|weak||using unknown algorithm
+key|ecdsa-sha2-nistb233|weak||using unproven algorithm
+key|ecdsa-sha2-nistb409|weak||using unproven algorithm
+key|ecdsa-sha2-nistk163|weak||using unproven algorithm
+key|ecdsa-sha2-nistk233|weak||using unproven algorithm
+key|ecdsa-sha2-nistk283|weak||using unproven algorithm
+key|ecdsa-sha2-nistk409|weak||using unproven algorithm
+key|ecdsa-sha2-nistp192|weak||using small ECC modulus
+key|ecdsa-sha2-nistp224|weak||using small ECC modulus
+key|ecdsa-sha2-nistp256-cert-v01@openssh.com|legacy|5.7|using weak random number generator could reveal the key
+key|ecdsa-sha2-nistp256|legacy|5.7|using weak random number generator could reveal the key
+key|ecdsa-sha2-nistp384-cert-v01@openssh.com|legacy|5.7|using weak random number generator could reveal the key
+key|ecdsa-sha2-nistp384|legacy|5.7|using weak random number generator could reveal the key
+key|ecdsa-sha2-nistp521-cert-v01@openssh.com|legacy|5.7|using weak random number generator could reveal the key
+key|ecdsa-sha2-nistp521|legacy|5.7|using weak random number generator could reveal the key
+key|ecdsa-sha2-nistt571|weak||using unproven algorithm
+key|eddsa-e382-shake256@libassh.org|weak||using unproven algorithm
+key|eddsa-e521-shake256@libassh.org|weak||using unproven algorithm
+key|mldsa-44|good||uses a PQ algorithm on its own without combining with classical cryptography
+key|mldsa-65|good||uses a PQ algorithm on its own without combining with classical cryptography
+key|mldsa-87|good||uses a PQ algorithm on its own without combining with classical cryptography
+key|null|weak||no encryption/integrity
+key|pgp-sign-dss|weak||using small 1024-bit modulus
+key|pgp-sign-rsa|weak||using small 1024-bit modulus
+key|rsa-sha2-256-cert-v01@openssh.com|good|7.8|does not provide protection against post-quantum attacks
+key|rsa-sha2-256|good|7.2|does not provide protection against post-quantum attacks
+key|rsa-sha2-512-cert-v01@openssh.com|good|7.8|does not provide protection against post-quantum attacks
+key|rsa-sha2-512|good|7.2|does not provide protection against post-quantum attacks
+key|sk-ecdsa-sha2-nistp256-cert-v01@openssh.com|legacy|8.2|using weak random number generator could reveal the key
+key|sk-ecdsa-sha2-nistp256@openssh.com|legacy|8.2|using weak random number generator could reveal the key
+key|sk-ssh-ed25519-cert-v01@openssh.com|good|8.2|does not provide protection against post-quantum attacks
+key|sk-ssh-ed25519@openssh.com|good|8.2|does not provide protection against post-quantum attacks
+key|spi-sign-rsa|good||does not provide protection against post-quantum attacks
+key|spki-sign-dss|weak||using small 1024-bit modulus
+key|spki-sign-rsa|weak||using small 1024-bit modulus
+key|ssh-dsa|weak||using small 1024-bit modulus
+key|ssh-dss-cert-v00@openssh.com|weak|5.4|using small 1024-bit modulus
+key|ssh-dss-cert-v01@openssh.com|weak|5.6|using small 1024-bit modulus
+key|ssh-dss-sha224@ssh.com|weak||using small 1024-bit modulus
+key|ssh-dss-sha256@ssh.com|weak||using small 1024-bit modulus
+key|ssh-dss-sha384@ssh.com|weak||using small 1024-bit modulus
+key|ssh-dss-sha512@ssh.com|weak||using small 1024-bit modulus
+key|ssh-dss|weak|2.1.0|using small 1024-bit modulus
+key|ssh-ed25519-cert-v01@openssh.com|good|6.5|does not provide protection against post-quantum attacks
+key|ssh-ed25519|good|6.5|does not provide protection against post-quantum attacks
+key|ssh-ed448-cert-v01@openssh.com|good||does not provide protection against post-quantum attacks
+key|ssh-ed448|good||does not provide protection against post-quantum attacks
+key|ssh-gost2001|weak||using untrusted algorithm developed in secret by a government entity
+key|ssh-gost2012-256|weak||using untrusted algorithm developed in secret by a government entity
+key|ssh-gost2012-512|weak||using untrusted algorithm developed in secret by a government entity
+key|ssh-mldsa-44|good||uses a PQ algorithm on its own without combining with classical cryptography
+key|ssh-mldsa-65|good||uses a PQ algorithm on its own without combining with classical cryptography
+key|ssh-mldsa-87|good||uses a PQ algorithm on its own without combining with classical cryptography
+key|ssh-mldsa44-ed25519-cert|good|10.6|rated at NIST PQC level 2 (at least as hard to break as SHA256)
+key|ssh-mldsa44-ed25519@openssh.com|good|10.4|rated at NIST PQC level 2 (at least as hard to break as SHA256)
+key|ssh-mldsa44-ed25519|good|10.6|rated at NIST PQC level 2 (at least as hard to break as SHA256)
+key|ssh-mldsa44|good||uses a PQ algorithm on its own without combining with classical cryptography
+key|ssh-mldsa65|good||uses a PQ algorithm on its own without combining with classical cryptography
+key|ssh-mldsa87|good||uses a PQ algorithm on its own without combining with classical cryptography
+key|ssh-rsa-cert-v00@openssh.com|weak|5.4|using broken SHA-1 hash algorithm
+key|ssh-rsa-cert-v01@openssh.com|weak|5.6|using broken SHA-1 hash algorithm
+key|ssh-rsa-sha2-256|good||does not provide protection against post-quantum attacks
+key|ssh-rsa-sha2-512|good||does not provide protection against post-quantum attacks
+key|ssh-rsa-sha224@ssh.com|good||does not provide protection against post-quantum attacks
+key|ssh-rsa-sha256@ssh.com|good||does not provide protection against post-quantum attacks
+key|ssh-rsa-sha384@ssh.com|good||does not provide protection against post-quantum attacks
+key|ssh-rsa-sha512@ssh.com|good||does not provide protection against post-quantum attacks
+key|ssh-rsa1|weak||using broken SHA-1 hash algorithm
+key|ssh-rsa|weak|2.5.0|using broken SHA-1 hash algorithm
+key|ssh-xmss-cert-v01@openssh.com|good|7.7|
+key|ssh-xmss@openssh.com|good|7.7|
+key|webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com|good|10.3|does not provide protection against post-quantum attacks
+key|webauthn-sk-ecdsa-sha2-nistp256@openssh.com|good|8.3|does not provide protection against post-quantum attacks
+key|x509v3-ecdsa-sha2-1.3.132.0.10|weak||using unknown algorithm
+key|x509v3-ecdsa-sha2-nistp256|good||does not provide protection against post-quantum attacks
+key|x509v3-ecdsa-sha2-nistp384|good||does not provide protection against post-quantum attacks
+key|x509v3-ecdsa-sha2-nistp521|good||does not provide protection against post-quantum attacks
+key|x509v3-rsa2048-sha256|good||does not provide protection against post-quantum attacks
+key|x509v3-sign-dss-sha1|weak||using small 1024-bit modulus
+key|x509v3-sign-dss-sha224@ssh.com|weak||using small 1024-bit modulus
+key|x509v3-sign-dss-sha256@ssh.com|weak||using small 1024-bit modulus
+key|x509v3-sign-dss-sha384@ssh.com|weak||using small 1024-bit modulus
+key|x509v3-sign-dss-sha512@ssh.com|weak||using small 1024-bit modulus
+key|x509v3-sign-dss|weak||using small 1024-bit modulus
+key|x509v3-sign-rsa-sha1|weak||using broken SHA-1 hash algorithm
+key|x509v3-sign-rsa-sha224@ssh.com|good||does not provide protection against post-quantum attacks
+key|x509v3-sign-rsa-sha256@ssh.com|good||does not provide protection against post-quantum attacks
+key|x509v3-sign-rsa-sha256|good||does not provide protection against post-quantum attacks
+key|x509v3-sign-rsa-sha384@ssh.com|good||does not provide protection against post-quantum attacks
+key|x509v3-sign-rsa-sha512@ssh.com|good||does not provide protection against post-quantum attacks
+key|x509v3-sign-rsa|weak||using broken SHA-1 hash algorithm
+key|x509v3-ssh-dss|weak||using small 1024-bit modulus
+key|x509v3-ssh-rsa|weak||using broken SHA-1 hash algorithm
+mac|AEAD_AES_128_GCM|good||
+mac|AEAD_AES_256_GCM|good||
+mac|aes128-gcm|good||
+mac|aes256-gcm|good||
+mac|cbcmac-3des|weak||using unproven algorithm
+mac|cbcmac-aes|weak||using unproven algorithm
+mac|cbcmac-blowfish|weak||using unproven algorithm
+mac|cbcmac-des|weak||using unproven algorithm
+mac|cbcmac-rijndael|weak||using unproven algorithm
+mac|cbcmac-twofish|weak||using unproven algorithm
+mac|crypticore-mac@ssh.com|weak||using unproven algorithm
+mac|hmac-md5-96-etm@openssh.com|weak|6.2|using broken MD5 hash algorithm
+mac|hmac-md5-96|weak|2.5.0|using broken MD5 hash algorithm
+mac|hmac-md5-etm@openssh.com|weak|6.2|using broken MD5 hash algorithm
+mac|hmac-md5|weak|2.1.0|using broken MD5 hash algorithm
+mac|hmac-ripemd160-96|weak||using deprecated RIPEMD hash algorithm
+mac|hmac-ripemd160-etm@openssh.com|weak|6.2|using deprecated RIPEMD hash algorithm
+mac|hmac-ripemd160@openssh.com|weak|2.1.0|using deprecated RIPEMD hash algorithm
+mac|hmac-ripemd160|weak|2.5.0|using deprecated RIPEMD hash algorithm
+mac|hmac-ripemd|weak||using deprecated RIPEMD hash algorithm
+mac|hmac-sha1-96-etm@openssh.com|weak|6.2|using broken SHA-1 hash algorithm
+mac|hmac-sha1-96@openssh.com|weak||using broken SHA-1 hash algorithm
+mac|hmac-sha1-96|weak|2.5.0|using broken SHA-1 hash algorithm
+mac|hmac-sha1-etm@openssh.com|weak|6.2|using broken SHA-1 hash algorithm
+mac|hmac-sha1|weak|2.1.0|using broken SHA-1 hash algorithm
+mac|hmac-sha2-224|legacy||using small 64-bit tag size
+mac|hmac-sha2-256-96|legacy|5.9|using encrypt-and-MAC mode
+mac|hmac-sha2-256-etm@openssh.com|good|6.2|
+mac|hmac-sha2-256|legacy|5.9|using encrypt-and-MAC mode
+mac|hmac-sha2-384|legacy||using encrypt-and-MAC mode
+mac|hmac-sha2-512-96|legacy|5.9|using encrypt-and-MAC mode
+mac|hmac-sha2-512-etm@openssh.com|good|6.2|
+mac|hmac-sha2-512|legacy|5.9|using encrypt-and-MAC mode
+mac|hmac-sha2-56|legacy||using small 64-bit tag size
+mac|hmac-sha224@ssh.com|legacy||using encrypt-and-MAC mode
+mac|hmac-sha256-2@ssh.com|legacy||using encrypt-and-MAC mode
+mac|hmac-sha256-96@ssh.com|legacy||using encrypt-and-MAC mode
+mac|hmac-sha256-96|legacy||using encrypt-and-MAC mode
+mac|hmac-sha256@ssh.com|legacy||using encrypt-and-MAC mode
+mac|hmac-sha256|legacy||using encrypt-and-MAC mode
+mac|hmac-sha3-224|legacy||using encrypt-and-MAC mode
+mac|hmac-sha3-256|legacy||using encrypt-and-MAC mode
+mac|hmac-sha3-384|legacy||using encrypt-and-MAC mode
+mac|hmac-sha3-512|legacy||using encrypt-and-MAC mode
+mac|hmac-sha384@ssh.com|legacy||using encrypt-and-MAC mode
+mac|hmac-sha512@ssh.com|legacy||using encrypt-and-MAC mode
+mac|hmac-sha512|legacy||using encrypt-and-MAC mode
+mac|hmac-whirlpool|legacy||using encrypt-and-MAC mode
+mac|md5-8|weak||no encryption/integrity
+mac|md5|weak||no encryption/integrity
+mac|none|weak||no encryption/integrity
+mac|ripemd160-8|weak||no encryption/integrity
+mac|ripemd160|weak||no encryption/integrity
+mac|sha1-8|weak||no encryption/integrity
+mac|sha1|weak||no encryption/integrity
+mac|umac-128-etm@openssh.com|good|6.2|
+mac|umac-128@openssh.com|legacy|6.2|using encrypt-and-MAC mode
+mac|umac-128|legacy||using encrypt-and-MAC mode
+mac|umac-32@openssh.com|legacy||using encrypt-and-MAC mode
+mac|umac-64-etm@openssh.com|legacy|6.2|using small 64-bit tag size
+mac|umac-64@openssh.com|legacy|4.7|using encrypt-and-MAC mode
+mac|umac-96@openssh.com|legacy||using encrypt-and-MAC mode
+ssh1|3des|weak||3DES in the broken SSHv1 protocol
+ssh1|blowfish|weak||Blowfish in the broken SSHv1 protocol
+ssh1|des|weak||broken 56-bit DES cipher in the broken SSHv1 protocol
+ssh1|idea|weak||deprecated IDEA cipher in the broken SSHv1 protocol
+ssh1|none|weak||no encryption
+ssh1|protocol|weak||SSHv1 - broken integrity (CRC-32 insertion attack, CVE-1999-1085); removed from modern SSH, disable it
+ssh1|rc4|weak||broken RC4 cipher in the broken SSHv1 protocol

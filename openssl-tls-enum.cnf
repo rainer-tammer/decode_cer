@@ -1,0 +1,68 @@
+#
+# Permissive OpenSSL configuration used ONLY by decode_cer's online-check
+# protocol/cipher ENUMERATION probes (config key TLS_ENUM_OPENSSL_CONF). It is
+# injected via OPENSSL_CONF into the enumeration s_client children and NOTHING
+# else - every other openssl call (chain fetch, verification, OCSP, CRL, PKCS#12
+# build, decode) keeps your normal, strict openssl.cnf.
+#
+# WHO NEEDS THIS
+# --------------
+# Installs that run against a *system* OpenSSL whose openssl.cnf pins a floor -
+# typically a distro crypto policy with, in [system_default_sect]:
+#       MinProtocol  = TLSv1.2
+#       CipherString = DEFAULT:@SECLEVEL=2
+# With such a floor the enumeration cannot see TLS 1.0/1.1 even when the build
+# supports them: the inline `-cipher ...:@SECLEVEL=0` the probe already passes on
+# the CLI lifts the security level, but there is no CLI flag that CLEARS a
+# config-imposed MinProtocol - only `MinProtocol = None` in a config section
+# does. This file supplies exactly that, scoped to the probes.
+#
+# WHO DOES NOT
+# -----------
+# A private/own-build OpenSSL whose openssl.cnf has NO [system_default] section
+# (no MinProtocol / SECLEVEL pin) and already activates the legacy provider does
+# NOT need this: the probe's inline @SECLEVEL=0 plus the active legacy provider
+# already enumerate TLS 1.0-1.3 and the legacy ciphers. Leave TLS_ENUM_OPENSSL_CONF
+# empty there.
+#
+# INSTALL
+# -------
+# Copy this file somewhere readable by the web user (e.g.
+# /etc/decode_cer/openssl-tls-enum.cnf) and set in decode_cer.cfg:
+#       TLS_ENUM_OPENSSL_CONF = /etc/decode_cer/openssl-tls-enum.cnf
+# Do NOT point it at, or merge it into, your main openssl.cnf - that would relax
+# the policy for every openssl operation on the host, not just the probes.
+#
+# NOTES
+# -----
+# * The [provider_sect] block is OpenSSL 3.x only (1.1.1 ignores it) and loads
+#   the legacy provider so 3DES/RC4/DES/export suites are enumerable; it relies
+#   on legacy.so being at the build's default MODULESDIR (set OPENSSL_MODULES in
+#   the child env via the app if yours lives elsewhere).
+# * SSLv3 additionally needs a binary built with
+#   `enable-ssl3 enable-ssl3-method enable-weak-ssl-ciphers`; no .cnf can add a
+#   method the binary does not contain.
+#
+openssl_conf = openssl_init
+
+[openssl_init]
+providers = provider_sect
+ssl_conf  = ssl_sect
+
+[provider_sect]
+default = default_sect
+legacy  = legacy_sect
+
+[default_sect]
+activate = 1
+
+[legacy_sect]
+activate = 1
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+MinProtocol  = None
+MaxProtocol  = None
+CipherString = ALL:COMPLEMENTOFALL:@SECLEVEL=0
