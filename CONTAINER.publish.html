@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Publishing `decode_cer` as a pre-built container image &mdash; Documentation</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MCA1MCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJjdGJMb2dvIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMmE2ZmM0Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMTY0YThmIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3QgeD0iMSIgeT0iMSIgd2lkdGg9IjQ4IiBoZWlnaHQ9IjQ4IiByeD0iMTEiIGZpbGw9InVybCgjY3RiTG9nbykiLz48cGF0aCBkPSJNMTguNSAyNCBWMTkgYTYuNSA2LjUgMCAwIDEgMTMgMCBWMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48cmVjdCB4PSIxNCIgeT0iMjMiIHdpZHRoPSIyMiIgaGVpZ2h0PSIxNiIgcng9IjMuNSIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik0yMC4zIDMxLjYgbDMgMyBsNi4yIC03IiBmaWxsPSJub25lIiBzdHJva2U9IiMxYTdmMzciIHN0cm9rZS13aWR0aD0iMi45IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -558,7 +559,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.6</span>
+      <span class="pill">v1.4.7</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -608,7 +609,7 @@
 <div class="section-kicker">03</div>
 <h2>2. The published image</h2>
 <ul><li><strong>Repository:</strong> <code>ghcr.io/rainer-tammer/decode_cer</code></li><li><strong>Base:</strong> Red Hat UBI 9 (freely redistributable), <strong>linux/amd64</strong> only.</li><li><strong>Contents:</strong> unchanged from today&#x27;s build — the pinned, from-source OpenSSL (<code>OPENSSL_VERSION</code>, currently 3.5.9, verified against <code>known_openssl_sha256</code>), the CryptX / <code>Crypt::Argon2</code> / X.509 Perl stack, Apache, the app, and (because we ship <strong>one</strong> image) the JRE for the JKS tab (<code>WITH_JAVA=1</code>).</li><li><strong>Tags per release:</strong></li></ul>
-<div class="table-wrap"><table><thead><tr><th>Tag</th><th>Meaning</th></tr></thead><tbody><tr><td><code>:X.Y.Z</code> (e.g. <code>:1.4.6</code>)</td><td>Immutable, exact <code>$VERSION</code>. <strong>Pin production to the digest of this.</strong></td></tr><tr><td><code>:X.Y</code> (e.g. <code>:1.4</code>)</td><td>Moving — latest patch of that minor.</td></tr><tr><td><code>:latest</code></td><td>Moving — latest release. Convenience only.</td></tr><tr><td><code>@sha256:…</code></td><td>The content digest. The only reference that is truly immutable.</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Tag</th><th>Meaning</th></tr></thead><tbody><tr><td><code>:X.Y.Z</code> (e.g. <code>:1.4.7</code>)</td><td>Immutable, exact <code>$VERSION</code>. <strong>Pin production to the digest of this.</strong></td></tr><tr><td><code>:X.Y</code> (e.g. <code>:1.4</code>)</td><td>Moving — latest patch of that minor.</td></tr><tr><td><code>:latest</code></td><td>Moving — latest release. Convenience only.</td></tr><tr><td><code>@sha256:…</code></td><td>The content digest. The only reference that is truly immutable.</td></tr></tbody></table></div>
 <ul><li><strong>OCI labels</strong> (already present in <code>Containerfile</code>, extended at publish time): <code>org.opencontainers.image.source</code> → the GitHub repo, <code>…​.version</code> → <code>$VERSION</code>, <code>…​.revision</code> → the commit SHA, <code>…​.licenses</code> → <code>GPL-3.0-or-later</code>, <code>…​.base.name</code>/<code>…​.base.digest</code> → the pinned UBI9.</li></ul>
 <p>The intermediate <code>localhost/decode_cer-openssl:&lt;ver&gt;</code> builder image is <strong>not</strong> published; it exists only as a build stage the final image <code>COPY --from</code>s.</p>
 </section>
@@ -627,7 +628,7 @@ ctl                     CONTAINER.install.md         (+ any *.volume / *.network
 <pre><code><span class="c"># extract the deploy kit next to you, then deploy from it exactly as from a checkout</span>
 mkdir decode_cer-deploy &amp;&amp; cd decode_cer-deploy
 podman run --rm -v &quot;$PWD:/out:Z&quot; \
-    ghcr.io/rainer-tammer/decode_cer:1.4.6 install-assets
+    ghcr.io/rainer-tammer/decode_cer:1.4.7 install-assets
 sudo ./install.sh          # same install.sh as the source build</code></pre>
 <p>The entrypoint stays a no-op for the normal case (Apache) and only diverts when the first argument is <code>install-assets</code>:</p>
 <span class="file-label">shell</span>
@@ -651,14 +652,14 @@ exec /usr/sbin/httpd -DFOREGROUND</code></pre>
 cosign verify \
 <span class="c">  --certificate-identity-regexp &#x27;^https://github.com/rainer-tammer/decode_cer/\.github/workflows/publish\.ya?ml@refs/tags/v.*$&#x27; \</span>
 <span class="c">  --certificate-oidc-issuer &#x27;https://token.actions.githubusercontent.com&#x27; \</span>
-  ghcr.io/rainer-tammer/decode_cer:1.4.6
+  ghcr.io/rainer-tammer/decode_cer:1.4.7
 
 <span class="c"># 2. Pull (optionally by digest for reproducibility)</span>
-podman pull ghcr.io/rainer-tammer/decode_cer:1.4.6
+podman pull ghcr.io/rainer-tammer/decode_cer:1.4.7
 
 <span class="c"># 3. Lay down the deploy kit from the image</span>
 mkdir decode_cer-deploy &amp;&amp; cd decode_cer-deploy
-podman run --rm -v &quot;$PWD:/out:Z&quot; ghcr.io/rainer-tammer/decode_cer:1.4.6 install-assets
+podman run --rm -v &quot;$PWD:/out:Z&quot; ghcr.io/rainer-tammer/decode_cer:1.4.7 install-assets
 
 <span class="c"># 4. Install the service (creates /etc/decode_cer, installs the Quadlet units)</span>
 sudo ./install.sh
@@ -780,13 +781,13 @@ jobs:
 <pre><code>cosign verify-attestation --type spdxjson \
 <span class="c">  --certificate-identity-regexp &#x27;…publish…&#x27; \</span>
 <span class="c">  --certificate-oidc-issuer &#x27;https://token.actions.githubusercontent.com&#x27; \</span>
-  ghcr.io/rainer-tammer/decode_cer:1.4.6 | jq -r &#x27;.payload&#x27; | base64 -d | jq .</code></pre>
+  ghcr.io/rainer-tammer/decode_cer:1.4.7 | jq -r &#x27;.payload&#x27; | base64 -d | jq .</code></pre>
 <p>This is where the pinned OpenSSL version shows up as a verifiable claim, not just a build-time detail.</p>
 </section>
 <section id="9-changes-required-in-the-repo-to-implement-later--no-code-yet">
 <div class="section-kicker">10</div>
 <h2>9. Changes required in the repo (to implement later — no code yet)</h2>
-<div class="table-wrap"><table><thead><tr><th>File</th><th>Change</th></tr></thead><tbody><tr><td><code>container/build.sh</code></td><td>Keep the local <code>localhost/decode_cer:$VERSION</code> build. Add opt-in push: a <code>REGISTRY=</code> knob (and/or <code>PUSH=1</code>) that tags <code>…/decode_cer:$VERSION</code> and <code>podman push</code>es it. Default behaviour unchanged.</td></tr><tr><td><code>container/Containerfile</code></td><td><code>COPY</code> the deploy kit into <code>/usr/share/decode_cer/deploy/</code>. Extend the <code>LABEL</code> block with <code>source</code> / <code>revision</code> / <code>licenses</code> / <code>base.*</code> (revision/base via <code>--build-arg</code>).</td></tr><tr><td><code>container/entrypoint.sh</code></td><td>Add the <code>install-assets [dest]</code> subcommand (copy <code>/usr/share/decode_cer/deploy/.</code> → dest, then exit) ahead of the <code>exec httpd</code> path.</td></tr><tr><td><code>container/install.sh</code></td><td>Point the image check/pull at <code>ghcr.io/…</code> (overridable), instead of assuming a local <code>localhost/decode_cer</code> build. The kit it reads is the one <code>install-assets</code> just wrote, so its <code>$HERE</code>-relative logic is unchanged.</td></tr><tr><td><code>container/decode_cer.container</code>, <code>…-prime.container</code></td><td><code>Image=ghcr.io/rainer-tammer/decode_cer:1.4.6</code> (digest-pinnable). Optionally add <code>AutoUpdate=registry</code> for a moving tag. Keep a documented <code>localhost/…</code> override for source builds.</td></tr><tr><td><code>container/test-image.sh</code> (new)</td><td>A thin smoke test used by CI (and <code>make container</code> locally): run the image, hit <code>?rwprobe=1</code> and the home page, assert HTTP 200 and the expected RW/RO paths.</td></tr><tr><td><code>Makefile.PL</code></td><td>A <code>container_push</code> target wrapping <code>build.sh</code> + the push knobs.</td></tr><tr><td><code>.github/workflows/publish.yml</code> (new)</td><td>The workflow in §6.</td></tr><tr><td><code>MANIFEST</code></td><td>Add the new <code>container/test-image.sh</code> (and keep the deploy-kit files, which already ship). The workflow lives under <code>.github/</code>, which <code>MANIFEST.SKIP</code> excludes from the dist — that&#x27;s fine, it belongs to the repo, not the tarball.</td></tr><tr><td><code>CONTAINER.install.md</code></td><td>Add an &quot;<strong>Option B — pull the published image</strong>&quot; section (the §4 runbook) alongside the existing build-from-source option, and the <code>cosign verify</code> command.</td></tr><tr><td><code>make doc</code> / <code>MANIFEST</code></td><td>Wire <code>CONTAINER.publish.md</code> into <code>make doc</code> (twin) and ship it, or keep it maintainer-only like <code>prepare_release.md</code>. Recommendation: ship it — operators benefit from §4, §7.</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Change</th></tr></thead><tbody><tr><td><code>container/build.sh</code></td><td>Keep the local <code>localhost/decode_cer:$VERSION</code> build. Add opt-in push: a <code>REGISTRY=</code> knob (and/or <code>PUSH=1</code>) that tags <code>…/decode_cer:$VERSION</code> and <code>podman push</code>es it. Default behaviour unchanged.</td></tr><tr><td><code>container/Containerfile</code></td><td><code>COPY</code> the deploy kit into <code>/usr/share/decode_cer/deploy/</code>. Extend the <code>LABEL</code> block with <code>source</code> / <code>revision</code> / <code>licenses</code> / <code>base.*</code> (revision/base via <code>--build-arg</code>).</td></tr><tr><td><code>container/entrypoint.sh</code></td><td>Add the <code>install-assets [dest]</code> subcommand (copy <code>/usr/share/decode_cer/deploy/.</code> → dest, then exit) ahead of the <code>exec httpd</code> path.</td></tr><tr><td><code>container/install.sh</code></td><td>Point the image check/pull at <code>ghcr.io/…</code> (overridable), instead of assuming a local <code>localhost/decode_cer</code> build. The kit it reads is the one <code>install-assets</code> just wrote, so its <code>$HERE</code>-relative logic is unchanged.</td></tr><tr><td><code>container/decode_cer.container</code>, <code>…-prime.container</code></td><td><code>Image=ghcr.io/rainer-tammer/decode_cer:1.4.7</code> (digest-pinnable). Optionally add <code>AutoUpdate=registry</code> for a moving tag. Keep a documented <code>localhost/…</code> override for source builds.</td></tr><tr><td><code>container/test-image.sh</code> (new)</td><td>A thin smoke test used by CI (and <code>make container</code> locally): run the image, hit <code>?rwprobe=1</code> and the home page, assert HTTP 200 and the expected RW/RO paths.</td></tr><tr><td><code>Makefile.PL</code></td><td>A <code>container_push</code> target wrapping <code>build.sh</code> + the push knobs.</td></tr><tr><td><code>.github/workflows/publish.yml</code> (new)</td><td>The workflow in §6.</td></tr><tr><td><code>MANIFEST</code></td><td>Add the new <code>container/test-image.sh</code> (and keep the deploy-kit files, which already ship). The workflow lives under <code>.github/</code>, which <code>MANIFEST.SKIP</code> excludes from the dist — that&#x27;s fine, it belongs to the repo, not the tarball.</td></tr><tr><td><code>CONTAINER.install.md</code></td><td>Add an &quot;<strong>Option B — pull the published image</strong>&quot; section (the §4 runbook) alongside the existing build-from-source option, and the <code>cosign verify</code> command.</td></tr><tr><td><code>make doc</code> / <code>MANIFEST</code></td><td>Wire <code>CONTAINER.publish.md</code> into <code>make doc</code> (twin) and ship it, or keep it maintainer-only like <code>prepare_release.md</code>. Recommendation: ship it — operators benefit from §4, §7.</td></tr></tbody></table></div>
 <p>None of these change the application (<code>decode_cer.mpl</code>) or how the service runs; they are packaging and supply-chain only.</p>
 </section>
 <section id="10-versioning--digest-pinning">

@@ -162,6 +162,11 @@ pre.block{margin:0;font-family:var(--font-mono);font-size:0.9em;white-space:pre-
 .pv-table td .pv-verdict{font-weight:700;margin-right:.35em;white-space:nowrap;}
 .pv-table td .pv-detail{color:var(--color-muted);}
 .pv-reject{color:var(--color-danger-text);}
+/* Combined validation verdict (Overall assessment) box in Trust verification */
+table.kv.cv-combined{margin:.3em 0 .7em;}
+.cv-combined .cv-verdict{font-weight:700;font-size:1.02em;}
+.cv-combined .cv-dims{margin-top:.35em;line-height:1.5;}
+.cv-combined .cv-note{margin-top:.3em;font-style:italic;}
 /* TLS protocol/cipher enumeration: a wrapped list of cipher-suite chips */
 .tls-enum-ciphers{display:flex;flex-wrap:wrap;gap:0.35em;margin-top:0.4em;}
 .tls-enum-ciphers .tls-cipher{display:inline-block;padding:0.1em 0.5em;border:1px solid var(--color-border,#ccc);border-radius:0.3em;background:var(--color-subtle,#f3f4f6);font-size:0.88em;}

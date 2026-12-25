@@ -1,4 +1,4 @@
-decode_cer version 1.4.6
+decode_cer version 1.4.7
 
 Changelog
 =========
@@ -10,7 +10,85 @@ project aims to follow Semantic Versioning (https://semver.org/).
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
 
-[1.4.6] - 2026-12-24
+[1.4.7] - 2026-12-25
+====================
+
+Fixes from a functional-completeness review of the 1.4.6 release.
+
+Added
+-----
+
+- IDNA / punycode hostname matching. The optional identity check now converts an
+  internationalised (U-label) hostname to its A-label (xn--…) form before
+  comparing it against the certificate's dNSName SANs, which RFC 5280 requires
+  to be A-labels. Pure-Perl RFC 3492 encoder, no new dependency; UTF-8 octet
+  input (as a CGI field arrives) is decoded first.
+- Combined "Overall assessment" verdict. The trust-verification section now
+  opens each leaf with a single aggregate verdict (VALID / VALID WITH CAUTIONS /
+  NOT VALID) that folds together the chain-trust result and the leaf checks that
+  actually ran — identity, purpose, revocation, CT policy and validity — so the
+  separate panels no longer have to be reconciled by hand. Shown on the decode,
+  PFX, JKS and live-server pages, and in the PDF report (a dedicated Overall
+  assessment section; the report's cover badge now mirrors it). Display only.
+- Stapled-OCSP validation (online check). A handshake-stapled OCSP response is
+  now validated rather than reported on trust: its certID serial is checked
+  against the served leaf (binding) and its thisUpdate/nextUpdate window against
+  the clock (freshness), in addition to the good/revoked/unknown status.
+
+Fixed
+-----
+
+- Purpose verdict is now chain-aware. The "Suitable for …" check computes the
+  EKU set that survives the leaf's issuer chain (an intermediate whose EKU omits
+  a purpose removes it, per the Microsoft/CA-Browser-Forum nesting rule) instead
+  of testing the leaf's own EKU twice, so a purpose an intermediate excludes is
+  caught here and not only in the path-validation panel.
+- CT policy completeness. When a qualifying SCT's log carries no operator
+  metadata (so operator diversity cannot be proven), the CT policy verdict now
+  degrades to indeterminate instead of silently reporting non-compliant.
+- Rendered-doc favicon. The generated help pages (render-doc.pl output:
+  README.html, CHANGELOG.html, …) now carry the same inline data-URI icon as the
+  app, so browsers stop probing /favicon.ico — which logged a 404 per view with
+  the help page as referer. Self-contained; no asset to deploy.
+- Revocation verdict accuracy (CRL + OCSP). The Overall assessment's revocation
+  dimension now folds both the CRL and the live OCSP result: a good OCSP answer
+  is no longer hidden behind an absent CRL (so a modern Sectigo/ Let's
+  Encrypt-style leaf with no CRL DP but a good OCSP status reads VALID, not
+  "VALID WITH CAUTIONS"). A certificate that simply publishes no revocation
+  endpoint is now shown as no revocation endpoint published — informational, not
+  a caution (CAs increasingly move revocation to browser-pushed sets) — and is
+  distinguished from could not be determined (an endpoint exists but gave no
+  answer), which remains a caution. RFC 7633 must-staple with no reachable
+  status stays a caution. In the live-server check a validated handshake-stapled
+  OCSP response is folded in too, so a good staple counts toward the verdict
+  even when the OCSP box was not ticked (it arrived with the handshake; a good
+  staple is adopted only once its binding and freshness pass, a revoked one is
+  authoritative). The per-certificate "Revocation (CRL)" row likewise shows not
+  published instead of an amber unknown when there is no distribution point.
+
+Documentation
+-------------
+
+- README/Features: replaced the unqualified "makes no third-party service calls"
+  with an accurate statement — certificate decoding and trust evaluation run
+  offline; only the opt-in OCSP/CRL/AIA/live-server checks make outbound calls,
+  and those are SSRF-guarded.
+- README: clarified that Certificate Transparency is assessed and displayed
+  (compliant / not-compliant / indeterminate), not enforced — the CT policy
+  result never changes the trust verdict.
+
+    Upgrade note. The Overall-assessment revocation verdict changed (it is a
+    display/summary only — the per-store trust table is unchanged). A
+    certificate that publishes no CRL distribution point no longer reads status
+    unknown (amber): if a good OCSP or validated stapled response is available
+    it reads not revoked, and if nothing is published it reads no revocation
+    endpoint published (informational). As a result some certificates that
+    previously showed VALID WITH CAUTIONS now show VALID. "Could not be
+    determined" (an endpoint that gave no answer) and must-staple with no
+    reachable status remain cautions. There is no config switch — this is an
+    accuracy fix, not a toggle.
+
+[1.4.6] - 2026-12-25
 ====================
 
 SSH Cert-tools (new certificate decoder)

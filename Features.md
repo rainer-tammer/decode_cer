@@ -4,8 +4,10 @@
 toolbox written in Perl (CGI or mod_perl). It decodes and validates certificates,
 keys, CSRs, CRLs, PKCS#12/PFX and Java keystores, inspects live TLS servers,
 reads JSON Web Keys, and converts between formats — all server-side, with no
-external service calls and no client-side crypto. It runs natively on AIX and
-Linux, or as a Podman container.
+client-side crypto. Core decoding and trust checks run fully offline; the only
+outbound traffic is the opt-in revocation (OCSP/CRL), AIA and live-server checks
+and trust-store priming, each off by default and SSRF-guarded. It runs natively on
+AIX and Linux, or as a Podman container.
 
 > **Scope.** decode_cer is an *inspection* toolbox — not a certificate authority
 > and not a browser. Its trust verdict is **store membership + a signature-verified
@@ -16,7 +18,7 @@ Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.6**.
+> the package. Reflects **v1.4.7**.
 
 ---
 
@@ -121,6 +123,20 @@ container), plus licence.
   `openssl verify`) against **every** available trust store, reporting
   *trusted / untrusted / distrusted / expired / rejected*. Controlled by a
   **Validate trust** checkbox.
+- **Combined verdict** (display-only) — each leaf opens with a single **Overall
+  assessment** row (**VALID / VALID WITH CAUTIONS / NOT VALID**) that aggregates
+  the checks actually run for that certificate: chain trust, service-identity
+  match, purpose suitability, revocation, CT policy and validity. It summarises
+  the panels below and is not itself a browser's decision. The same verdict is
+  rendered **in the PDF report** (its own Overall assessment section), and the
+  report's cover badge mirrors it. The **revocation** input folds the CRL and
+  live-OCSP results together (a good OCSP answer counts even when the leaf
+  publishes no CRL), and a certificate that publishes **no revocation endpoint**
+  is treated as informational — *no revocation endpoint published* — not a
+  caution; only an endpoint that exists but gives no answer (*could not be
+  determined*), or RFC 7633 must-staple with no reachable status, is a caution.
+  In the live-server check a validated handshake-stapled OCSP response is folded
+  in as well, so a good staple counts even when the OCSP box was not ticked.
 - **Certificate hygiene warnings** — display-only cautions in the **Security
   warnings** row (page and PDF). For a TLS-server leaf: a KeyUsage that cannot
   serve TLS, `dataEncipherment` without `keyEncipherment`, `nonRepudiation`, and
@@ -188,7 +204,8 @@ container), plus licence.
   **count-by-lifetime** threshold (2 for ≤180-day leaves, else 3) and span **≥2
   distinct log operators** (from the log list's operator column). It **never**
   changes the trust verdict, and degrades to **indeterminate** — never a false
-  fail — when the list isn't primed, lacks the operator column, or the leaf carries
+  fail — when the list isn't primed, lacks the operator column, a qualifying log
+  carries no operator metadata (so diversity cannot be proven), or the leaf carries
   no embedded SCTs (SCTs delivered via the TLS handshake or OCSP stapling, and
   inclusion-proof verification, remain out of scope). Re-run `prime_trust.pl` to
   populate the operator column. See Scope and the README.
@@ -200,8 +217,11 @@ container), plus licence.
   `0:0:…:1`); an IP is never matched against a DNS SAN or CN. Each result reports
   the **basis** of the match (DNS SAN / IP SAN / legacy CN). A **Strict identity**
   option disables the Common-Name fallback entirely (SAN-only, as RFC 9525
-  requires); without it, a CN-only match is still shown but flagged as legacy. The
-  check is pure string/byte comparison — it performs **no DNS resolution**.
+  requires); without it, a CN-only match is still shown but flagged as legacy. An
+  **internationalised (IDN) hostname** entered in Unicode is converted to its
+  A-label (`xn--…`) form (pure-Perl RFC 3492 punycode) before comparison, so it
+  matches the A-label `dNSName` SANs that RFC 5280 mandates. The check is pure
+  string/byte comparison — it performs **no DNS resolution**.
 - **Purpose-aware validation** — optionally pick an application purpose
   (`serverAuth`, `clientAuth`, `codeSigning`, `emailProtection`, `timeStamping`,
   `OCSPSigning`) and get an explicit **"Suitable for *purpose*"** verdict for the
@@ -307,7 +327,10 @@ container), plus licence.
 - **Server panel** — negotiated TLS version, cipher (with IANA code), key-exchange
   group, handshake signature, ALPN, compression, secure-renegotiation,
   extended-master-secret and OCSP-stapling status, plus the **handshake + fetch**
-  time.
+  time. When the server **staples** an OCSP response, it is **validated** rather
+  than reported on trust: the stapled certID serial is checked against the served
+  leaf (**binding**) and its `thisUpdate`/`nextUpdate` window against the clock
+  (**freshness**), so a stale staple or one for the wrong certificate is flagged.
 - Optional **offered groups & signature algorithms** (when the local openssl has
   `enable-ssl-trace`).
 - Optional **protocol & cipher inventory** (opt-in checkbox) — offers every TLS

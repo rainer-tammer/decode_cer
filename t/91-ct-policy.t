@@ -119,4 +119,32 @@ sub res { map { { e => { log_id_hex => $_->[0] }, v => $_->[1] } } @_ }
   like( $v->{detail}, qr/TLS or OCSP/, '  detail notes other delivery channels' );
 }
 
+# --- C3: incomplete operator metadata must NOT yield an overconfident verdict
+my ($E,$F) = ('e' x 64,'f' x 64);
+# one qualifying log has an operator, one has an EMPTY operator -> below the
+# 2-operator threshold, but diversity is not decidable, so: indeterminate.
+{
+  local $STUB_LOGS = {
+    $A => { state=>'usable', operator=>'Google', desc=>'LogA' },
+    $E => { state=>'usable', operator=>'',       desc=>'LogE (no operator)' },
+  };
+  my $v = ct_policy_verdict( [ res([$A,'valid'],[$E,'valid']) ], 90 );
+  is( $v->{verdict}, 'indeterminate',
+      'indeterminate: a qualifying log lacks operator metadata, diversity undecidable' );
+  like( $v->{detail}, qr/no operator metadata|cannot be decided/,
+      '  detail explains the missing operator metadata' );
+}
+# enough DISTINCT operators are already proven -> still compliant even if another
+# qualifying log lacks operator metadata (a proven lower bound on diversity).
+{
+  local $STUB_LOGS = {
+    $A => { state=>'usable', operator=>'Google',     desc=>'LogA' },
+    $B => { state=>'usable', operator=>'Cloudflare', desc=>'LogB' },
+    $F => { state=>'usable', operator=>'',           desc=>'LogF (no operator)' },
+  };
+  my $v = ct_policy_verdict( [ res([$A,'valid'],[$B,'valid'],[$F,'valid']) ], 90 );
+  is( $v->{verdict}, 'compliant',
+      'compliant: 2 distinct operators proven despite one log lacking operator metadata' );
+}
+
 done_testing();

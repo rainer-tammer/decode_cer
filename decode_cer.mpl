@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.6';
+our $VERSION = '1.4.7';
 
 # Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
 # is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer
@@ -771,11 +771,25 @@ our @PDF_SERVER_ROWS;     # online check: [label, value, state, mono] rows
 our @PDF_CIPHER_ROWS;     # online check: the tls_enumerate() row structure
 our $PDF_CIPHER_RATED;    # online check: 1 if the Mozilla rating was run
 
+# Request-scoped per-leaf verdict stash, keyed by certificate fingerprint (_fp).
+# decode_one records the checks it actually ran for each leaf (identity, purpose,
+# CT policy, revocation, validity); trust_section reads them back so it can draw a
+# single combined "Overall assessment" row that folds the chain-trust verdict
+# together with those leaf checks. Cleared per request for mod_perl safety.
+our %REQ_LEAF_VERDICTS;
+
+# Combined "Overall assessment" verdict models (C4), keyed by leaf fingerprint,
+# captured by trust_section so report_pdf can render the same aggregate in the
+# PDF. Each value is a _combined_verdict_model() hashref. Reset per request.
+our %PDF_COMBINED_FP;
+
 sub _pdf_rows_reset
 {
   @PDF_TRUST_ROWS = @PDF_MATCH_ROWS = @PDF_KEY_ROWS
       = @PDF_SERVER_ROWS = @PDF_CIPHER_ROWS = ();
   $PDF_CIPHER_RATED = 0;
+  %REQ_LEAF_VERDICTS = ();
+  %PDF_COMBINED_FP   = ();
 }
 
 # JSON parser for the JWK / JWKS viewer. JSON::PP is core since Perl 5.14; when
@@ -2073,7 +2087,7 @@ sub ct_policy_verdict
       unless $VERIFY_SCT && $HAVE_PK && %$logs;
 
   my $need = ( defined $lifetime_days && $lifetime_days <= 180 ) ? 2 : 3;
-  my ( %qlogs, %ops, $have_opdata, $retired, $invalid, $unverifiable );
+  my ( %qlogs, %ops, $have_opdata, $missing_op, $retired, $invalid, $unverifiable );
   for my $r (@$results)
   {
     my $v = $r->{v} // '';
@@ -2085,6 +2099,7 @@ sub ct_policy_verdict
       if ( $state eq 'retired' || $state eq 'rejected' ) { $retired++;      next; }  # not qualifying
       $qlogs{ $r->{e}{log_id_hex} } = 1;
       if ( length $log->{operator} ) { $ops{ $log->{operator} } = 1; $have_opdata = 1; }
+      else                           { $missing_op++; }    # qualifying log with no operator metadata
     }
     elsif ( $v eq 'invalid' ) { $invalid++; }                 # signature INVALID (confirmed bad)
     else                      { $unverifiable++; }            # noissuer / nolog / error / off
@@ -2103,8 +2118,22 @@ sub ct_policy_verdict
         unless $have_opdata;
     return { %base, verdict => 'compliant',
              detail => "$L qualified SCTs across $O log operators$retnote "
-                     . "(needs $need SCTs, $CT_POLICY_MIN_OPERATORS operators)" }
+                     . "(needs $need SCTs, $CT_POLICY_MIN_OPERATORS operators)"
+                     . ( $missing_op ? " [$missing_op more qualifying SCT"
+                           . ( $missing_op == 1 ? '' : 's' )
+                           . ' had no operator metadata, but enough distinct operators are already proven]'
+                         : '' ) }
         if $O >= $CT_POLICY_MIN_OPERATORS;
+    # Below the operator threshold: only call it NOT-compliant when operator data
+    # is COMPLETE for the qualifying logs. If some qualifying logs have no operator
+    # metadata, a missing one could be a distinct operator, so the true diversity
+    # is unknown -> indeterminate rather than an overconfident non-compliant.
+    return { %base, verdict => 'indeterminate',
+             detail => "$O distinct log operator" . ( $O == 1 ? '' : 's' ) . " proven, but $missing_op "
+                     . "qualifying SCT" . ( $missing_op == 1 ? '' : 's' ) . ' have no operator metadata, '
+                     . "so operator diversity cannot be decided (needs $CT_POLICY_MIN_OPERATORS; "
+                     . "re-run prime_trust.pl to complete the operator column)$retnote" }
+        if $missing_op;
     return { %base, verdict => 'noncompliant',
              detail => "only $O distinct log operator" . ( $O == 1 ? '' : 's' )
                      . " (needs $CT_POLICY_MIN_OPERATORS)$retnote" };
@@ -2454,6 +2483,31 @@ sub _purpose_verdict
       ? ( 0, "NOT suitable for $purpose &ndash; " . join( '; ', @reason ) )
       : ( 1, "the leaf is suitable for $purpose"
             . ( @note ? ' (' . join( '; ', @note ) . ')' : '' ) );
+}
+
+# The PKIX (id-kp) EKU purposes the leaf asserts that SURVIVE chain nesting: a
+# purpose is dropped when any CA above the leaf carries an EKU extension that does
+# not list it (the Microsoft / CA-Browser-Forum rule). $chain is leaf-first
+# (leaf, issuer, ...). Returns a hashref of surviving OIDs, or undef when there is
+# no restriction to compute (leaf has no EKU, or asserts anyExtendedKeyUsage).
+# This is the set _purpose_verdict needs as its $survive argument so the
+# "Suitable for X" verdict reflects an intermediate that excludes the purpose.
+sub _chain_surviving_eku
+{
+  my ($chain) = @_;
+  return undef unless $chain && @$chain;
+  my $leaf_eku = _cert_eku_set( $chain->[0] );
+  return undef unless $leaf_eku && !$leaf_eku->{'2.5.29.37.0'};
+  my $is_pkix = sub { $_[0] =~ /^1\.3\.6\.1\.5\.5\.7\.3\./ };   # id-kp arc
+  my %survive = map { $_ => 1 } grep { $is_pkix->($_) } keys %$leaf_eku;
+  for my $i ( 1 .. $#$chain )
+  {
+    my $ca_eku = _cert_eku_set( $chain->[$i] );
+    next unless $ca_eku;                                 # no EKU ext = no limit
+    next if $ca_eku->{'2.5.29.37.0'};                    # anyEKU = no limit
+    delete @survive{ grep { !$ca_eku->{$_} } keys %survive };
+  }
+  return \%survive;
 }
 
 # Readable purpose label for the advisory (prefer the long description).
@@ -3379,6 +3433,75 @@ sub _ip_ntop
 # iPAddress SANs (never DNS, never CN). A DNS reference is matched against
 # dNSName SANs (RFC 6125 single-label wildcard), then - unless $strict - the
 # subject CN as a legacy fallback (RFC 9525 deprecates CN entirely).
+# ---- IDNA: convert a Unicode (U-label) hostname to its A-label (punycode) form
+# so an internationalised hostname typed in Unicode matches the A-label dNSName
+# SANs that RFC 5280 requires certificates to carry. Pure-Perl RFC 3492 encoder
+# (no Net::IDN::Encode dependency); case-folds and NFC-normalises each non-ASCII
+# label. Not a full UTS-46 mapping, but it covers ordinary IDN host matching.
+sub _puny_digit { my $d = shift; $d < 26 ? chr( ord('a') + $d ) : chr( ord('0') + $d - 26 ) }
+sub _puny_adapt
+{
+  my ( $delta, $np, $first ) = @_;
+  $delta  = $first ? int( $delta / 700 ) : int( $delta / 2 );
+  $delta += int( $delta / $np );
+  my $k = 0;
+  while ( $delta > int( ( ( 36 - 1 ) * 26 ) / 2 ) ) { $delta = int( $delta / ( 36 - 1 ) ); $k += 36; }
+  return $k + int( ( ( 36 - 1 + 1 ) * $delta ) / ( $delta + 38 ) );
+}
+sub _punycode_encode
+{
+  my ($input) = @_;
+  my @cp = map { ord } split //, $input;
+  my ( $n, $delta, $bias ) = ( 128, 0, 72 );
+  my @basic = grep { $_ < 128 } @cp;
+  my $b = scalar @basic; my $h = $b;
+  my $out = join( '', map { chr } @basic );
+  $out .= '-' if $b > 0;
+  my $len = scalar @cp;
+  while ( $h < $len )
+  {
+    my $m = ~0;
+    for my $c (@cp) { $m = $c if $c >= $n && $c < $m; }
+    $delta += ( $m - $n ) * ( $h + 1 ); $n = $m;
+    for my $c (@cp)
+    {
+      if    ( $c < $n )  { $delta++; }
+      elsif ( $c == $n )
+      {
+        my $q = $delta;
+        for ( my $k = 36 ; ; $k += 36 )
+        {
+          my $t = $k <= $bias ? 1 : ( $k >= $bias + 26 ? 26 : $k - $bias );
+          last if $q < $t;
+          $out .= _puny_digit( $t + ( ( $q - $t ) % ( 36 - $t ) ) );
+          $q = int( ( $q - $t ) / ( 36 - $t ) );
+        }
+        $out .= _puny_digit($q);
+        $bias = _puny_adapt( $delta, $h + 1, $h == $b );
+        $delta = 0; $h++;
+      }
+    }
+    $delta++; $n++;
+  }
+  return $out;
+}
+sub _idna_to_ascii
+{
+  my ($host) = @_;
+  return $host unless defined $host && length $host;
+  my $u = $host;
+  utf8::decode($u) unless utf8::is_utf8($u);           # octets -> code points (best effort)
+  return $host unless $u =~ /[^\x00-\x7f]/;            # pure ASCII: nothing to convert
+  my @labels = split /\./, $u, -1;
+  for my $lab (@labels)
+  {
+    next unless $lab =~ /[^\x00-\x7f]/;
+    my $norm = eval { require Unicode::Normalize; Unicode::Normalize::NFC($lab) } // $lab;
+    $lab = 'xn--' . _punycode_encode( lc $norm );
+  }
+  return join( '.', @labels );
+}
+
 sub identity_match
 {
   my ( $host, $dns, $ip, $cn, $strict ) = @_;
@@ -3389,11 +3512,13 @@ sub identity_match
     for my $s ( @{ $ip || [] } ) { return ( 1, 'san-ip' ) if _ip_eq( $h, $s ); }
     return ( 0, 'none' );                      # an IP never falls back to DNS/CN
   }
+  $h = _idna_to_ascii($h);                      # U-label -> A-label for IDN hosts
   return ( 1, 'san-dns' ) if host_matches( $h, $dns || [] );
   unless ($strict)
   {
+    ( my $cna = defined $cn ? _idna_to_ascii( lc $cn ) : '' ) =~ s/\.$//;
     return ( 1, 'cn' )
-        if defined $cn && length $cn && host_matches( $h, [$cn] );
+        if length $cna && host_matches( $h, [$cna] );
   }
   return ( 0, 'none' );
 }
@@ -6420,6 +6545,7 @@ sub emit_pdf_report_button
             ciphers      => ( @PDF_CIPHER_ROWS ? [ @PDF_CIPHER_ROWS ] : undef ),
             cipher_rated => ( $PDF_CIPHER_RATED ? 1 : 0 ),
             trust        => ( @PDF_TRUST_ROWS ? [ @PDF_TRUST_ROWS ] : undef ),
+            combined     => $PDF_COMBINED_FP{ eval { _fp( $metas->[0]{der} ) } // '' },
             keys         => ( @PDF_KEY_ROWS   ? [ @PDF_KEY_ROWS ]   : undef ),
             match        => ( @PDF_MATCH_ROWS ? [ @PDF_MATCH_ROWS ] : undef ) } );
   };
@@ -7722,9 +7848,11 @@ sub decode_one
 
     my @hosts = grep { length } map { s/^\s+|\s+$//gr } split /,/, $CHECK_HOST;
     my @lines;
+    my $ident_all = @hosts ? 1 : 0;
     for my $h (@hosts)
     {
       my ( $ok, $how ) = identity_match( $h, \@dns, \@ip, $cn, $IDENTITY_STRICT );
+      $ident_all = 0 unless $ok;
       my $basis = $how eq 'san-ip'  ? ' (IP SAN)'
                 : $how eq 'san-dns' ? ' (DNS SAN)'
                 : $how eq 'cn'      ? ' (legacy CN match &ndash; not valid under RFC 9525)'
@@ -7741,21 +7869,28 @@ sub decode_one
                 ? ' <span class="rev-detail">(no SAN &ndash; CN fallback used; modern clients would reject)</span>'
                 : '' );
       $out .= row( 'Identity match', join( '<br>', @lines ) . $note );
+      $REQ_LEAF_VERDICTS{ _fp($der) }{identity} = $ident_all ? 'pass' : 'fail';
     }
   }
 
   # optional purpose-aware validation of the leaf (request-scoped $CHECK_PURPOSE).
-  # A leaf-level verdict: is the certificate suitable for the requested use, by
-  # EKU (does the leaf assert it) and KeyUsage (is it compatible)? EKU nesting
-  # through a full chain is reported separately in the path-validation panel.
+  # Is the certificate suitable for the requested use, by EKU (does the leaf
+  # assert it, and does it survive the chain's EKU nesting?) and KeyUsage (is it
+  # compatible)? The surviving-EKU set is computed from the leaf's resolvable
+  # issuer chain, so a purpose an intermediate excludes is caught here, not only
+  # in the path-validation panel. (If the chain cannot be completed, the set
+  # falls back to the leaf's own purposes.)
   if ( !$is_ca && $CHECK_PURPOSE && $PURPOSE_OID{$CHECK_PURPOSE} )
   {
     my $leaf_eku = _cert_eku_set($der);
+    my ( $issuers ) = resolve_chain( $der, [] );
+    my $survive = _chain_surviving_eku( [ $der, @{ $issuers || [] } ] );
     my ( $pok, $pdetail ) =
-        _purpose_verdict( $leaf_eku, $leaf_eku, _cert_ku_bits($der), $CHECK_PURPOSE );
+        _purpose_verdict( $leaf_eku, $survive, _cert_ku_bits($der), $CHECK_PURPOSE );
     $out .= row( "Suitable for $CHECK_PURPOSE",
         qq{<span class="} . ( $pok ? 'st-success">&#10003; ' : 'st-failed">&#10007; ' )
       . $pdetail . qq{</span>} );
+    $REQ_LEAF_VERDICTS{ _fp($der) }{purpose} = $pok ? 'pass' : 'fail';
   }
 
   #--- Version / serial / validity -----------------------------------------
@@ -7805,6 +7940,11 @@ sub decode_one
     $vcls = ( $days <= 30 ) ? 'rev-unknown' : 'st-success';   # amber within 30 days
   }
   $out .= row( 'Validity status', qq{<span class="$vcls">$vtxt</span>} );
+  $REQ_LEAF_VERDICTS{ _fp($der) }{validity} =
+        ( $nb > $now )            ? 'notyet'
+      : ( $na < $now )            ? 'expired'
+      : ( ( $na - $now ) <= 30 * 86400 ) ? 'expiring'
+      :                            'valid';
 
   #--- Certificate Transparency SCTs (present on CT-logged leaf certs) -------
   {
@@ -7854,6 +7994,7 @@ sub decode_one
         $out .= row( 'CT policy',
             qq{<span class="$ccls">$clbl</span> }
           . qq{<span class="rev-detail">} . esc( $cv->{detail} ) . qq{</span>} );
+        $REQ_LEAF_VERDICTS{ _fp($der) }{ct} = $cv->{verdict};
       }
     }
   }
@@ -7961,11 +8102,33 @@ sub decode_one
     $CRL_TIME += _now() - $t0;
     $CRL_COUNT++ if @urls;
     $rev_state = $rstate;
+    # "No CRL distribution point" is a property of the certificate (increasingly
+    # the norm as CAs move revocation out of client-fetched CRLs), not a failed
+    # check: show it neutrally as "not published", not as an amber "unknown".
+    my $no_dp = ( @urls ? 0 : 1 );
     my %cls = ( good => 'st-success', revoked => 'st-failed', unknown => 'rev-unknown' );
     my %lbl = ( good => 'good (not revoked)', revoked => 'REVOKED', unknown => 'unknown' );
+    my $rcls = $no_dp ? 'rev-detail'   : $cls{$rstate};
+    my $rlbl = $no_dp ? 'not published' : $lbl{$rstate};
     $out .= row( 'Revocation (CRL)',
-        qq{<span class="$cls{$rstate}">$lbl{$rstate}</span> }
+        qq{<span class="$rcls">$rlbl</span> }
         . qq{<span class="rev-detail">} . esc($rdetail) . qq{</span>} );
+  }
+
+  # Record the revocation signals the Overall assessment (C4) aggregates: the CRL
+  # outcome plus whether the leaf even publishes a CRL DP / OCSP responder. The
+  # live OCSP result is folded in later (trust_section) from the memo. Recorded
+  # only for an end-entity, and only when a revocation check was requested, so a
+  # decode with no revocation checkbox opines nothing about revocation.
+  if ( !$is_ca && ( $do_crl || $OCSP_PRIME_WANTED ) )
+  {
+    my $fp = _fp($der);
+    my @dp = crl_urls_of($decoded);
+    my ($ocsp_u) = _aia_urls($der);
+    $REQ_LEAF_VERDICTS{$fp}{rev_crl}     = $rev_state if defined $rev_state;
+    $REQ_LEAF_VERDICTS{$fp}{rev_crl_dp}  = ( @dp ? 1 : 0 );
+    $REQ_LEAF_VERDICTS{$fp}{rev_ocsp_ep} =
+        ( grep { defined && m{^https?://} } @{ $ocsp_u || [] } ) ? 1 : 0;
   }
 
   #--- Public key -----------------------------------------------------------
@@ -8358,6 +8521,7 @@ sub decode_one
 #                                                                              #
 #   $metas = [ decode_one meta, ... ] (each ->{fields} is the model)            #
 #   $ctx   = { host => $CHECK_HOST, trust => [[store,result],..],               #
+#              combined => _combined_verdict_model() hashref (Overall assessment),#
 #              generated => 'YYYY-MM-DD HH:MM UTC' }                            #
 #------------------------------------------------------------------------------#
 sub report_pdf
@@ -8625,14 +8789,25 @@ sub report_pdf
       my $st  = $mm->{revocation} eq 'good' ? 'ok' : $mm->{revocation} eq 'revoked' ? 'bad' : 'warn';
       $section->('Revocation');
       $need->(12); $txt->font($FB,9); $txt->fillcolor($C{$st});
-      $txt->translate($ML,$y); $txt->text('CRL / OCSP: '.($lbl{$mm->{revocation}}//$mm->{revocation})); $y-=14;
+      # This line is the per-certificate CRL result; the folded CRL+OCSP verdict
+      # is in the Overall assessment section.
+      $txt->translate($ML,$y); $txt->text('CRL: '.($lbl{$mm->{revocation}}//$mm->{revocation})); $y-=14;
     }
   };
 
   # ---- compose ------------------------------------------------------------
+  # Cover badge: when trust was validated, mirror the Overall assessment (which
+  # folds trust + identity + purpose + revocation(CRL+OCSP) + CT + validity) so
+  # the badge and that section never disagree. Otherwise fall back to the leaf's
+  # own validity + CRL state.
   my $rev0    = $m0->{revocation};
-  my $vstate  = ( $F->{validity_state} ne 'valid' || ($rev0//'') eq 'revoked' ) ? 'bad'
-              : ( ($rev0//'') eq 'unknown' ) ? 'warn' : 'ok';
+  my $vstate;
+  if ( $ctx->{combined} ) {
+    $vstate = { 2 => 'ok', 1 => 'warn', 0 => 'bad' }->{ $ctx->{combined}{worst} } // 'ok';
+  } else {
+    $vstate = ( $F->{validity_state} ne 'valid' || ($rev0//'') eq 'revoked' ) ? 'bad'
+            : ( ($rev0//'') eq 'unknown' ) ? 'warn' : 'ok';
+  }
   my $verdict = $vstate eq 'bad' ? 'FAILED' : $vstate eq 'warn' ? 'CHECK' : 'VALID';
 
   $new_page->();
@@ -8799,6 +8974,33 @@ sub report_pdf
     $y-=15;
   }
   $y-=4;
+
+  # Overall assessment (C4): the same aggregate verdict shown atop the HTML trust
+  # section - a badge plus one row per evaluated dimension, each coloured by its
+  # own score so the colours are exact (not the grid's text-regex heuristic).
+  if ( $ctx->{combined} && $ctx->{combined}{dims} && @{ $ctx->{combined}{dims} } ) {
+    my $cv = $ctx->{combined};
+    my %st = ( 2 => 'ok', 1 => 'warn', 0 => 'bad' );
+    $band->('Overall assessment');
+    $need->(20);
+    $badge->( $cv->{label}, $st{ $cv->{worst} } );
+    $y -= 20;
+    my $rh = 13; $need->( $rh * ( 1 + @{ $cv->{dims} } ) + 6 );
+    $gfx->fillcolor($C{head}); $gfx->rect($ML,$y-3,$CW,$rh); $gfx->fill;
+    $txt->font($FB,8.5); $txt->fillcolor($C{label});
+    $txt->translate($ML+4,$y);   $txt->text('Check');
+    $txt->translate($ML+164,$y); $txt->text('Result');
+    $y -= $rh;
+    for my $d ( @{ $cv->{dims} } ) {
+      $need->($rh);
+      $txt->font($FN,8.5); $txt->fillcolor('#111111');
+      $txt->translate($ML+4,$y); $txt->text( $fit1->( $d->[0], $FN, 8.5, 158 ) );
+      $txt->font($FB,8.5); $txt->fillcolor( $C{ $st{ $d->[1] } } );
+      $txt->translate($ML+164,$y); $txt->text( $fit1->( $d->[2], $FB, 8.5, $CW-164-6 ) );
+      $y -= $rh; $gfx->fillcolor($C{rule}); $gfx->rect($ML,$y+$rh-4,$CW,0.4); $gfx->fill;
+    }
+    $y -= 6;
+  }
 
   if ( $ctx->{trust} && @{$ctx->{trust}} ) {
     $band->('Trust verification');
@@ -10429,9 +10631,114 @@ sub _parse_sclient_session
   {
     my ($cs) = $t =~ /Cert Status:\s*(\w+)/i;
     $o{staple} = defined $cs ? lc($cs) : 'present';
+    # D2: capture the stapled response's own assertions so they can be verified
+    # (binding to the served leaf + freshness) rather than taken on trust. These
+    # come from the Basic OCSP Response that openssl prints under -status.
+    $o{staple_serial}  = $1 if $t =~ /Serial Number:\s*([0-9A-Fa-f:]+)/;
+    $o{staple_thisupd} = _parse_openssl_date($1) if $t =~ /This Update:\s*(.+?GMT)/;
+    $o{staple_nextupd} = _parse_openssl_date($1) if $t =~ /Next Update:\s*(.+?GMT)/;
+    $o{staple_produced}= _parse_openssl_date($1) if $t =~ /Produced At:\s*(.+?GMT)/;
   }
   elsif ( $t =~ /OCSP Response Status:/i ) { $o{staple} = 'present'; }
   return \%o;
+}
+
+# D2: validate the handshake-stapled OCSP response instead of taking openssl's
+# one-line Cert Status at face value. From the fields the staple itself carries
+# (parsed above) this checks three things a conforming TLS client would:
+#   * binding   - the response's certID serial is the SERVED leaf's serial, not
+#                 some other (possibly cached/good) certificate's;
+#   * freshness - now lies within [thisUpdate, nextUpdate] (a stale staple is as
+#                 good as none to an enforcing client), and producedAt is sane;
+#   * status    - good / revoked / unknown.
+# Signature validation of the stapled bytes is handled by openssl during the
+# handshake (it parses the Basic OCSP Response); this layer adds the binding and
+# freshness checks openssl's -status text does not surface. Pure function over
+# the parsed values so it is unit-testable without a live handshake. Returns
+# ( overall_ok, \@rows ) where each row is [ label, detail, state ] with state
+# one of '' (ok), 'warn', 'bad' - matching server_report_rows' row shape.
+sub _staple_verify
+{
+  my (%a) = @_;    # staple, serial_staple, serial_leaf, thisupd, nextupd, produced, now
+  my $now = defined $a{now} ? $a{now} : time();
+  my @rows;
+  my $ok = 1;
+
+  # Certificate binding: the stapled response must be ABOUT the served leaf.
+  if ( length( $a{serial_staple} // '' ) && length( $a{serial_leaf} // '' ) )
+  {
+    ( my $ss = $a{serial_staple} ) =~ s/[\s:]//g;
+    if ( _hexnorm($ss) eq _hexnorm( $a{serial_leaf} ) )
+    {
+      push @rows, [ 'Stapled OCSP binding', 'matches the served certificate', '' ];
+    }
+    else
+    {
+      $ok = 0;
+      push @rows, [ 'Stapled OCSP binding',
+                    'serial does NOT match the served certificate '
+                  . "\x{2013} the stapled response is for a different certificate", 'bad' ];
+    }
+  }
+
+  # Freshness: an enforcing client rejects a staple outside its validity window.
+  if ( defined $a{thisupd} && $now + 300 < $a{thisupd} )   # 5-min skew allowance
+  {
+    $ok = 0;
+    push @rows, [ 'Stapled OCSP freshness',
+                  'thisUpdate is in the future (clock skew or an invalid response)', 'bad' ];
+  }
+  elsif ( defined $a{nextupd} && $now - 300 > $a{nextupd} )
+  {
+    $ok = 0;
+    my $ago = int( ( $now - $a{nextupd} ) / 86400 );
+    push @rows, [ 'Stapled OCSP freshness',
+                  "stale \x{2013} past nextUpdate"
+                . ( $ago > 0 ? " by $ago day" . ( $ago == 1 ? '' : 's' ) : '' )
+                . '; enforcing clients may reject it', 'bad' ];
+  }
+  elsif ( defined $a{thisupd} || defined $a{nextupd} )
+  {
+    my $win = defined $a{nextupd}
+        ? ( 'valid until ' . gmtime( $a{nextupd} ) . ' GMT' )
+        : 'produced ' . ( defined $a{thisupd} ? gmtime( $a{thisupd} ) . ' GMT' : '' );
+    push @rows, [ 'Stapled OCSP freshness', "current ($win)", '' ];
+  }
+  else
+  {
+    push @rows, [ 'Stapled OCSP freshness',
+                  'no validity window in the response', 'warn' ];
+  }
+
+  # Status is the headline, but a revoked/unknown staple fails the verdict.
+  if ( defined $a{staple} )
+  {
+    if    ( $a{staple} eq 'revoked' ) { $ok = 0; }
+    elsif ( $a{staple} eq 'unknown' ) { $ok = 0; }
+  }
+
+  return ( $ok, \@rows );
+}
+
+# Reduce a handshake staple to a revocation signal for the Overall assessment, so
+# a stapled "good" counts even when the OCSP box was not ticked (it came free with
+# the handshake). 'revoked' is authoritative; 'good' is adopted only once its
+# binding and freshness validate (via _staple_verify); anything else yields undef
+# (no usable signal). Pure - the caller supplies the leaf's normalised serial.
+sub _staple_revocation_state
+{
+  my ( $info, $leaf_serial ) = @_;
+  return undef unless $info && defined $info->{staple};
+  return 'revoked' if $info->{staple} eq 'revoked';
+  return undef     unless $info->{staple} eq 'good';
+  my ($ok) = _staple_verify(
+      staple        => $info->{staple},
+      serial_staple => $info->{staple_serial},
+      serial_leaf   => $leaf_serial,
+      thisupd       => $info->{staple_thisupd},
+      nextupd       => $info->{staple_nextupd},
+      produced      => $info->{staple_produced} );
+  return $ok ? 'good' : undef;
 }
 
 # Parse `s_client -trace` output for the algorithm lists the CLIENT advertised in
@@ -10772,6 +11079,24 @@ sub server_report_rows
       push @r, [ 'Must-staple',
                  'set, but the server stapled no OCSP response '
                . "\x{2013} enforcing clients will fail the connection", 'warn' ];
+    }
+    # D2: when a response was actually stapled, validate it (binding + freshness)
+    # rather than reporting the responder's claimed status unchecked.
+    if ( $info->{staple} ne 'none' && $ders && @$ders )
+    {
+      my $leaf_serial = eval {
+        my $x = Crypt::X509->new( cert => $ders->[0] );
+        ( $x && !$x->error ) ? _serial_to_hexnorm( "" . $x->serial ) : undef;
+      };
+      my ( undef, $srows ) = _staple_verify(
+          staple        => $info->{staple},
+          serial_staple => $info->{staple_serial},
+          serial_leaf   => $leaf_serial,
+          thisupd       => $info->{staple_thisupd},
+          nextupd       => $info->{staple_nextupd},
+          produced      => $info->{staple_produced},
+      );
+      push @r, @$srows;
     }
   }
   push @r, [ 'Handshake + fetch', _fmt_secs( $o{fetch_time} ) ]
@@ -20994,6 +21319,168 @@ sub chain_validity
 # render a "Trust verification" section: for each end-entity leaf, a table of
 # TRUSTED / UNTRUSTED against EVERY available trust store, plus one validity and
 # one browser-distrust note. Gated by the "Validate trust" checkbox.
+# Combined validation verdict (C4): fold the chain-trust result together with the
+# leaf checks decode_one recorded for this certificate (identity, purpose,
+# revocation, CT policy, validity) into one "Overall assessment" box, so a reader
+# gets a single aggregate verdict without reconciling the separate rows by hand.
+# Each present dimension is scored fail (0) / caution (1) / ok (2); the overall
+# verdict is the worst score among the dimensions that were actually evaluated.
+# Display only - it summarises the other panels and changes no verdict itself.
+# Combine the CRL and OCSP revocation signals for one leaf into a single verdict
+# for the Overall assessment. The point is to stop treating "no revocation
+# endpoint published" (a certificate property - increasingly normal as CAs move
+# revocation out of client-fetched CRL/OCSP into browser-pushed sets) as a
+# caution, and to fold BOTH sources so a good OCSP answer is not hidden behind an
+# absent CRL. A 'revoked' from either source is authoritative; a 'good' from
+# either source clears it. Pure function (no I/O), so it is unit-testable.
+#   crl       : 'good'|'revoked'|'unknown'|undef   (CRL result, if the check ran)
+#   crl_dp    : bool - the certificate publishes a CRL distribution point
+#   ocsp      : 'good'|'revoked'|'unknown'|'warning'|'error'|'none'|undef
+#   ocsp_ep   : bool - the certificate publishes an OCSP responder URL
+#   staple    : 'good'|'revoked'|undef - a VALIDATED handshake-stapled OCSP
+#               response (online tool); 'good' only once binding+freshness pass
+#   muststaple: bool - RFC 7633 must-staple is set
+# returns one of: 'good' | 'revoked' | 'not_published' | 'unchecked'
+sub _combine_revocation
+{
+  my (%a) = @_;
+  my $crl    = $a{crl}    // '';
+  my $ocsp   = $a{ocsp}   // '';
+  my $staple = $a{staple} // '';
+  return 'revoked' if $crl eq 'revoked' || $ocsp eq 'revoked' || $staple eq 'revoked';
+  return 'good'    if $crl eq 'good'    || $ocsp eq 'good'    || $staple eq 'good';
+  # No definitive answer from either source. If the certificate publishes any
+  # revocation endpoint, the status genuinely could not be determined (a
+  # caution); if it publishes none, there was simply nothing to check.
+  return 'unchecked' if $a{crl_dp} || $a{ocsp_ep};
+  return 'unchecked' if $a{muststaple};   # relies on a staple this view cannot see
+  return 'not_published';
+}
+
+# Compute the combined-verdict MODEL (no markup) so the HTML box and the PDF
+# report render the same thing. Returns undef when nothing was evaluated, else
+#   { worst => 0|1|2,                       # 0 fail, 1 caution, 2 ok
+#     label => 'VALID - all checks passed' | 'VALID WITH CAUTIONS' | 'NOT VALID',
+#     dims  => [ [ 'Trust', score, 'detail' ], ... ] }
+# with each dimension's detail as plain text (no HTML entities), reusable in both
+# renderers.
+sub _combined_verdict_model
+{
+  my ( $der, $results, $validity ) = @_;
+  my $v = $REQ_LEAF_VERDICTS{ _fp($der) } || {};
+
+  # ( score, short label ) per evaluated dimension; undef dimension = not checked.
+  my @dims;
+
+  # Trust (chain): derived from the per-store results and the chain-wide validity.
+  {
+    my ( $score, $label );
+    if ( length $validity )
+    {
+      ( $score, $label ) = ( 0, 'chain ' . $validity );
+    }
+    else
+    {
+      my $any_trusted  = grep { ( $_->{verdict} // '' ) eq 'TRUSTED' } @$results;
+      my $any_rejected = grep { ( $_->{verdict} // '' ) eq 'REJECTED' } @$results;
+      my $any_distrust = grep { ( $_->{verdict} // '' ) =~ /DISTRUST/i } @$results;
+      ( $score, $label ) =
+            $any_trusted  ? ( $any_distrust ? ( 1, 'trusted (some stores distrust)' ) : ( 2, 'trusted' ) )
+          : $any_rejected ? ( 0, 'path rejected' )
+          :                 ( 1, 'no trusted path (internal/unknown root)' );
+    }
+    push @dims, [ 'Trust', $score, $label ];
+  }
+
+  # Identity (hostname vs SAN/CN) - only when a host was supplied.
+  if ( defined $v->{identity} )
+  {
+    push @dims, $v->{identity} eq 'pass'
+        ? [ 'Identity', 2, 'matches' ]
+        : [ 'Identity', 0, 'does NOT match' ];
+  }
+  # Purpose (EKU/KU vs requested use) - only when a purpose was supplied.
+  if ( defined $v->{purpose} )
+  {
+    push @dims, $v->{purpose} eq 'pass'
+        ? [ 'Purpose', 2, 'suitable' ]
+        : [ 'Purpose', 0, 'not suitable' ];
+  }
+  # Revocation - folded CRL + OCSP (see _combine_revocation). "not published" is
+  # informational (not a caution); "could not be determined" is the real caution.
+  if ( defined $v->{revocation} )
+  {
+    my %r = ( good          => [ 2, 'not revoked' ],
+              revoked       => [ 0, 'REVOKED' ],
+              not_published => [ 2, 'no revocation endpoint published', 1 ],
+              unchecked     => [ 1, 'could not be determined' ],
+              unknown       => [ 1, 'status unknown' ] );   # legacy fallback
+    my $rr = $r{ $v->{revocation} } || [ 1, 'status unknown' ];
+    push @dims, [ 'Revocation', @$rr ];
+  }
+  # CT policy (advisory, never a trust gate) - caution, not fail, when short.
+  if ( defined $v->{ct} )
+  {
+    my %c = ( compliant => [ 2, 'compliant' ], noncompliant => [ 1, 'below Chrome policy' ],
+              indeterminate => [ 1, 'indeterminate' ] );
+    my $cc = $c{ $v->{ct} } || [ 1, 'indeterminate' ];
+    push @dims, [ 'CT policy', @$cc ];
+  }
+  # Validity (leaf dates) - always recorded by decode_one.
+  if ( defined $v->{validity} )
+  {
+    my %d = ( valid => [ 2, 'in date' ], expiring => [ 1, 'expires soon' ],
+              expired => [ 0, 'EXPIRED' ], notyet => [ 0, 'not yet valid' ] );
+    my $dd = $d{ $v->{validity} } || [ 1, $v->{validity} ];
+    push @dims, [ 'Validity', @$dd ];
+  }
+
+  return undef unless @dims;
+
+  my ( $worst, $has_info ) = ( 2, 0 );
+  for my $d (@dims) { $worst = $d->[1] if $d->[1] < $worst; $has_info ||= ( $d->[3] ? 1 : 0 ); }
+  my $label =
+        $worst == 0 ? 'NOT VALID'
+      : $worst == 1 ? 'VALID WITH CAUTIONS'
+      : $has_info   ? 'VALID'                      # ok, but a check was n/a (e.g. no revocation endpoint)
+      :               'VALID - all checks passed';
+
+  return { worst => $worst, label => $label, dims => \@dims };
+}
+
+# Render a combined-verdict MODEL as the HTML "Overall assessment" box. Takes the
+# model (or undef) so trust_section can capture the same model for report_pdf.
+sub _combined_verdict_html
+{
+  my ($m) = @_;
+  return '' unless $m;
+
+  my %vcls = ( 2 => 'st-success', 1 => 'rev-unknown', 0 => 'st-failed' );
+  my %icon = ( 2 => '&#10003; ', 1 => '&#9888; ', 0 => '&#10007; ' );
+  my $vlabel = $icon{ $m->{worst} } . esc( $m->{label} );
+
+  my $chips = join( ' &middot; ',
+      map { esc( $_->[0] ) . ': '
+          . qq{<span class="} . $vcls{ $_->[1] } . qq{">} . esc( $_->[2] ) . qq{</span>} }
+      @{ $m->{dims} } );
+
+  return qq{<table class="kv cv-combined">\n}
+       . qq{<tr><th>Overall assessment</th><td>}
+       . qq{<span class="$vcls{$m->{worst}} cv-verdict">$vlabel</span>}
+       . qq{<div class="rev-detail cv-dims">$chips</div>}
+       . qq{<div class="rev-detail cv-note">Aggregate of the checks run for this }
+       . qq{certificate; it summarises the panels below and is not itself a }
+       . qq{browser's decision.</div>}
+       . qq{</td></tr>\n</table>\n};
+}
+
+# Convenience wrapper: compute the model and render the HTML box in one call.
+sub _combined_verdict_box
+{
+  my ( $der, $results, $validity ) = @_;
+  return _combined_verdict_html( _combined_verdict_model( $der, $results, $validity ) );
+}
+
 sub trust_section
 {
   my $meta = shift;
@@ -21249,7 +21736,35 @@ sub trust_section
         ? qq{<p class="rev-detail" style="margin:.7em 0 .2em"><strong>}
           . esc( chain_label( $leaf->{cn} ) || 'certificate' ) . qq{</strong></p>\n}
         : '';
-    $blocks .= $head . qq{<table class="kv">\n$rows</table>\n} . $notes;
+    # Finalise the revocation dimension for the Overall assessment: fold the live
+    # OCSP result (memoised; queried here only if OCSP was requested) into the CRL
+    # signals decode_one recorded, so a good OCSP answer is not hidden behind an
+    # absent CRL and "no endpoint published" is not mistaken for a caution.
+    {
+      my $fp  = _fp( $leaf->{der} );
+      my $sig = $REQ_LEAF_VERDICTS{$fp};
+      if ( $sig && exists $sig->{rev_crl_dp} )          # a revocation check ran
+      {
+        my $ocsp_state;
+        if ($OCSP_PRIME_WANTED)
+        {
+          my $t0 = _now();
+          ( $ocsp_state ) = ocsp_check( $leaf->{der}, [ map { $_->{der} } @c ] );
+          $OCSP_TIME += _now() - $t0;
+        }
+        $sig->{revocation} = _combine_revocation(
+            crl        => $sig->{rev_crl},
+            crl_dp     => $sig->{rev_crl_dp},
+            ocsp       => $ocsp_state,
+            ocsp_ep    => $sig->{rev_ocsp_ep},
+            staple     => $sig->{rev_staple},   # online: a validated handshake staple
+            muststaple => _must_staple( $leaf->{der} ) );
+      }
+    }
+    my $cmodel = _combined_verdict_model( $leaf->{der}, \@results, $validity );
+    $PDF_COMBINED_FP{ _fp( $leaf->{der} ) } = $cmodel if $cmodel;   # for report_pdf
+    my $combined = _combined_verdict_html( $cmodel );
+    $blocks .= $head . $combined . qq{<table class="kv">\n$rows</table>\n} . $notes;
   }
 
   return qq{<div class="tool-section">\n}
@@ -21778,6 +22293,36 @@ elsif ( length( $query->param('p_host') // '' ) )
         }
 
         print $h;
+
+        # Fold a VALIDATED handshake-stapled OCSP response into the served leaf's
+        # revocation signal, so the Overall assessment reflects it even when the
+        # OCSP box was not ticked (the staple arrived with the handshake). Done
+        # before chain_controls, which finalises the revocation dimension.
+        if ( $ders && @$ders && $info )
+        {
+          my $leaf_serial = eval {
+            my $x = Crypt::X509->new( cert => $ders->[0] );
+            ( $x && !$x->error ) ? _serial_to_hexnorm( "" . $x->serial ) : undef;
+          };
+          my $sv = _staple_revocation_state( $info, $leaf_serial );
+          if ( defined $sv )
+          {
+            my $fp = _fp( $ders->[0] );
+            $REQ_LEAF_VERDICTS{$fp}{rev_staple} = $sv;
+            # Ensure the revocation dimension is included even when no CRL/OCSP box
+            # was ticked: record the leaf's endpoint presence if decode_one did not.
+            unless ( exists $REQ_LEAF_VERDICTS{$fp}{rev_crl_dp} )
+            {
+              my $d  = eval { Crypt::X509->new( cert => $ders->[0] ) };
+              my @dp = ( $d && !$d->error ) ? crl_urls_of($d) : ();
+              my ($ou) = _aia_urls( $ders->[0] );
+              $REQ_LEAF_VERDICTS{$fp}{rev_crl_dp}  = ( @dp ? 1 : 0 );
+              $REQ_LEAF_VERDICTS{$fp}{rev_ocsp_ep} =
+                  ( grep { defined && m{^https?://} } @{ $ou || [] } ) ? 1 : 0;
+            }
+          }
+        }
+
         print chain_controls( $meta );
         emit_pdf_report_button( $query, $meta,
             host   => "$host:$port",

@@ -8,7 +8,9 @@ use Test::More;
 use FindBin ();
 require "$FindBin::Bin/testlib.pl";
 
-main::load_decls('sub _parse_sclient_session', 'sub _sclient_err');
+main::load_decls('sub _parse_sclient_session', 'sub _sclient_err',
+                 'sub _parse_openssl_date', 'sub _staple_verify', 'sub _hexnorm',
+                 'sub _staple_revocation_state');
 
 # stapled, status good. Includes the handshake-summary lines openssl prints
 # before SSL-Session: the ephemeral key group and the peer signature type.
@@ -155,5 +157,96 @@ like( _sclient_err('error:...:wrong version number'),
 # empty input is safe
 is_deeply( _parse_sclient_session(''), {}, 'empty input -> empty hash' );
 is_deeply( _parse_sclient_session(undef), {}, 'undef input -> empty hash' );
+
+# --- D2: stapled OCSP response fields are parsed for verification -----------
+my $full = <<'OUT';
+CONNECTED(00000003)
+OCSP response:
+======================================
+OCSP Response Data:
+    OCSP Response Status: successful (0x0)
+    Response Type: Basic OCSP Response
+    Cert Status: good
+    This Update: Dec 25 00:00:00 2026 GMT
+    Next Update: Jan  1 00:00:00 2027 GMT
+    Produced At: Dec 25 00:00:00 2026 GMT
+    Certificate ID:
+      Serial Number: 0A1B2C3D
+---
+SSL-Session:
+    Protocol  : TLSv1.3
+    Cipher    : TLS_AES_256_GCM_SHA384
+OUT
+my $fs = _parse_sclient_session($full);
+is( $fs->{staple}, 'good', 'D2: staple status good' );
+is( $fs->{staple_serial}, '0A1B2C3D', 'D2: stapled serial parsed' );
+is( $fs->{staple_thisupd}, _parse_openssl_date('Dec 25 00:00:00 2026 GMT'),
+    'D2: thisUpdate parsed to epoch' );
+is( $fs->{staple_nextupd}, _parse_openssl_date('Jan  1 00:00:00 2027 GMT'),
+    'D2: nextUpdate parsed to epoch' );
+ok( defined $fs->{staple_produced}, 'D2: producedAt parsed' );
+
+# --- D2: _staple_verify validates binding + freshness + status -------------
+my $NOW = 1_000_000_000;      # fixed clock for deterministic windows
+{
+  my ( $ok, $rows ) = _staple_verify(
+      staple => 'good', serial_staple => '0A1B2C3D', serial_leaf => '0a1b2c3d',
+      thisupd => $NOW - 3600, nextupd => $NOW + 86400, now => $NOW );
+  ok( $ok, 'D2: matching serial + fresh + good -> verified' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP binding' && $_->[2] eq '' } @$rows ),
+      'D2: binding row is OK' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP freshness' && $_->[2] eq '' } @$rows ),
+      'D2: freshness row is OK' );
+}
+{
+  my ( $ok, $rows ) = _staple_verify(
+      staple => 'good', serial_staple => 'DEADBEEF', serial_leaf => '0A1B2C3D',
+      thisupd => $NOW - 3600, nextupd => $NOW + 86400, now => $NOW );
+  ok( !$ok, 'D2: serial mismatch -> not verified' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP binding' && $_->[2] eq 'bad' } @$rows ),
+      'D2: binding row flags the mismatch' );
+}
+{
+  my ( $ok, $rows ) = _staple_verify(
+      staple => 'good', serial_staple => '0A1B2C3D', serial_leaf => '0A1B2C3D',
+      thisupd => $NOW - 200000, nextupd => $NOW - 86400, now => $NOW );
+  ok( !$ok, 'D2: past nextUpdate -> not verified (stale)' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP freshness' && $_->[2] eq 'bad' } @$rows ),
+      'D2: freshness row flags the stale response' );
+}
+{
+  my ( $ok ) = _staple_verify(
+      staple => 'revoked', serial_staple => '0A1B2C3D', serial_leaf => '0A1B2C3D',
+      thisupd => $NOW - 3600, nextupd => $NOW + 86400, now => $NOW );
+  ok( !$ok, 'D2: revoked staple -> not verified' );
+}
+{
+  # No window present: freshness is a caution, not a hard failure, if good+bound.
+  my ( $ok, $rows ) = _staple_verify(
+      staple => 'good', serial_staple => '0A1B2C3D', serial_leaf => '0A1B2C3D',
+      now => $NOW );
+  ok( $ok, 'D2: good + bound but no window -> still verified' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP freshness' && $_->[2] eq 'warn' } @$rows ),
+      'D2: missing window -> caution' );
+}
+
+# --- D2b: _staple_revocation_state reduces a staple to a revocation signal ---
+# _staple_verify defaults its clock to time(); use a window that brackets any
+# real run time (2001..2096) so freshness passes without stubbing the builtin.
+{
+  my $info = { staple => 'good', staple_serial => '0A1B2C3D',
+               staple_thisupd => 1_000_000_000, staple_nextupd => 4_000_000_000 };
+  is( _staple_revocation_state( $info, '0a1b2c3d' ), 'good',
+      'staple->rev: validated good staple -> good' );
+  # Serial mismatch fails binding -> no usable signal.
+  is( _staple_revocation_state( $info, 'DEADBEEF' ), undef,
+      'staple->rev: good staple that does not bind -> undef' );
+}
+is( _staple_revocation_state( { staple => 'revoked' }, '0A1B2C3D' ), 'revoked',
+    'staple->rev: a revoked staple is authoritative (no binding needed)' );
+is( _staple_revocation_state( { staple => 'none' }, '0A1B2C3D' ), undef,
+    'staple->rev: no staple -> undef' );
+is( _staple_revocation_state( undef, '0A1B2C3D' ), undef,
+    'staple->rev: no info -> undef' );
 
 done_testing();

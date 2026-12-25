@@ -1,4 +1,4 @@
-decode_cer version 1.4.6
+decode_cer version 1.4.7
 
 decode_cer
 ==========
@@ -95,9 +95,13 @@ Scope and trust model
 
 decode_cer is a self-hosted inspection toolbox — not a certificate authority and
 not a browser. It reads, inspects, converts and cross-checks certificates and
-related PKI objects; it makes no third-party service calls and issues no
-certificates. Knowing exactly what its trust verdict does — and does not — mean
-keeps it from being mistaken for a browser-grade path validator.
+related PKI objects; its core decoding and trust checks run fully offline, and
+it issues no certificates. The only outbound connections are the opt-in
+revocation (OCSP/CRL), AIA issuer-chasing and live-server checks, and
+trust-store priming (prime_trust.pl) — each off by default and each
+SSRF-guarded; nothing else leaves the host. Knowing exactly what its trust
+verdict does — and does not — mean keeps it from being mistaken for a
+browser-grade path validator.
 
 What the trust verdict means. For each root store (Mozilla, Chrome, Microsoft,
 Apple, and any customer store) the tool reports store membership + a
@@ -124,11 +128,15 @@ and the full extension set.
 - Browser-specific acceptance policy — it reports store membership, not any
   single browser's full accept/reject decision.
 - Certificate Transparency enforcement — each embedded SCT's signature is
-  verified against the CT log list (display only, when primed), and Chrome's
-  SCTNotAfter distrust is applied, but the CT policy (SCT count/diversity, log
-  qualification, inclusion proofs) is not evaluated: the SCT badge says
-  "signature valid", never "CT compliant", and it never changes the trust
-  verdict.
+  verified against the CT log list (when primed), and Chrome's SCTNotAfter
+  distrust is applied to the trust verdict. The browser CT policy (SCT
+  count-by-lifetime, log qualification and operator diversity) is assessed and
+  shown separately as a compliant / not-compliant / indeterminate verdict, but
+  it is an assessment, not enforcement: it never changes the trust verdict, a
+  browser may decide differently, and inclusion-proof verification and
+  handshake/OCSP-delivered SCTs remain out of scope. So the SCT badge reports
+  signature validity, and the separate CT-policy line reports decode_cer's read
+  of the policy — neither is a browser's final accept/reject.
 - Full certificate-policy-tree processing — policy OIDs are decoded and their
   leaf→root continuity is shown, but policy mappings/constraints and the valid-
   policy-tree are not processed (open item). EKU nesting and
@@ -927,6 +935,22 @@ under Certificate policies: why the full RFC 5280 §6.1 tree is not implemented.
     DISTRUSTED is the one case where the tool does fold in a known browser
     rejection, from its curated/primed distrust data. Treat the table as a
     strong indicator, and the DISTRUSTED/REJECTED notes as the actionable ones.
+
+Overall assessment (the one aggregate row). Above the per-store table, each leaf
+opens with a single Overall assessment — VALID, VALID WITH CAUTIONS or NOT VALID
+— that does fold together the separate checks that actually ran for that
+certificate: chain trust, service-identity match, purpose suitability,
+revocation, CT policy and validity (worst dimension wins). It is a reading aid
+that summarises the panels below, not itself a browser's decision, and it is
+shown identically in the PDF report (whose cover badge mirrors it). Its
+revocation input folds the CRL and OCSP results — and, in the live-server check,
+a validated handshake-stapled OCSP response — so a good from any source counts
+(a modern leaf with no CRL but a good OCSP status reads VALID). A certificate
+that simply publishes no revocation endpoint is shown as no revocation endpoint
+published — informational, not a caution, since CAs increasingly move revocation
+to browser-pushed sets — and is kept distinct from could not be determined (an
+endpoint exists but gave no answer), which is a caution, as is RFC 7633
+must-staple with no reachable status.
 
 JWK / JWKS decode. The JWK viewer parses the JSON, analyses each key, and — when
 a key carries an x5c chain — hands the embedded certificate to the very same

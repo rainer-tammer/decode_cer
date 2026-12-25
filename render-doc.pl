@@ -20,6 +20,25 @@
 use strict;
 use warnings;
 use Text::Wrap ();
+use MIME::Base64 ();
+
+# Favicon shared with the app (decode_cer.mpl's _favicon_link): an inline data:
+# URI so every rendered doc declares an icon and browsers stop probing
+# /favicon.ico (which 404s in the server log, with the doc as referer). The glyph
+# is tiny and self-contained - nothing to deploy and no extra request.
+our $FAVICON_LINK = do {
+    my $svg = q{<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50">}
+            . q{<defs><linearGradient id="ctbLogo" x1="0" y1="0" x2="1" y2="1">}
+            . q{<stop offset="0" stop-color="#2a6fc4"/><stop offset="1" stop-color="#164a8f"/>}
+            . q{</linearGradient></defs>}
+            . q{<rect x="1" y="1" width="48" height="48" rx="11" fill="url(#ctbLogo)"/>}
+            . q{<path d="M18.5 24 V19 a6.5 6.5 0 0 1 13 0 V24" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>}
+            . q{<rect x="14" y="23" width="22" height="16" rx="3.5" fill="#fff"/>}
+            . q{<path d="M20.3 31.6 l3 3 l6.2 -7" fill="none" stroke="#1a7f37" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>}
+            . q{</svg>};
+    qq{<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,}
+        . MIME::Base64::encode_base64( $svg, '' ) . q{">};
+};
 
 # ---- HTML escaping (matches Python html.escape(quote=True)) ---------------
 sub esc {
@@ -671,6 +690,7 @@ if (looks_like_license($README_IN)) {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>$brand_e &mdash; $title_e</title>
+$FAVICON_LINK
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght\@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght\@400;500;600&display=swap" rel="stylesheet">
@@ -1359,6 +1379,7 @@ my $page = <<"PAGE";
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>$page_title</title>
+$FAVICON_LINK
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght\@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght\@400;500;600&display=swap" rel="stylesheet">
