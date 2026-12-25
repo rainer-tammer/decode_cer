@@ -731,9 +731,9 @@ cpan Crypt::OpenSSL::X509</code></pre>
 <section id="optional-a-newer-cryptx-ssh-key-tools">
 <div class="section-kicker">13</div>
 <h2>Optional: a newer CryptX (SSH Key-tools)</h2>
-<p><code>CryptX</code> (the <code>Crypt::PK::<em></code>, <code>Crypt::Mode::CBC</code>, ... modules) is required for the optional <strong>SSH Key-tools</strong> (<code>ENABLE_SSH_KEY = 1</code>) &amp;ndash; decoding, generating and converting SSH keys is done entirely with CryptX. SLES 15 SP7 already ships <code>perl-CryptX</code>, but the stock build is <strong>too old</strong> for the SSH Key-tools, so <code>make test</code> skips <code>t/97-sshkey.t</code> with </em>&quot;CryptX (Crypt::PK::<em> / Crypt::Mode::CBC / ...) not installed&quot;</em> and the SSH tiles stay hidden. <strong>CryptX 0.093</strong> (RPM <code>perl-CryptX-0.93.0</code>) or newer fixes it.</p>
+<p><code>CryptX</code> (the <code>Crypt::PK::*</code>, <code>Crypt::Mode::CBC</code>, ... modules) is required for the optional <strong>SSH Key-tools</strong> (<code>ENABLE_SSH_KEY = 1</code>) &ndash; decoding, generating and converting SSH keys is done entirely with CryptX. SLES 15 SP7 already ships <code>perl-CryptX</code>, but the stock build is <strong>too old</strong> for the SSH Key-tools, so <code>make test</code> skips <code>t/97-sshkey.t</code> with <em>&quot;CryptX (Crypt::PK::</em> / Crypt::Mode::CBC / ...) not installed&quot;* and the SSH tiles stay hidden. <strong>CryptX 0.093</strong> (RPM <code>perl-CryptX-0.93.0</code>) or newer fixes it.</p>
 <h3 id="sles-15-sp7">SLES 15 SP7</h3>
-<p>The newer build is in <strong>SUSE Package Hub</strong> / the <code>devel:languages:perl</code> OBS project (the same one used above). Ask zypper first &amp;ndash; it reports the update candidate and its exact RPM name:</p>
+<p>The newer build is in <strong>SUSE Package Hub</strong> / the <code>devel:languages:perl</code> OBS project (the same one used above). Ask zypper first &ndash; it reports the update candidate and its exact RPM name:</p>
 <span class="file-label">code</span>
 <pre><code>zypper install perl-CryptX
 <span class="c">#   -&gt; &#x27;perl-CryptX&#x27; is already installed, but an update candidate from</span>
@@ -754,7 +754,7 @@ cpan Crypt::OpenSSL::X509</code></pre>
 <p><code>Crypt::Argon2</code> is needed <strong>only</strong> for the optional <strong>SSH Key-tools</strong> (<code>ENABLE_SSH_KEY = 1</code>) when writing a <strong>PuTTY PPK v3</strong> file with a passphrase (the Argon2id KDF). Without it the tool still runs and an encrypted v3 request degrades to a v2-encrypted <code>.ppk</code>, so you only need this if you enable that feature and want PPK v3 encryption.</p>
 <p>Unlike the two modules above, it needs <strong>no OBS repository and no system Argon2 package</strong>: the CPAN distribution <strong>bundles its own copy of libargon2</strong> and compiles it privately, so it builds with nothing more than a C toolchain. No <code>libargon2</code>/<code>libargon2-devel</code> has to be installed.</p>
 <h3 id="sles-15-sp7">SLES 15 SP7</h3>
-<p>Unlike CryptX, there is <strong>no <code>perl-Crypt-Argon2</code> RPM</strong> in the SLES 15 SP7 repos (including SUSE Package Hub and the <code>devel:languages:perl</code> OBS project) &amp;ndash; <code>zypper install perl-Crypt-Argon2</code> reports <em>&quot;Package &#x27;perl-Crypt-Argon2&#x27; not found&quot;</em>. Install it from CPAN instead, which is confirmed to build cleanly:</p>
+<p>Unlike CryptX, there is <strong>no <code>perl-Crypt-Argon2</code> RPM</strong> in the SLES 15 SP7 repos (including SUSE Package Hub and the <code>devel:languages:perl</code> OBS project) &ndash; <code>zypper install perl-Crypt-Argon2</code> reports <em>&quot;Package &#x27;perl-Crypt-Argon2&#x27; not found&quot;</em>. Install it from CPAN instead, which is confirmed to build cleanly:</p>
 <span class="file-label">code</span>
 <pre><code>zypper in gcc make            # C toolchain, if not already present
 cpanm Crypt::Argon2</code></pre>

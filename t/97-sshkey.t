@@ -42,7 +42,7 @@ main::load_decls(
     'sub _ssh_have_argon2',
     'sub conv_rand_token',
     'sub _ssh_fp', 'sub _ssh_keybits', 'sub _ssh_pub_info',
-    'sub _ssh_openssh_v1_pub', 'sub _ssh_decode_meta',
+    'sub _ssh_openssh_v1_pub', 'sub _ssh_sk_app', 'sub _ssh_sk_flags', 'sub _ssh_decode_meta',
 );
 
 my $have_argon2 = eval { require Crypt::Argon2; 1 } ? 1 : 0;
@@ -235,5 +235,87 @@ is( ( main::_ssh_rate_from_meta('ssh-rsa','RSA (2048-bit)') )[0], 'legacy', 'met
 is( ( main::_ssh_rate_from_meta('ecdsa-sha2-nistp384','ECDSA nistp384 (384-bit)') )[1], 192, 'meta P-384' );
 is( ( main::_ssh_rate_from_meta('ssh-ed25519','Ed25519 (255-bit)') )[0], 'good', 'meta Ed25519' );
 is( scalar( main::_ssh_rate_from_meta('ssh-unknown','') ), undef, 'unknown alg -> no rating' );
+
+# ---- FIDO / security-key (sk-*) public keys -------------------------------
+# A real sk key is minted on a hardware authenticator; the public blob is plain
+# wire format (type, key material, application), so we build valid ones here and
+# check the decoder labels, rates and extracts the FIDO application.
+{
+    require MIME::Base64;
+    require Crypt::PK::Ed25519;
+    require Crypt::PK::ECC;
+
+    my $k    = Crypt::PK::Ed25519->new; $k->generate_key;
+    my $sked = _ssh_str('sk-ssh-ed25519@openssh.com')
+             . _ssh_str( $k->export_key_raw('public') ) . _ssh_str('ssh:');
+    my $line = 'sk-ssh-ed25519@openssh.com '
+             . MIME::Base64::encode_base64( $sked, '' ) . ' alice@yubikey';
+    my $m = _ssh_decode_meta( $line, '' );
+    ok( $m, 'sk-ssh-ed25519 public key decodes' );
+    is( $m->{alg}, 'sk-ssh-ed25519@openssh.com', 'sk-ed25519 key type' );
+    like( $m->{size}, qr/Ed25519-SK.*FIDO/,       'sk-ed25519 labelled as a FIDO security key' );
+    is( $m->{app}, 'ssh:',                         'sk-ed25519 FIDO application extracted' );
+    is( $m->{comment}, 'alice@yubikey',            'sk-ed25519 comment preserved' );
+    my ( $tier, undef, $note ) = _ssh_rate_from_meta( $m->{alg}, $m->{size} );
+    is( $tier, 'good',                             'sk-ed25519 rated good' );
+    like( $note, qr/hardware-backed \(FIDO\)/,     'sk-ed25519 rating notes hardware-backed' );
+
+    my $e    = Crypt::PK::ECC->new; $e->generate_key('secp256r1');
+    my $skec = _ssh_str('sk-ecdsa-sha2-nistp256@openssh.com') . _ssh_str('nistp256')
+             . _ssh_str( $e->export_key_raw('public') ) . _ssh_str('ssh:');
+    my $line2 = 'sk-ecdsa-sha2-nistp256@openssh.com '
+              . MIME::Base64::encode_base64( $skec, '' ) . ' bob@solokey';
+    my $m2 = _ssh_decode_meta( $line2, '' );
+    ok( $m2, 'sk-ecdsa-sha2-nistp256 public key decodes' );
+    like( $m2->{size}, qr/ECDSA-SK nistp256.*FIDO/, 'sk-ecdsa labelled as a FIDO security key' );
+    is( $m2->{app}, 'ssh:',                          'sk-ecdsa FIDO application extracted' );
+    my ( $t2, undef, $n2 ) = _ssh_rate_from_meta( $m2->{alg}, $m2->{size} );
+    is( $t2, 'good',                                 'sk-ecdsa rated good' );
+    like( $n2, qr/hardware-backed/,                  'sk-ecdsa rating notes hardware-backed' );
+}
+
+# ---- sk-* openssh-key-v1 PRIVATE files (handle + flags, no private scalar) --
+{
+    require MIME::Base64;
+    require Crypt::PK::Ed25519;
+    my $k = Crypt::PK::Ed25519->new; $k->generate_key;
+    my $A = $k->export_key_raw('public');
+    my $pub = _ssh_str('sk-ssh-ed25519@openssh.com') . _ssh_str($A) . _ssh_str('ssh:');
+
+    my $wrap = sub {                                  # assemble an openssh-key-v1 PEM
+        my ( $cipher, $kdf, $kdfopts, $privsec ) = @_;
+        my $blob = "openssh-key-v1\0" . _ssh_str($cipher) . _ssh_str($kdf)
+                 . _ssh_str($kdfopts) . pack( 'N', 1 ) . _ssh_str($pub) . _ssh_str($privsec);
+        return "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+             . join( "\n", unpack( '(A70)*', MIME::Base64::encode_base64( $blob, '' ) ) )
+             . "\n-----END OPENSSH PRIVATE KEY-----\n";
+    };
+
+    # Unencrypted: private section is cleartext -> flags are readable.
+    my $body = pack( 'N', 0x11223344 ) . pack( 'N', 0x11223344 )
+             . _ssh_str('sk-ssh-ed25519@openssh.com') . _ssh_str($A) . _ssh_str('ssh:')
+             . pack( 'C', 0x01 | 0x04 )                            # touch + user-verification
+             . _ssh_str('key-handle-bytes') . _ssh_str('') . _ssh_str('alice@yubikey');
+    my $pad = ''; my $i = 1; $pad .= pack( 'C', $i++ ) while ( length($body) + length($pad) ) % 8;
+    my $plain = $wrap->( 'none', 'none', '', $body . $pad );
+    my $mp = _ssh_decode_meta( $plain, '' );
+    ok( $mp, 'unencrypted sk openssh-key-v1 private file decodes' );
+    is( $mp->{alg}, 'sk-ssh-ed25519@openssh.com',    'sk private: key type' );
+    is( $mp->{enc}, 0,                               'sk private: not encrypted' );
+    is( $mp->{app}, 'ssh:',                          'sk private: FIDO application from the public section' );
+    like( $mp->{sk_flags}, qr/touch/,                'sk private: touch flag surfaced' );
+    like( $mp->{sk_flags}, qr/user-verification/,    'sk private: user-verification flag surfaced' );
+    ok( $mp->{sk},                                   'sk private: flagged as a security key' );
+
+    # Encrypted: private section is ciphertext -> application still shown, flags hidden.
+    my $ct = pack( 'C*', map { ( $_ * 37 + 11 ) & 0xff } 1 .. 48 );
+    my $enc = $wrap->( 'aes256-ctr', 'bcrypt', _ssh_str( pack( 'C16', 1 .. 16 ) ) . pack( 'N', 16 ), $ct );
+    my $me = _ssh_decode_meta( $enc, '' );
+    ok( $me, 'encrypted sk openssh-key-v1 private file decodes (public params)' );
+    is( $me->{enc}, 1,                               'sk private (enc): marked encrypted' );
+    is( $me->{app}, 'ssh:',                          'sk private (enc): application still shown' );
+    ok( !defined $me->{sk_flags},                    'sk private (enc): flags hidden (encrypted section)' );
+    like( "@{ $me->{notes} }", qr/stays on the hardware token/, 'sk private (enc): note explains the secret is on the token' );
+}
 
 done_testing();

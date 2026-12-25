@@ -174,6 +174,19 @@ Chain / keystore rendering
 SSH Key-tools
 -------------
 
+- **FIDO / security-key (sk-*) decode** - the decoder now recognises
+  sk-ssh-ed25519@openssh.com and sk-ecdsa-sha2-nistp256@openssh.com public keys:
+  labelled Ed25519-SK / ECDSA-SK (FIDO), rated by the underlying curve with a
+  hardware-backed (FIDO) note, and the FIDO application string (e.g. ssh:)
+  shown. The same helpers feed SSH Cert-tools, so an sk-* certificate's
+  subject/CA key now gets a proper label, size and rating too.
+- **sk-* private files** (id__sk, openssh-key-v1) are decoded for what they
+  actually hold: a key handle and authenticator flags, not a private scalar (the
+  signing secret stays on the token). The FIDO application is read from the
+  cleartext public section, and the touch / user-verification flags from the
+  private section when the file is unencrypted (shown as a Security-key flags
+  row; hidden with a note when passphrase-encrypted). The Contains* row reads
+  "public key + key handle".
 - Key strength rating on the decode view - a decoded SSH key now shows a
   colour-coded Rating (good / legacy / weak) with its symmetric-equivalent
   security bits (NIST SP 800-57): Ed25519/Ed448, ECDSA P-256/384/521, RSA by
@@ -258,6 +271,11 @@ SSH Key-tools
 Packaging
 ---------
 
+- Doc HTML rendering fixes (render-doc.pl) - two long-standing glitches in the
+  generated .html doc twins are fixed: an - written in the Markdown is no longer
+  double-escaped to the literal text - (HTML entities now pass through), and / _
+  inside a code span (e.g. sk-, id__sk, id_, *.pub) is no longer consumed by the
+  emphasis pass. Bold/italic spanning a code span still render.
 - openssl-tls-enum.cnf now ships at the top of the tarball (was container-only),
   for native installs that run the online TLS protocol/cipher scan against a
   system OpenSSL whose openssl.cnf pins a floor (MinProtocol=TLSv1.2 /

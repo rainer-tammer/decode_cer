@@ -25,7 +25,10 @@ use Text::Wrap ();
 sub esc {
     my $s = shift;
     $s = '' unless defined $s;
-    $s =~ s/&/&amp;/g;
+    # Escape a bare & but leave an existing HTML entity (&ndash; &amp; &#39;
+    # &#x27; ...) intact, so an en-dash written as &ndash; in the Markdown does
+    # not become the literal text "&ndash;".
+    $s =~ s/&(?![A-Za-z][A-Za-z0-9]*;|#\d+;|#[xX][0-9A-Fa-f]+;)/&amp;/g;
     $s =~ s/</&lt;/g;
     $s =~ s/>/&gt;/g;
     $s =~ s/"/&quot;/g;
@@ -1018,7 +1021,11 @@ sub inline {
     for my $p (@parts) {
         my ($kind, $seg) = @$p;
         if ($kind eq 'c') {
-            $out .= '<code>' . esc($seg) . '</code>';
+            # Shield any * inside a code span from the emphasis pass below, so a
+            # stray `*` (e.g. in `sk-*` or `id_*_sk`) cannot pair with another
+            # across the rendered string. Restored after emphasis.
+            ( my $code = esc($seg) ) =~ s/\*/\x00STAR\x00/g;
+            $out .= '<code>' . $code . '</code>';
         } else {
             $seg = esc($seg);
             $seg =~ s{\[([^\]]+)\]\(([^)]+)\)}{
@@ -1035,6 +1042,7 @@ sub inline {
     $out =~ s/\*\*([^*]+(?:\*(?!\*)[^*]+)*)\*\*/<strong>$1<\/strong>/g;
     $out =~ s/(?<!\*)\*(?!\*)([^*]+)\*(?!\*)/<em>$1<\/em>/g;
     $out =~ s/\x00AST3\x00/***/g;
+    $out =~ s/\x00STAR\x00/*/g;             # restore shielded code-span asterisks
     return $out;
 }
 

@@ -66,7 +66,13 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 		Decode inspects a public or private key — OpenSSH, RFC 4716 /
 		SSH2 public, openssh-key-v1, PEM or PuTTY .ppk — (type, size,
 		comment, cipher/KDF, PuTTY Private-MAC, SHA256+MD5 fingerprints,
-		authorized_keys line), with a Convert this key hand-off. Default
+		authorized_keys line), with a Convert this key hand-off.
+		**Decode also handles FIDO / security-key sk-* keys**
+		(sk-ssh-ed25519 / sk-ecdsa-sha2-nistp256) — an sk- public line
+		or an id__sk file: labelled *-SK (FIDO), rated by the underlying
+		curve with a hardware-backed note, the FIDO application string
+		shown, and for a private file the touch / user-verification
+		flags (holds a key handle, not a private scalar). Default
 		generated type RSA 4096 with a dated key-type advisory (Dec 2026
 		EC guidance; no type tagged "recommended"). Key-type-dependent
 		options and deprecation warnings (DSA removed from OpenSSH 10;
@@ -93,10 +99,11 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 		(type, size, parameters, SHA256+MD5 fingerprints,
 		authorized_keys form), serial, role, principals, validity window
 		(with a current-time valid / not-yet / expired status), critical
-		options and extensions. Rates the subject key, the CA key and
-		the signature algorithm (flagging the SHA-1 ssh-rsa CA
-		signature) and verifies the signature against the embedded CA
-		key. An optional trusted CA public-key box (paste/upload;
+		options and extensions (an unknown option/extension is shown as
+		hex and flagged). Rates the subject key, the CA key and the
+		signature algorithm (flagging the SHA-1 ssh-rsa CA signature)
+		and verifies the signature against the embedded CA key. An
+		optional trusted CA public-key box (paste/upload;
 		authorized_keys / TrustedUserCAKeys / @cert-authority / RFC
 		4716) turns the integrity check into a trust check (in your
 		trusted set / unknown CA) and shows the CA key in full (a CA key

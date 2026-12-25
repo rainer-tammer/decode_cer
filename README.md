@@ -549,8 +549,12 @@ per-verdict rules and the "membership is not a browser verdict" note.
 - **SSH Key-tools** (`ENABLE_SSH_KEY`, on by default; HTTPS only). Decode, generate
   or convert SSH keys in **OpenSSH** and **PuTTY (`.ppk`)** format, entirely with
   CryptX (no `ssh-keygen`/`puttygen`), with a colour-coded **key-strength rating**
-  on the decode view. See the *SSH Key-tools* section for the formats, the rating
-  model, the key-type advisory and key handling.
+  on the decode view. **Decode** also handles **FIDO / security-key (`sk-*`)** keys
+  (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`) &ndash; an
+  `sk-*` public line or an `id_*_sk` file &ndash; showing the FIDO application, a
+  hardware-backed note, and the touch / user-verification flags. See the *SSH
+  Key-tools* section for the formats, the rating model, the key-type advisory and
+  key handling.
 - **SSH cipher test** (server audit; `SSH_AUDIT_ENABLE`, **off by default**, HTTPS
   only). Connects to an SSH server and rates the algorithms it offers &ndash;
   host-key, key-exchange, cipher and MAC for **SSHv2**, cipher set for **SSHv1**
@@ -1542,12 +1546,21 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
 **HTTPS-only**. CryptX loads only when the feature is enabled.
 
 - **Decode** — upload or paste an OpenSSH or PuTTY key (**public or private**; OpenSSH
-  `authorized_keys` lines, RFC 4716 / SSH2 public keys, `openssh-key-v1`, PEM, and PuTTY
-  `.ppk` v2/v3) and inspect it: format (PPK version, encrypted or not), key type,
-  algorithm / size, comment, whether
+  `authorized_keys` lines, RFC 4716 / SSH2 public keys, `openssh-key-v1`, PEM, PuTTY
+  `.ppk` v2/v3, and **FIDO / security-key `sk-*`** keys &ndash; an `sk-*` public line or
+  an `id_*_sk` file) and inspect it: format
+  (PPK version, encrypted or not), key type, algorithm / size, comment, whether
   it carries the private half, the cipher and key-derivation (Argon2id parameters for PPK
   v3, SHA-1 for v2, bcrypt for `openssh-key-v1`), the PuTTY **Private-MAC** verdict, both
-  **SHA256 and MD5** fingerprints, and the public key in `authorized_keys` form. The
+  **SHA256 and MD5** fingerprints, and the public key in `authorized_keys` form. A
+  **security-key** (`sk-ssh-ed25519@openssh.com` / `sk-ecdsa-sha2-nistp256@openssh.com`)
+  is labelled `*-SK (FIDO)`, rated by its underlying curve with a *hardware-backed* note,
+  and shows its **FIDO application** string (e.g. `ssh:`). For an sk **private** file
+  (`id_*_sk`), the file holds a **key handle and authenticator flags, not a private
+  scalar** (the signing secret stays on the token): the application is read from the
+  always-cleartext public section, and the **touch / user-verification flags** from the
+  private section when the file is unencrypted (hidden, with a note, when it is
+  passphrase-encrypted). The
   public parameters are read from the always-cleartext public blob, so an encrypted key is
   still inspected without the passphrase (which only verifies the MAC and unlocks the
   private half). **Convert this key &rarr;** hands the decoded key to *Convert*; **Copy

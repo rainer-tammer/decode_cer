@@ -5374,7 +5374,7 @@ sub _tool_defs
       desc  => 'Extract the certificates embedded in a Cisco IOS / IOS-XE / ASA configuration (hex DER) and decode them, with PEM/DER download.',
       avail => 1, render => \&_form_cisco },
     { id => 'sshkey', title => 'SSH Key-tools', icon => 'sshkey',
-      desc  => 'Generate or convert SSH keys (RSA / ECDSA / Ed25519) in OpenSSH and PuTTY (.ppk) format, with an optional passphrase. HTTPS only.',
+      desc  => 'Decode, generate or convert SSH keys (RSA / ECDSA / Ed25519 / Ed448, and FIDO/security-key sk-* keys) in OpenSSH and PuTTY (.ppk) format, with an optional passphrase. HTTPS only.',
       avail => ( is_https($query) && _ssh_have() ), render => \&_form_sshkey },
     { id => 'sshaudit', title => 'SSH cipher test', icon => 'sshkey',
       desc  => 'Connect to an SSH server and rate the host-key, key-exchange, cipher and MAC algorithms it offers (SSHv2 and SSHv1). HTTPS only.',
@@ -6590,7 +6590,7 @@ sub _looks_like_ssh_key
   my $t = shift;
   return 0 unless defined $t;
   return 1 if $t =~ /-----BEGIN OPENSSH (?:PRIVATE|PUBLIC) KEY-----/;
-  return 1 if $t =~ /^\s*(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-)/m;
+  return 1 if $t =~ /^\s*(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-|sk-ecdsa-)/m;
   return 0;
 }
 
@@ -15865,6 +15865,11 @@ sub _ssh_pub_info {
     }
     elsif ( $alg eq 'ssh-ed25519' ) { $label = 'Ed25519 (255-bit)'; }
     elsif ( $alg eq 'ssh-ed448' )   { $label = 'Ed448 (448-bit)'; }
+    elsif ( $alg eq 'sk-ssh-ed25519@openssh.com' ) { $label = 'Ed25519-SK (255-bit, FIDO)'; }
+    elsif ( $alg =~ /^sk-ecdsa-sha2-(nistp(?:256|384|521))\@openssh\.com$/ ) {
+        my %b = ( nistp256 => 256, nistp384 => 384, nistp521 => 521 );
+        $label = "ECDSA-SK $1 ($b{$1}-bit, FIDO)";
+    }
     elsif ( $alg eq 'ssh-dss' ) {
         my $p = _ssh_gs( \$blob, \$o );
         $label = 'DSA (' . _ssh_keybits($p) . '-bit)';
@@ -15892,7 +15897,43 @@ sub _ssh_openssh_v1_pub {
     return unless defined $cipher;
     $o += 4;                                          # uint32 number of keys
     my $pub0 = eval { _ssh_gs( \$blob, \$o ) };
-    return ( $cipher, $kdf, $pub0 );
+    my $priv = eval { _ssh_gs( \$blob, \$o ) };       # private section
+    return ( $cipher, $kdf, $pub0, $priv );           # $priv cleartext only if cipher=none
+}
+
+# The FIDO application string carried in an sk-* public blob (type, key material,
+# application). Returns undef for a non-sk blob. Used for both an authorized_keys
+# line and the cleartext public section of an openssh-key-v1 file.
+sub _ssh_sk_app {
+    my ($pub) = @_;
+    my $o = 0;
+    my $type = eval { _ssh_gs( \$pub, \$o ) };
+    return undef unless defined $type && $type =~ /^sk-/;
+    if ( $type eq 'sk-ssh-ed25519@openssh.com' ) { eval { _ssh_gs( \$pub, \$o ) }; }     # A
+    else { eval { _ssh_gs( \$pub, \$o ); _ssh_gs( \$pub, \$o ); }; }                      # curve, Q
+    my $app = eval { _ssh_gs( \$pub, \$o ) };
+    return ( defined $app && length $app ) ? $app : undef;
+}
+
+# Parse the sk authenticator flags from a CLEARTEXT openssh-key-v1 private
+# section (only cleartext when the key is unencrypted). The private serialization
+# is checkint*2, keytype, the public fields, application, uint8 flags, key-handle,
+# reserved. Returns a human-readable description, or undef.
+sub _ssh_sk_flags {
+    my ($priv) = @_;
+    return undef unless defined $priv && length $priv > 10;
+    my $o = 8;                                          # skip checkint1, checkint2
+    my $type = eval { _ssh_gs( \$priv, \$o ) };
+    return undef unless defined $type && $type =~ /^sk-/;
+    if ( $type eq 'sk-ssh-ed25519@openssh.com' ) { eval { _ssh_gs( \$priv, \$o ) }; }     # A
+    else { eval { _ssh_gs( \$priv, \$o ); _ssh_gs( \$priv, \$o ); }; }                     # curve, Q
+    eval { _ssh_gs( \$priv, \$o ) };                    # application
+    return undef if $o >= length $priv;
+    my $flags = unpack( 'C', substr( $priv, $o, 1 ) );
+    my @f;
+    push @f, 'touch / user-presence required'        if $flags & 0x01;
+    push @f, 'user-verification (PIN) required'      if $flags & 0x04;
+    return sprintf( '0x%02x (%s)', $flags, ( @f ? join( '; ', @f ) : 'none set' ) );
 }
 
 # Inspect an SSH key given its text and an optional passphrase. Returns a
@@ -15937,14 +15978,20 @@ sub _ssh_rate_from_meta
     my ( $alg, $size ) = @_;
     $alg = lc( $alg // '' );
     my ( $type, $bits );
-    if    ( $alg eq 'ssh-ed25519' )           { $type = 'ed25519'; }
+    if    ( $alg eq 'ssh-ed25519'
+         || $alg eq 'sk-ssh-ed25519@openssh.com' ) { $type = 'ed25519'; }
     elsif ( $alg eq 'ssh-ed448' )             { $type = 'ed448'; }
-    elsif ( $alg =~ /ecdsa-sha2-nistp(\d+)/ ) { $type = 'ecdsa'; $bits = $1; }
+    elsif ( $alg =~ /ecdsa-sha2-nistp(\d+)/ ) { $type = 'ecdsa'; $bits = $1; }  # also matches sk-ecdsa-…
     elsif ( $alg eq 'ssh-rsa' || $alg =~ /^rsa-sha2-/ ) { $type = 'rsa'; }
     elsif ( $alg eq 'ssh-dss' )               { $type = 'dsa'; $bits = 1024; }
     else { return; }                          # unknown type -> no rating row
     $bits = $1 if !defined $bits && defined $size && $size =~ /(\d+)\s*-?\s*bit/i;
-    return _ssh_key_rating( $type, $bits // 0 );
+    my ( $tier, $sbits, $note ) = _ssh_key_rating( $type, $bits // 0 );
+    if ( $alg =~ /^sk-/ ) {                    # FIDO / security-key variant
+        $note = ( defined $note && length $note ) ? "$note; hardware-backed (FIDO)"
+                                                  : 'Hardware-backed (FIDO)';
+    }
+    return ( $tier, $sbits, $note );
 }
 
 #===========================================================================#
@@ -16659,7 +16706,7 @@ sub _ssh_decode_meta {
     }
 
     # ---- OpenSSH public key line (authorized_keys) ----
-    if ( $data =~ /(?:^|\s)((?:ssh-(?:rsa|dss|ed25519|ed448)|ecdsa-sha2-nistp\d+))\s+([A-Za-z0-9+\/]+=*)(?:\s+(\S[^\r\n]*))?/ ) {
+    if ( $data =~ /(?:^|\s)((?:ssh-(?:rsa|dss|ed25519|ed448)|ecdsa-sha2-nistp\d+|sk-ssh-ed25519\@openssh\.com|sk-ecdsa-sha2-nistp\d+\@openssh\.com))\s+([A-Za-z0-9+\/]+=*)(?:\s+(\S[^\r\n]*))?/ ) {
         my ( $type, $b64, $cmt ) = ( $1, $2, $3 );
         require MIME::Base64;
         my $pub = MIME::Base64::decode_base64($b64);
@@ -16675,6 +16722,13 @@ sub _ssh_decode_meta {
         $m{fp256}   = $f256;
         $m{fpmd5}   = $fmd5;
         $m{pubtext} = _ssh_openssh_pub( $pub, defined $cmt ? $cmt : '' );
+        # FIDO / security-key variant: the trailing string is the application
+        # (e.g. "ssh:"), the only sk-specific datum carried in the public key.
+        if ( $kt =~ /^sk-/ ) {
+            $m{sk} = 1;
+            my $app = _ssh_sk_app($pub);
+            $m{app} = $app if defined $app;
+        }
         return \%m;
     }
 
@@ -16707,15 +16761,18 @@ sub _ssh_decode_meta {
         return \%m;
     }
 
-    # ---- Encrypted openssh-key-v1 (bcrypt): CryptX can't import, show public ----
+    # ---- openssh-key-v1 CryptX can't import (bcrypt-encrypted, or an sk key):
+    #      show the public parameters from the always-cleartext public section ----
     if ( $data =~ /-----BEGIN OPENSSH PRIVATE KEY-----/ ) {
-        my ( $cipher, $kdf, $pub ) = _ssh_openssh_v1_pub($data);
+        my ( $cipher, $kdf, $pub, $priv ) = _ssh_openssh_v1_pub($data);
         if ( defined $pub && length $pub ) {
             my ( $kt, $label ) = _ssh_pub_info($pub);
             my ( $f256, $fmd5 ) = _ssh_fp($pub);
+            my $enc = ( defined $cipher && $cipher ne 'none' ) ? 1 : 0;
+            my $is_sk = ( ( $kt // '' ) =~ /^sk-/ ) ? 1 : 0;
             $m{fmt}     = 'OpenSSH (openssh-key-v1)';
-            $m{enc}     = ( defined $cipher && $cipher ne 'none' ) ? 1 : 0;
-            $m{cipher}  = ( defined $cipher && $cipher ne 'none' ) ? $cipher : undef;
+            $m{enc}     = $enc;
+            $m{cipher}  = $enc ? $cipher : undef;
             $m{kdf}     = ( defined $kdf && $kdf ne 'none' ) ? $kdf : undef;
             $m{haspriv} = 1;
             $m{alg}     = $kt;
@@ -16723,10 +16780,31 @@ sub _ssh_decode_meta {
             $m{fp256}   = $f256;
             $m{fpmd5}   = $fmd5;
             $m{pubtext} = _ssh_openssh_pub( $pub, '' );
-            push @{ $m{notes} }, 'Encrypted OpenSSH private key (bcrypt): the public '
-                . 'parameters are shown, but CryptX cannot unlock a bcrypt-encrypted '
-                . 'openssh-key-v1 key, so the private half is not read. Convert it with '
-                . 'ssh-keygen -p to an unencrypted key or a .ppk to work with it here.';
+            if ( $is_sk ) {
+                $m{sk}  = 1;
+                my $app = _ssh_sk_app($pub);
+                $m{app} = $app if defined $app;             # application is in the public section
+                if ( $enc ) {
+                    push @{ $m{notes} }, 'FIDO / security-key file: it carries a key handle '
+                        . 'and authenticator flags, not a private scalar - the signing secret '
+                        . 'stays on the hardware token. The public parameters and application '
+                        . 'are shown; the touch / user-verification flags are in the encrypted '
+                        . 'private section and need the passphrase.';
+                }
+                else {
+                    my $fl = _ssh_sk_flags($priv);          # flags readable only when cleartext
+                    $m{sk_flags} = $fl if defined $fl;
+                    push @{ $m{notes} }, 'FIDO / security-key file: it carries a key handle '
+                        . 'and authenticator flags, not a private scalar - the signing secret '
+                        . 'stays on the hardware token.';
+                }
+            }
+            else {
+                push @{ $m{notes} }, 'Encrypted OpenSSH private key (bcrypt): the public '
+                    . 'parameters are shown, but CryptX cannot unlock a bcrypt-encrypted '
+                    . 'openssh-key-v1 key, so the private half is not read. Convert it with '
+                    . 'ssh-keygen -p to an unencrypted key or a .ppk to work with it here.';
+            }
             return \%m;
         }
     }
@@ -16770,8 +16848,9 @@ sub _form_sshkey
       . qq{<input type="file" name="p_sshkey_dfile" id="p_sshkey_dfile"></div>\n};
   print _upload_limit_hint();
   print qq{<p class="file-hint">OpenSSH <code>id_*</code> / <code>*.pub</code> / PEM / }
-      . qq{<code>openssh-key-v1</code>, a PuTTY <code>.ppk</code> (v2 / v3), or an RFC 4716 }
-      . qq{(SSH2) public key. Public or private.</p>\n};
+      . qq{<code>openssh-key-v1</code>, a PuTTY <code>.ppk</code> (v2 / v3), an RFC 4716 }
+      . qq{(SSH2) public key, or a FIDO/security-key <code>sk-*</code> key }
+      . qq{(<code>id_*_sk</code>). Public or private.</p>\n};
   print qq{<div class="file-row"><label for="p_sshkey_dtext">or paste key: </label>}
       . qq{<textarea name="p_sshkey_dtext" id="p_sshkey_dtext" class="cer-input" rows="6" }
       . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
@@ -17208,7 +17287,14 @@ sub _sshkey_result_section
   }
   push @rows, [ 'Comment', defined $meta->{comment}
                 ? esc( $meta->{comment} ) : '<span class="muted">(none)</span>' ];
-  push @rows, [ 'Contains', $meta->{haspriv} ? 'public key + private key' : 'public key only' ];
+  push @rows, [ 'FIDO application', '<code>' . esc( $meta->{app} ) . '</code>' ]
+      if defined $meta->{app} && length $meta->{app};
+  push @rows, [ 'Security-key flags', esc( $meta->{sk_flags} ) ]
+      if defined $meta->{sk_flags} && length $meta->{sk_flags};
+  push @rows, [ 'Contains',
+                $meta->{sk}      ? 'public key + key handle (private scalar is on the authenticator)'
+              : $meta->{haspriv} ? 'public key + private key'
+              :                    'public key only' ];
   push @rows, [ 'Encryption',
                 $meta->{enc} ? ( '<code>' . esc( $meta->{cipher} // 'yes' ) . '</code>' ) : 'none' ];
   push @rows, [ 'Key derivation', esc( $meta->{kdf} ) ] if defined $meta->{kdf};
@@ -17304,7 +17390,7 @@ sub sshkey_decode_page
     {
       next if $ln =~ /^\s*$/ || $ln =~ /^\s*#/;
       push @chunks, $ln
-        if $ln =~ /(?:^|\s)(?:ssh-(?:rsa|dss|ed25519|ed448)|ecdsa-sha2-nistp\d+)\s+[A-Za-z0-9+\/]+=*/;
+        if $ln =~ /(?:^|\s)(?:ssh-(?:rsa|dss|ed25519|ed448)|ecdsa-sha2-nistp\d+|sk-ssh-ed25519\@openssh\.com|sk-ecdsa-sha2-nistp\d+\@openssh\.com)\s+[A-Za-z0-9+\/]+=*/;
     }
     @chunks = ( $data ) unless @chunks;   # let _ssh_decode_meta try the whole blob
   }
