@@ -621,7 +621,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `85-chain-backfill` | cache backfill fills gaps only, never an alternate trust anchor |
 | `87-eku-advisory` | `_multipurpose_eku_note()` single-purpose-root advisory |
 | `88-leaf-hygiene` | leaf hygiene (must-staple, CN-only, SCT count, position-aware SHA-1) |
-| `90-identity-purpose` | identity matching + `_purpose_verdict` EKU suitability |
+| `90-identity-purpose` | identity matching (IDNA, DNS/X.520 length limits) + `_purpose_verdict` EKU suitability + Overall-assessment model |
 
 **Certificate Transparency (CT / SCT)**
 
@@ -648,7 +648,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | --- | --- |
 | `20-online` | online-check plumbing (host/port, IP-block, local-network, routing) |
 | `24-intercept` | `INTERCEPT_CA` detection (config parse + CN match) |
-| `35-sclient-session` | `_parse_sclient_session()` negotiated version/cipher + stapling |
+| `35-sclient-session` | `_sclient_summary()` / `_parse_sclient_session()` (line-anchored, hostile-output cases), `_parse_sclient_staple()`, fail-closed `_staple_verify()` |
 | `36-ssrf-pin` | `_pin_request()` DNS-rebinding SSRF pin; token RNG fails closed |
 | `40-sclient-trace` | `_parse_sclient_trace()` ClientHello groups + sig algs (first hello) |
 | `61-tls-enum` | opt-in TLS protocol/cipher enumeration (spec, OPENSSL_CONF, HTML) |
@@ -714,6 +714,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `89-e2e-cgi` | end-to-end: run the real CGI with a pasted cert, assert the HTML |
 | `96-pdf-report` | end-to-end PDF report export (`cert_fields` -> `report_pdf` -> `?pdf=`) |
 | `97-sshkey` | SSH Key-tools engine: generate/convert/**decode** RSA/DSA/ECDSA/Ed25519/Ed448 in OpenSSH + PuTTY `.ppk` (v2/v3), MAC self-check, round-trips, and `_ssh_decode_meta` (public-or-private introspection: type/size/comment/cipher/KDF/MAC/SHA256+MD5 fp) (`_ssh_*`) |
+| `99-sshaudit` | SSH cipher test: port allow-list, SSRF address blocking, `KEXINIT` parsing, rating tiers (good/legacy/weak, *unrated*, markers), RFC 4251 algorithm-name limits, and a loopback server that hangs up mid-probe (no `SIGPIPE`) |
 | `100-sshcert` | SSH Cert-tools engine: decode an OpenSSH certificate (`*-cert-v01@openssh.com`) of every key family (RSA/DSA/ECDSA/Ed25519/Ed448, `sk-*`); field parse, subject/CA key parameters, validity window, unknown critical-option/extension flagging, signature-algorithm rating, signature verification valid/tampered/cross-key, the optional trusted-CA parse + exact-blob match, and the standalone CA-key section render (`_ssh_cert_*`, `_sshcert_*`) |
 
 ## 15. How to add things

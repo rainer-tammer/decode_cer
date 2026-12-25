@@ -53,6 +53,13 @@ sub grab
         return "$&\n" if $src =~ /^our %\Q$h\E\s*=.*?;$/m;           # one-liner
         die "testlib: hash %$h not found in decode_cer.mpl";
     }
+    if ( $name =~ /^\$(\S+)$/ )
+    {
+        my $v = $1;
+        # scalar: a one-line "our $NAME = ...;" (limits, compiled patterns)
+        return "$&\n" if $src =~ /^our \$\Q$v\E\s*=.*?;[^\n]*$/m;
+        die "testlib: scalar \$$v not found in decode_cer.mpl";
+    }
     die "testlib: don't know how to grab '$name'";
 }
 
@@ -94,6 +101,18 @@ sub find_keytool
 }
 
 # Eval a list of declarations (by name) into the caller's package.
+# The standard-length-limit constants and the two validators built on them.
+# Any test that loads a sub which enforces a limit (host names, mail addresses,
+# SSH names, ...) loads these first:  main::load_decls( main::limit_decls() );
+sub limit_decls
+{
+    return ( map( { "\$$_" } qw(
+                 DNS_MAX_NAME DNS_MAX_LABEL X520_MAX_CN MAIL_MAX_LOCAL MAIL_MAX_ADDR
+                 X509_MAX_SERIAL SSH_MAX_IDENT SSH_MAX_PACKET SSH_MAX_ALG_NAME
+                 SSH_MAX_LIST_SHOWN HOSTLIST_MAX_BYTES HOSTLIST_MAX_NAMES ) ),
+             'sub _dns_name_problem', 'sub _mail_addr_len_ok' );
+}
+
 sub load_decls
 {
     my @names = @_;

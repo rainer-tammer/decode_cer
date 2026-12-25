@@ -794,7 +794,8 @@ Trust, chains, hygiene & RFC 5280
   Covers: leaf hygiene (must-staple, CN-only, SCT count, position-aware SHA-1)
 
   File: 90-identity-purpose
-  Covers: identity matching + _purpose_verdict EKU suitability
+  Covers: identity matching (IDNA, DNS/X.520 length limits) + _purpose_verdict
+	  EKU suitability + Overall-assessment model
 
 Certificate Transparency (CT / SCT)
 
@@ -831,7 +832,9 @@ Online check, TLS & network
   Covers: INTERCEPT_CA detection (config parse + CN match)
 
   File: 35-sclient-session
-  Covers: _parse_sclient_session() negotiated version/cipher + stapling
+  Covers: _sclient_summary() / _parse_sclient_session() (line-anchored,
+	  hostile-output cases), _parse_sclient_staple(), fail-closed
+	  _staple_verify()
 
   File: 36-ssrf-pin
   Covers: _pin_request() DNS-rebinding SSRF pin; token RNG fails closed
@@ -980,6 +983,12 @@ Validity, email & end-to-end
 	  self-check, round-trips, and _ssh_decode_meta (public-or-private
 	  introspection: type/size/comment/cipher/KDF/MAC/SHA256+MD5 fp)
 	  (_ssh_*)
+
+  File: 99-sshaudit
+  Covers: SSH cipher test: port allow-list, SSRF address blocking, KEXINIT
+	  parsing, rating tiers (good/legacy/weak, unrated, markers), RFC 4251
+	  algorithm-name limits, and a loopback server that hangs up mid-probe
+	  (no SIGPIPE)
 
   File: 100-sshcert
   Covers: SSH Cert-tools engine: decode an OpenSSH certificate

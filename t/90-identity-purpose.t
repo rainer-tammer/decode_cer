@@ -18,19 +18,22 @@ require "$FindBin::Bin/testlib.pl";
 # esc() is used by _purpose_verdict; stub it to identity for these unit tests.
 sub esc { my $s = shift; defined $s ? $s : '' }
 
+load_decls( limit_decls() );
 load_decls(
     'sub _ip_eq', 'sub _looks_like_ip', 'sub host_matches',
     'sub identity_match', 'sub _purpose_verdict', 'sub _chain_surviving_eku',
     'sub _idna_to_ascii', 'sub _punycode_encode',
     'sub _puny_digit', 'sub _puny_adapt',
-    'sub _combined_verdict_box', 'sub _combined_verdict_model',
+    'sub _combined_verdict_model',
     'sub _combined_verdict_html', 'sub _combine_revocation',
     '%PURPOSE_OID', '%PURPOSE_KU', '%KU_BIT',
 );
 
-# _combined_verdict_box() calls _fp() (fingerprint) and esc() (HTML escape);
+# The verdict model/renderer call _fp() (fingerprint) and esc() (HTML escape);
 # stub them so the verdict logic can be exercised without the full app.
-our %REQ_LEAF_VERDICTS;                  # the stash _combined_verdict_box reads
+our %REQ_LEAF_VERDICTS;                  # the stash the verdict model reads
+# what trust_section does: build the model, then render it
+sub box { _combined_verdict_html( _combined_verdict_model(@_) ) }
 {
   no warnings 'redefine';
   *main::_fp  = sub { $_[0] };          # identity: the "DER" is its own key
@@ -178,7 +181,7 @@ is( (identity_match("m\x{fc}nchen.example.de", ['xn--other-xyz.example.de'], [],
   local %REQ_LEAF_VERDICTS = ( 'leafA' => {
       identity => 'pass', purpose => 'pass', revocation => 'good',
       ct => 'compliant', validity => 'valid' } );
-  my $html = _combined_verdict_box( 'leafA', [ { verdict => 'TRUSTED' } ], '' );
+  my $html = box( 'leafA', [ { verdict => 'TRUSTED' } ], '' );
   like( $html,   qr/Overall assessment/,        'combined: box is rendered' );
   like( $html,   qr/all checks passed/,         'combined: all-pass verdict' );
   like( $html,   qr/st-success[^>]*cv-verdict/, 'combined: success class on verdict' );
@@ -188,7 +191,7 @@ is( (identity_match("m\x{fc}nchen.example.de", ['xn--other-xyz.example.de'], [],
   # A revoked leaf forces NOT VALID regardless of the rest.
   local %REQ_LEAF_VERDICTS = ( 'leafB' => {
       identity => 'pass', revocation => 'revoked', validity => 'valid' } );
-  my $html = _combined_verdict_box( 'leafB', [ { verdict => 'TRUSTED' } ], '' );
+  my $html = box( 'leafB', [ { verdict => 'TRUSTED' } ], '' );
   like( $html, qr/NOT VALID/,  'combined: revoked -> NOT VALID' );
   like( $html, qr/REVOKED/,    'combined: names the revocation' );
 }
@@ -196,21 +199,21 @@ is( (identity_match("m\x{fc}nchen.example.de", ['xn--other-xyz.example.de'], [],
   # CT below policy is advisory only -> caution, not failure.
   local %REQ_LEAF_VERDICTS = ( 'leafC' => {
       ct => 'noncompliant', validity => 'valid' } );
-  my $html = _combined_verdict_box( 'leafC', [ { verdict => 'TRUSTED' } ], '' );
+  my $html = box( 'leafC', [ { verdict => 'TRUSTED' } ], '' );
   like( $html,   qr/VALID WITH CAUTIONS/, 'combined: CT shortfall -> caution' );
   unlike( $html, qr/NOT VALID/,           'combined: CT shortfall is not a failure' );
 }
 {
   # Chain-wide validity failure dominates the trust dimension.
   local %REQ_LEAF_VERDICTS = ( 'leafD' => { validity => 'valid' } );
-  my $html = _combined_verdict_box( 'leafD', [ { verdict => 'TRUSTED' } ], 'expired' );
+  my $html = box( 'leafD', [ { verdict => 'TRUSTED' } ], 'expired' );
   like( $html, qr/NOT VALID/,    'combined: expired chain -> NOT VALID' );
   like( $html, qr/chain expired/, 'combined: names the chain validity failure' );
 }
 {
   # A dimension that was not evaluated must not appear among the chips.
   local %REQ_LEAF_VERDICTS = ( 'leafE' => { validity => 'valid' } );
-  my $html = _combined_verdict_box( 'leafE', [ { verdict => 'UNTRUSTED' } ], '' );
+  my $html = box( 'leafE', [ { verdict => 'UNTRUSTED' } ], '' );
   unlike( $html, qr/Identity:/, 'combined: unchecked identity is omitted' );
   unlike( $html, qr/Purpose:/,  'combined: unchecked purpose is omitted' );
   like(   $html, qr/Trust:/,    'combined: trust is always shown' );
@@ -264,12 +267,13 @@ is( _combine_revocation( crl => undef, crl_dp => 0, ocsp => 'unknown', ocsp_ep =
 is( _combine_revocation( crl => 'unknown', crl_dp => 0, ocsp => 'none', ocsp_ep => 0,
                          muststaple => 1 ),
     'unchecked', 'revocation: no endpoint but must-staple -> caution, not "not published"' );
-# A validated handshake staple folds in like OCSP (online tool).
-is( _combine_revocation( crl => undef, crl_dp => 0, ocsp => undef, ocsp_ep => 0,
-                         staple => 'good' ),
-    'good', 'revocation: a validated good staple counts (no CRL/OCSP box ticked)' );
+# A handshake staple is unauthenticated: it can lower the verdict, never raise it.
+is( _combine_revocation( crl => undef, crl_dp => 0, ocsp => undef, ocsp_ep => 0, staple => 'good' ),
+    'not_published', 'revocation: a stapled GOOD is ignored (no endpoint -> not published)' );
+is( _combine_revocation( crl => undef, crl_dp => 0, ocsp => undef, ocsp_ep => 1, staple => 'good' ),
+    'unchecked', 'revocation: a stapled GOOD does not answer for an unqueried OCSP endpoint' );
 is( _combine_revocation( crl => 'good', crl_dp => 1, staple => 'revoked' ),
-    'revoked', 'revocation: a revoked staple is authoritative over a good CRL' );
+    'revoked', 'revocation: a bound stapled REVOKED lowers the verdict' );
 
 # --- the model renders the folded states correctly -------------------------
 {
@@ -299,6 +303,65 @@ is( _combine_revocation( crl => 'good', crl_dp => 1, staple => 'revoked' ),
   my $m = _combined_verdict_model( 'leafU', [ { verdict => 'TRUSTED' } ], '' );
   is( $m->{worst}, 1,                 'model: unchecked -> caution' );
   is( $m->{label}, 'VALID WITH CAUTIONS', 'model: unchecked -> VALID WITH CAUTIONS' );
+}
+
+# --- trust dimension: active distrust is a failure, not an "unknown root" ----
+{
+  local %REQ_LEAF_VERDICTS = ( L => { validity => 'valid' } );
+  my $m = _combined_verdict_model( 'L', [ { verdict => 'DISTRUSTED' }, { verdict => 'UNTRUSTED' } ], '' );
+  is( $m->{worst}, 0,           'trust: distrusted by every store that knows the root -> NOT VALID' );
+  is( $m->{label}, 'NOT VALID', 'trust: distrusted -> NOT VALID label' );
+  like( $m->{dims}[0][2], qr/DISTRUSTED/, 'trust: says distrusted, not "unknown root"' );
+  # the machine state wins over a store-specific verdict label
+  $m = _combined_verdict_model( 'L', [ { verdict => 'Chrome SCTNotAfter', vstate => 'distrusted' } ], '' );
+  is( $m->{worst}, 0, 'trust: vstate=distrusted is honoured whatever the label text' );
+  $m = _combined_verdict_model( 'L', [ { verdict => 'TRUSTED' }, { verdict => 'DISTRUSTED' } ], '' );
+  is( $m->{worst}, 1, 'trust: trusted by one store, distrusted by another -> caution' );
+  $m = _combined_verdict_model( 'L', [ { verdict => 'UNTRUSTED' } ], '' );
+  is( $m->{worst}, 1, 'trust: reaches no anchor anywhere (internal CA) -> caution' );
+  like( $m->{dims}[0][2], qr{internal/unknown root}, 'trust: internal/unknown root wording kept for that case' );
+}
+
+# --- standard length limits (RFC 1035 / X.520 / RFC 5321) --------------------
+is( _dns_name_problem('www.example.com'),  '', 'dns: ordinary name ok' );
+is( _dns_name_problem('www.example.com.'), '', 'dns: trailing root dot ok' );
+is( _dns_name_problem( ( 'a' x 63 ) . '.example' ), '', 'dns: 63-character label ok' );
+like( _dns_name_problem( ( 'a' x 64 ) . '.example' ), qr/label longer than 63/, 'dns: 64-character label rejected' );
+is( _dns_name_problem( join( '.', ( 'a' x 61 ) x 4 ) . '.abcde' ), '', 'dns: 253-character name ok' );
+like( _dns_name_problem( join( '.', ( 'a' x 61 ) x 4 ) . '.abcdef' ), qr/name longer than 253/,
+      'dns: 254-character name rejected' );
+like( _dns_name_problem('a..b'), qr/empty label/, 'dns: empty label rejected' );
+like( _dns_name_problem(''),     qr/empty name/,  'dns: empty name rejected' );
+ok(  _mail_addr_len_ok('user@example.com'),                 'mail: ordinary address ok' );
+ok(  _mail_addr_len_ok( ( 'l' x 64 ) . '@example.com' ),    'mail: 64-character local part ok' );
+ok( !_mail_addr_len_ok( ( 'l' x 65 ) . '@example.com' ),    'mail: 65-character local part rejected' );
+ok( !_mail_addr_len_ok( 'u@' . ( 'd' x 64 ) . '.example' ), 'mail: over-long domain label rejected' );
+ok( !_mail_addr_len_ok( ( 'l' x 60 ) . '@' . join( '.', ( 'd' x 60 ) x 4 ) ), 'mail: address over 254 rejected' );
+
+# identity matching refuses names outside the DNS limits - and does so cheaply
+{
+  is_deeply( [ identity_match( ( 'a' x 64 ) . '.example', ['x.example'], [], undef, 0 ) ],
+             [ 0, 'invalid' ], 'identity: label > 63 is an invalid name, not a mismatch' );
+  is_deeply( [ identity_match( join( '.', ( 'a' x 50 ) x 6 ), ['x.example'], [], undef, 0 ) ],
+             [ 0, 'invalid' ], 'identity: name > 253 is invalid' );
+  # a 60-character U-label encodes to more than 63 ASCII characters
+  my $u = join( '', map { chr( 0x4E00 + $_ ) } 1 .. 60 ) . '.example';
+  is( _idna_to_ascii($u), undef, 'idna: U-label whose A-label exceeds 63 -> undef' );
+  is_deeply( [ identity_match( $u, ['x.example'], [], undef, 0 ) ], [ 0, 'invalid' ],
+             'identity: such an IDN name is invalid' );
+  # the former quadratic case: a huge label must be rejected without encoding it
+  my $huge = join( '', map { chr( 0x4E00 + ( $_ % 20000 ) ) } 1 .. 200_000 ) . '.example';
+  utf8::encode($huge);
+  my $t0 = time;
+  my @r = identity_match( $huge, ['x.example'], [], undef, 0 );
+  is_deeply( \@r, [ 0, 'invalid' ], 'identity: 600 KB host name rejected' );
+  cmp_ok( time - $t0, '<=', 2, '... without running the punycode encoder on it' );
+  # CN fallback only for a CN within the X.520 bound
+  my $longcn = ( 'c' x 60 ) . '.example';                    # 68 characters
+  is( ( identity_match( $longcn, [], [], $longcn, 0 ) )[1], 'none',
+      'identity: a CN over 64 characters is not used for the legacy fallback' );
+  is( ( identity_match( 'host.example', [], [], 'host.example', 0 ) )[1], 'cn',
+      'identity: an in-bounds CN still matches as before' );
 }
 
 done_testing();

@@ -19,6 +19,7 @@ my $OPENSSL = find_openssl();
 plan skip_all => 'keytool not found' unless $KEYTOOL;
 plan skip_all => 'openssl not found' unless $OPENSSL;
 
+main::load_decls('$PEM_CERT_RE');
 main::load_decls(
     'sub jks_detect_type', 'sub jks_list', 'sub jks_extract_key', 'sub _alias_safe',
     'sub keytool_capture', 'sub keytool_capture_out', 'sub _keytool_en', 'sub _jks_keytool_err',

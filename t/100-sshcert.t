@@ -26,7 +26,7 @@ main::load_decls(
     'sub _ssh_fp', 'sub _ssh_keybits', 'sub _ssh_pub_info',
     'sub _ssh_key_rating', 'sub _ssh_rate_from_meta', 'sub _ssh_ssh2cx',
     'sub _ssh_audit_db', 'sub _ssh_audit_db_path',
-    'sub _ssh_cert_base', 'sub _looks_like_ssh_cert', 'sub _ssh_cert_pairs',
+    'sub _ssh_cert_base', 'sub _ssh_cert_pairs',
     'sub _ssh_cert_known_crit', 'sub _ssh_cert_known_ext', 'sub _sshcert_opt_row',
     'sub _ssh_cert_pubparams', 'sub _ssh_cert_decode', 'sub _ssh_cert_verify',
     'sub _ssh_cert_sigalg_rate', 'sub _ssh_cert_validity',
@@ -210,8 +210,6 @@ sub to_line { my ( $t, $b ) = @_; "$t " . MIME::Base64::encode_base64( $b, '' ) 
     ok( _ssh_cert_base('sk-ssh-ed25519-cert-v01@openssh.com'), 'sk-ed25519 cert type recognised' );
     ok( !_ssh_cert_base('ssh-rsa'),                          'a plain key type is not a cert type' );
 
-    ok( _looks_like_ssh_cert('ssh-ed25519-cert-v01@openssh.com AAAAB...'), 'hint trigger matches a cert line' );
-    ok( !_looks_like_ssh_cert('ssh-ed25519 AAAAB...'),                     'hint trigger rejects a plain key line' );
 
     # Validity: build a tiny cert whose window is wholly in the past -> expired.
     my $ca = Crypt::PK::Ed25519->new; $ca->generate_key;

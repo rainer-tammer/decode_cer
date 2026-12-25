@@ -11,6 +11,7 @@ use File::Temp ();
 use FindBin ();
 require "$FindBin::Bin/testlib.pl";
 
+main::load_decls( main::limit_decls() );
 main::load_decls(
     '%CFG_TYPE', '%CSR_DN_MAX', '%CSR_DN_LABEL', '%CSR_COUNTRY',
     'sub flat', 'sub _looks_like_ip',

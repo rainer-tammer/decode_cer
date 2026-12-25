@@ -21,10 +21,14 @@ $SSH_AUDIT_BLOCK_EXTRA  = '';
 $SSH_AUDIT_TARGET_CIDRS = '';
 $SSH_AUDIT_DB           = "$FindBin::Bin/../data/ssh_audit_db.txt";
 
+main::load_decls( main::limit_decls() );
+main::load_decls('sub _ssh_alg_name_ok');
 main::load_decls( map { "sub $_" } qw(
     _ssh_audit_port_ok _ssh_in_cidr _ssh_audit_ip_blocked
     _ssh_audit_db _ssh_audit_db_path _ssh_audit_rate
-    _ssh_audit_uniq _ssh_audit_parse_kexinit ) );
+    _ssh_audit_uniq _ssh_audit_parse_kexinit
+    _ssh_audit_probe _ssh_audit_read _ssh_audit_read_banner _ssh_audit_v2_packet
+    _ssh_audit_v2_hostkey _ssh_wstr _ssh_v2_wire ) );
 
 sub p4 { Socket::inet_pton( Socket::AF_INET(),  $_[0] ) }
 sub p6 { Socket::inet_pton( Socket::AF_INET6(), $_[0] ) }
@@ -91,8 +95,33 @@ SKIP: {
     is( ( main::_ssh_audit_rate( 'ssh1', ['protocol'] ) )[1],   'weak', 'SSHv1 protocol weak' );
 }
 # worst-tier roll-up and unknown-name handling
-is( ( main::_ssh_audit_rate( 'enc', [ 'aes256-gcm@openssh.com', 'made-up-cipher' ] ) )[1],
-    'good', 'unknown algorithm defaults to good (not failed)' );
+# an algorithm the table does not know is UNRATED - neutral, counted, never "good"
+{
+    my ( $rows, $worst, $unrated ) = main::_ssh_audit_rate( 'enc', [ 'aes256-gcm@openssh.com', 'made-up-cipher' ] );
+    is( $worst, 'good', 'an unrated algorithm does not worsen the roll-up' );
+    is( $unrated, 1,    '... but it is counted' );
+    is( $rows->[1]{tier}, 'unrated', '... and shown as unrated, not as good' );
+    is( $rows->[0]{tier}, 'good',    'a rated algorithm keeps its tier' );
+}
+# negotiation markers are not algorithms
+{
+    my ( $rows, $worst, $unrated ) = main::_ssh_audit_rate( 'kex', [ 'ext-info-s', 'kex-strict-s-v00@openssh.com' ] );
+    is_deeply( [ map { $_->{tier} } @$rows ], [ 'info', 'info' ], 'ext-info / kex-strict are markers (info)' );
+    is( $unrated, 0, 'markers are not counted as unrated algorithms' );
+}
+# RFC 4251 s6: a name is at most 64 printable US-ASCII characters, no comma, one '@' at most
+ok(  main::_ssh_alg_name_ok('curve25519-sha256@libssh.org'), 'alg name: ordinary name ok' );
+ok(  main::_ssh_alg_name_ok( 'a' x 64 ),                     'alg name: 64 characters ok' );
+ok( !main::_ssh_alg_name_ok( 'a' x 65 ),                     'alg name: 65 characters rejected' );
+ok( !main::_ssh_alg_name_ok('a@b@c'),                        'alg name: two @ rejected' );
+ok( !main::_ssh_alg_name_ok("bad name"),                     'alg name: whitespace rejected' );
+ok( !main::_ssh_alg_name_ok("x\x01y"),                       'alg name: control character rejected' );
+{
+    my ( $rows, undef, $unrated ) = main::_ssh_audit_rate( 'enc', [ 'x' x 300 ] );
+    is( $rows->[0]{tier}, 'unrated', 'an over-long name is not rated' );
+    like( $rows->[0]{reason}, qr/RFC 4251/, '... and says why' );
+    cmp_ok( length $rows->[0]{name}, '<=', 67, '... and is shown shortened' );
+}
 
 # ---- KEXINIT parsing (the real _ssh_audit_parse_kexinit) -------------------
 {
@@ -112,6 +141,49 @@ is( ( main::_ssh_audit_rate( 'enc', [ 'aes256-gcm@openssh.com', 'made-up-cipher'
     is_deeply( $p->{hostkey}, [ 'ssh-ed25519', 'rsa-sha2-512', 'ssh-rsa' ], 'host-key list parsed' );
     is( scalar @{ $p->{enc} }, 2, 'cipher list merged + de-duplicated' );
     is_deeply( $p->{mac}, [ 'hmac-sha2-256-etm@openssh.com', 'hmac-sha1' ], 'MAC list parsed' );
+}
+
+# --- a peer that hangs up mid-probe must not end the request (SIGPIPE) -------
+# The server sends its banner and KEXINIT and closes at once; the probe then
+# writes its own banner, KEXINIT and KEX init into a closed connection. With
+# the default SIGPIPE action that would kill the process with a half-written
+# page.
+SKIP: {
+    my $have = eval { require IO::Socket::IP; require IO::Select; require Socket; require POSIX; 1 };
+    skip 'IO::Socket::IP not available', 3 unless $have;
+    my $srv = IO::Socket::IP->new( LocalHost => '127.0.0.1', LocalPort => 0, Listen => 2,
+                                   Proto => 'tcp', ReuseAddr => 1 );
+    skip 'cannot open a loopback listener here', 3 unless $srv;
+    my $port = $srv->sockport;
+    my $pid  = fork();
+    skip 'fork not available', 3 unless defined $pid;
+    if ( !$pid )
+    {
+        alarm 20;
+        for ( 1 .. 2 )
+        {
+            my $c = $srv->accept or last;
+            my $ws  = sub { pack( 'N', length $_[0] ) . $_[0] };
+            my $kex = chr(20) . ( "\0" x 16 )
+                    . $ws->('curve25519-sha256') . $ws->('ssh-ed25519')
+                    . $ws->('aes256-ctr') x 2 . $ws->('hmac-sha2-256') x 2
+                    . $ws->('none') x 2 . $ws->('') x 2 . chr(0) . pack( 'N', 0 );
+            my $pad = 8 - ( ( length($kex) + 5 ) % 8 ); $pad += 8 if $pad < 4;
+            syswrite $c, "SSH-2.0-HangsUp_1.0\r\n"
+                       . pack( 'NC', length($kex) + $pad + 1, $pad ) . $kex . ( "\0" x $pad );
+            close $c;                             # gone before the client writes
+        }
+        POSIX::_exit(0);
+    }
+    close $srv;
+    our ( $SSH_AUDIT_CONNECT_TIMEOUT, $SSH_AUDIT_READ_TIMEOUT ) = ( 3, 3 );
+    my $got_pipe = 0;
+    local $SIG{PIPE} = sub { $got_pipe++ };       # would be the fatal default in the CGI
+    my $r = eval { main::_ssh_audit_probe( Socket::inet_aton('127.0.0.1'), Socket::AF_INET(), $port ) };
+    kill 'TERM', $pid; waitpid $pid, 0;
+    ok( ref $r eq 'HASH', 'probe returns normally when the server hangs up' );
+    is( $got_pipe, 0, '... without a SIGPIPE reaching the request' );
+    is_deeply( $r->{kex}, ['curve25519-sha256'], '... and still reports what the server offered' );
 }
 
 done_testing();

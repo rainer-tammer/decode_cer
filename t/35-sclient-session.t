@@ -10,7 +10,8 @@ require "$FindBin::Bin/testlib.pl";
 
 main::load_decls('sub _parse_sclient_session', 'sub _sclient_err',
                  'sub _parse_openssl_date', 'sub _staple_verify', 'sub _hexnorm',
-                 'sub _staple_revocation_state');
+                 'sub _staple_revocation_state', 'sub _parse_sclient_staple',
+                 'sub _sclient_summary');
 
 # stapled, status good. Includes the handshake-summary lines openssl prints
 # before SSL-Session: the ephemeral key group and the peer signature type.
@@ -35,7 +36,8 @@ is( $s->{tls_version}, 'TLSv1.3',              'TLS 1.3 version parsed' );
 is( $s->{tls_cipher},  'TLS_AES_256_GCM_SHA384','cipher parsed' );
 is( $s->{tls_group},   'X25519, 253 bits',     'key-exchange group (Server Temp Key) parsed' );
 is( $s->{peer_sig},    'RSA-PSS',              'handshake signature type parsed' );
-is( $s->{staple},      'good',                 'stapled OCSP status good' );
+ok( !exists $s->{staple}, 'the session parser no longer reports stapling (separate parser)' );
+is( _parse_sclient_staple($stapled)->{staple}, 'good', 'stapled OCSP status good' );
 
 # no staple sent
 my $nostaple = <<'OUT';
@@ -49,7 +51,7 @@ OUT
 $s = _parse_sclient_session($nostaple);
 is( $s->{tls_version}, 'TLSv1.2',    'TLS 1.2 version parsed' );
 is( $s->{tls_cipher},  'ECDHE-RSA-AES256-GCM-SHA384', 'cipher parsed' );
-is( $s->{staple},      'none',       'no stapled response -> none' );
+is( _parse_sclient_staple($nostaple)->{staple}, 'none', 'no stapled response -> none' );
 
 # newer OpenSSL prints "Negotiated TLS1.3 group:" instead of a Temp Key line
 my $neg = <<'OUT';
@@ -65,7 +67,7 @@ is( _parse_sclient_session($neg)->{tls_group}, 'X25519',
 
 # stapled, revoked
 my $revoked = $stapled; $revoked =~ s/Cert Status: good/Cert Status: revoked/;
-is( _parse_sclient_session($revoked)->{staple}, 'revoked', 'stapled OCSP status revoked' );
+is( _parse_sclient_staple($revoked)->{staple}, 'revoked', 'stapled OCSP status revoked' );
 
 # a real TLS 1.2 DHE summary (openssl 3.x labels it "Peer Temp Key", not
 # "Server Temp Key"), plus the hygiene fields and compression.
@@ -126,7 +128,7 @@ SSL-Session:
 OUT
 $s = _parse_sclient_session($failed);
 ok( !exists $s->{tls_cipher},     'null cipher (0000) not reported' );
-ok( !exists $s->{staple},         'no OCSP section -> no staple key' );
+ok( !exists _parse_sclient_staple($failed)->{staple}, 'no OCSP section -> no staple key' );
 is( $s->{tls_version}, 'TLSv1.2', 'version still parsed on a failed session line' );
 
 # a failed TLS 1.3 handshake (no common group) leaves placeholders - "Negotiated
@@ -158,7 +160,9 @@ like( _sclient_err('error:...:wrong version number'),
 is_deeply( _parse_sclient_session(''), {}, 'empty input -> empty hash' );
 is_deeply( _parse_sclient_session(undef), {}, 'undef input -> empty hash' );
 
-# --- D2: stapled OCSP response fields are parsed for verification -----------
+# --- stapled OCSP response: only the delimited block is read ----------------
+# Layout as openssl prints it: the Certificate ID (with ITS serial) precedes the
+# status; an embedded responder certificate follows with a serial of its own.
 my $full = <<'OUT';
 CONNECTED(00000003)
 OCSP response:
@@ -166,87 +170,147 @@ OCSP response:
 OCSP Response Data:
     OCSP Response Status: successful (0x0)
     Response Type: Basic OCSP Response
+    Version: 1 (0x0)
+    Responder Id: CN = Some Responder
+    Produced At: Dec 25 00:00:00 2026 GMT
+    Responses:
+    Certificate ID:
+      Hash Algorithm: sha1
+      Issuer Name Hash: 0123456789ABCDEF0123456789ABCDEF01234567
+      Issuer Key Hash: 89ABCDEF0123456789ABCDEF0123456789ABCDEF
+      Serial Number: 0A1B2C3D
     Cert Status: good
     This Update: Dec 25 00:00:00 2026 GMT
     Next Update: Jan  1 00:00:00 2027 GMT
-    Produced At: Dec 25 00:00:00 2026 GMT
-    Certificate ID:
-      Serial Number: 0A1B2C3D
+
+Certificate:
+    Data:
+        Serial Number:
+            3d:fa:60:03
+======================================
 ---
 SSL-Session:
     Protocol  : TLSv1.3
-    Cipher    : TLS_AES_256_GCM_SHA384
 OUT
-my $fs = _parse_sclient_session($full);
-is( $fs->{staple}, 'good', 'D2: staple status good' );
-is( $fs->{staple_serial}, '0A1B2C3D', 'D2: stapled serial parsed' );
-is( $fs->{staple_thisupd}, _parse_openssl_date('Dec 25 00:00:00 2026 GMT'),
-    'D2: thisUpdate parsed to epoch' );
-is( $fs->{staple_nextupd}, _parse_openssl_date('Jan  1 00:00:00 2027 GMT'),
-    'D2: nextUpdate parsed to epoch' );
-ok( defined $fs->{staple_produced}, 'D2: producedAt parsed' );
+my $fs = _parse_sclient_staple($full);
+is( $fs->{staple}, 'good', 'staple status good' );
+is( $fs->{staple_serial}, '0A1B2C3D', 'serial taken from the Certificate ID, not an embedded certificate' );
+is( $fs->{staple_thisupd}, _parse_openssl_date('Dec 25 00:00:00 2026 GMT'), 'thisUpdate parsed to epoch' );
+is( $fs->{staple_nextupd}, _parse_openssl_date('Jan  1 00:00:00 2027 GMT'), 'nextUpdate parsed to epoch' );
+ok( defined $fs->{staple_produced}, 'producedAt parsed' );
+is_deeply( _parse_sclient_staple(''),    {}, 'staple parser: empty input' );
+is_deeply( _parse_sclient_staple(undef), {}, 'staple parser: undef input' );
 
-# --- D2: _staple_verify validates binding + freshness + status -------------
+# --- _staple_verify: consistency checks that fail closed ---------------------
 my $NOW = 1_000_000_000;      # fixed clock for deterministic windows
+my %fresh = ( thisupd => $NOW - 3600, nextupd => $NOW + 86400, now => $NOW );
 {
-  my ( $ok, $rows ) = _staple_verify(
-      staple => 'good', serial_staple => '0A1B2C3D', serial_leaf => '0a1b2c3d',
-      thisupd => $NOW - 3600, nextupd => $NOW + 86400, now => $NOW );
-  ok( $ok, 'D2: matching serial + fresh + good -> verified' );
-  ok( ( grep { $_->[0] eq 'Stapled OCSP binding' && $_->[2] eq '' } @$rows ),
-      'D2: binding row is OK' );
-  ok( ( grep { $_->[0] eq 'Stapled OCSP freshness' && $_->[2] eq '' } @$rows ),
-      'D2: freshness row is OK' );
+  my ( $ok, $rows, $bound ) = _staple_verify(
+      staple => 'good', serial_staple => '0A1B2C3D', serial_leaf => '0a1b2c3d', %fresh );
+  ok( $ok,    'matching serial + fresh + good -> consistent' );
+  ok( $bound, 'binding reported as verified' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP binding'   && $_->[2] eq '' } @$rows ), 'binding row is OK' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP freshness' && $_->[2] eq '' } @$rows ), 'freshness row is OK' );
 }
 {
-  my ( $ok, $rows ) = _staple_verify(
-      staple => 'good', serial_staple => 'DEADBEEF', serial_leaf => '0A1B2C3D',
-      thisupd => $NOW - 3600, nextupd => $NOW + 86400, now => $NOW );
-  ok( !$ok, 'D2: serial mismatch -> not verified' );
-  ok( ( grep { $_->[0] eq 'Stapled OCSP binding' && $_->[2] eq 'bad' } @$rows ),
-      'D2: binding row flags the mismatch' );
+  my ( $ok, $rows, $bound ) = _staple_verify(
+      staple => 'good', serial_staple => 'DEADBEEF', serial_leaf => '0A1B2C3D', %fresh );
+  ok( !$ok && !$bound, 'serial mismatch -> not consistent, not bound' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP binding' && $_->[2] eq 'bad' } @$rows ), 'binding row flags the mismatch' );
 }
 {
   my ( $ok, $rows ) = _staple_verify(
       staple => 'good', serial_staple => '0A1B2C3D', serial_leaf => '0A1B2C3D',
       thisupd => $NOW - 200000, nextupd => $NOW - 86400, now => $NOW );
-  ok( !$ok, 'D2: past nextUpdate -> not verified (stale)' );
-  ok( ( grep { $_->[0] eq 'Stapled OCSP freshness' && $_->[2] eq 'bad' } @$rows ),
-      'D2: freshness row flags the stale response' );
+  ok( !$ok, 'past nextUpdate -> not consistent (stale)' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP freshness' && $_->[2] eq 'bad' } @$rows ), 'freshness row flags the stale response' );
+}
+{
+  my ( $ok, $rows ) = _staple_verify(
+      staple => 'good', serial_staple => '0A1B2C3D', serial_leaf => '0A1B2C3D',
+      %fresh, produced => $NOW + 7200 );
+  ok( !$ok, 'producedAt in the future -> not consistent' );
+  ok( ( grep { $_->[1] =~ /producedAt/ && $_->[2] eq 'bad' } @$rows ), 'producedAt is actually checked' );
+}
+# fail closed: nothing to compare / no complete window is NOT a pass
+{
+  my ( $ok, $rows, $bound ) = _staple_verify( staple => 'good', serial_staple => '0A1B', %fresh );
+  ok( !$ok && !$bound, 'leaf serial unavailable -> fails closed' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP binding' && $_->[2] eq 'warn' } @$rows ), 'binding shown as not checked' );
+}
+{
+  my ( $ok ) = _staple_verify( staple => 'good', serial_leaf => '0A1B', %fresh );
+  ok( !$ok, 'response without a serial -> fails closed' );
+}
+{
+  my ( $ok, $rows ) = _staple_verify(
+      staple => 'good', serial_staple => '0A1B', serial_leaf => '0A1B', now => $NOW );
+  ok( !$ok, 'no validity window -> fails closed' );
+  ok( ( grep { $_->[0] eq 'Stapled OCSP freshness' && $_->[2] eq 'warn' } @$rows ), 'freshness shown as not checked' );
 }
 {
   my ( $ok ) = _staple_verify(
-      staple => 'revoked', serial_staple => '0A1B2C3D', serial_leaf => '0A1B2C3D',
-      thisupd => $NOW - 3600, nextupd => $NOW + 86400, now => $NOW );
-  ok( !$ok, 'D2: revoked staple -> not verified' );
-}
-{
-  # No window present: freshness is a caution, not a hard failure, if good+bound.
-  my ( $ok, $rows ) = _staple_verify(
-      staple => 'good', serial_staple => '0A1B2C3D', serial_leaf => '0A1B2C3D',
-      now => $NOW );
-  ok( $ok, 'D2: good + bound but no window -> still verified' );
-  ok( ( grep { $_->[0] eq 'Stapled OCSP freshness' && $_->[2] eq 'warn' } @$rows ),
-      'D2: missing window -> caution' );
+      staple => 'revoked', serial_staple => '0A1B', serial_leaf => '0A1B', %fresh );
+  ok( !$ok, 'a revoked staple is never a consistent good' );
 }
 
-# --- D2b: _staple_revocation_state reduces a staple to a revocation signal ---
-# _staple_verify defaults its clock to time(); use a window that brackets any
-# real run time (2001..2096) so freshness passes without stubbing the builtin.
+# --- _staple_revocation_state: a staple can only LOWER the verdict ----------
+# s_client does not verify the responder signature, so a stapled "good" must
+# never be adopted - whatever it claims and however fresh and well-bound it is.
 {
-  my $info = { staple => 'good', staple_serial => '0A1B2C3D',
-               staple_thisupd => 1_000_000_000, staple_nextupd => 4_000_000_000 };
-  is( _staple_revocation_state( $info, '0a1b2c3d' ), 'good',
-      'staple->rev: validated good staple -> good' );
-  # Serial mismatch fails binding -> no usable signal.
-  is( _staple_revocation_state( $info, 'DEADBEEF' ), undef,
-      'staple->rev: good staple that does not bind -> undef' );
+  my %w = ( staple_thisupd => 1_000_000_000, staple_nextupd => 4_000_000_000 );
+  is( _staple_revocation_state( { staple => 'good', staple_serial => '0A1B2C3D', %w }, '0a1b2c3d' ), undef,
+      'a bound, fresh stapled GOOD is NOT adopted (unauthenticated)' );
+  is( _staple_revocation_state( { staple => 'revoked', staple_serial => '0A1B2C3D', %w }, '0A1B2C3D' ), 'revoked',
+      'a stapled REVOKED bound to the leaf is reported' );
+  is( _staple_revocation_state( { staple => 'revoked', staple_serial => 'DEADBEEF', %w }, '0A1B2C3D' ), undef,
+      'a stapled REVOKED for another certificate is not about this leaf' );
+  is( _staple_revocation_state( { staple => 'revoked', %w }, undef ), undef,
+      'a stapled REVOKED that cannot be bound is not adopted' );
 }
-is( _staple_revocation_state( { staple => 'revoked' }, '0A1B2C3D' ), 'revoked',
-    'staple->rev: a revoked staple is authoritative (no binding needed)' );
-is( _staple_revocation_state( { staple => 'none' }, '0A1B2C3D' ), undef,
-    'staple->rev: no staple -> undef' );
-is( _staple_revocation_state( undef, '0A1B2C3D' ), undef,
-    'staple->rev: no info -> undef' );
+is( _staple_revocation_state( { staple => 'none' }, '0A1B2C3D' ), undef, 'no staple -> undef' );
+is( _staple_revocation_state( undef, '0A1B2C3D' ), undef,               'no info -> undef' );
+
+# --- _parse_sclient_session: every field is line-anchored --------------------
+# The summary echoes certificate names on lines of their own; text inside such
+# a name must never be read as a session field.
+{
+  my $t = <<'OUT';
+subject=CN = x Cipher is FAKE-CIPHER No ALPN negotiated Extended master secret: yes Secure Renegotiation IS supported
+issuer=CN = y, O = New, TLSv1.3, Cipher is FAKE2
+---
+New, TLSv1.2, Cipher is ECDHE-RSA-AES256-GCM-SHA384
+Secure Renegotiation IS NOT supported
+ALPN protocol: h2
+    Extended master secret: no
+OUT
+  my $p = _parse_sclient_session($t);
+  is( $p->{tls_cipher},   'ECDHE-RSA-AES256-GCM-SHA384', 'cipher from the real summary line, not a name' );
+  is( $p->{tls_version},  'TLSv1.2',       'protocol falls back to the "New, ..., Cipher is" line' );
+  is( $p->{alpn},         'h2',            'ALPN not spoofed by a name' );
+  is( $p->{ems},          'no',            'EMS not spoofed by a name' );
+  is( $p->{secure_reneg}, 'not supported', 'renegotiation flag not spoofed by a name' );
+}
+
+# --- _sclient_summary: only the genuine post-handshake summary is used -------
+{
+  my $pem = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n";
+  my $out = "CONNECTED(00000003)\n---\nCertificate chain\n 0 s:CN = real\n   i:CN = real\n$pem---\n"
+          . "Server certificate\n${pem}subject=CN = real\nissuer=CN = real\n---\n"
+          . "New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256\nVerify return code: 18 (self-signed certificate)\n---\n"
+          # everything below is what a server can send as application data
+          . "---\nCertificate chain\n 0 s:CN = forged\n-----BEGIN CERTIFICATE-----\nWFla\n-----END CERTIFICATE-----\n---\n"
+          . "New, TLSv1.3, Cipher is FORGED\n    Protocol  : SSLv3\nVerify return code: 0 (ok)\n---\n";
+  my $sum = _sclient_summary($out);
+  ok( $sum, 'summary located' );
+  like(   $sum->{chain},   qr/CN = real/,   'chain section is the first (genuine) one' );
+  unlike( $sum->{chain},   qr/forged|WFla/, 'echoed application data is outside the chain section' );
+  unlike( $sum->{session}, qr/FORGED|SSLv3/, 'echoed application data is outside the session region' );
+  my $p = _parse_sclient_session( $sum->{session} );
+  is( $p->{tls_cipher},  'TLS_AES_128_GCM_SHA256', 'cipher from the genuine summary' );
+  is( $p->{tls_version}, 'TLSv1.3',                'protocol from the genuine summary' );
+  is( _sclient_summary("CONNECTED\nno peer certificate available\n"), undef, 'no chain section -> undef' );
+  is( _sclient_summary(undef), undef, 'undef -> undef' );
+}
 
 done_testing();

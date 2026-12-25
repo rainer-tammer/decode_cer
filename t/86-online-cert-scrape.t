@@ -19,7 +19,7 @@ require "$FindBin::Bin/testlib.pl";
 my $openssl = find_openssl();
 plan skip_all => 'openssl not found' unless $openssl;
 
-main::load_decls( 'sub _scrape_cert_ders', 'sub cert_der_from_pem', 'sub _fp' );
+main::load_decls( '$PEM_CERT_RE', 'sub _scrape_cert_ders', 'sub cert_der_from_pem', 'sub _fp' );
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 sub pem { my $f = shift; local $/; open my $fh, '<', $f or die; my $d = <$fh>; close $fh; $d }

@@ -73,6 +73,7 @@ our ( $SMTP_SERVER, $SMTP_PORT, $SMTP_TLS );
 }
 
 #--- address validation + header-injection stripping --------------------------
+main::load_decls( main::limit_decls() );
 main::load_decls( 'sub _addr_ok', 'sub _hdr_clean' );
 ok(  main::_addr_ok('r.tammer@acme.com'),        'a plain address is accepted' );
 ok( !main::_addr_ok('r.tammer@acme'),            'a dotless domain is rejected' );

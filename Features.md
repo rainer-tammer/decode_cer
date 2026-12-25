@@ -37,7 +37,7 @@ shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 | **CMS / PKCS#7** | Inspect a CMS / PKCS#7 message — type, algorithms, signers, recipients and embedded certificates (structural view only) |
 | **Cisco config** | Extract the certificates embedded as hex DER in a Cisco IOS / IOS-XE / ASA configuration (paste or upload) and decode them like any PEM, with per-certificate PEM/DER download |
 | **SSH Key-tools** | Decode, generate or convert SSH keys (RSA / DSA / ECDSA / Ed25519 / Ed448) in OpenSSH and PuTTY `.ppk` (v2/v3) format with an optional passphrase — CryptX-only, no `ssh-keygen`/`puttygen`. **Decode** inspects a public or private key — OpenSSH, RFC 4716 / SSH2 public, `openssh-key-v1`, PEM or PuTTY `.ppk` — (type, size, comment, cipher/KDF, PuTTY Private-MAC, SHA256+MD5 fingerprints, `authorized_keys` line), with a *Convert this key* hand-off. **Decode also handles FIDO / security-key `sk-*` keys** (`sk-ssh-ed25519` / `sk-ecdsa-sha2-nistp256`) — an `sk-*` public line or an `id_*_sk` file: labelled `*-SK (FIDO)`, rated by the underlying curve with a hardware-backed note, the **FIDO application** string shown, and for a private file the touch / user-verification **flags** (holds a key handle, not a private scalar). Default generated type **RSA 4096** with a dated key-type advisory (Dec 2026 EC guidance; no type tagged "recommended"). Key-type-dependent options and deprecation warnings (DSA removed from OpenSSH 10; Ed448 is PuTTY/RFC 8709, not OpenSSH). Progress spinner during decode/keygen/convert. On by default (`ENABLE_SSH_KEY`; set `0` to hide), HTTPS-only; PPK v3 encryption uses `Crypt::Argon2` |
-| **SSH cipher test** | Connect to an SSH server and rate the algorithms it offers — host-key, key-exchange, cipher and MAC for **SSHv2**, cipher set for **SSHv1** — as good / legacy / weak, reading only the cleartext handshake (banner, `KEXINIT`, or the SSHv1 public-key packet; no key exchange, encryption or login). Dual-stack `SSH-1.99` hosts are split by version. SSRF-safe targeting for an internal host (RFC1918/ULA allowed, special ranges blocked, resolve-then-pin), a port allow-list and timeouts. Ratings derived from **ssh-audit** (MIT); the table ships and is refreshed by `gen_ssh_audit_db.pl`. **Off by default** (`SSH_AUDIT_ENABLE`), HTTPS-only |
+| **SSH cipher test** | Connect to an SSH server and rate the algorithms it offers — host-key, key-exchange, cipher and MAC for **SSHv2**, cipher set for **SSHv1** — as good / legacy / weak (an algorithm the table does not know is shown as *unrated*, never as good), reading only the cleartext handshake (banner, `KEXINIT`, or the SSHv1 public-key packet; no key exchange, encryption or login). Dual-stack `SSH-1.99` hosts are split by version. SSRF-safe targeting for an internal host (RFC1918/ULA allowed, special ranges blocked, resolve-then-pin), a port allow-list and timeouts. Ratings derived from **ssh-audit** (MIT); the table ships and is refreshed by `gen_ssh_audit_db.pl`. **Off by default** (`SSH_AUDIT_ENABLE`), HTTPS-only |
 | **SSH Cert-tools** | Decode an OpenSSH certificate (`*-cert-v01@openssh.com`) of any key family (RSA / DSA / ECDSA / Ed25519 / Ed448, incl. `sk-*`), user or host. Shows the certified subject key and the signing CA key (type, size, parameters, SHA256+MD5 fingerprints, `authorized_keys` form), serial, role, principals, validity window (with a current-time valid / not-yet / expired status), critical options and extensions (an unknown option/extension is shown as hex and flagged). Rates the subject key, the CA key and the **signature algorithm** (flagging the SHA-1 `ssh-rsa` CA signature) and **verifies the signature** against the embedded CA key. An **optional** trusted CA public-key box (paste/upload; `authorized_keys` / `TrustedUserCAKeys` / `@cert-authority` / RFC 4716) turns the integrity check into a **trust** check (*in your trusted set* / *unknown CA*) and shows the CA key in full (a *CA key decoded* section like the SSH Key-tools decoder, with a signs/does-not-sign note); a CA key can also be loaded on its own just to inspect it. Public keys only, a private key is refused. Pure wire-format parse (CryptX); nothing uploaded or stored. Shares `ENABLE_SSH_KEY`, HTTPS-only |
 | **Trust Store Viewer** | Browse the public root stores (incl. distrusted) and your enterprise CAs; view any cert, download PEM |
 | **Cached CA Viewer** | Browse the harvested intermediates/roots used to complete chains; view any cert, download PEM |
@@ -134,9 +134,11 @@ container), plus licence.
   publishes no CRL), and a certificate that publishes **no revocation endpoint**
   is treated as informational — *no revocation endpoint published* — not a
   caution; only an endpoint that exists but gives no answer (*could not be
-  determined*), or RFC 7633 must-staple with no reachable status, is a caution.
-  In the live-server check a validated handshake-stapled OCSP response is folded
-  in as well, so a good staple counts even when the OCSP box was not ticked.
+  determined* — including an LDAP distribution point, which is not fetched), or
+  RFC 7633 must-staple with no reachable status, is a caution. A handshake-stapled
+  OCSP response is not a verified source (see *Live-server check*): it can lower
+  the verdict, never raise it. A root distrusted by every store that knows it
+  reads NOT VALID.
 - **Certificate hygiene warnings** — display-only cautions in the **Security
   warnings** row (page and PDF). For a TLS-server leaf: a KeyUsage that cannot
   serve TLS, `dataEncipherment` without `keyEncipherment`, `nonRepudiation`, and
@@ -220,8 +222,10 @@ container), plus licence.
   requires); without it, a CN-only match is still shown but flagged as legacy. An
   **internationalised (IDN) hostname** entered in Unicode is converted to its
   A-label (`xn--…`) form (pure-Perl RFC 3492 punycode) before comparison, so it
-  matches the A-label `dNSName` SANs that RFC 5280 mandates. The check is pure
-  string/byte comparison — it performs **no DNS resolution**.
+  matches the A-label `dNSName` SANs that RFC 5280 mandates. Names are held to
+  the DNS limits (253 characters, 63 per label); one outside them is reported as
+  *not a valid host name*. The check is pure string/byte comparison — it performs
+  **no DNS resolution**.
 - **Purpose-aware validation** — optionally pick an application purpose
   (`serverAuth`, `clientAuth`, `codeSigning`, `emailProtection`, `timeStamping`,
   `OCSPSigning`) and get an explicit **"Suitable for *purpose*"** verdict for the
@@ -327,10 +331,16 @@ container), plus licence.
 - **Server panel** — negotiated TLS version, cipher (with IANA code), key-exchange
   group, handshake signature, ALPN, compression, secure-renegotiation,
   extended-master-secret and OCSP-stapling status, plus the **handshake + fetch**
-  time. When the server **staples** an OCSP response, it is **validated** rather
-  than reported on trust: the stapled certID serial is checked against the served
-  leaf (**binding**) and its `thisUpdate`/`nextUpdate` window against the clock
-  (**freshness**), so a stale staple or one for the wrong certificate is flagged.
+  time. When the server **staples** an OCSP response, two consistency checks are
+  shown: the stapled certID serial against the served leaf (**binding**) and its
+  `thisUpdate`/`nextUpdate`/`producedAt` against the clock (**freshness**), so a
+  stale staple or one for the wrong certificate is flagged. The responder
+  signature is **not** verified (`s_client` only prints the response), so a
+  stapled *good* is labelled as such and never counts as "not revoked".
+- The chain is read from a dedicated first connection and only from the
+  `Certificate chain` section of the handshake summary; stapling and the trace
+  come from a second connection. Server-controlled text cannot add certificates
+  or alter the reported session facts.
 - Optional **offered groups & signature algorithms** (when the local openssl has
   `enable-ssl-trace`).
 - Optional **protocol & cipher inventory** (opt-in checkbox) — offers every TLS
@@ -497,6 +507,13 @@ behind your network ACL.)*
   anchors — the completion cache is never a trust anchor.
 - Pure-Perl trust validation (no shelling out to `openssl verify`).
 - SSRF guard and IP-pinning on all outbound fetches.
+- **Standard length limits enforced** on every name accepted or read: DNS names
+  253/63 (RFC 1035), e-mail 64/254 (RFC 5321), common name 64 (X.520), SSH
+  identification 255 / packet 35000 (RFC 4253), SSH algorithm names 64
+  (RFC 4251); certificates are linted for a serial over 20 octets.
+- In the live-server check, nothing a remote server controls can add
+  certificates to the decoded chain, and an unverified stapled OCSP *good* never
+  counts as "not revoked".
 - Enterprise trust-anchor directory is admin-owned and read-only to the web user.
 - No authentication by design and nothing stored server-side beyond cached public
   intermediates/roots — intended to run behind your network ACL / reverse proxy.

@@ -85,14 +85,16 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
   Tile: SSH cipher test
   What it does: Connect to an SSH server and rate the algorithms it offers —
 		host-key, key-exchange, cipher and MAC for SSHv2, cipher set for
-		SSHv1 — as good / legacy / weak, reading only the cleartext
-		handshake (banner, KEXINIT, or the SSHv1 public-key packet; no
-		key exchange, encryption or login). Dual-stack SSH-1.99 hosts
-		are split by version. SSRF-safe targeting for an internal host
-		(RFC1918/ULA allowed, special ranges blocked, resolve-then-pin),
-		a port allow-list and timeouts. Ratings derived from ssh-audit
-		(MIT); the table ships and is refreshed by gen_ssh_audit_db.pl.
-		Off by default (SSH_AUDIT_ENABLE), HTTPS-only
+		SSHv1 — as good / legacy / weak (an algorithm the table does not
+		know is shown as unrated, never as good), reading only the
+		cleartext handshake (banner, KEXINIT, or the SSHv1 public-key
+		packet; no key exchange, encryption or login). Dual-stack
+		SSH-1.99 hosts are split by version. SSRF-safe targeting for an
+		internal host (RFC1918/ULA allowed, special ranges blocked,
+		resolve-then-pin), a port allow-list and timeouts. Ratings
+		derived from ssh-audit (MIT); the table ships and is refreshed
+		by gen_ssh_audit_db.pl. Off by default (SSH_AUDIT_ENABLE),
+		HTTPS-only
 
   Tile: SSH Cert-tools
   What it does: Decode an OpenSSH certificate (-cert-v01@openssh.com) of any key
@@ -223,10 +225,12 @@ Validation & checks
   live-OCSP results together (a good OCSP answer counts even when the leaf
   publishes no CRL), and a certificate that publishes no revocation endpoint is
   treated as informational — no revocation endpoint published — not a caution;
-  only an endpoint that exists but gives no answer (could not be determined), or
-  RFC 7633 must-staple with no reachable status, is a caution. In the
-  live-server check a validated handshake-stapled OCSP response is folded in as
-  well, so a good staple counts even when the OCSP box was not ticked.
+  only an endpoint that exists but gives no answer (could not be determined —
+  including an LDAP distribution point, which is not fetched), or RFC 7633
+  must-staple with no reachable status, is a caution. A handshake-stapled OCSP
+  response is not a verified source (see Live-server check): it can lower the
+  verdict, never raise it. A root distrusted by every store that knows it reads
+  NOT VALID.
 - Certificate hygiene warnings — display-only cautions in the Security warnings
   row (page and PDF). For a TLS-server leaf: a KeyUsage that cannot serve TLS,
   dataEncipherment without keyEncipherment, nonRepudiation, and internal /
@@ -302,7 +306,7 @@ Validation & checks
 - Expiry countdown.
 - Service-identity match (RFC 9525 / RFC 6125) — check one or more
   comma-separated **DNS names or IP addresses** against the leaf's SAN. DNS
-  names match dNSName SANs (single-label *. wildcard); IP addresses match
+  names match dNSName SANs (single-label . wildcard); IP addresses match
   iPAddress SANs (IPv4 and IPv6, compared by packed form so ::1 == 0:0:…:1); an
   IP is never matched against a DNS SAN or CN. Each result reports the basis of
   the match (DNS SAN / IP SAN / legacy CN). A Strict identity option disables
@@ -310,8 +314,10 @@ Validation & checks
   it, a CN-only match is still shown but flagged as legacy. An internationalised
   (IDN) hostname entered in Unicode is converted to its A-label (xn--…) form
   (pure-Perl RFC 3492 punycode) before comparison, so it matches the A-label
-  dNSName SANs that RFC 5280 mandates. The check is pure string/byte comparison
-  — it performs no DNS resolution.
+  dNSName SANs that RFC 5280 mandates. Names are held to the DNS limits (253
+  characters, 63 per label); one outside them is reported as not a valid host
+  name*. The check is pure string/byte comparison — it performs no DNS
+  resolution.
 - Purpose-aware validation — optionally pick an application purpose (serverAuth,
   clientAuth, codeSigning, emailProtection, timeStamping, OCSPSigning) and get
   an explicit **"Suitable for purpose" verdict for the leaf: the purpose must be
@@ -420,10 +426,16 @@ Live server check (TLS inspector)
 - Server panel — negotiated TLS version, cipher (with IANA code), key-exchange
   group, handshake signature, ALPN, compression, secure-renegotiation,
   extended-master-secret and OCSP-stapling status, plus the handshake + fetch
-  time. When the server staples an OCSP response, it is validated rather than
-  reported on trust: the stapled certID serial is checked against the served
-  leaf (binding) and its thisUpdate/nextUpdate window against the clock
-  (freshness), so a stale staple or one for the wrong certificate is flagged.
+  time. When the server staples an OCSP response, two consistency checks are
+  shown: the stapled certID serial against the served leaf (binding) and its
+  thisUpdate/nextUpdate/producedAt against the clock (freshness), so a stale
+  staple or one for the wrong certificate is flagged. The responder signature is
+  not verified (s_client only prints the response), so a stapled good is
+  labelled as such and never counts as "not revoked".
+- The chain is read from a dedicated first connection and only from the
+  Certificate chain section of the handshake summary; stapling and the trace
+  come from a second connection. Server-controlled text cannot add certificates
+  or alter the reported session facts.
 - Optional offered groups & signature algorithms (when the local openssl has
   enable-ssl-trace).
 - Optional protocol & cipher inventory (opt-in checkbox) — offers every TLS
@@ -597,6 +609,13 @@ Security highlights
   anchors — the completion cache is never a trust anchor.
 - Pure-Perl trust validation (no shelling out to openssl verify).
 - SSRF guard and IP-pinning on all outbound fetches.
+- Standard length limits enforced on every name accepted or read: DNS names
+  253/63 (RFC 1035), e-mail 64/254 (RFC 5321), common name 64 (X.520), SSH
+  identification 255 / packet 35000 (RFC 4253), SSH algorithm names 64 (RFC
+  4251); certificates are linted for a serial over 20 octets.
+- In the live-server check, nothing a remote server controls can add
+  certificates to the decoded chain, and an unverified stapled OCSP good never
+  counts as "not revoked".
 - Enterprise trust-anchor directory is admin-owned and read-only to the web
   user.
 - No authentication by design and nothing stored server-side beyond cached

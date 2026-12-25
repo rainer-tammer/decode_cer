@@ -155,4 +155,70 @@ SKIP: {
     unlike( $he, qr/unknown algorithm|unsupported/i, 'Ed25519 cert raises no unknown-algorithm error' );
 }
 
+# --- 1.4.7 review fixes, end to end -----------------------------------------
+# A three-tier chain whose intermediate permits only serverAuth, a leaf that
+# also asserts clientAuth and whose ONLY CRL distribution point is ldap://.
+SKIP: {
+    my $ok = eval { require Crypt::PK::RSA; 1 };
+    skip 'CryptX not installed (trust section unavailable)', 9 unless $ok;
+    my $q = '2>/dev/null';
+    # no -addext (openssl >= 1.1.1 only): self-sign through an extension file
+    system("$openssl req -new -newkey rsa:2048 -nodes -keyout $dir/r.key -subj '/CN=E2E Root' -out $dir/r.csr $q");
+    open my $re, '>', "$dir/r.ext" or die;
+    print $re "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n";
+    close $re;
+    system("$openssl x509 -req -in $dir/r.csr -signkey $dir/r.key -days 90 -extfile $dir/r.ext -out $dir/r.pem $q");
+    system("$openssl req -new -newkey rsa:2048 -nodes -keyout $dir/i.key -subj '/CN=E2E Intermediate' -out $dir/i.csr $q");
+    open my $ie, '>', "$dir/i.ext" or die;
+    print $ie "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nextendedKeyUsage=serverAuth\n";
+    close $ie;
+    system("$openssl x509 -req -in $dir/i.csr -CA $dir/r.pem -CAkey $dir/r.key -set_serial 4097 -days 80 "
+         . "-extfile $dir/i.ext -out $dir/i.pem $q");
+    system("$openssl req -new -newkey rsa:2048 -nodes -keyout $dir/l.key -subj '/CN=e2e.example' -out $dir/l.csr $q");
+    open my $le, '>', "$dir/l.ext" or die;
+    print $le "basicConstraints=CA:FALSE\nsubjectAltName=DNS:e2e.example\n"
+            . "extendedKeyUsage=serverAuth,clientAuth\nkeyUsage=digitalSignature,keyEncipherment\n"
+            . "crlDistributionPoints=URI:ldap://ldap.corp.example/cn=E2E?certificateRevocationList\n";
+    close $le;
+    # 21-octet serial: one more than RFC 5280 allows. An openssl that refuses to
+    # issue it gets an ordinary serial instead (only the lint check is skipped).
+    my $longserial = 1;
+    my $issue = sub {
+        system("$openssl x509 -req -in $dir/l.csr -CA $dir/i.pem -CAkey $dir/i.key -set_serial $_[0]"
+             . " -days 60 -extfile $dir/l.ext -out $dir/l.pem $q");
+        return -s "$dir/l.pem";
+    };
+    unless ( $issue->( '0x01' . ( '00' x 20 ) ) ) { $longserial = 0; $issue->(4098); }
+    my $slurp = sub { local $/; open my $f, '<', $_[0] or return ''; my $d = <$f>; close $f; $d };
+    my $chain = join '', map { $slurp->("$dir/$_.pem") } qw(l i r);
+    skip 'openssl could not build the test chain', 9 unless $chain =~ /(?:BEGIN CERTIFICATE.*){3}/s;
+
+    # an installation WITHOUT a CA cache, trusting only the test root
+    open my $cf, '>', "$dir/e2e.cfg" or die;
+    print $cf "CA_CACHE =\nTRUST_CA = $dir/r.pem\n";
+    close $cf;
+    local $ENV{DECODE_CER_CFG} = "$dir/e2e.cfg";
+
+    my $h = decode_pem( $chain, p_trustseen => 1, p_validatetrust => 1, p_purpose => 'clientAuth',
+                        p_hostname => 'e2e.example, ' . ( 'a' x 64 ) . '.example', p_ocsp => 1 );
+    like( $h, qr/NOT suitable for clientAuth/,
+          'purpose: an intermediate that omits clientAuth is honoured with the CA cache switched off' );
+    like( $h, qr/excluded by an intermediate/, 'purpose: ... and named as the EKU-nesting reason' );
+    like( $h, qr/is not a valid host name \(RFC 1035/, 'identity: a 64-character label is reported as an invalid name' );
+    like( $h, qr/e2e\.example[^<]*matches/, 'identity: the valid name in the same list still matches' );
+    SKIP: {
+        skip 'this openssl does not issue a 21-octet serial number', 1 unless $longserial;
+        like( $h, qr/serial number is 21 octets long/, 'lint: a 21-octet serial number is flagged (RFC 5280: 20)' );
+    }
+    SKIP: {
+        skip 'no Overall assessment rendered (no trust store available)', 4 unless $h =~ /Overall assessment/;
+        my ($oa) = $h =~ /(Overall assessment.*?<\/table>)/s;
+        unlike( $oa, qr/no revocation endpoint published/,
+                'revocation: an ldap:// CRL distribution point is a published endpoint' );
+        like( $oa, qr/could not be determined/, 'revocation: ... whose status could not be determined here' );
+        like( $oa, qr/not suitable/,  'overall: the failed purpose check is part of the verdict' );
+        like( $oa, qr/NOT VALID/,     'overall: NOT VALID' );
+    }
+}
+
 done_testing();

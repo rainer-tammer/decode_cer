@@ -13,7 +13,50 @@ stamped into the rendered documentation.
 [1.4.7] - 2026-12-25
 ====================
 
-Fixes from a functional-completeness review of the 1.4.6 release.
+Fixes from a functional-completeness review of the 1.4.6 release and from a
+security and consistency audit of the result.
+
+Security
+--------
+
+- Live-server check: server-controlled text could inject certificates and
+  session facts. The served chain and the session summary were read from the
+  whole openssl s_client output, which also contains text the server controls (a
+  stapled OCSP response with an embedded certificate, a PEM block inside a
+  subject/issuer name, anything the server sends after the handshake). A hostile
+  server could so add a certificate of its choosing to the chain the tool then
+  decoded and trust-validated, or fake the reported cipher, protocol, ALPN and
+  renegotiation lines. The chain is now taken from a first handshake that
+  requests neither stapling nor the trace, and only from the delimited
+  Certificate chain section of the genuine post-handshake summary; PEM armour
+  must stand at the start of a line; every session field is line-anchored. The
+  stapled response and the handshake trace come from a second connection and
+  feed only their own panels. Present since 1.4.0.
+- A stapled OCSP response never counts as "not revoked". s_client prints a
+  stapled response but does not verify its signature, so the status in it is the
+  server's own claim. It is shown, labelled signature not verified, with its
+  binding (certID serial vs. the served leaf) and freshness (thisUpdate /
+  nextUpdate / producedAt) checked — and those checks now fail closed when the
+  serial or the window is missing. It can only lower the Overall assessment (a
+  stapled revoked that is bound to the served leaf); a verified answer comes
+  from the OCSP check, whose responder signature is validated.
+- Length limits from the standards are enforced on every name the tool accepts
+  or reads. Host names: 253 characters, 63 per label (RFC 1035 / RFC 1123) —
+  checked before the IDNA conversion, which closes a quadratic-time path a 48 KB
+  "host name" could drive for many seconds; e-mail addresses: 64-character local
+  part, 254 overall (RFC 5321); the legacy common-name fallback only for a CN
+  within the X.520 bound of 64 (RFC 5280 App. A); SSH identification string 255
+  bytes and packet 35000 bytes (RFC 4253), algorithm names 64 printable
+  characters (RFC 4251). The host-name field is bounded to 32 names / 4096
+  bytes. An over-long name is reported as not a valid host name instead of being
+  matched. Certificates are linted for a serial number over 20 octets, a common
+  name over 64 characters and dNSName SANs outside the DNS limits.
+- SSH cipher test: a server that hangs up mid-probe no longer ends the request.
+  Writing to a connection the peer had already closed raised SIGPIPE, which
+  under plain CGI cut the page off after the first buffer.
+- Request-scoped verdict stashes are reset per request (mod_perl): the
+  Overall-assessment inputs can no longer survive into a later request on pages
+  that do not run a decode.
 
 Added
 -----
@@ -29,11 +72,18 @@ Added
   actually ran — identity, purpose, revocation, CT policy and validity — so the
   separate panels no longer have to be reconciled by hand. Shown on the decode,
   PFX, JKS and live-server pages, and in the PDF report (a dedicated Overall
-  assessment section; the report's cover badge now mirrors it). Display only.
-- Stapled-OCSP validation (online check). A handshake-stapled OCSP response is
-  now validated rather than reported on trust: its certID serial is checked
-  against the served leaf (binding) and its thisUpdate/nextUpdate window against
-  the clock (freshness), in addition to the good/revoked/unknown status.
+  assessment section, kept together on one page; the report's cover badge
+  mirrors it). A root that every store knowing it has distrusted reads NOT
+  VALID; a chain that reaches no store at all (an internal CA) stays a caution.
+  Display only.
+- Stapled-OCSP consistency checks (online check). For a handshake-stapled OCSP
+  response the panel shows whether its certID serial matches the served leaf and
+  whether its validity window is current, next to the status. See Security for
+  what the staple does and does not prove.
+- SSH cipher test: an "unrated" tier. An algorithm the ratings table does not
+  know is shown as unrated and counted in the result line instead of being
+  presented as good; the negotiation markers ext-info- and kex-strict- are shown
+  as such. Neither moves the roll-up. A list is shown up to 200 names.
 
 Fixed
 -----
@@ -42,7 +92,8 @@ Fixed
   EKU set that survives the leaf's issuer chain (an intermediate whose EKU omits
   a purpose removes it, per the Microsoft/CA-Browser-Forum nesting rule) instead
   of testing the leaf's own EKU twice, so a purpose an intermediate excludes is
-  caught here and not only in the path-validation panel.
+  caught here and not only in the path-validation panel. The chain is built from
+  the submitted certificates, so this also holds with the CA cache switched off.
 - CT policy completeness. When a qualifying SCT's log carries no operator
   metadata (so operator diversity cannot be proven), the CT policy verdict now
   degrades to indeterminate instead of silently reporting non-compliant.
@@ -58,13 +109,18 @@ Fixed
   endpoint is now shown as no revocation endpoint published — informational, not
   a caution (CAs increasingly move revocation to browser-pushed sets) — and is
   distinguished from could not be determined (an endpoint exists but gave no
-  answer), which remains a caution. RFC 7633 must-staple with no reachable
-  status stays a caution. In the live-server check a validated handshake-stapled
-  OCSP response is folded in too, so a good staple counts toward the verdict
-  even when the OCSP box was not ticked (it arrived with the handshake; a good
-  staple is adopted only once its binding and freshness pass, a revoked one is
-  authoritative). The per-certificate "Revocation (CRL)" row likewise shows not
-  published instead of an amber unknown when there is no distribution point.
+  answer), which remains a caution. A CRL distribution point that is not an
+  HTTP(S) URL (LDAP) is a published endpoint: it is not fetched, so the status
+  reads could not be determined, not not published. RFC 7633 must-staple with no
+  reachable status stays a caution. The per-certificate "Revocation (CRL)" row
+  likewise shows not published instead of an amber unknown when there is no
+  distribution point.
+- Live-server check: stapled-response serial. The binding check read the first
+  serial number in the output, which for a response carrying its responder
+  certificate was the responder's — reported as "does NOT match". It now reads
+  the certID of the response.
+- Two warnings written to the error log per request (an uninitialised value in
+  the SCT count, a list-context param call) are gone.
 
 Documentation
 -------------
@@ -80,13 +136,18 @@ Documentation
     Upgrade note. The Overall-assessment revocation verdict changed (it is a
     display/summary only — the per-store trust table is unchanged). A
     certificate that publishes no CRL distribution point no longer reads status
-    unknown (amber): if a good OCSP or validated stapled response is available
-    it reads not revoked, and if nothing is published it reads no revocation
-    endpoint published (informational). As a result some certificates that
-    previously showed VALID WITH CAUTIONS now show VALID. "Could not be
-    determined" (an endpoint that gave no answer) and must-staple with no
-    reachable status remain cautions. There is no config switch — this is an
-    accuracy fix, not a toggle.
+    unknown (amber): if a good OCSP answer is available it reads not revoked,
+    and if nothing is published it reads no revocation endpoint published
+    (informational). As a result some certificates that previously showed VALID
+    WITH CAUTIONS now show VALID. "Could not be determined" (an endpoint that
+    gave no answer, or one that is not fetched such as LDAP) and must-staple
+    with no reachable status remain cautions. A stapled OCSP response alone does
+    not produce not revoked — tick the OCSP check for that. The live-server
+    check now makes one additional TLS connection to the target (one for the
+    chain, one for stapling/trace). Host names, e-mail addresses and SSH fields
+    outside the standard length limits are rejected where they were previously
+    processed. There is no config switch — these are accuracy and safety fixes,
+    not toggles.
 
 [1.4.6] - 2026-12-25
 ====================

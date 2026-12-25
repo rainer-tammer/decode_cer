@@ -52,6 +52,8 @@ main::load_decls('sub _trust_path_safe');
 #--- F5: trailing dot stripped at the single host parse point -------------------
 like( $src, qr/\$host =~ s\/\\\.\+\$\/\/ if defined \$host;/,
       'the host parser strips a trailing dot (so "localhost." cannot bypass checks)' );
+main::load_decls( main::limit_decls() );
+main::load_decls('sub _looks_like_ip');
 main::load_decls('sub _split_host_port');
 {
     my ( $h, $p ) = main::_split_host_port( 'localhost.:5432', 443 );

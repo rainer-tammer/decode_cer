@@ -1364,6 +1364,8 @@ $REQ_TOOL = _current_tool($query);   # which tool's result/form this is (for New
 $REQ_WRITE_OK = _same_origin_post($query);   # F6: gate state-writing actions
 @REQ_CERT_DERS = ();                  # reset the per-submission certificate set
 %OCSP_MEM = ();                       # reset the per-request OCSP memo
+%REQ_LEAF_VERDICTS = ();              # per-leaf verdict stash: never carried into another request
+%PDF_COMBINED_FP   = ();              # (every page, not only the handlers that build a PDF)
 $OCSP_PRIMED = 0;
 # Run OCSP before CRL when both are wanted, so the small OCSP requests get the
 # request budget first and a slow/large CRL cannot starve them.
@@ -2510,6 +2512,30 @@ sub _chain_surviving_eku
   return \%survive;
 }
 
+# The issuer chain above $leaf_der (issuer first), resolved from the certificates
+# of THIS submission and - when one is configured - the CA cache. Unlike
+# resolve_chain() it does not require the cache to be enabled: the purpose check
+# must see an intermediate that was pasted along with the leaf even on an
+# installation that runs without a cache.
+sub _submitted_issuer_chain
+{
+  my ($leaf_der) = @_;
+  my ( @chain, %seen );
+  my $cur = $leaf_der;
+  $seen{ _fp($cur) } = 1;
+  for ( 1 .. 16 )                                    # far beyond any real path
+  {
+    my $iss = eval { find_issuer_der( $cur, \@REQ_CERT_DERS ) };
+    last unless defined $iss;
+    last if $seen{ _fp($iss) }++;                    # self-signed / loop
+    push @chain, $iss;
+    my $d = eval { Crypt::X509->new( cert => $iss ) };
+    last if !$d || $d->error || _self_signed($d);    # reached a root
+    $cur = $iss;
+  }
+  return \@chain;
+}
+
 # Readable purpose label for the advisory (prefer the long description).
 sub _eku_desc
 {
@@ -3433,6 +3459,100 @@ sub _ip_ntop
 # iPAddress SANs (never DNS, never CN). A DNS reference is matched against
 # dNSName SANs (RFC 6125 single-label wildcard), then - unless $strict - the
 # subject CN as a legacy fallback (RFC 9525 deprecates CN entirely).
+# ---- Standard length limits on names and values --------------------------------
+# Enforced server-side wherever a name is accepted from a request or taken from
+# a peer, so nothing downstream ever works on an over-long value (the browser's
+# maxlength attributes are a convenience, not a control).
+#   DNS    RFC 1035 s2.3.4 / RFC 1123 s2.1: label 1..63 octets, name <= 253
+#          characters in presentation form (255 octets on the wire)
+#   X.520  RFC 5280 App. A upper bounds: commonName 64 (also O/OU 64, L/ST 128,
+#          emailAddress 255 - see %CSR_DN_MAX)
+#   Mail   RFC 5321 s4.5.3.1: local-part 64, domain 255, whole address 254
+#   X.509  RFC 5280 s4.1.2.2: serialNumber at most 20 octets
+#   SSH    RFC 4253 s4.2: identification string <= 255 characters incl. CR LF;
+#          RFC 4253 s6.1: packet <= 35000 bytes; RFC 4251 s6: algorithm name
+#          <= 64 printable US-ASCII characters, no comma, at most one '@'
+our $DNS_MAX_NAME       = 253;
+our $DNS_MAX_LABEL      = 63;
+our $X520_MAX_CN        = 64;
+our $MAIL_MAX_LOCAL     = 64;
+our $MAIL_MAX_ADDR      = 254;
+our $X509_MAX_SERIAL    = 20;       # octets
+our $SSH_MAX_IDENT      = 255;
+our $SSH_MAX_PACKET     = 35000;
+our $SSH_MAX_ALG_NAME   = 64;
+our $SSH_MAX_LIST_SHOWN = 200;      # algorithm names listed per category (display cap)
+our $HOSTLIST_MAX_BYTES = 4096;     # the comma-separated "check hostname(s)" field
+our $HOSTLIST_MAX_NAMES = 32;
+
+# '' when $name is within the DNS length limits, else a short reason. Operates
+# on the ASCII (A-label) form; a trailing root dot is not counted. Length only -
+# the character set is deliberately not policed here (underscore labels exist).
+sub _dns_name_problem
+{
+  my ($name) = @_;
+  return 'empty name' unless defined $name && length $name;
+  ( my $n = $name ) =~ s/\.\z//;
+  return 'empty name' unless length $n;
+  return "name longer than $DNS_MAX_NAME characters" if length $n > $DNS_MAX_NAME;
+  for my $lab ( split /\./, $n, -1 )
+  {
+    return 'empty label' unless length $lab;
+    return "label longer than $DNS_MAX_LABEL characters" if length $lab > $DNS_MAX_LABEL;
+  }
+  return '';
+}
+
+# 1 when $addr fits the RFC 5321 size limits (and has the local@domain shape).
+sub _mail_addr_len_ok
+{
+  my ($addr) = @_;
+  return 0 unless defined $addr && length $addr && length $addr <= $MAIL_MAX_ADDR;
+  my ( $local, $domain ) = $addr =~ /\A([^\@]+)\@([^\@]+)\z/ or return 0;
+  return 0 if length $local > $MAIL_MAX_LOCAL;
+  return _dns_name_problem($domain) eq '' ? 1 : 0;
+}
+
+# Conformance notes for values in a certificate that exceed the standard length
+# limits: the serial number (RFC 5280 s4.1.2.2: at most 20 octets), the subject
+# commonName (RFC 5280 App. A: 64 characters) and dNSName SANs (RFC 1035: 253
+# characters, 63 per label). The certificate is still decoded and shown - these
+# are warnings, returned as plain-text strings for the security-warnings row.
+sub _cert_length_lints
+{
+  my ( $der, $decoded ) = @_;
+  my @w;
+  my $hex = eval { _serial_to_hexnorm( "" . $decoded->serial ) };
+  if ( defined $hex && length $hex )
+  {
+    my $oct = int( ( length($hex) + 1 ) / 2 );
+    $oct++ if length($hex) % 2 == 0 && hex( substr( $hex, 0, 1 ) ) >= 8;   # DER sign octet
+    push @w, "serial number is $oct octets long (RFC 5280 allows at most $X509_MAX_SERIAL)"
+        if $oct > $X509_MAX_SERIAL;
+  }
+  my $cn = eval { $decoded->subject_cn };
+  if ( defined $cn && !ref $cn && length $cn )
+  {
+    my $cu = $cn;
+    utf8::decode($cu) unless utf8::is_utf8($cu);
+    push @w, 'subject common name is ' . length($cu)
+           . " characters long (RFC 5280 upper bound: $X520_MAX_CN)"
+        if length $cu > $X520_MAX_CN;
+  }
+  my $san = eval { _cert_san($der) } || {};
+  my $bad = 0;
+  for my $d ( @{ $san->{dns} || [] } )
+  {
+    next unless defined $d && length $d;
+    ( my $n = $d ) =~ s/^\*\.//;
+    $bad++ if _dns_name_problem($n) ne '';
+  }
+  push @w, "$bad SAN dNSName entr" . ( $bad == 1 ? 'y exceeds' : 'ies exceed' )
+         . " the DNS length limits (RFC 1035: $DNS_MAX_NAME characters, $DNS_MAX_LABEL per label)"
+      if $bad;
+  return @w;
+}
+
 # ---- IDNA: convert a Unicode (U-label) hostname to its A-label (punycode) form
 # so an internationalised hostname typed in Unicode matches the A-label dNSName
 # SANs that RFC 5280 requires certificates to carry. Pure-Perl RFC 3492 encoder
@@ -3485,27 +3605,40 @@ sub _punycode_encode
   }
   return $out;
 }
+# Returns the A-label form, or undef when the name cannot be a DNS name (a label
+# over 63 or the whole name over 253 characters). The length checks run BEFORE
+# the punycode encoder, whose cost grows with the square of the label length:
+# a U-label longer than 63 characters always encodes to more than 63, so it can
+# be rejected without encoding it.
 sub _idna_to_ascii
 {
   my ($host) = @_;
   return $host unless defined $host && length $host;
+  return undef if length $host > 4 * $DNS_MAX_NAME + 1;   # UTF-8: at most 4 octets a character
   my $u = $host;
   utf8::decode($u) unless utf8::is_utf8($u);           # octets -> code points (best effort)
   return $host unless $u =~ /[^\x00-\x7f]/;            # pure ASCII: nothing to convert
+  return undef if length $u > $DNS_MAX_NAME + 1;
   my @labels = split /\./, $u, -1;
   for my $lab (@labels)
   {
     next unless $lab =~ /[^\x00-\x7f]/;
+    return undef if length $lab > $DNS_MAX_LABEL;
     my $norm = eval { require Unicode::Normalize; Unicode::Normalize::NFC($lab) } // $lab;
     $lab = 'xn--' . _punycode_encode( lc $norm );
+    return undef if length $lab > $DNS_MAX_LABEL;
   }
-  return join( '.', @labels );
+  my $joined = join( '.', @labels );
+  ( my $bare = $joined ) =~ s/\.\z//;
+  return undef if length $bare > $DNS_MAX_NAME;
+  return $joined;
 }
 
 sub identity_match
 {
   my ( $host, $dns, $ip, $cn, $strict ) = @_;
   return ( 0, 'none' ) unless defined $host && length $host;
+  return ( 0, 'invalid' ) if length $host > 4 * $DNS_MAX_NAME + 1;   # cannot be a host name
   ( my $h = lc $host ) =~ s/\.$//;
   if ( _looks_like_ip($h) )
   {
@@ -3513,12 +3646,28 @@ sub identity_match
     return ( 0, 'none' );                      # an IP never falls back to DNS/CN
   }
   $h = _idna_to_ascii($h);                      # U-label -> A-label for IDN hosts
+  # A reference identity outside the DNS length limits (RFC 1035) is not a host
+  # name at all: report it as invalid rather than as a mismatch.
+  return ( 0, 'invalid' ) if !defined $h || _dns_name_problem($h) ne '';
   return ( 1, 'san-dns' ) if host_matches( $h, $dns || [] );
   unless ($strict)
   {
-    ( my $cna = defined $cn ? _idna_to_ascii( lc $cn ) : '' ) =~ s/\.$//;
+    # Legacy CN fallback - only for a CN that could be a host name: within the
+    # X.520 commonName bound (64) and the DNS limits.
+    my $cna;
+    if ( defined $cn && length $cn && length $cn <= 4 * $X520_MAX_CN )
+    {
+      my $cu = $cn;
+      utf8::decode($cu) unless utf8::is_utf8($cu);
+      if ( length $cu <= $X520_MAX_CN )
+      {
+        $cna = _idna_to_ascii( lc $cn );
+        $cna =~ s/\.$// if defined $cna;
+        undef $cna if defined $cna && _dns_name_problem($cna) ne '';
+      }
+    }
     return ( 1, 'cn' )
-        if length $cna && host_matches( $h, [$cna] );
+        if defined $cna && length $cna && host_matches( $h, [$cna] );
   }
   return ( 0, 'none' );
 }
@@ -5048,6 +5197,13 @@ sub _cms_input_der
   return ( $raw, undef );   # raw bytes - treat as DER
 }
 
+# A PEM certificate as it appears in tool output we scrape (openssl s_client /
+# pkcs7 -print_certs, keytool -list -rfc). The armour lines must each stand on a
+# line of their own and the body must be base64 lines only, so a PEM blob quoted
+# INSIDE another line - e.g. a certificate subject that s_client echoes on one
+# line - is treated as the text it is, never as a certificate that was sent.
+our $PEM_CERT_RE = qr{^(-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END CERTIFICATE-----)\r?$}m;
+
 # Split the certificates carried inside a SignedData out with the openssl
 # binary and render each through decode_one(). Empty string when there are
 # none (or the binary cannot read the structure, e.g. EnvelopedData).
@@ -5057,7 +5213,7 @@ sub _cms_embedded_certs
   my ( $out, $e, $rc ) =
       openssl_capture( [ 'pkcs7', '-inform', 'DER', '-print_certs' ], $der );
   return '' unless defined $out && $rc == 0;
-  my @pem = $out =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/sg;
+  my @pem = $out =~ /$PEM_CERT_RE/g;
   return '' unless @pem;
   my $html = qq{<div class="tool-section">\n}
            . qq{<h2 class="tool-section-title">Embedded certificates (}
@@ -7847,6 +8003,12 @@ sub decode_one
     my $has_san = ( @dns || @ip ) ? 1 : 0;
 
     my @hosts = grep { length } map { s/^\s+|\s+$//gr } split /,/, $CHECK_HOST;
+    my $dropped = 0;
+    if ( @hosts > $HOSTLIST_MAX_NAMES )
+    {
+      $dropped = @hosts - $HOSTLIST_MAX_NAMES;
+      splice @hosts, $HOSTLIST_MAX_NAMES;
+    }
     my @lines;
     my $ident_all = @hosts ? 1 : 0;
     for my $h (@hosts)
@@ -7857,9 +8019,28 @@ sub decode_one
                 : $how eq 'san-dns' ? ' (DNS SAN)'
                 : $how eq 'cn'      ? ' (legacy CN match &ndash; not valid under RFC 9525)'
                 :                     '';
+      # an over-long name is echoed shortened - it is not worth a screenful
+      my $shown = $h;
+      if ( length $shown > 80 )
+      {
+        $shown = substr( $shown, 0, 77 );
+        # the field is a byte string: never stop inside a UTF-8 sequence
+        $shown =~ s/[\xC0-\xF7][\x80-\xBF]{0,2}\z// unless utf8::is_utf8($shown);
+        $shown .= '...';
+      }
       push @lines, $ok
-          ? qq{<span class="st-success">} . esc($h) . qq{ &#10003; matches$basis</span>}
-          : qq{<span class="st-failed">}  . esc($h) . qq{ does NOT match</span>};
+          ? qq{<span class="st-success">} . esc($shown) . qq{ &#10003; matches$basis</span>}
+          : $how eq 'invalid'
+          ? qq{<span class="st-failed">} . esc($shown) . qq{ is not a valid host name }
+            . qq{(RFC 1035: at most $DNS_MAX_NAME characters, $DNS_MAX_LABEL per label)</span>}
+          : qq{<span class="st-failed">}  . esc($shown) . qq{ does NOT match</span>};
+    }
+    if ($dropped)
+    {
+      $ident_all = 0;
+      push @lines, qq{<span class="st-failed">$dropped further name}
+                 . ( $dropped == 1 ? '' : 's' )
+                 . qq{ not checked (at most $HOSTLIST_MAX_NAMES per request)</span>};
     }
     if (@lines)
     {
@@ -7876,15 +8057,16 @@ sub decode_one
   # optional purpose-aware validation of the leaf (request-scoped $CHECK_PURPOSE).
   # Is the certificate suitable for the requested use, by EKU (does the leaf
   # assert it, and does it survive the chain's EKU nesting?) and KeyUsage (is it
-  # compatible)? The surviving-EKU set is computed from the leaf's resolvable
-  # issuer chain, so a purpose an intermediate excludes is caught here, not only
-  # in the path-validation panel. (If the chain cannot be completed, the set
-  # falls back to the leaf's own purposes.)
+  # compatible)? The surviving-EKU set is computed from the leaf's issuer chain
+  # - the certificates of this submission, plus the CA cache when one is
+  # configured - so a purpose an intermediate excludes is caught here, not only
+  # in the path-validation panel. (If no issuer is available, the set falls
+  # back to the leaf's own purposes.)
   if ( !$is_ca && $CHECK_PURPOSE && $PURPOSE_OID{$CHECK_PURPOSE} )
   {
     my $leaf_eku = _cert_eku_set($der);
-    my ( $issuers ) = resolve_chain( $der, [] );
-    my $survive = _chain_surviving_eku( [ $der, @{ $issuers || [] } ] );
+    my $issuers = _submitted_issuer_chain($der);
+    my $survive = _chain_surviving_eku( [ $der, @$issuers ] );
     my ( $pok, $pdetail ) =
         _purpose_verdict( $leaf_eku, $survive, _cert_ku_bits($der), $CHECK_PURPOSE );
     $out .= row( "Suitable for $CHECK_PURPOSE",
@@ -8032,6 +8214,8 @@ sub decode_one
       push @warn, 'no SubjectAltName - rejected by modern browsers (the CN is not used for hostname matching)'
           unless $san && grep { /^(?:dNSName|iPAddress)=/i } @$san;
     }
+    # Standard length limits on the names and values the certificate carries.
+    push @warn, _cert_length_lints( $der, $decoded );
     # TLS-server leaf hygiene: KeyUsage suitability for TLS, the
     # dataEncipherment-without-keyEncipherment misconfiguration, nonRepudiation
     # on a server cert, and internal / reserved identifiers in the SAN.
@@ -8045,7 +8229,7 @@ sub decode_one
     # none may be internal, or may receive SCTs via OCSP stapling / the TLS handshake.
     if ( !$is_ca && defined $nb && defined $na && $na > $nb )
     {
-      my $nsct = scalar _sct_entries_of($der);
+      my $nsct = () = _sct_entries_of($der);          # count (a bare scalar() gave undef for none)
       my $life = int( ( $na - $nb ) / 86400 );
       my $need = ( $life <= 180 ) ? 2 : 3;
       push @warn, "only $nsct embedded SCT(s); Chrome's CT policy expects $need for a "
@@ -8105,7 +8289,12 @@ sub decode_one
     # "No CRL distribution point" is a property of the certificate (increasingly
     # the norm as CAs move revocation out of client-fetched CRLs), not a failed
     # check: show it neutrally as "not published", not as an amber "unknown".
-    my $no_dp = ( @urls ? 0 : 1 );
+    # crl_urls_of() returns only the HTTP(S) URLs the tool can fetch. A
+    # distribution point in another scheme (LDAP is common with enterprise CAs)
+    # IS published - it just is not fetched here - so that case stays "unknown".
+    my $no_dp = _crl_dp_present($der) ? 0 : 1;
+    $rdetail = 'the CRL distribution point is not an HTTP(S) URL (e.g. LDAP) - not fetched'
+        if !$no_dp && !@urls;
     my %cls = ( good => 'st-success', revoked => 'st-failed', unknown => 'rev-unknown' );
     my %lbl = ( good => 'good (not revoked)', revoked => 'REVOKED', unknown => 'unknown' );
     my $rcls = $no_dp ? 'rev-detail'   : $cls{$rstate};
@@ -8123,10 +8312,9 @@ sub decode_one
   if ( !$is_ca && ( $do_crl || $OCSP_PRIME_WANTED ) )
   {
     my $fp = _fp($der);
-    my @dp = crl_urls_of($decoded);
     my ($ocsp_u) = _aia_urls($der);
     $REQ_LEAF_VERDICTS{$fp}{rev_crl}     = $rev_state if defined $rev_state;
-    $REQ_LEAF_VERDICTS{$fp}{rev_crl_dp}  = ( @dp ? 1 : 0 );
+    $REQ_LEAF_VERDICTS{$fp}{rev_crl_dp}  = _crl_dp_present($der);      # any scheme
     $REQ_LEAF_VERDICTS{$fp}{rev_ocsp_ep} =
         ( grep { defined && m{^https?://} } @{ $ocsp_u || [] } ) ? 1 : 0;
   }
@@ -8981,6 +9169,8 @@ sub report_pdf
   if ( $ctx->{combined} && $ctx->{combined}{dims} && @{ $ctx->{combined}{dims} } ) {
     my $cv = $ctx->{combined};
     my %st = ( 2 => 'ok', 1 => 'warn', 0 => 'bad' );
+    # keep the heading, the badge and its table on one page
+    $need->( 28 + 24 + 13 * ( 1 + @{ $cv->{dims} } ) + 10 );
     $band->('Overall assessment');
     $need->(20);
     $badge->( $cv->{label}, $st{ $cv->{worst} } );
@@ -10237,7 +10427,15 @@ sub _split_host_port
   $host =~ s/\.+$// if defined $host;
   $port = $default_port unless defined $port && length $port;
   return ( undef, undef, 'invalid host' ) unless defined $host && length $host && $host !~ /\s/;
-  return ( undef, undef, 'invalid port' ) unless $port =~ /^\d+$/ && $port >= 1 && $port <= 65535;
+  # a name (not an address literal) must fit the DNS limits (RFC 1035)
+  if ( !_looks_like_ip($host) )
+  {
+    my $why = _dns_name_problem($host);
+    return ( undef, undef, "invalid host ($why; a host name has at most "
+                         . "$DNS_MAX_NAME characters, $DNS_MAX_LABEL per label)" ) if length $why;
+  }
+  return ( undef, undef, 'invalid port' )
+      unless $port =~ /^\d{1,5}$/ && $port >= 1 && $port <= 65535;
   return ( $host, $port, undef );
 }
 
@@ -10428,7 +10626,8 @@ sub _scrape_cert_ders
 {
   my $text = shift;
   my ( @ders, %seen );
-  while ( $text =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/sg )
+  return @ders unless defined $text;
+  while ( $text =~ /$PEM_CERT_RE/g )
   {
     my $d = cert_der_from_pem($1);
     next unless defined $d && length $d;
@@ -10486,10 +10685,6 @@ sub online_fetch_chain
   if ($via_proxy)
   {
     return ( undef, 'no proxy configured', \%info ) unless defined $phost;
-    my ( $lport, $pid, $terr ) = _connect_tunnel_fork( $host, $port, $phost, $pport, $timeout );
-    return ( undef, "proxy tunnel failed: $terr", \%info ) unless defined $lport;
-    $fpid = $pid;
-    ( $connect_host, $connect_port ) = ( '127.0.0.1', $lport );
   }
   else
   {
@@ -10501,56 +10696,129 @@ sub online_fetch_chain
     $connect_host = $ips[0];
   }
 
-  my $connect = ( $connect_host =~ /:/ )              # bracket an IPv6 literal
-              ? "[$connect_host]:$connect_port" : "$connect_host:$connect_port";
-  my @args = ( 's_client', '-connect', $connect, '-showcerts', '-status' );
-  push @args, ( '-servername', $host ) unless _looks_like_ip($host);   # SNI (not for IPs)
+  my @common;
+  push @common, ( '-servername', $host ) unless _looks_like_ip($host);   # SNI (not for IPs)
   # Advertise ALPN so the "ALPN" row reflects a real negotiation. s_client sends
   # no ALPN by default, which would make every server look like it supports
   # none. Harmless to protocols that do not use ALPN (they simply select none).
-  push @args, ( '-alpn', 'h2,http/1.1' ) unless $starttls;
-  push @args, ( '-starttls', $starttls ) if $starttls;
-  # Optional: dump the handshake so the client's offered groups / signature
-  # algorithms can be shown. Gated on the tracer being compiled in - passing
-  # -trace to an openssl without enable-ssl-trace aborts the whole command.
-  my $traced = ( $want_trace && openssl_has_trace() ) ? 1 : 0;
-  push @args, '-trace' if $traced;
+  push @common, ( '-alpn', 'h2,http/1.1' ) unless $starttls;
+  push @common, ( '-starttls', $starttls ) if $starttls;
 
-  my ( $out, $e, $rc, $to ) = openssl_sclient( \@args, $timeout );
+  # One s_client run (a fresh proxy tunnel each time - the forwarder is
+  # single-use). Returns ( stdout, stderr, timed_out, error ).
+  my $run = sub {
+    my (@extra) = @_;
+    my ( $ch, $cp, $pid ) = ( $connect_host, $connect_port );
+    if ($via_proxy)
+    {
+      my ( $lport, $p, $terr ) = _connect_tunnel_fork( $host, $port, $phost, $pport, $timeout );
+      return ( '', '', 0, "proxy tunnel failed: $terr" ) unless defined $lport;
+      ( $ch, $cp, $pid ) = ( '127.0.0.1', $lport, $p );
+    }
+    my $connect = ( $ch =~ /:/ ) ? "[$ch]:$cp" : "$ch:$cp";   # bracket an IPv6 literal
+    my ( $o, $er, $rc, $to ) =
+        openssl_sclient( [ 's_client', '-connect', $connect, '-showcerts', @common, @extra ], $timeout );
+    if ( defined $pid ) { kill 'TERM', $pid; waitpid( $pid, 0 ); }   # reap the forwarder
+    return ( ( defined $o ? $o : '' ), ( defined $er ? $er : '' ), $to, undef );
+  };
 
-  if ( defined $fpid ) { kill 'TERM', $fpid; waitpid( $fpid, 0 ); }   # reap the forwarder
+  # --- Run 1: the certificate chain and the negotiated session ---------------
+  # Deliberately WITHOUT -status / -trace. Everything the server can influence
+  # in s_client's text output before the post-handshake summary is then limited
+  # to single-line, control-escaped names, so the summary can be located
+  # reliably. With -status the stapled OCSP response (and any certificates and
+  # free-text extensions embedded in it) is printed BEFORE the summary, which let
+  # a server smuggle PEM blocks and fake summary lines into the parse. The chain
+  # is therefore taken only from the genuine "Certificate chain" section of this
+  # run (entry 0 = the leaf the handshake authenticated), and the session fields
+  # only from the summary that follows it.
+  my $t_run = _now();
+  my ( $out, $e, $to, $rerr ) = $run->();
+  $info{fetch_time} = _now() - $t_run;
+  return ( undef, $rerr, \%info ) if defined $rerr;
 
-  my $both = "$out\n$e";
-  my @ders = _scrape_cert_ders($both);
+  my $sum  = _sclient_summary($out);
+  my @ders = $sum ? _scrape_cert_ders( $sum->{chain} ) : ();
   if ( !@ders )
   {
     return ( undef, 'connection timed out', \%info ) if $to;
-    my $msg = _sclient_err($both);
-    return ( undef, $msg, \%info );
+    return ( undef, _sclient_err("$out\n$e"), \%info );
   }
   $info{served} = scalar @ders;
 
-  # Negotiated TLS version / cipher and OCSP-stapling status, parsed from the
-  # same s_client output (data that was previously discarded).
-  my $sess = _parse_sclient_session($both);
+  my $sess = _parse_sclient_session( $sum->{session} );
   $info{$_} = $sess->{$_} for grep { defined $sess->{$_} } keys %$sess;
 
-  # Offered algorithm lists from the handshake trace, when requested and available.
-  if ($traced)
+  # --- Run 2: OCSP stapling (and the optional handshake trace) ---------------
+  # A second handshake with -status. Its output feeds ONLY the staple rows (and
+  # the client-offer lists of the trace); nothing else is taken from it, because
+  # the stapled block is server-controlled text. A failure here just leaves the
+  # stapling status unreported.
+  # -trace is gated on the tracer being compiled in - passing it to an openssl
+  # without enable-ssl-trace aborts the whole command.
+  my $traced = ( $want_trace && openssl_has_trace() ) ? 1 : 0;
+  unless ( _req_over_budget() )
   {
-    my $tr = _parse_sclient_trace($both);
-    $info{$_} = $tr->{$_} for grep { defined $tr->{$_} } keys %$tr;
-    # KEM / PQC-hybrid groups (X25519MLKEM768, ...) print no "Server Temp Key:"
-    # summary line, so the session parse leaves tls_group empty. Fall back to the
-    # group the server selected in its ServerHello key_share.
-    if ( !length( $info{tls_group} // '' ) && length( $tr->{group_selected} // '' ) )
+    my ( $o2, $e2, $to2, $rerr2 ) = $run->( '-status', ( $traced ? '-trace' : () ) );
+    if ( !defined $rerr2 && !$to2 )
     {
-      $info{tls_group} = $tr->{group_selected};
+      my $st = _parse_sclient_staple($o2);
+      $info{$_} = $st->{$_} for grep { defined $st->{$_} } keys %$st;
+
+      # Offered algorithm lists from the handshake trace, when requested.
+      if ($traced)
+      {
+        # Only the part of the trace before the server's Certificate message /
+        # staple is used: the ClientHello is ours and the ServerHello is
+        # structured, whereas certificate and staple dumps carry free text.
+        my $trace = "$o2\n$e2";
+        $trace = substr( $trace, 0, $-[0] )
+            if $trace =~ /^(?:OCSP response:|\s*Certificate(?:Status)?, Length=)/m;
+        my $tr = _parse_sclient_trace($trace);
+        $info{$_} = $tr->{$_} for grep { defined $tr->{$_} } keys %$tr;
+        # KEM / PQC-hybrid groups (X25519MLKEM768, ...) print no "Server Temp
+        # Key:" summary line, so the session parse leaves tls_group empty. Fall
+        # back to the group the server selected in its ServerHello key_share.
+        if ( !length( $info{tls_group} // '' ) && length( $tr->{group_selected} // '' ) )
+        {
+          $info{tls_group} = $tr->{group_selected};
+        }
+        $info{traced} = 1;
+      }
     }
-    $info{traced} = 1;
   }
 
   return ( \@ders, undef, \%info );
+}
+
+# Locate the genuine post-handshake summary in the STDOUT of an s_client run made
+# WITHOUT -status / -trace / -msg, and return its two parts:
+#   chain   - the "Certificate chain" section (to the "---" that closes it)
+#   session - what follows it, through the "---" that closes the block holding
+#             "Verify return code:" (the end of what s_client prints in one go
+#             when the handshake completes, on every OpenSSL from 1.0.2 to 3.x)
+# In such a run nothing multi-line and server-controlled is printed before the
+# summary (names are single-line and control-escaped), so the FIRST line-anchored
+# "Certificate chain" is the real one; and whatever the server sends afterwards
+# (application data is echoed to stdout) lies beyond the returned region. Returns
+# undef when there is no chain section.
+sub _sclient_summary
+{
+  my $out = shift;
+  return undef unless defined $out && $out =~ /^Certificate chain\r?\n/m;
+  my $rest = substr( $out, $-[0] );
+  my $clen = ( $rest =~ /^---\r?$/m ) ? $-[0] : length $rest;
+  my $chain = substr( $rest, 0, $clen );
+  my $tail  = substr( $rest, $clen );
+  my $session = '';
+  if ( $tail =~ /^\s*Verify return code:[^\n]*\n?/m )
+  {
+    my $after = $+[0];
+    my $more  = substr( $tail, $after );
+    my $end   = ( $more =~ /^---\r?$/m ) ? $after + $+[0] : $after;
+    $session  = substr( $tail, 0, $end );
+  }
+  return { chain => $chain, session => $session };
 }
 
 # Short, safe message from s_client output when no certificate came back.
@@ -10574,29 +10842,34 @@ sub _sclient_err
   return 'no certificate was served';
 }
 
-# Parse the negotiated TLS parameters and the OCSP-stapling result out of
-# s_client (-status) output. Returns a hashref with any of: tls_version,
-# tls_cipher, staple ('none' | 'good' | 'revoked' | 'unknown' | 'present').
-# The SSL-Session "Protocol:" / "Cipher:" lines are authoritative; a null
-# cipher (0000 / (NONE)) means the handshake produced no usable session.
+# Parse the negotiated TLS parameters out of s_client's post-handshake summary.
+# Returns a hashref with any of: tls_version, tls_cipher, tls_group, peer_sig,
+# alpn, secure_reneg, ems, compression. Every pattern is anchored to the start
+# of a line: the summary also echoes certificate names (server-chosen text) on
+# lines of their own, and an unanchored match would let such a name stand in for
+# a real field. The SSL-Session "Protocol:" / "Cipher:" lines are authoritative;
+# TLS 1.3 prints that block only later (with the session ticket), so the
+# "New, TLSv1.3, Cipher is ..." line of the summary is the fallback for both. A
+# null cipher (0000 / (NONE)) means the handshake produced no usable session.
 sub _parse_sclient_session
 {
   my $t = shift;
   $t = '' unless defined $t;
   my %o;
+  my ( $nproto, $ncipher ) = $t =~ /^(?:New|Reused), (\S+), Cipher is (\S+)\s*$/m;
   if ( $t =~ /^\s*Protocol\s*:\s*(\S.*?)\s*$/m ) { $o{tls_version} = $1; }
-  # Cipher: the SSL-Session "Cipher : NAME" line is authoritative, but when that
-  # block is absent (e.g. a -trace capture) openssl still prints the short
-  # "... Cipher is NAME" summary line - accept that as a fallback.
+  elsif ( defined $nproto && $nproto =~ /^(?:TLSv1(?:\.[0-3])?|SSLv[23]|DTLSv1(?:\.[0-2])?)$/ )
+  {
+    $o{tls_version} = $nproto;        # not the ambiguous 1.0.2 "TLSv1/SSLv3"
+  }
   if ( $t =~ /^\s*Cipher\s*:\s*(\S+)/m )
   {
     my $c = $1;
     $o{tls_cipher} = $c unless $c =~ /^(?:0000|\(NONE\)|NONE|\(NULL\))$/i;
   }
-  elsif ( $t =~ /\bCipher is\s+(\S+)/ )
+  elsif ( defined $ncipher )
   {
-    my $c = $1;
-    $o{tls_cipher} = $c unless $c =~ /^(?:0000|\(NONE\)|NONE|\(NULL\))$/i;
+    $o{tls_cipher} = $ncipher unless $ncipher =~ /^(?:0000|\(NONE\)|NONE|\(NULL\))$/i;
   }
   # Key-exchange group / ephemeral key: "X25519, 253 bits", "DH, 2048 bits",
   # "ECDH, P-256, 256 bits". This carries the group and its strength (TLS 1.2
@@ -10616,53 +10889,75 @@ sub _parse_sclient_session
   if ( $t =~ /^\s*Peer signature type:\s*(\S.*?)\s*$/m )    { $o{peer_sig} = $1; }
   # ALPN protocol negotiated (e.g. h2, http/1.1), or none.
   if    ( $t =~ /^\s*ALPN protocol:\s*(\S+)/m ) { $o{alpn} = $1; }
-  elsif ( $t =~ /No ALPN negotiated/ )          { $o{alpn} = 'none'; }
+  elsif ( $t =~ /^\s*No ALPN negotiated/m )     { $o{alpn} = 'none'; }
   # TLS hygiene flags from the summary: RFC 5746 secure renegotiation, and (TLS
   # 1.2 only) RFC 7627 extended master secret. TLS 1.3 always has EMS-equivalent
   # security and prints no such line, so absence there is not a finding.
-  if    ( $t =~ /Secure Renegotiation IS NOT supported/ ) { $o{secure_reneg} = 'not supported'; }
-  elsif ( $t =~ /Secure Renegotiation IS supported/ )     { $o{secure_reneg} = 'supported'; }
-  if ( $t =~ /Extended master secret:\s*(yes|no)/i )      { $o{ems} = lc $1; }
+  if    ( $t =~ /^\s*Secure Renegotiation IS NOT supported/m ) { $o{secure_reneg} = 'not supported'; }
+  elsif ( $t =~ /^\s*Secure Renegotiation IS supported/m )     { $o{secure_reneg} = 'supported'; }
+  if ( $t =~ /^\s*Extended master secret:\s*(yes|no)\s*$/mi )  { $o{ems} = lc $1; }
   # TLS-level compression. Must be NONE - TLS compression is the CRIME attack
   # vector - so anything else is worth flagging.
   if ( $t =~ /^\s*Compression:\s*(\S+)/m )                 { $o{compression} = $1; }
-  if ( $t =~ /OCSP response:\s*no response sent/i ) { $o{staple} = 'none'; }
-  elsif ( $t =~ /OCSP Response Status:\s*successful/i )
-  {
-    my ($cs) = $t =~ /Cert Status:\s*(\w+)/i;
-    $o{staple} = defined $cs ? lc($cs) : 'present';
-    # D2: capture the stapled response's own assertions so they can be verified
-    # (binding to the served leaf + freshness) rather than taken on trust. These
-    # come from the Basic OCSP Response that openssl prints under -status.
-    $o{staple_serial}  = $1 if $t =~ /Serial Number:\s*([0-9A-Fa-f:]+)/;
-    $o{staple_thisupd} = _parse_openssl_date($1) if $t =~ /This Update:\s*(.+?GMT)/;
-    $o{staple_nextupd} = _parse_openssl_date($1) if $t =~ /Next Update:\s*(.+?GMT)/;
-    $o{staple_produced}= _parse_openssl_date($1) if $t =~ /Produced At:\s*(.+?GMT)/;
-  }
-  elsif ( $t =~ /OCSP Response Status:/i ) { $o{staple} = 'present'; }
   return \%o;
 }
 
-# D2: validate the handshake-stapled OCSP response instead of taking openssl's
-# one-line Cert Status at face value. From the fields the staple itself carries
-# (parsed above) this checks three things a conforming TLS client would:
-#   * binding   - the response's certID serial is the SERVED leaf's serial, not
-#                 some other (possibly cached/good) certificate's;
+# Parse the OCSP-stapling result out of an `s_client -status` run. Returns a
+# hashref: staple ('none' | 'good' | 'revoked' | 'unknown' | 'present') and, for
+# a successful response, the assertions it carries (staple_serial, and the
+# staple_thisupd / staple_nextupd / staple_produced epochs).
+#
+# IMPORTANT: s_client only PRINTS a stapled response - it does not verify the
+# responder's signature - so everything returned here is the server's own,
+# unauthenticated claim. Callers must never treat a stapled "good" as proof that
+# the certificate is not revoked. Only the delimited "OCSP response:" block is
+# read, and the serial is the one of the response's Certificate ID.
+sub _parse_sclient_staple
+{
+  my $t = shift;
+  my %o;
+  return \%o unless defined $t && $t =~ /^OCSP response:[ \t]*(.*)$/m;
+  my ( $first, $from ) = ( $1, $+[0] );
+  if ( $first =~ /no response sent/i ) { $o{staple} = 'none'; return \%o; }
+  my $blk = substr( $t, $from );
+  # the block is framed by two lines of '=' characters
+  if ( $blk =~ /^={10,}\r?\n(.*?)^={10,}\r?$/ms ) { $blk = $1; }
+  if ( $blk =~ /^\s*OCSP Response Status:\s*successful/mi )
+  {
+    my ($cs) = $blk =~ /^\s*Cert Status:\s*(\w+)/mi;
+    $o{staple} = defined $cs ? lc($cs) : 'present';
+    $o{staple_serial}   = uc $1
+        if $blk =~ /^\s*Certificate ID:\s*\n(?:[^\n]*\n){0,4}?\s*Serial Number:\s*([0-9A-Fa-f]{1,64})\s*$/m;
+    $o{staple_thisupd}  = _parse_openssl_date($1) if $blk =~ /^\s*This Update:\s*(.{1,40}?GMT)\s*$/m;
+    $o{staple_nextupd}  = _parse_openssl_date($1) if $blk =~ /^\s*Next Update:\s*(.{1,40}?GMT)\s*$/m;
+    $o{staple_produced} = _parse_openssl_date($1) if $blk =~ /^\s*Produced At:\s*(.{1,40}?GMT)\s*$/m;
+  }
+  elsif ( $blk =~ /^\s*OCSP Response Status:/mi ) { $o{staple} = 'present'; }
+  return \%o;
+}
+
+# Consistency checks on a handshake-stapled OCSP response, from the assertions
+# the response itself carries (_parse_sclient_staple):
+#   * binding   - its Certificate ID serial is the SERVED leaf's serial, not some
+#                 other certificate's;
 #   * freshness - now lies within [thisUpdate, nextUpdate] (a stale staple is as
-#                 good as none to an enforcing client), and producedAt is sane;
+#                 good as none to an enforcing client) and producedAt is not in
+#                 the future;
 #   * status    - good / revoked / unknown.
-# Signature validation of the stapled bytes is handled by openssl during the
-# handshake (it parses the Basic OCSP Response); this layer adds the binding and
-# freshness checks openssl's -status text does not surface. Pure function over
-# the parsed values so it is unit-testable without a live handshake. Returns
-# ( overall_ok, \@rows ) where each row is [ label, detail, state ] with state
-# one of '' (ok), 'warn', 'bad' - matching server_report_rows' row shape.
+# These are checks of what the server CLAIMS. s_client prints a staple without
+# verifying the responder's signature, and its raw bytes are not available here,
+# so a response that passes is consistent, NOT authenticated - it must never be
+# used as proof of non-revocation (see _staple_revocation_state). Every check
+# fails closed: a missing serial or validity window counts as not checked.
+# Pure function over the parsed values, so it is unit-testable. Returns
+# ( consistent, \@rows, binding_ok ) where each row is [ label, detail, state ]
+# with state '' (ok), 'warn' or 'bad' - server_report_rows' row shape.
 sub _staple_verify
 {
   my (%a) = @_;    # staple, serial_staple, serial_leaf, thisupd, nextupd, produced, now
   my $now = defined $a{now} ? $a{now} : time();
   my @rows;
-  my $ok = 1;
+  my ( $ok, $bound ) = ( 1, 0 );
 
   # Certificate binding: the stapled response must be ABOUT the served leaf.
   if ( length( $a{serial_staple} // '' ) && length( $a{serial_leaf} // '' ) )
@@ -10670,6 +10965,7 @@ sub _staple_verify
     ( my $ss = $a{serial_staple} ) =~ s/[\s:]//g;
     if ( _hexnorm($ss) eq _hexnorm( $a{serial_leaf} ) )
     {
+      $bound = 1;
       push @rows, [ 'Stapled OCSP binding', 'matches the served certificate', '' ];
     }
     else
@@ -10680,9 +10976,21 @@ sub _staple_verify
                   . "\x{2013} the stapled response is for a different certificate", 'bad' ];
     }
   }
+  else
+  {
+    $ok = 0;                                    # fail closed: nothing to compare
+    push @rows, [ 'Stapled OCSP binding',
+                  'could not be checked (no certificate serial to compare)', 'warn' ];
+  }
 
   # Freshness: an enforcing client rejects a staple outside its validity window.
-  if ( defined $a{thisupd} && $now + 300 < $a{thisupd} )   # 5-min skew allowance
+  if ( defined $a{produced} && $now + 300 < $a{produced} )
+  {
+    $ok = 0;
+    push @rows, [ 'Stapled OCSP freshness',
+                  'producedAt is in the future (clock skew or an invalid response)', 'bad' ];
+  }
+  elsif ( defined $a{thisupd} && $now + 300 < $a{thisupd} )   # 5-min skew allowance
   {
     $ok = 0;
     push @rows, [ 'Stapled OCSP freshness',
@@ -10697,48 +11005,43 @@ sub _staple_verify
                 . ( $ago > 0 ? " by $ago day" . ( $ago == 1 ? '' : 's' ) : '' )
                 . '; enforcing clients may reject it', 'bad' ];
   }
-  elsif ( defined $a{thisupd} || defined $a{nextupd} )
+  elsif ( defined $a{thisupd} && defined $a{nextupd} )
   {
-    my $win = defined $a{nextupd}
-        ? ( 'valid until ' . gmtime( $a{nextupd} ) . ' GMT' )
-        : 'produced ' . ( defined $a{thisupd} ? gmtime( $a{thisupd} ) . ' GMT' : '' );
-    push @rows, [ 'Stapled OCSP freshness', "current ($win)", '' ];
+    push @rows, [ 'Stapled OCSP freshness',
+                  'current (valid until ' . gmtime( $a{nextupd} ) . ' GMT)', '' ];
   }
   else
   {
+    $ok = 0;                                    # fail closed: no complete window
     push @rows, [ 'Stapled OCSP freshness',
-                  'no validity window in the response', 'warn' ];
+                  'could not be checked (no complete thisUpdate/nextUpdate window)', 'warn' ];
   }
 
-  # Status is the headline, but a revoked/unknown staple fails the verdict.
-  if ( defined $a{staple} )
-  {
-    if    ( $a{staple} eq 'revoked' ) { $ok = 0; }
-    elsif ( $a{staple} eq 'unknown' ) { $ok = 0; }
-  }
+  # Status is the headline; anything but "good" is not a consistent good staple.
+  $ok = 0 unless defined $a{staple} && $a{staple} eq 'good';
 
-  return ( $ok, \@rows );
+  return ( $ok, \@rows, $bound );
 }
 
-# Reduce a handshake staple to a revocation signal for the Overall assessment, so
-# a stapled "good" counts even when the OCSP box was not ticked (it came free with
-# the handshake). 'revoked' is authoritative; 'good' is adopted only once its
-# binding and freshness validate (via _staple_verify); anything else yields undef
-# (no usable signal). Pure - the caller supplies the leaf's normalised serial.
+# Reduce a handshake staple to a revocation signal for the Overall assessment.
+# A staple is unauthenticated here (see _staple_verify), so it can only ever
+# LOWER the verdict: a stapled "revoked" that is bound to the served leaf is
+# reported as revoked (a server gains nothing by forging that), whereas a stapled
+# "good" is never adopted - that needs a signature-verified answer, which the
+# CRL / OCSP checks provide. Returns 'revoked' or undef. Pure - the caller
+# supplies the leaf's normalised serial.
 sub _staple_revocation_state
 {
   my ( $info, $leaf_serial ) = @_;
-  return undef unless $info && defined $info->{staple};
-  return 'revoked' if $info->{staple} eq 'revoked';
-  return undef     unless $info->{staple} eq 'good';
-  my ($ok) = _staple_verify(
+  return undef unless $info && defined $info->{staple} && $info->{staple} eq 'revoked';
+  my ( undef, undef, $bound ) = _staple_verify(
       staple        => $info->{staple},
       serial_staple => $info->{staple_serial},
       serial_leaf   => $leaf_serial,
       thisupd       => $info->{staple_thisupd},
       nextupd       => $info->{staple_nextupd},
       produced      => $info->{staple_produced} );
-  return $ok ? 'good' : undef;
+  return $bound ? 'revoked' : undef;
 }
 
 # Parse `s_client -trace` output for the algorithm lists the CLIENT advertised in
@@ -11068,9 +11371,12 @@ sub server_report_rows
   }
   if ( defined $info->{staple} )
   {
-    my %lab = ( none => 'not stapled', good => 'stapled (status: good)',
-                revoked => 'stapled (status: REVOKED)', unknown => 'stapled (status: unknown)',
-                present => 'stapled' );
+    # s_client prints a stapled response without verifying the responder's
+    # signature, so the status shown is the server's own claim - say so.
+    my $nv = "; signature not verified \x{2013} use the OCSP check for a verified answer";
+    my %lab = ( none => 'not stapled', good => "stapled (status: good$nv)",
+                revoked => "stapled (status: REVOKED$nv)", unknown => "stapled (status: unknown$nv)",
+                present => 'stapled (no usable response)' );
     push @r, [ 'OCSP stapling', $lab{ $info->{staple} } || 'stapled',
                ( $info->{staple} eq 'revoked' ? 'bad' : '' ) ];
     my $ders = $o{ders};
@@ -11080,9 +11386,10 @@ sub server_report_rows
                  'set, but the server stapled no OCSP response '
                . "\x{2013} enforcing clients will fail the connection", 'warn' ];
     }
-    # D2: when a response was actually stapled, validate it (binding + freshness)
-    # rather than reporting the responder's claimed status unchecked.
-    if ( $info->{staple} ne 'none' && $ders && @$ders )
+    # When a response was stapled, check what it claims (binding to the served
+    # leaf, freshness) instead of echoing the status alone. $ders->[0] is the
+    # leaf the handshake authenticated (chain entry 0, see online_fetch_chain).
+    if ( $info->{staple} =~ /^(?:good|revoked|unknown)$/ && $ders && @$ders )
     {
       my $leaf_serial = eval {
         my $x = Crypt::X509->new( cert => $ders->[0] );
@@ -11753,6 +12060,17 @@ sub _missing_intermediates
 }
 
 # all http(s) CRL distribution point URLs of a decoded certificate
+# 1 when the certificate carries a cRLDistributionPoints extension at all, in
+# whatever scheme (http, ldap, a directory name). crl_urls_of() below returns
+# only the HTTP(S) URLs this tool can fetch; "is a CRL published?" is a
+# different question and must not be answered from that filtered list.
+sub _crl_dp_present
+{
+  my ($der) = @_;
+  my ( undef, $val ) = eval { _ext_by_oid( $der, '0603551D1F' ) };   # 2.5.29.31
+  return ( defined $val && length $val ) ? 1 : 0;
+}
+
 sub crl_urls_of
 {
     my $decoded = shift;
@@ -13436,7 +13754,7 @@ sub _jks_extract_certs
   my ($text) = @_;
   $text = '' unless defined $text;
   my @c;
-  while ( $text =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/sg )
+  while ( $text =~ /$PEM_CERT_RE/g )
   { push @c, $1; }
   return \@c;
 }
@@ -13483,7 +13801,7 @@ sub _jks_entries
     $alias = '' unless defined $alias;
     $alias =~ s/\s+\z//;
     my @certs;
-    while ( $p =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/sg )
+    while ( $p =~ /$PEM_CERT_RE/g )
     { push @certs, $1; }
     next unless @certs;
     push @entries, { alias => $alias, is_key => ( $key_set->{$alias} ? 1 : 0 ), certs => \@certs };
@@ -14168,6 +14486,9 @@ sub _csr_dn_check
           if length $e > $CSR_DN_MAX{email};
       return 'The Email address must be a plausible ASCII address, e.g. user@example.com.'
           if $e =~ /[^\x20-\x7e]/ || $e =~ /[\$\\\s]/ || $e !~ /\A[^\@]+\@[^\@]+\.[^\@]+\z/;
+      return "The Email address exceeds the mail size limits (RFC 5321: local part "
+           . "$MAIL_MAX_LOCAL, whole address $MAIL_MAX_ADDR characters)."
+          unless _mail_addr_len_ok($e);
     }
   }
   return '';
@@ -14192,6 +14513,7 @@ sub _csr_san_ok
   if ( $type eq 'email' )
   {
     return () unless $val =~ /\A[^\@\s\$\\]+\@[^\@\s\$\\]+\.[^\@\s\$\\]+\z/;
+    return () unless _mail_addr_len_ok($val);           # RFC 5321 size limits
     return ( 'email', $val );
   }
   if ( $type eq 'uri' )
@@ -14201,6 +14523,7 @@ sub _csr_san_ok
   }
   # default: DNS (hostnames and wildcards)
   return () unless $val =~ /\A[A-Za-z0-9*._\-]+\z/ && $val =~ /\./;
+  return () if _dns_name_problem($val) ne '';           # RFC 1035: 253 / 63 per label
   return ( 'DNS', $val );
 }
 
@@ -14827,6 +15150,7 @@ sub _addr_ok
   my $a = shift;
   return 0 unless defined $a && length $a;
   return 0 if $a =~ /[\s\r\n\0,;<>"]/;
+  return 0 unless _mail_addr_len_ok($a);                # RFC 5321 size limits
   return ( $a =~ /^[^@]+\@[^@]+\.[^@]+$/ ) ? 1 : 0;
 }
 
@@ -16477,6 +16801,9 @@ sub _ssh_audit_read_banner {
             $line .= $b;
             return undef if length $line > 500;
         }
+        # RFC 4253 s4.2: the identification string is at most 255 characters
+        # including CR LF. A longer one is not an SSH identification.
+        return undef if $line =~ /^SSH-/ && length $line > $SSH_MAX_IDENT;
         $line =~ s/\r?\n\z//;
         return $line if $line =~ /^SSH-/;
     }
@@ -16488,7 +16815,7 @@ sub _ssh_audit_v2_packet {
     my ( $sel, $sock, $deadline ) = @_;
     my $hdr = _ssh_audit_read( $sel, $sock, 4, $deadline ) or return undef;
     my $plen = unpack 'N', $hdr;
-    return undef if $plen < 2 || $plen > 65536;
+    return undef if $plen < 2 || $plen > $SSH_MAX_PACKET - 4;   # RFC 4253 s6.1: 35000 in total
     my $rest = _ssh_audit_read( $sel, $sock, $plen, $deadline ) or return undef;
     my $pad = ord substr( $rest, 0, 1 );
     return substr( $rest, 1, $plen - $pad - 1 );
@@ -16507,6 +16834,10 @@ sub _ssh_audit_probe {
     );
     return { err => "cannot connect to $addr:$port" } unless $sock;
     binmode $sock;
+    # A peer that hangs up while we are still writing raises SIGPIPE, whose
+    # default action ends the whole request with a half-written page. Ignore
+    # it for this probe: the write then just fails and the read sees EOF.
+    local $SIG{PIPE} = 'IGNORE';
     my $sel = IO::Select->new($sock);
     my $deadline = time + ( $SSH_AUDIT_READ_TIMEOUT || 7 );
     my %r = ( addr => $addr, port => $port );
@@ -16723,20 +17054,47 @@ sub _ssh_audit_v2_hostkey {
     return _ssh_hostkey_label( substr( $reply, $o, $kl ) );
 }
 
-# Rate a list of algorithm names in a category -> ( \@rows, $worst_tier ).
-# Each row: { name, tier, reason }. Unknown names default to good with a note.
+# 1 when $n is a well-formed SSH algorithm name (RFC 4251 s6): 1..64 printable
+# US-ASCII characters, no comma or whitespace, at most one '@'.
+sub _ssh_alg_name_ok
+{
+    my $n = shift;
+    return 0 unless defined $n && length $n && length $n <= $SSH_MAX_ALG_NAME;
+    return 0 if $n =~ /[^\x21-\x7e]/ || $n =~ /,/;
+    return 0 if ( () = $n =~ /\@/g ) > 1;
+    return 1;
+}
+
+# Rate a list of algorithm names in a category -> ( \@rows, $worst_tier, $unrated ).
+# Each row: { name, tier, reason }. Tiers good / legacy / weak come from the
+# ratings table. A name that is NOT in the table is 'unrated' - it is shown
+# neutrally and counted, never presented as "good": the table cannot vouch for
+# an algorithm it does not know. Negotiation markers that are not algorithms
+# (ext-info-*, kex-strict-*) are 'info'. Neither changes the worst tier.
 sub _ssh_audit_rate {
     my ( $cat, $names ) = @_;
     my ( $db ) = _ssh_audit_db();
-    my %rank = ( good => 0, legacy => 1, weak => 2 );
+    my %rank = ( good => 0, info => 0, unrated => 0, legacy => 1, weak => 2 );
     my ( @rows, $worst ) = ();
+    my $unrated = 0;
     for my $n ( @$names ) {
-        my $e = $db->{$cat}{$n};
-        my ( $tier, $reason ) = $e ? ( $e->{tier}, $e->{reason} ) : ( 'good', 'not in the ratings table' );
-        push @rows, { name => $n, tier => $tier, reason => $reason };
-        $worst = $tier if !defined $worst || $rank{$tier} > $rank{ $worst };
+        my ( $tier, $reason, $shown ) = ( undef, undef, $n );
+        if ( !_ssh_alg_name_ok($n) ) {
+            ( $tier, $reason ) = ( 'unrated',
+                "not a valid algorithm name (RFC 4251: at most $SSH_MAX_ALG_NAME printable characters)" );
+            $shown = substr( $n, 0, $SSH_MAX_ALG_NAME ) . '...' if length $n > $SSH_MAX_ALG_NAME;
+        }
+        elsif ( my $e = $db->{$cat}{$n} ) { ( $tier, $reason ) = ( $e->{tier}, $e->{reason} ); }
+        elsif ( $cat eq 'kex' && $n =~ /\A(?:ext-info-[cs]|kex-strict-[cs]-v\d+\@openssh\.com)\z/ ) {
+            ( $tier, $reason ) = ( 'info', 'protocol extension marker, not a key-exchange algorithm' );
+        }
+        else { ( $tier, $reason ) = ( 'unrated', 'not in the ratings table' ); }
+        $unrated++ if $tier eq 'unrated';
+        push @rows, { name => $shown, tier => $tier, reason => $reason };
+        my $t = $rank{$tier} ? $tier : 'good';          # info/unrated do not move the roll-up
+        $worst = $t if !defined $worst || $rank{$t} > $rank{ $worst };
     }
-    return ( \@rows, $worst // 'good' );
+    return ( \@rows, $worst // 'good', $unrated );
 }
 
 # A coloured tier badge (good / legacy / weak), shared by the result page and
@@ -16776,6 +17134,13 @@ sub _form_ssh_audit {
 sub _ssh_audit_section {
     my ( $title, $cat, $names ) = @_;
     return '' unless $names && @$names;
+    # A KEXINIT can legally carry thousands of names; list a sensible number.
+    my $more = 0;
+    if ( @$names > $SSH_MAX_LIST_SHOWN )
+    {
+      $more  = @$names - $SSH_MAX_LIST_SHOWN;
+      $names = [ @{$names}[ 0 .. $SSH_MAX_LIST_SHOWN - 1 ] ];
+    }
     my ( $rows ) = _ssh_audit_rate( $cat, $names );
     my $h = qq{<div class="conv-row conv-note" style="font-weight:600;margin-top:10px">} . esc($title) . qq{</div>\n};
     $h .= qq{<table class="kv"><tbody>\n};
@@ -16784,6 +17149,8 @@ sub _ssh_audit_section {
             . qq{<td style="white-space:nowrap">} . _ssh_audit_badge( $r->{tier} ) . qq{</td>}
             . qq{<td class="muted" style="font-size:12px">} . esc( $r->{reason} ) . qq{</td></tr>\n};
     }
+    $h .= qq{<tr><td colspan="3" class="muted" style="font-size:12px">$more further name}
+        . ( $more == 1 ? '' : 's' ) . qq{ offered by the server not listed</td></tr>\n} if $more;
     $h .= qq{</tbody></table>\n};
     return $h;
 }
@@ -16810,6 +17177,12 @@ sub ssh_audit_page {
         unless _ssh_audit_port_ok($port);
     return $fail->('Invalid host.') if $host =~ /[^A-Za-z0-9.:\-\[\]]/;
     $host =~ s/^\[|\]$//g;                         # bare IPv6 brackets
+    if ( !_looks_like_ip($host) )                  # a name must fit the DNS limits
+    {
+      my $why = _dns_name_problem($host);
+      return $fail->( "Invalid host ($why; a host name has at most $DNS_MAX_NAME "
+                    . "characters, $DNS_MAX_LABEL per label)." ) if length $why;
+    }
 
     my ( $packed, $family, $ip, $err ) = _ssh_audit_resolve($host);
     return $fail->($err) if $err;
@@ -16877,16 +17250,23 @@ sub ssh_audit_page {
     # Overall verdict.
     my %rank = ( good => 0, legacy => 1, weak => 2 );
     my $worst = 'good';
+    my $unrated = 0;
     for my $sec ( [ 'key', $res->{hostkey} ], [ 'kex', $res->{kex} ], [ 'enc', $res->{enc} ],
                   [ 'mac', $res->{mac} ], [ 'ssh1', $res->{ssh1_ciphers} ] ) {
         next unless $sec->[1] && @{ $sec->[1] };
-        my ( undef, $t ) = _ssh_audit_rate( @$sec );
+        my ( undef, $t, $u ) = _ssh_audit_rate( @$sec );
         $worst = $t if $rank{$t} > $rank{$worst};
+        $unrated += $u || 0;
     }
     $worst = 'weak' if ( $res->{proto} // '' ) =~ /^1/;    # any v1 availability is weak
-    my %label = ( good => 'all algorithms good', legacy => 'legacy algorithms present', weak => 'weak algorithms present' );
+    my %label = ( good => 'all rated algorithms good', legacy => 'legacy algorithms present', weak => 'weak algorithms present' );
+    # An algorithm the ratings table does not know is not vouched for: say so
+    # next to the result instead of letting it pass as good.
+    my $unote = $unrated
+        ? " ($unrated algorithm" . ( $unrated == 1 ? '' : 's' ) . ' not in the ratings table - unrated)'
+        : '';
     print qq{<p class="conv-row" style="margin-top:12px"><strong>Result:</strong> }
-        . _ssh_audit_badge($worst) . qq{ &ndash; } . esc( $label{$worst} ) . qq{</p>\n};
+        . _ssh_audit_badge($worst) . qq{ &ndash; } . esc( $label{$worst} . $unote ) . qq{</p>\n};
 
     # Ratings-table provenance footnote.
     my ( undef, $meta ) = _ssh_audit_db();
@@ -17833,13 +18213,6 @@ sub _ssh_cert_base {
         'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com' => [ 'sk-ecdsa-sha2-nistp256@openssh.com', 3 ],
     );
     return $m{ $_[0] // '' };
-}
-
-# A hint trigger: does the text look like an OpenSSH certificate line?
-sub _looks_like_ssh_cert {
-    my $t = shift;
-    return 0 unless defined $t;
-    return $t =~ /\S+-cert-v01\@openssh\.com\s+[A-Za-z0-9+\/]/ ? 1 : 0;
 }
 
 # A packed sequence of (name:string, data:string) pairs (critical options /
@@ -21337,8 +21710,9 @@ sub chain_validity
 #   crl_dp    : bool - the certificate publishes a CRL distribution point
 #   ocsp      : 'good'|'revoked'|'unknown'|'warning'|'error'|'none'|undef
 #   ocsp_ep   : bool - the certificate publishes an OCSP responder URL
-#   staple    : 'good'|'revoked'|undef - a VALIDATED handshake-stapled OCSP
-#               response (online tool); 'good' only once binding+freshness pass
+#   staple    : 'revoked'|undef - a handshake-stapled "revoked" bound to the leaf
+#               (online tool). A staple is unauthenticated, so it can only lower
+#               the verdict; a stapled "good" is never passed in or honoured
 #   muststaple: bool - RFC 7633 must-staple is set
 # returns one of: 'good' | 'revoked' | 'not_published' | 'unchecked'
 sub _combine_revocation
@@ -21348,7 +21722,7 @@ sub _combine_revocation
   my $ocsp   = $a{ocsp}   // '';
   my $staple = $a{staple} // '';
   return 'revoked' if $crl eq 'revoked' || $ocsp eq 'revoked' || $staple eq 'revoked';
-  return 'good'    if $crl eq 'good'    || $ocsp eq 'good'    || $staple eq 'good';
+  return 'good'    if $crl eq 'good'    || $ocsp eq 'good';
   # No definitive answer from either source. If the certificate publishes any
   # revocation endpoint, the status genuinely could not be determined (a
   # caution); if it publishes none, there was simply nothing to check.
@@ -21381,13 +21755,26 @@ sub _combined_verdict_model
     }
     else
     {
-      my $any_trusted  = grep { ( $_->{verdict} // '' ) eq 'TRUSTED' } @$results;
-      my $any_rejected = grep { ( $_->{verdict} // '' ) eq 'REJECTED' } @$results;
-      my $any_distrust = grep { ( $_->{verdict} // '' ) =~ /DISTRUST/i } @$results;
+      # {vstate} is set by trust_section; the verdict text is the fallback.
+      my $st = sub {
+        my $r = shift;
+        return $r->{vstate} if defined $r->{vstate};
+        my $v = $r->{verdict} // '';
+        return $v eq 'TRUSTED'    ? 'trusted'
+             : $v eq 'REJECTED'   ? 'rejected'
+             : $v eq 'UNTRUSTED'  ? 'untrusted'
+             : $v =~ /DISTRUST/i  ? 'distrusted'
+             :                      'untrusted';
+      };
+      my %n; $n{ $st->($_) }++ for @$results;
+      # A store that reaches an anchor and actively distrusts the certificate is
+      # a failure, not an "unknown root": only a chain that reaches no anchor in
+      # any store (typically an internal CA) is the cautionary case.
       ( $score, $label ) =
-            $any_trusted  ? ( $any_distrust ? ( 1, 'trusted (some stores distrust)' ) : ( 2, 'trusted' ) )
-          : $any_rejected ? ( 0, 'path rejected' )
-          :                 ( 1, 'no trusted path (internal/unknown root)' );
+            $n{trusted}    ? ( $n{distrusted} ? ( 1, 'trusted (some stores distrust)' ) : ( 2, 'trusted' ) )
+          : $n{distrusted} ? ( 0, 'DISTRUSTED by every store that knows the root' )
+          : $n{rejected}   ? ( 0, 'path rejected' )
+          :                  ( 1, 'no trusted path (internal/unknown root)' );
     }
     push @dims, [ 'Trust', $score, $label ];
   }
@@ -21472,13 +21859,6 @@ sub _combined_verdict_html
        . qq{certificate; it summarises the panels below and is not itself a }
        . qq{browser's decision.</div>}
        . qq{</td></tr>\n</table>\n};
-}
-
-# Convenience wrapper: compute the model and render the HTML box in one call.
-sub _combined_verdict_box
-{
-  my ( $der, $results, $validity ) = @_;
-  return _combined_verdict_html( _combined_verdict_model( $der, $results, $validity ) );
 }
 
 sub trust_section
@@ -21618,6 +21998,13 @@ sub trust_section
         ( $text, $cl ) = ( 'TRUSTED', $cls{trusted} );
       }
       $r->{verdict} = $text;
+      # machine-readable state for the Overall assessment (the DISTRUSTED text
+      # can be a store-specific label, so it is not matched by wording there)
+      $r->{vstate}  = length $validity ? 'invalid'
+                    : $r->{rejected}   ? 'rejected'
+                    : !$r->{reached}   ? 'untrusted'
+                    : ( $r->{dinfo}{active} && $r->{dinfo}{stores}{ $r->{key} } ) ? 'distrusted'
+                    :                    'trusted';
       my $extra = ( $text eq 'REJECTED' ) ? qq{ <span class="rev-detail">&mdash; path invalid</span>} : '';
       $rows .= row( esc( $r->{label} ),
           qq{<span class="$cl">} . esc($text) . qq{</span>} . $extra );
@@ -21757,7 +22144,7 @@ sub trust_section
             crl_dp     => $sig->{rev_crl_dp},
             ocsp       => $ocsp_state,
             ocsp_ep    => $sig->{rev_ocsp_ep},
-            staple     => $sig->{rev_staple},   # online: a validated handshake staple
+            staple     => $sig->{rev_staple},   # online: a bound stapled "revoked" only
             muststaple => _must_staple( $leaf->{der} ) );
       }
     }
@@ -21834,7 +22221,10 @@ if ( certs_report_download($query) ) { %CRL_MEM = (); exit 0; }
   my $want_config = defined $query->param('config');
   unless ($want_config)
   {
-    my @kw = eval { $query->param('keywords') };
+    # multi_param is the list-context accessor (plain param() in list context
+    # makes CGI.pm log a warning on every request)
+    my @kw = eval { $query->can('multi_param') ? $query->multi_param('keywords')
+                                               : $query->param('keywords') };
     $want_config = grep { defined && $_ eq 'config' } @kw;
   }
   if ($want_config) { config_page($query); %CRL_MEM = (); exit 0; }
@@ -21928,6 +22318,14 @@ my $cert_in = '';
 $CHECK_HOST = $query->param('p_hostname');
 $CHECK_HOST = '' unless defined $CHECK_HOST;
 $CHECK_HOST =~ s/^\s+|\s+$//g;
+# Bound the field itself (each name in it is checked against the DNS limits
+# later): cut at the last complete entry within the limit.
+if ( length $CHECK_HOST > $HOSTLIST_MAX_BYTES )
+{
+  $CHECK_HOST = substr( $CHECK_HOST, 0, $HOSTLIST_MAX_BYTES );
+  $CHECK_HOST =~ s/,[^,]*\z//;
+  $CHECK_HOST =~ s/[\xC0-\xF7][\x80-\xBF]{0,2}\z//;     # no partial UTF-8 sequence
+}
 
 # strict identity (SAN only, no CN fallback) and the optional validation purpose
 $IDENTITY_STRICT = $query->param('p_strict_identity') ? 1 : 0;
@@ -22221,6 +22619,9 @@ elsif ( length( $query->param('p_host') // '' ) )
       my ( $ders, $err, $info ) =
           online_fetch_chain( $host, $port, $starttls, $no_proxy, $ONLINE_TIMEOUT, $want_trace, $force_proxy );
       $ONLINE_FETCH_TIME = _now() - $t_fetch;
+      # report the handshake that fetched the chain, not the extra stapling probe
+      $ONLINE_FETCH_TIME = $info->{fetch_time}
+          if $info && defined $info->{fetch_time} && $info->{fetch_time} > 0;
       if ( defined $err )
       {
         print qq{<div class="cert-error">}
@@ -22294,10 +22695,10 @@ elsif ( length( $query->param('p_host') // '' ) )
 
         print $h;
 
-        # Fold a VALIDATED handshake-stapled OCSP response into the served leaf's
-        # revocation signal, so the Overall assessment reflects it even when the
-        # OCSP box was not ticked (the staple arrived with the handshake). Done
-        # before chain_controls, which finalises the revocation dimension.
+        # A handshake-stapled OCSP response is unauthenticated (s_client does not
+        # verify it), so it may only LOWER the Overall assessment: a stapled
+        # "revoked" bound to the served leaf is recorded; a stapled "good" never
+        # is. Done before chain_controls, which finalises the revocation dimension.
         if ( $ders && @$ders && $info )
         {
           my $leaf_serial = eval {
@@ -22313,10 +22714,8 @@ elsif ( length( $query->param('p_host') // '' ) )
             # was ticked: record the leaf's endpoint presence if decode_one did not.
             unless ( exists $REQ_LEAF_VERDICTS{$fp}{rev_crl_dp} )
             {
-              my $d  = eval { Crypt::X509->new( cert => $ders->[0] ) };
-              my @dp = ( $d && !$d->error ) ? crl_urls_of($d) : ();
               my ($ou) = _aia_urls( $ders->[0] );
-              $REQ_LEAF_VERDICTS{$fp}{rev_crl_dp}  = ( @dp ? 1 : 0 );
+              $REQ_LEAF_VERDICTS{$fp}{rev_crl_dp}  = _crl_dp_present( $ders->[0] );
               $REQ_LEAF_VERDICTS{$fp}{rev_ocsp_ep} =
                   ( grep { defined && m{^https?://} } @{ $ou || [] } ) ? 1 : 0;
             }

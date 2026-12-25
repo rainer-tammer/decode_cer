@@ -17,6 +17,7 @@ our ( @LN_GLOBS, @LN_NETS, $LN_SRC );
 $ENABLE_PROXY = 1; $PROXY = ''; $PROXY_USER = ''; $PROXY_PASSWD = '';
 $LOCAL_NETWORK = ''; $LN_SRC = "\0unparsed";
 
+main::load_decls( main::limit_decls() );
 main::load_decls(
     'sub _split_host_port',
     'sub _looks_like_ip',

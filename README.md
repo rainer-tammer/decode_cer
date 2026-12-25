@@ -208,6 +208,11 @@ per-verdict rules and the "membership is not a browser verdict" note.
   SAN / legacy CN). A **Strict identity** checkbox drops the Common-Name fallback
   (SAN-only per RFC 9525); otherwise a CN-only match is shown but flagged as
   legacy. The check is pure string/byte comparison and does **no DNS resolution**.
+  An internationalised name is converted to its A-label (`xn--…`) form first.
+  Names are held to the DNS limits — **253 characters, 63 per label** (RFC 1035)
+  — and a name outside them is reported as *not a valid host name* rather than
+  matched; the field takes at most 32 names. The CN fallback is used only for a
+  CN within the X.520 bound of 64 characters.
   Shown only for end-entity (leaf) certificates.
 - **Purpose-aware validation**: optionally select an application purpose
   (`serverAuth`, `clientAuth`, `codeSigning`, `emailProtection`, `timeStamping`,
@@ -438,12 +443,25 @@ per-verdict rules and the "membership is not a browser verdict" note.
     key-exchange group, handshake signature, ALPN protocol, TLS compression,
     secure-renegotiation and (TLS 1.2) extended-master-secret status, plus
     **OCSP-stapling** (`s_client -status`: *not stapled* / *stapled (status:
-    good/REVOKED)*). An optional **"Show offered groups & signature algorithms"**
+    good/REVOKED)*). A stapled response is shown with two consistency checks —
+    its certID serial against the served leaf (**binding**) and its
+    `thisUpdate`/`nextUpdate`/`producedAt` against the clock (**freshness**) —
+    and is labelled *signature not verified*: `s_client` prints the response but
+    does not validate the responder signature, so a stapled *good* is the
+    server's own claim and never counts as "not revoked" (tick the OCSP check
+    for a verified answer). An optional **"Show offered groups & signature algorithms"**
     box (only when the local openssl was built with `enable-ssl-trace`) adds, via
     `s_client -trace`, the groups, signature algorithms and TLS versions the client
     offered and the cipher's full IANA name.
   - **StartTLS** — supported for `smtp` / `imap` / `pop3` / `ftp` (implicit TLS
     otherwise, e.g. 443/465/636/993).
+  - **What is read from the handshake** — the chain comes from a first
+    `s_client -showcerts` connection made **without** `-status`/`-trace`, and only
+    from the `Certificate chain` section of the post-handshake summary; a second
+    connection supplies the stapled response and the trace for their own panels.
+    Text a server controls (a stapled response, certificate names, data sent
+    after the handshake) therefore cannot add a certificate to the chain or
+    alter the reported session facts.
   - **Fetch & proxy routing** — uses the system `openssl s_client`; when `PROXY` is
     set, non-local targets are tunnelled through it by a **built-in Perl `CONNECT`
     forwarder** (`_connect_tunnel_fork`, core modules only), so it works even on
@@ -1041,14 +1059,19 @@ actually ran for that certificate: chain trust, service-identity match, purpose
 suitability, revocation, CT policy and validity (worst dimension wins). It is a
 reading aid that summarises the panels below, not itself a browser's decision,
 and it is shown identically in the PDF report (whose cover badge mirrors it). Its
-**revocation** input folds the CRL *and* OCSP results — and, in the live-server
-check, a validated handshake-stapled OCSP response — so a `good` from any source
+**revocation** input folds the CRL *and* OCSP results, so a `good` from either
 counts (a modern leaf with no CRL but a `good` OCSP status reads VALID). A
+handshake-stapled OCSP response is **not** such a source — its signature is not
+verified, so it can only lower the verdict (a stapled *revoked* bound to the
+served leaf), never raise it. A
 certificate that simply publishes **no revocation endpoint** is shown as *no
 revocation endpoint published* — informational, **not** a caution, since CAs
 increasingly move revocation to browser-pushed sets — and is kept distinct from
-*could not be determined* (an endpoint exists but gave no answer), which is a
-caution, as is RFC 7633 must-staple with no reachable status.
+*could not be determined* (an endpoint exists but gave no answer, or is not
+fetched — an LDAP distribution point), which is a caution, as is RFC 7633
+must-staple with no reachable status. In the **trust** input a root that every
+store knowing it has *distrusted* is a failure (NOT VALID); a chain that reaches
+no store at all — an internal CA — is a caution.
 
 ```mermaid
 flowchart TD
@@ -1691,7 +1714,12 @@ The **SSH cipher test** tile (`SSH_AUDIT_ENABLE=1`, **off by default**, **HTTPS
 only**) connects to an SSH server and rates the algorithms it offers — host-key,
 key-exchange, cipher and MAC for SSHv2, or the cipher set for SSHv1 — as **good /
 legacy / weak**. It is an ssh-audit-style standard audit in pure Perl, with no
-runtime dependency on `ssh-audit` or Python.
+runtime dependency on `ssh-audit` or Python. An algorithm the ratings table does
+not know is shown as **unrated** and counted in the result line — it is never
+presented as good — and the negotiation markers (`ext-info-*`, `kex-strict-*`)
+are shown as such; neither changes the overall verdict. What the server sends is
+held to the protocol limits: identification string 255 bytes, packet 35000 bytes
+(RFC 4253), algorithm names 64 printable characters (RFC 4251).
 
 Only the **cleartext** part of the handshake is read: the identification banner
 (`SSH-2.0-…` / `SSH-1.5-…`), the SSHv2 `KEXINIT` (RFC 4253 §7.1) and — to learn
@@ -3435,6 +3463,20 @@ header, zebra rows and a matching footer — rendered reliably across clients
   written to the page, and Mermaid node labels are additionally stripped to a
   safe character set, so a hostile certificate cannot inject script into the
   decoded output.
+- **Length limits.** Names are held to the limits of their standards before any
+  work is done on them: host names 253 characters / 63 per label (RFC 1035,
+  RFC 1123), e-mail addresses 64-character local part / 254 overall (RFC 5321),
+  the common name 64 (X.520 `ub-common-name`, RFC 5280 App. A), SSH
+  identification string 255 bytes and packet 35000 bytes (RFC 4253), SSH
+  algorithm names 64 printable characters (RFC 4251). The host-name field takes
+  at most 32 names (4096 bytes). A decoded certificate is linted against the
+  same bounds (serial number over 20 octets, CN over 64, `dNSName` outside the
+  DNS limits) — as a warning, it is still decoded.
+- **Live-server output is not trusted.** The served chain is read only from the
+  `Certificate chain` section of a handshake made without stapling or tracing;
+  PEM armour must start a line; session fields are line-anchored. A stapled OCSP
+  response is displayed but, its signature being unverified, cannot make a
+  certificate read "not revoked".
 - **Response headers.** HTML pages are served with a `Content-Security-Policy`
   (`default-src 'self'`; scripts only from `'self'` or a fresh per-request
   nonce; `object-src 'none'`; `frame-ancestors 'self'`), plus
