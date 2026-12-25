@@ -142,8 +142,8 @@ per-verdict rules and the "membership is not a browser verdict" note.
 
 - **Tile-based landing screen.** The home page opens on a responsive grid of
   tool tiles, Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore,
-  Check a live server, CMS/PKCS#7, Cisco config, SSH Key-tools, Trust Store Viewer,
-  Cached CA Viewer, JWK/JWKS and Glossary (only
+  Check a live server, CMS/PKCS#7, Cisco config, SSH Key-tools, SSH Cert-tools,
+  Trust Store Viewer, Cached CA Viewer, JWK/JWKS and Glossary (only
   the ones the deployment supports are shown), each
   with a short description and a *Run tool* button. Picking a tile opens just
   that tool's form, selected server-side via `?tool=<id>` (no extra client-side
@@ -576,6 +576,19 @@ per-verdict rules and the "membership is not a browser verdict" note.
     footnote, and a **View rating list** button shows the whole table. Regenerate
     it with `tools/gen_ssh_audit_db.pl` (downloads ssh-audit's `ssh2_kexdb.py`,
     proxy- and config-aware). Full details in the *SSH cipher test* section below.
+
+- **SSH Cert-tools** (shares `ENABLE_SSH_KEY`, on by default; HTTPS only). Decode
+  an OpenSSH certificate (`*-cert-v01@openssh.com`, e.g. an `id_*-cert.pub`) and
+  inspect it in full: the certified subject key and the signing CA key (type,
+  size, parameters, fingerprints, `authorized_keys` form), serial, role,
+  principals, validity window (with a current-time valid / not-yet / expired
+  status), critical options and extensions. Every key family (RSA, DSA, ECDSA,
+  Ed25519/Ed448 and the `sk-*` variants). Rates the subject key, the CA key and
+  the **signature algorithm** (flagging the SHA-1 `ssh-rsa` CA signature), and
+  **verifies the signature** against the embedded CA key. An **optional** trusted
+  CA public-key box turns that into a trust check (*in your trusted set* /
+  *unknown CA*). Pure wire-format parse with CryptX; nothing is uploaded or
+  stored. See the *SSH Cert-tools* section.
 
 - **Trust Store Viewer** (always available). A read-only browse of the anchors
   the tool validates against: the primed public root stores (Mozilla / Chrome /
@@ -1695,6 +1708,88 @@ Joe Testa; see `COPYING`).
 
 ---
 
+## SSH Cert-tools
+
+The **SSH Cert-tools** tile (`ENABLE_SSH_KEY`, on by default, **HTTPS only** &ndash;
+it shares the config key and CryptX requirement of SSH Key-tools) decodes an
+**OpenSSH certificate**: the signed credential OpenSSH issues when a CA signs a
+public key with `ssh-keygen -s`, used in place of per-host `known_hosts` entries
+and per-user `authorized_keys` lines. The certificate is parsed entirely from its
+wire format (`PROTOCOL.certkeys`, draft-miller-ssh-cert); nothing is uploaded or
+stored, and no private key is ever involved.
+
+**Input.** Paste or upload one or more certificates as an `authorized_keys`-style
+line (`<type>-cert-v01@openssh.com <base64> [comment]`, e.g. an `id_ed25519-cert.pub`),
+an RFC 4716 (`---- BEGIN SSH2 PUBLIC KEY ----`) block, or the bare base64 blob.
+
+**Key families.** Every certificate type is handled: `ssh-rsa`, `ssh-dss`,
+`ecdsa-sha2-nistp256/384/521`, `ssh-ed25519`, `ssh-ed448`, and the FIDO
+security-key variants `sk-ssh-ed25519` / `sk-ecdsa-sha2-nistp256`, as both **user**
+and **host** certificates.
+
+**What it shows.**
+
+- **Certificate fields:** type, role (user / host), serial (exact, 64-bit), key
+  id, principals (the user names or host names the certificate is valid for, or a
+  note that it is unrestricted), the validity window with an **always** /
+  **forever** reading and a current-time **valid / not-yet-valid / expired**
+  status, and the comment.
+- **Critical options** (enforced &ndash; an unknown one makes the certificate
+  refused), with the payload of `force-command` and `source-address` unwrapped,
+  and **extensions** (permissions such as `permit-pty`, `permit-port-forwarding`).
+  A name OpenSSH does not define is flagged **unknown** and its raw data shown as
+  hex, so a vendor or future option is still visible (an unknown critical option
+  would be rejected by the server; an unknown extension is ignored).
+- **Certified subject key** and **signing CA key**, each with its type and size,
+  the actual key parameters (RSA `e`/`n`, ECDSA curve and point `x`/`y`, Ed25519
+  public key `A`, DSA `p`/`q`/`g`/`y`), SHA256 and MD5 fingerprints, and the
+  `authorized_keys` form with a one-click copy (the CA line is the one to pin as a
+  `@cert-authority` entry or in `TrustedUserCAKeys`).
+
+**Rating.** The subject key and the CA key are rated **good / legacy / weak** by
+type and size (the same model as SSH Key-tools), and the certificate's
+**signature algorithm** is rated against the ssh-audit table: a certificate whose
+CA signed it with the legacy SHA-1 `ssh-rsa` algorithm is flagged **weak** with a
+hint to reissue it using an `rsa-sha2-512` CA signature. An **overall assessment**
+combines the three ratings with the validity status.
+
+**Signature verification.** The certificate's signature is verified against the
+**embedded CA key** &ndash; Ed25519, Ed448, RSA (`ssh-rsa` / `rsa-sha2-256` /
+`rsa-sha2-512`) and ECDSA (nistp256 / 384 / 521) &ndash; and reported as **VALID**
+or **FAILED**. This proves only that this CA key signed the certificate; it does
+**not** prove the CA is trusted, which depends on your `TrustedUserCAKeys` /
+`@cert-authority` configuration. A certificate whose CA key type is outside the
+set above is decoded in full and marked *not checked* for verification.
+
+**Optional trusted-CA check.** Because the CA key travels inside the certificate,
+a VALID signature alone says nothing about whether the CA is one you trust: anyone
+can sign a certificate with their own CA key and it verifies. To close that gap,
+an **optional** second file / paste box takes one or more trusted CA **public**
+keys &ndash; an `authorized_keys` / `TrustedUserCAKeys` line, a known_hosts
+`@cert-authority` line (the marker, host pattern and options are ignored), or an
+RFC 4716 block. When supplied, the certificate's signing CA is matched against
+that set and a **CA trust** line appears beside the verification result:
+*in your trusted set* (with the matching CA's fingerprint) or *unknown CA*. An
+unknown CA is also called out in the overall assessment, so a certificate that
+verifies but comes from a CA you did not list reads clearly as untrusted. Public
+keys only &ndash; a private key is refused without being parsed or echoed, and
+nothing is stored. Leave the box empty to skip the check. Matching the CA is
+necessary but not the whole of OpenSSH's decision: acceptance also depends on the
+principals, the validity window and any critical options shown above.
+
+A provided CA key is also **shown in full**, in a **CA key decoded** section that
+uses the same layout as the SSH Key-tools decoder (format, key type, algorithm and
+size, rating, comment, SHA256 and MD5 fingerprints, and the `authorized_keys`
+form), annotated with whether it signs a certificate loaded alongside. You can
+therefore **load a CA key on its own, with no certificate**, just to inspect it (a
+plain public key could also be decoded in SSH Key-tools; this simply keeps CA work
+in one place).
+
+To decode a **plain** SSH public key (not a certificate), use *SSH Key-tools*
+instead.
+
+---
+
 ## Cisco configuration extraction
 
 The **Cisco config** tile unpacks the certificates stored as hex DER in a Cisco
@@ -2460,6 +2555,10 @@ The tiles, in the order they appear:
 - **SSH cipher test** — connect to an SSH server and rate the host-key,
   key-exchange, cipher and MAC algorithms it offers, for SSHv2 and SSHv1 (HTTPS
   only). See *SSH cipher test (server audit)*.
+- **SSH Cert-tools** — decode an OpenSSH certificate (`*-cert-v01@openssh.com`):
+  the certified subject key, serial, role, principals, validity window, critical
+  options and extensions, the signing CA, a security rating and signature
+  verification (HTTPS only). See *SSH Cert-tools*.
 - **Trust Store Viewer** — browse the public root stores (Mozilla / Chrome /
   Microsoft / Apple, distrusted entries included) and your enterprise CAs.
 - **Cached CA Viewer** — browse the harvested intermediates and roots used to

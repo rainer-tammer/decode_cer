@@ -714,6 +714,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `89-e2e-cgi` | end-to-end: run the real CGI with a pasted cert, assert the HTML |
 | `96-pdf-report` | end-to-end PDF report export (`cert_fields` -> `report_pdf` -> `?pdf=`) |
 | `97-sshkey` | SSH Key-tools engine: generate/convert/**decode** RSA/DSA/ECDSA/Ed25519/Ed448 in OpenSSH + PuTTY `.ppk` (v2/v3), MAC self-check, round-trips, and `_ssh_decode_meta` (public-or-private introspection: type/size/comment/cipher/KDF/MAC/SHA256+MD5 fp) (`_ssh_*`) |
+| `100-sshcert` | SSH Cert-tools engine: decode an OpenSSH certificate (`*-cert-v01@openssh.com`) of every key family (RSA/DSA/ECDSA/Ed25519/Ed448, `sk-*`); field parse, subject/CA key parameters, validity window, unknown critical-option/extension flagging, signature-algorithm rating, signature verification valid/tampered/cross-key, the optional trusted-CA parse + exact-blob match, and the standalone CA-key section render (`_ssh_cert_*`, `_sshcert_*`) |
 
 ## 15. How to add things
 

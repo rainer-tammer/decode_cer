@@ -86,6 +86,26 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 		(MIT); the table ships and is refreshed by gen_ssh_audit_db.pl.
 		Off by default (SSH_AUDIT_ENABLE), HTTPS-only
 
+  Tile: SSH Cert-tools
+  What it does: Decode an OpenSSH certificate (-cert-v01@openssh.com) of any key
+		family (RSA / DSA / ECDSA / Ed25519 / Ed448, incl. sk-), user or
+		host. Shows the certified subject key and the signing CA key
+		(type, size, parameters, SHA256+MD5 fingerprints,
+		authorized_keys form), serial, role, principals, validity window
+		(with a current-time valid / not-yet / expired status), critical
+		options and extensions. Rates the subject key, the CA key and
+		the signature algorithm (flagging the SHA-1 ssh-rsa CA
+		signature) and verifies the signature against the embedded CA
+		key. An optional trusted CA public-key box (paste/upload;
+		authorized_keys / TrustedUserCAKeys / @cert-authority / RFC
+		4716) turns the integrity check into a trust check (in your
+		trusted set / unknown CA) and shows the CA key in full (a CA key
+		decoded section like the SSH Key-tools decoder, with a
+		signs/does-not-sign note); a CA key can also be loaded on its
+		own just to inspect it. Public keys only, a private key is
+		refused. Pure wire-format parse (CryptX); nothing uploaded or
+		stored. Shares ENABLE_SSH_KEY, HTTPS-only
+
   Tile: Trust Store Viewer
   What it does: Browse the public root stores (incl. distrusted) and your
 		enterprise CAs; view any cert, download PEM

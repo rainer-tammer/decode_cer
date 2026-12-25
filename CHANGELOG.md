@@ -9,6 +9,47 @@ is stamped into the rendered documentation.
 
 ## [1.4.6] - 2026-12-24
 
+### SSH Cert-tools (new certificate decoder)
+- **New `SSH Cert-tools` tile** (after SSH cipher test; shares the `ENABLE_SSH_KEY`
+  config key, HTTPS only). Decodes an OpenSSH certificate
+  (`*-cert-v01@openssh.com`, e.g. an `id_*-cert.pub`) from a pasted line, an
+  RFC 4716 block or a bare base64 blob. Pure wire-format parse
+  (`PROTOCOL.certkeys` / draft-miller-ssh-cert); nothing is uploaded or stored.
+- **Every key family:** RSA, DSA, ECDSA nistp256/384/521, Ed25519, Ed448, and the
+  `sk-*` security-key variants, for both user and host certificates.
+- **Full field decode:** certificate type and role, serial (exact 64-bit),
+  key id, principals, validity window (with an "always" / "forever" and a
+  current-time **valid / not-yet / expired** status), critical options (with the
+  `force-command` / `source-address` payload unwrapped) and extensions. A name
+  OpenSSH does not define is flagged **unknown** and its raw data shown as hex
+  (an unknown critical option is rejection-causing; an unknown extension is
+  ignored).
+- **Public-key detail** for both the **certified subject key** and the **signing
+  CA key:** type and size, the actual key parameters (RSA e/n, ECDSA curve and
+  point x/y, Ed25519 public key A, DSA p/q/g/y), SHA256 and MD5 fingerprints, and
+  the `authorized_keys` form (one click to copy, incl. the CA's
+  `@cert-authority` line).
+- **Security rating:** the subject key and the CA key are rated (good / legacy /
+  weak), and the certificate's **signature algorithm** is rated against the
+  ssh-audit table, flagging the legacy SHA-1 `ssh-rsa` CA signature with a
+  reissue hint. An overall assessment combines the three with the validity state.
+- **Signature verification** against the embedded CA key (Ed25519, Ed448, RSA
+  with `ssh-rsa` / `rsa-sha2-256` / `rsa-sha2-512`, and ECDSA p256/384/521).
+  Reported as VALID / FAILED, with a note that this proves only that the CA key
+  signed the certificate, not that the CA is trusted.
+- **Optional trusted-CA check.** An extra, optional file / paste box takes one or
+  more trusted CA **public** keys (an `authorized_keys` / `TrustedUserCAKeys`
+  line, a known_hosts `@cert-authority` line, or an RFC 4716 block; the marker,
+  host pattern and options are ignored). When given, the certificate's signing CA
+  is matched against the set on the exact key blob, adding a **CA trust** line
+  (`in your trusted set` / `unknown CA`) beside the verification result and
+  flagging an unknown CA in the overall assessment. Public keys only &ndash; a
+  private key is refused without being parsed or echoed. Nothing is stored. The
+  provided CA key is also **shown in full** in a *CA key decoded* section (same
+  layout as the SSH Key-tools decoder), annotated with which loaded certificate it
+  signs; a CA key may be **loaded on its own, with no certificate**, just to
+  inspect it.
+
 ### SSH cipher test (new server-audit tool)
 - **New `SSH cipher test` tile** (after SSH Key-tools; `SSH_AUDIT_ENABLE`, off by
   default, HTTPS only). Connects to an SSH server and rates the algorithms it

@@ -4302,9 +4302,10 @@ FPJS
 
     /* SSH key generation / conversion navigate away; RSA-4096 keygen can take
        several seconds, so show the spinner at once with a fitting message. */
-    if (form.querySelector('[name="p_sshkey_gen"], [name="p_sshkey_conv"], [name="p_sshkey_decode"]')){
+    if (form.querySelector('[name="p_sshkey_gen"], [name="p_sshkey_conv"], [name="p_sshkey_decode"], [name="p_sshcert_decode"]')){
       var msg = form.querySelector('[name="p_sshkey_gen"]') ? 'Generating private key…'
               : form.querySelector('[name="p_sshkey_decode"]') ? 'Decoding key…'
+              : form.querySelector('[name="p_sshcert_decode"]') ? 'Decoding certificate…'
               : 'Converting key…';
       var ovs = document.getElementById('decode-spinner');
       if (ovs){
@@ -5378,6 +5379,9 @@ sub _tool_defs
     { id => 'sshaudit', title => 'SSH cipher test', icon => 'sshkey',
       desc  => 'Connect to an SSH server and rate the host-key, key-exchange, cipher and MAC algorithms it offers (SSHv2 and SSHv1). HTTPS only.',
       avail => ( is_https($query) && $SSH_AUDIT_ENABLE ), render => \&_form_ssh_audit },
+    { id => 'sshcert', title => 'SSH Cert-tools', icon => 'sshcert',
+      desc  => 'Decode an OpenSSH certificate (*-cert-v01): subject key, serial, principals, validity, critical options and extensions, the signing CA, and a security rating with CA-signature verification. HTTPS only.',
+      avail => ( is_https($query) && _ssh_have() ), render => \&_form_sshcert },
     { id => 'truststore', title => 'Trust Store Viewer', icon => 'truststore',
       desc  => 'Browse the public root stores (Mozilla / Chrome / Microsoft / Apple, incl. distrusted) and your enterprise CAs.',
       avail => 1, render => \&_form_truststore },
@@ -5405,7 +5409,7 @@ sub _norm_tool
   my $raw = shift;
   return '' unless defined $raw;
   $raw =~ s/^\s+|\s+$//g;
-  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|cisco|sshkey|sshaudit|jwk|refdata|glossary)$/ ? $raw : '';
+  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|cisco|sshkey|sshaudit|sshcert|jwk|refdata|glossary)$/ ? $raw : '';
 }
 
 # The tool a results/error page belongs to, inferred from the action parameter
@@ -5430,6 +5434,7 @@ sub _current_tool
                   || defined $query->param('p_sshkey_decode');
   return 'sshaudit' if defined $query->param('p_sshaudit')
                     || defined $query->param('ssh_ratings');
+  return 'sshcert' if defined $query->param('p_sshcert_decode');
   return 'decode' if defined $query->param('p_query');
   return _norm_tool( scalar $query->param('tool') );
 }
@@ -5450,6 +5455,7 @@ sub _tile_icon
     decode => '<path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"/><path d="M9 14l2 2 4-4"/>',
     cisco  => '<rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 16.5h.01M11 16.5h.01"/><path d="M12 10V4M9 7l3-3 3 3"/>',
     sshkey => '<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.8 12.2 20 3"/><path d="M16 7l3 3"/><path d="M13.5 9.5l2.5 2.5"/>',
+    sshcert => '<rect x="3" y="3" width="12" height="18" rx="2"/><path d="M6 8h6M6 11.5h4"/><circle cx="17" cy="13.5" r="4"/><path d="M15 16.8l-1 4 3-1.6 3 1.6-1-4"/>',
     csr    => '<path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"/><path d="M12 11v6M9 14h6"/>',
     pfx    => '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
     jks    => '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l2 2M14.5 8.5l2 2"/>',
@@ -15513,6 +15519,16 @@ sub _ssh_wrap {                                   # base64, wrapped at $w column
 }
 sub _ssh_gs { my ($r,$o)=@_; my $l=unpack('N',substr($$r,$$o,4)); $$o+=4; my $s=substr($$r,$$o,$l); $$o+=$l; $s }
 sub _ssh_hx { my $b=shift; $b=~s/^\x00+//; unpack('H*',$b) }
+sub _ssh_gu32 { my ($r,$o)=@_; my $v=unpack('N',substr($$r,$$o,4)); $$o+=4; $v }
+# A uint64 read as an exact Math::BigInt (SSH serials/timestamps can exceed 2^53,
+# so a plain Perl NV would lose precision). Returns ( $bigint, $is_uint64_max ),
+# the latter flagging 0xFFFFFFFFFFFFFFFF, which certificates use for "no expiry".
+sub _ssh_gu64 {
+    my ($r,$o)=@_; my ($hi,$lo)=unpack('N2',substr($$r,$$o,8)); $$o+=8;
+    require Math::BigInt;
+    return ( Math::BigInt->new($hi)->blsft(32)->badd($lo),
+             ( $hi==0xFFFFFFFF && $lo==0xFFFFFFFF ) ? 1 : 0 );
+}
 
 # --- per-type blobs: (alg, pubblob, ppk_priv, openssh_priv_fields) -----------#
 sub _ssh_rsa_blobs {
@@ -17374,6 +17390,769 @@ COPYJS
   print qq{</script>\n};
 
   page_foot( $query, new_query => 1 );
+}
+
+#============================================================================#
+# SSH Cert-tools (?tool=sshcert) - decode an OpenSSH certificate.             #
+#                                                                            #
+# Parses the *-cert-v01@openssh.com wire format (PROTOCOL.certkeys /          #
+# draft-miller-ssh-cert): the certified subject key, serial, role, key id,    #
+# principals, validity window, critical options, extensions, the signing CA   #
+# key and the signature. Covers every key family (RSA, DSA, ECDSA p256/384/   #
+# p521, Ed25519, Ed448) and the sk-* security-key variants. Rates the subject  #
+# key, the CA key and the certificate's signature algorithm (flagging the      #
+# SHA-1 ssh-rsa signature), reports the validity window against the current    #
+# time, and verifies the signature against the embedded CA key. No private     #
+# key is involved; nothing is uploaded or stored.                             #
+#----------------------------------------------------------------------------#
+
+# cert-type -> ( base public-key type, number of per-type public-key fields ).
+# The fields right after the nonce are exactly the plain public key's
+# parameters, so the plain key blob is rebuilt as base-type + those raw bytes.
+sub _ssh_cert_base {
+    my %m = (
+        'ssh-rsa-cert-v01@openssh.com'                => [ 'ssh-rsa', 2 ],
+        'ssh-dss-cert-v01@openssh.com'                => [ 'ssh-dss', 4 ],
+        'ssh-ed25519-cert-v01@openssh.com'            => [ 'ssh-ed25519', 1 ],
+        'ssh-ed448-cert-v01@openssh.com'              => [ 'ssh-ed448', 1 ],
+        'ecdsa-sha2-nistp256-cert-v01@openssh.com'    => [ 'ecdsa-sha2-nistp256', 2 ],
+        'ecdsa-sha2-nistp384-cert-v01@openssh.com'    => [ 'ecdsa-sha2-nistp384', 2 ],
+        'ecdsa-sha2-nistp521-cert-v01@openssh.com'    => [ 'ecdsa-sha2-nistp521', 2 ],
+        'sk-ssh-ed25519-cert-v01@openssh.com'         => [ 'sk-ssh-ed25519@openssh.com', 2 ],
+        'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com' => [ 'sk-ecdsa-sha2-nistp256@openssh.com', 3 ],
+    );
+    return $m{ $_[0] // '' };
+}
+
+# A hint trigger: does the text look like an OpenSSH certificate line?
+sub _looks_like_ssh_cert {
+    my $t = shift;
+    return 0 unless defined $t;
+    return $t =~ /\S+-cert-v01\@openssh\.com\s+[A-Za-z0-9+\/]/ ? 1 : 0;
+}
+
+# A packed sequence of (name:string, data:string) pairs (critical options /
+# extensions). Critical options carry a wrapped-string payload in data;
+# extensions usually carry an empty data. Returns a list of
+# [ name, inner-string-or-undef, raw-data-string ]. $inner is the unwrapped
+# string payload when data is exactly one SSH string; otherwise undef and the
+# raw data bytes are kept so the caller can show them as hex.
+sub _ssh_cert_pairs {
+    my $b = shift; my @o; my $o = 0;
+    while ( $o < length $b ) {
+        my $name = _ssh_gs( \$b, \$o );
+        my $data = _ssh_gs( \$b, \$o );
+        my $inner;
+        if ( length $data >= 4 ) {
+            my $io = 0; my $x = eval { _ssh_gs( \$data, \$io ) };
+            $inner = $x if defined $x && $io == length $data;
+        }
+        push @o, [ $name, $inner, $data ];
+    }
+    return @o;
+}
+
+# The option/extension names OpenSSH itself defines (PROTOCOL.certkeys). Anything
+# else is "unknown": an unknown *critical option* makes the certificate rejected,
+# an unknown *extension* is ignored. Used to flag such entries on the result page.
+sub _ssh_cert_known_crit {
+    return { map { $_ => 1 } qw( force-command source-address verify-required ) };
+}
+sub _ssh_cert_known_ext {
+    return { map { $_ => 1 }
+        qw( permit-X11-forwarding permit-agent-forwarding permit-port-forwarding
+            permit-pty permit-user-rc no-touch-required ) };
+}
+
+# One result-table row for a critical option / extension. $o = [ name, inner,
+# data ]. A name not in $known is flagged (an unknown critical option => the
+# certificate is rejected; an unknown extension => ignored) and its raw data is
+# shown as hex so it can still be inspected. $is_crit selects the wording.
+sub _sshcert_opt_row {
+    my ( $o, $known, $is_crit ) = @_;
+    my ( $name, $inner, $data ) = @$o;
+    $data = '' unless defined $data;
+    my $hex = length $data
+        ? qq{<code class="ssh-mp">0x} . unpack( 'H*', $data ) . qq{</code> }
+          . qq{<span class="muted">(} . length($data) . qq{ bytes)</span>}
+        : undef;
+    my $val;
+    if ( ! $known->{$name} ) {
+        $val  = $hex // qq{<span class="muted">(no data)</span>};
+        $val .= $is_crit
+            ? qq{ <span style="color:var(--color-danger);font-weight:600">&#9888; unknown &ndash; certificate will be rejected</span>}
+            : qq{ <span class="muted">&#9888; unknown &ndash; ignored</span>};
+    }
+    elsif ( defined $inner && length $inner ) { $val = esc($inner); }
+    elsif ( defined $hex )                    { $val = $hex; }
+    else { $val = $is_crit ? qq{<span class="muted">(empty)</span>}
+                           : qq{<span class="muted">granted</span>}; }
+    return qq{<tr><th><code>} . esc($name) . qq{</code></th><td>$val</td></tr>\n};
+}
+
+# A plain SSH public blob -> display details, used for BOTH the certified
+# subject key and the CA key. Returns a hashref: alg, label (type + size),
+# fp256/fpmd5, publine (authorized_keys form), params (ordered [label,value]
+# pairs of the actual key parameters) and rate ([tier,bits,note]).
+# Add one trusted-CA public key (from base64) to @$out, after a sanity check
+# that the blob's own type matches the declared type. PUBLIC keys only.
+sub _ssh_cert_add_ca {
+    my ( $b64, $comment, $out, $declared ) = @_;
+    return unless defined $b64 && length $b64;
+    require MIME::Base64;
+    my $blob = eval { MIME::Base64::decode_base64($b64) };
+    return unless defined $blob && length $blob > 8;
+    my $o = 0; my $type = eval { _ssh_gs( \$blob, \$o ) };
+    return unless defined $type && length $type;
+    return if defined $declared && $declared ne $type;
+    my ( $fp256 ) = _ssh_fp($blob);
+    push @$out, { blob => $blob, fp256 => $fp256, type => $type,
+                  comment => ( defined $comment && length $comment ? $comment : undef ) };
+}
+
+# Parse pasted/uploaded trusted CA public keys (Tier-1 trust check). Accepts
+# authorized_keys-style lines, TrustedUserCAKeys lines, known_hosts
+# @cert-authority lines (the marker, host pattern and any options are ignored),
+# and RFC 4716 blocks. PUBLIC keys only. Returns a list of
+# { blob, fp256, type, comment }.
+sub _ssh_cert_parse_ca_keys {
+    my ( $text ) = @_;
+    return () unless defined $text && length $text;
+    my @out;
+    while ( $text =~ s/----\s*BEGIN SSH2 PUBLIC KEY\s*----(.*?)----\s*END SSH2 PUBLIC KEY\s*----//s ) {
+        my $body = $1; my @b64;
+        for my $ln ( split /\r?\n/, $body ) {
+            next if $ln =~ /:/ || $ln =~ /\\\s*$/;
+            $ln =~ s/\s+//g; push @b64, $ln if length $ln;
+        }
+        _ssh_cert_add_ca( join( '', @b64 ), undef, \@out );
+    }
+    for my $ln ( split /\r?\n/, $text ) {
+        next if $ln =~ /^\s*$/ || $ln =~ /^\s*#/;
+        next unless $ln =~ /(?:^|\s)((?:ssh-(?:rsa|dss|ed25519|ed448)|ecdsa-sha2-nistp\d+|sk-ssh-ed25519\@openssh\.com|sk-ecdsa-sha2-nistp\d+\@openssh\.com))\s+([A-Za-z0-9+\/=]{20,})(?:\s+(\S.*?))?\s*$/;
+        _ssh_cert_add_ca( $2, $3, \@out, $1 );
+    }
+    return @out;
+}
+
+sub _ssh_cert_pubparams {
+    my $blob = shift;
+    my %r;
+    my ( $alg, $label ) = _ssh_pub_info($blob);
+    $r{alg}   = $alg // 'unknown';
+    $r{label} = $label // $r{alg};
+    ( $r{fp256}, $r{fpmd5} ) = _ssh_fp($blob);
+    require MIME::Base64;
+    $r{publine} = $r{alg} . ' ' . MIME::Base64::encode_base64( $blob, '' );
+    $r{rate}    = [ _ssh_rate_from_meta( $r{alg}, $r{label} ) ];
+
+    my @p; my $o = 0; _ssh_gs( \$blob, \$o );   # skip the leading type string
+    if ( $r{alg} eq 'ssh-rsa' ) {
+        my $e = _ssh_gs( \$blob, \$o ); my $n = _ssh_gs( \$blob, \$o );
+        ( my $ec = $e ) =~ s/^\x00+//; ( my $nc = $n ) =~ s/^\x00+//;
+        require Math::BigInt;
+        push @p, [ 'Public exponent (e)', Math::BigInt->from_bytes($ec)->bstr . ' (0x' . unpack('H*',$ec) . ')' ];
+        push @p, [ 'Modulus (n)', ( length($nc) * 8 ) . '-bit' ];
+        push @p, [ '', '0x' . unpack('H*',$nc) ];
+    }
+    elsif ( $r{alg} =~ /^(?:sk-)?ecdsa-sha2-(nistp(?:256|384|521))(?:\@openssh\.com)?$/ ) {
+        my $curve = _ssh_gs( \$blob, \$o ); my $Q = _ssh_gs( \$blob, \$o );
+        push @p, [ 'Curve', $curve ];
+        my $unc = ( length($Q) && ord(substr($Q,0,1)) == 4 );
+        push @p, [ 'Point Q', length($Q) . ' bytes (' . ( $unc ? 'uncompressed' : 'other' ) . ')' ];
+        if ( $unc ) {
+            my $cl = ( length($Q) - 1 ) / 2;
+            push @p, [ '&nbsp;&nbsp;x', '0x' . unpack('H*', substr($Q,1,$cl)) ];
+            push @p, [ '&nbsp;&nbsp;y', '0x' . unpack('H*', substr($Q,1+$cl,$cl)) ];
+        } else {
+            push @p, [ '&nbsp;&nbsp;Q', '0x' . unpack('H*',$Q) ];
+        }
+        if ( $r{alg} =~ /^sk-/ ) { my $app = eval { _ssh_gs( \$blob, \$o ) };
+            push @p, [ 'Application', $app ] if defined $app && length $app; }
+    }
+    elsif ( $r{alg} eq 'ssh-ed25519' || $r{alg} eq 'ssh-ed448'
+         || $r{alg} eq 'sk-ssh-ed25519@openssh.com' ) {
+        my $A = _ssh_gs( \$blob, \$o );
+        push @p, [ 'Public key A', length($A) . ' bytes, 0x' . unpack('H*',$A) ];
+        if ( $r{alg} =~ /^sk-/ ) { my $app = eval { _ssh_gs( \$blob, \$o ) };
+            push @p, [ 'Application', $app ] if defined $app && length $app; }
+    }
+    elsif ( $r{alg} eq 'ssh-dss' ) {
+        for my $pair ( [ 'p', 0 ], [ 'q', 1 ], [ 'g', 2 ], [ 'y', 3 ] ) {
+            ( my $v = _ssh_gs( \$blob, \$o ) ) =~ s/^\x00+//;
+            push @p, [ $pair->[0], '0x' . unpack('H*',$v) ];
+        }
+    }
+    $r{params} = \@p;
+    return \%r;
+}
+
+# Decode certificate text (one cert) -> a metadata hashref, or die with a
+# user-facing message. Accepts an authorized_keys-style "<type> <base64> [cmt]"
+# line, an RFC 4716 block, or a bare base64 blob.
+sub _ssh_cert_decode {
+    my ( $text ) = @_;
+    require MIME::Base64;
+    my ( $b64, $comment );
+    if ( $text =~ /----\s*BEGIN SSH2 PUBLIC KEY\s*----(.*?)----\s*END SSH2 PUBLIC KEY\s*----/s ) {
+        my $body = $1; my @lines;
+        for my $ln ( split /\r?\n/, $body ) {
+            next if $ln =~ /:/;              # RFC 4716 header
+            next if $ln =~ /\\\s*$/;         # header continuation
+            $ln =~ s/\s+//g; push @lines, $ln if length $ln;
+        }
+        $b64 = join '', @lines;
+    }
+    elsif ( $text =~ /(\S+-cert-v01\@openssh\.com)\s+([A-Za-z0-9+\/=]+)(?:\s+(\S.*?))?\s*$/ ) {
+        ( $b64, $comment ) = ( $2, $3 );
+    }
+    else {
+        ( my $t = $text ) =~ s/\s+//g;
+        die "Not an SSH certificate. Paste a line beginning with a <type>-cert-v01\@openssh.com, an RFC 4716 block, or the base64 blob.\n"
+            unless $t =~ /^[A-Za-z0-9+\/=]+$/ && length $t > 40;
+        $b64 = $t;
+    }
+    my $blob = MIME::Base64::decode_base64( $b64 // '' );
+    die "Certificate is too short to be valid.\n" if length $blob < 16;
+
+    my $o = 0;
+    my $type = eval { _ssh_gs( \$blob, \$o ) };
+    my $base = _ssh_cert_base($type)
+        or die 'Not an OpenSSH certificate'
+             . ( defined $type && length $type && $type =~ /^[\x20-\x7e]+$/ ? " (type '$type')" : '' )
+             . ". This tool decodes <type>-cert-v01\@openssh.com certificates; a plain public key goes in SSH Key-tools.\n";
+    my ( $base_alg, $nfields ) = @$base;
+
+    my %c = ( type => $type, base_alg => $base_alg, comment => $comment );
+    $c{nonce} = _ssh_gs( \$blob, \$o );
+    my $ss = $o; _ssh_gs( \$blob, \$o ) for 1 .. $nfields;
+    $c{subject} = _ssh_str($base_alg) . substr( $blob, $ss, $o - $ss );
+    ( $c{serial}, undef )            = _ssh_gu64( \$blob, \$o );
+    $c{role}  = _ssh_gu32( \$blob, \$o );
+    $c{keyid} = _ssh_gs( \$blob, \$o );
+    { my $p = _ssh_gs( \$blob, \$o ); my $po = 0; my @pr;
+      push @pr, _ssh_gs( \$p, \$po ) while $po < length $p; $c{principals} = \@pr; }
+    ( $c{valid_after},  $c{va_max} ) = _ssh_gu64( \$blob, \$o );
+    ( $c{valid_before}, $c{vb_max} ) = _ssh_gu64( \$blob, \$o );
+    $c{crit}     = [ _ssh_cert_pairs( _ssh_gs( \$blob, \$o ) ) ];
+    $c{ext}      = [ _ssh_cert_pairs( _ssh_gs( \$blob, \$o ) ) ];
+    $c{reserved} = _ssh_gs( \$blob, \$o );
+    $c{cakey}    = _ssh_gs( \$blob, \$o );
+    my $sig_start = $o;
+    $c{sig}      = _ssh_gs( \$blob, \$o );
+    $c{signed}   = substr( $blob, 0, $sig_start );   # signed region incl. the CA key field
+    $c{trailing} = length($blob) - $o;
+    { my $so = 0; $c{sig_alg} = _ssh_gs( \$c{sig}, \$so ); $c{sig_raw} = _ssh_gs( \$c{sig}, \$so ); }
+    { my $co = 0; $c{ca_alg}  = _ssh_gs( \$c{cakey}, \$co ); }
+    return \%c;
+}
+
+# Verify the certificate signature against the embedded CA key. Proves only that
+# this CA key signed the certificate, NOT that the CA is trusted. Returns
+# ( 'valid' | 'failed' | 'unsupported', $ca_alg ).
+sub _ssh_cert_verify {
+    my $c = shift;
+    my $ca_alg = $c->{ca_alg} // '';
+    my $signed = $c->{signed};
+    my $cakey  = $c->{cakey};
+    my $sigraw = $c->{sig_raw};
+    my $ok = eval {
+        if ( $ca_alg eq 'ssh-ed25519' || $ca_alg eq 'ssh-ed448' ) {
+            my $cls = $ca_alg eq 'ssh-ed448' ? 'Crypt::PK::Ed448' : 'Crypt::PK::Ed25519';
+            eval "require $cls; 1" or die "no module\n";
+            my $co = 0; _ssh_gs( \$cakey, \$co ); my $A = _ssh_gs( \$cakey, \$co );
+            my $k = $cls->new; $k->import_key_raw( $A, 'public' );
+            return $k->verify_message( $sigraw, $signed ) ? 1 : 0;
+        }
+        if ( $ca_alg eq 'ssh-rsa' ) {
+            require Crypt::PK::RSA;
+            my $co = 0; _ssh_gs( \$cakey, \$co );
+            my $e = _ssh_gs( \$cakey, \$co ); my $n = _ssh_gs( \$cakey, \$co );
+            my $k = Crypt::PK::RSA->new;
+            $k->import_key( { e => unpack('H*',$e), N => unpack('H*',$n) } );
+            my %H = ( 'ssh-rsa' => 'SHA1', 'rsa-sha2-256' => 'SHA256', 'rsa-sha2-512' => 'SHA512' );
+            my $h = $H{ $c->{sig_alg} // '' } or die "unknown rsa sig alg\n";
+            return $k->verify_message( $sigraw, $signed, $h, 'v1.5' ) ? 1 : 0;
+        }
+        if ( $ca_alg =~ /^ecdsa-sha2-(nistp(?:256|384|521))$/ ) {
+            require Crypt::PK::ECC;
+            my $cv = $1;
+            my %CL = ( nistp256 => 32, nistp384 => 48, nistp521 => 66 );
+            my %HH = ( nistp256 => 'SHA256', nistp384 => 'SHA384', nistp521 => 'SHA512' );
+            my $co = 0; _ssh_gs( \$cakey, \$co ); _ssh_gs( \$cakey, \$co );
+            my $Q = _ssh_gs( \$cakey, \$co );
+            my $ro = 0; ( my $r = _ssh_gs( \$sigraw, \$ro ) ) =~ s/^\x00+//;
+            ( my $s = _ssh_gs( \$sigraw, \$ro ) ) =~ s/^\x00+//;
+            my $cl = $CL{$cv};
+            die "oversize\n" if length($r) > $cl || length($s) > $cl;
+            my $rs = ( "\x00" x ( $cl - length $r ) ) . $r . ( "\x00" x ( $cl - length $s ) ) . $s;
+            my $cx = _ssh_ssh2cx($cv) or die "curve\n";
+            my $k = Crypt::PK::ECC->new; $k->import_key_raw( $Q, $cx );
+            return $k->verify_message_rfc7518( $rs, $signed, $HH{$cv} ) ? 1 : 0;
+        }
+        die "unsupported\n";
+    };
+    return ( 'unsupported', $ca_alg ) if $@;
+    return ( $ok ? 'valid' : 'failed', $ca_alg );
+}
+
+# Rate a host/CA signature-algorithm name against the ssh-audit 'key' table.
+# Returns ( tier, reason ) or () when the name is not listed.
+sub _ssh_cert_sigalg_rate {
+    my ( $db ) = _ssh_audit_db();
+    my $row = $db->{key}{ $_[0] // '' } or return ();
+    return ( $row->{tier}, $row->{reason} );
+}
+
+# Validity status against the current time: 'valid' | 'notyet' | 'expired'.
+sub _ssh_cert_validity {
+    my $c = shift; my $now = time;
+    my $va = $c->{va_max} ? undef : ( $c->{valid_after}  ? $c->{valid_after}->numify  : 0 );
+    my $vb = $c->{vb_max} ? undef : ( $c->{valid_before} ? $c->{valid_before}->numify : undef );
+    return 'notyet'  if defined $va && $now < $va;
+    return 'expired' if defined $vb && $now > $vb;
+    return 'valid';
+}
+
+# A UTC timestamp string from an epoch number (certificate times are UTC).
+sub _ssh_cert_utc {
+    my $t = shift; return '(unreadable)' unless defined $t;
+    my @g = gmtime($t); return '(out of range)' unless @g;
+    return sprintf '%04d-%02d-%02d %02d:%02d:%02d UTC',
+        $g[5]+1900, $g[4]+1, @g[3,2,1,0];
+}
+
+# Tier colour + label HTML (shared with the key tiles' palette).
+sub _ssh_cert_tier_html {
+    my ( $tier, $extra ) = @_;
+    my %col = ( good => 'var(--color-success)', legacy => '#9a6700', weak => 'var(--color-danger)' );
+    my $c = $col{$tier} // 'inherit';
+    my $h = qq{<span style="color:$c;font-weight:600">} . esc( ucfirst $tier ) . qq{</span>};
+    $h .= qq{ <span class="muted">(} . esc($extra) . qq{)</span>} if defined $extra && length $extra;
+    return $h;
+}
+
+# Render one decoded certificate.
+sub _sshcert_result_section {
+    my ( $query, $c, $title, $idx, $trusted ) = @_;
+    $idx = 1 unless defined $idx && $idx;
+
+    my %rank = ( weak => 0, legacy => 1, good => 2 );
+    my $sp = _ssh_cert_pubparams( $c->{subject} );
+    my $cp = _ssh_cert_pubparams( $c->{cakey} );
+    my ( $sig_tier, $sig_reason ) = _ssh_cert_sigalg_rate( $c->{sig_alg} );
+    my ( $verify, $ca_alg )       = _ssh_cert_verify($c);
+    my $validity                  = _ssh_cert_validity($c);
+
+    # Optional trust check: does the signing CA match a trusted CA key the user
+    # supplied? $trust is undef when no set was given, else 'trusted' / 'unknown'.
+    my ( $trust, $trust_match );
+    if ( $trusted && @$trusted ) {
+        for my $t ( @$trusted ) { if ( $t->{blob} eq $c->{cakey} ) { $trust_match = $t; last; } }
+        $trust = $trust_match ? 'trusted' : 'unknown';
+    }
+
+    # Overall assessment: worst crypto tier, then folded with validity + verify.
+    my @tiers = grep { defined } ( $sp->{rate}[0], $cp->{rate}[0], $sig_tier );
+    my $overall = 'good';
+    for my $t (@tiers) { $overall = $t if ( $rank{$t} // 2 ) < ( $rank{$overall} // 2 ); }
+    my @why;
+    push @why, 'subject key ' . $sp->{rate}[0] if defined $sp->{rate}[0] && $sp->{rate}[0] ne 'good';
+    push @why, 'CA key ' . $cp->{rate}[0]      if defined $cp->{rate}[0] && $cp->{rate}[0] ne 'good';
+    push @why, 'signature algorithm ' . $sig_tier if defined $sig_tier && $sig_tier ne 'good';
+    if ( $verify eq 'failed' ) { $overall = 'weak'; unshift @why, 'signature does NOT verify against the embedded CA key'; }
+    if ( $validity eq 'expired' ) { $overall = 'weak' if $rank{weak} < $rank{$overall}; push @why, 'certificate has expired'; }
+    if ( $validity eq 'notyet' )  { $overall = 'legacy' if $rank{legacy} < $rank{$overall}; push @why, 'certificate is not yet valid'; }
+    if ( defined $trust && $trust eq 'unknown' ) { push @why, 'signing CA is not in the trusted set you provided'; }
+    unshift @why, 'all checks pass' unless @why;
+
+    print qq{<div class="tool-section">\n};
+    print qq{<h2 class="tool-section-title">} . esc($title) . qq{</h2>\n};
+    print qq{<p class="rev-detail">Trailing bytes after the signature: } . $c->{trailing}
+        . qq{ &ndash; the certificate may be malformed.</p>\n} if $c->{trailing};
+
+    # Assessment banner.
+    print qq{<p class="rev-detail"><strong>Assessment:</strong> }
+        . _ssh_cert_tier_html( $overall ) . ' &ndash; ' . esc( join( '; ', @why ) ) . qq{</p>\n};
+
+    # --- Certificate fields ---
+    my $role = $c->{role} == 1 ? 'user certificate'
+             : $c->{role} == 2 ? 'host certificate'
+             : 'unknown (' . $c->{role} . ')';
+    my $va_txt = $c->{va_max} ? 'always' : _ssh_cert_utc( $c->{valid_after}  ? $c->{valid_after}->numify  : 0 );
+    my $vb_txt = $c->{vb_max} ? 'forever (no expiry)' : _ssh_cert_utc( $c->{valid_before} ? $c->{valid_before}->numify : undef );
+    my %vcol = ( valid => 'var(--color-success)', expired => 'var(--color-danger)', notyet => '#9a6700' );
+    my %vtxt = ( valid => 'currently valid', expired => 'EXPIRED', notyet => 'not yet valid' );
+    my $vstat = qq{<span style="color:$vcol{$validity};font-weight:600">} . $vtxt{$validity} . qq{</span>};
+
+    my @rows;
+    push @rows, [ 'Certificate type', '<code>' . esc( $c->{type} ) . '</code>' ];
+    push @rows, [ 'Role', esc($role) ];
+    push @rows, [ 'Serial', '<code>' . esc( $c->{serial}->bstr ) . '</code>' ];
+    push @rows, [ 'Key ID', length $c->{keyid} ? esc( $c->{keyid} ) : '<span class="muted">(empty)</span>' ];
+    push @rows, [ 'Principals', @{ $c->{principals} }
+                  ? esc( join ', ', @{ $c->{principals} } )
+                  : '<span class="muted">(none - valid for all ' . ( $c->{role} == 2 ? 'hosts' : 'users' ) . ')</span>' ];
+    push @rows, [ 'Valid after',  esc($va_txt) ];
+    push @rows, [ 'Valid before', esc($vb_txt) ];
+    push @rows, [ 'Validity now', $vstat ];
+    push @rows, [ 'Comment', length( $c->{comment} // '' ) ? esc( $c->{comment} ) : '<span class="muted">(none)</span>' ];
+
+    print qq{<table class="kv"><tbody>\n};
+    print qq{<tr><th>$_->[0]</th><td>$_->[1]</td></tr>\n} for @rows;
+    print qq{</tbody></table>\n};
+
+    # Critical options (enforced; an unknown one makes the cert rejected).
+    print qq{<p class="rev-detail"><strong>Critical options</strong> }
+        . qq{<span class="muted">(enforced - an unknown option makes the certificate rejected)</span>:</p>\n};
+    if ( @{ $c->{crit} } ) {
+        my $known = _ssh_cert_known_crit();
+        print qq{<table class="kv"><tbody>\n};
+        for my $o ( @{ $c->{crit} } ) {
+            print _sshcert_opt_row( $o, $known, 1 );
+        }
+        print qq{</tbody></table>\n};
+    } else { print qq{<p class="rev-detail muted">(none)</p>\n}; }
+
+    # Extensions (permissions; an unknown one is shown as hex and ignored).
+    print qq{<p class="rev-detail"><strong>Extensions</strong> }
+        . qq{<span class="muted">(permissions granted; an unknown extension is displayed as HEX)</span>:</p>\n};
+    if ( @{ $c->{ext} } ) {
+        my $known = _ssh_cert_known_ext();
+        print qq{<table class="kv"><tbody>\n};
+        for my $o ( @{ $c->{ext} } ) {
+            print _sshcert_opt_row( $o, $known, 0 );
+        }
+        print qq{</tbody></table>\n};
+    } else { print qq{<p class="rev-detail muted">(none)</p>\n}; }
+
+    # --- Subject public key ---
+    _sshcert_pubkey_block( 'Certified subject key', $sp, "ssh-cert-subj-$idx", undef );
+
+    # --- Signature key (CA) ---
+    _sshcert_pubkey_block( 'Signing CA key', $cp, "ssh-cert-ca-$idx",
+        'Pin this as a <code>@cert-authority</code> line (known_hosts) or in '
+      . '<code>TrustedUserCAKeys</code> / <code>AuthorizedPrincipalsFile</code> to trust certificates it issues.' );
+
+    # --- Signature ---
+    print qq{<h3 class="tool-subhead">Signature</h3>\n};
+    my @srows;
+    push @srows, [ 'Algorithm', '<code>' . esc( $c->{sig_alg} // '?' ) . '</code>' ];
+    if ( defined $sig_tier ) {
+        my $flag = ( ( $c->{sig_alg} // '' ) eq 'ssh-rsa' )
+                 ? ' &ndash; SHA-1; reissue the certificate with an rsa-sha2-512 CA signature' : '';
+        push @srows, [ 'Algorithm rating', _ssh_cert_tier_html( $sig_tier, $sig_reason ) . $flag ];
+    }
+    push @srows, [ 'Signature size', length( $c->{sig_raw} ) . ' bytes' ];
+    my %vr = ( valid       => '<span style="color:var(--color-success);font-weight:600">VALID</span> &ndash; the signature matches the embedded CA key',
+               failed      => '<span style="color:var(--color-danger);font-weight:600">FAILED</span> &ndash; the signature does not match the embedded CA key',
+               unsupported => '<span class="muted">not checked (CA key type <code>' . esc($ca_alg) . '</code> not supported for verification)</span>' );
+    push @srows, [ 'Verification', $vr{$verify} ];
+    if ( defined $trust ) {
+        my $th = $trust eq 'trusted'
+          ? '<span style="color:var(--color-success);font-weight:600">in your trusted set</span>'
+              . ( $trust_match->{comment} ? ' &ndash; ' . esc( $trust_match->{comment} ) : '' )
+              . ' <span class="muted">(' . esc( $trust_match->{fp256} ) . ')</span>'
+          : '<span style="color:#9a6700;font-weight:600">unknown CA</span> '
+              . '<span class="muted">&ndash; not in the trusted set you provided</span>';
+        push @srows, [ 'CA trust', $th ];
+    }
+    print qq{<table class="kv"><tbody>\n};
+    print qq{<tr><th>$_->[0]</th><td>$_->[1]</td></tr>\n} for @srows;
+    print qq{</tbody></table>\n};
+    if ( defined $trust ) {
+        print $trust eq 'trusted'
+          ? qq{<p class="rev-detail muted">The signing CA matches a trusted CA key you provided, so a }
+            . qq{VALID signature means the certificate chains to a CA you trust. Full acceptance also }
+            . qq{depends on the principals, validity window and any critical options above.</p>\n}
+          : qq{<p class="rev-detail muted">The signing CA is <strong>not</strong> in the trusted set you }
+            . qq{provided: treat the certificate as untrusted even when the signature is VALID.</p>\n};
+    }
+    else {
+        print qq{<p class="rev-detail muted">Verification proves only that this CA key signed the certificate. }
+            . qq{It does not prove the CA is trusted; that depends on your <code>TrustedUserCAKeys</code> / }
+            . qq{<code>\@cert-authority</code> configuration. Provide a trusted CA key above to check it here.</p>\n};
+    }
+
+    print qq{</div>\n};
+}
+
+# One public-key detail block (shared by subject key and CA key).
+sub _sshcert_pubkey_block {
+    my ( $heading, $k, $pubid, $note ) = @_;
+    print qq{<h3 class="tool-subhead">} . esc($heading) . qq{</h3>\n};
+    print qq{<p class="rev-detail">$note</p>\n} if defined $note && length $note;
+    my @rows;
+    push @rows, [ 'Type', '<code>' . esc( $k->{alg} ) . '</code>' ];
+    push @rows, [ 'Algorithm / size', esc( $k->{label} ) ];
+    if ( defined $k->{rate}[0] ) {
+        my $extra = $k->{rate}[1] ? "~$k->{rate}[1]-bit security" : undef;
+        $extra = $extra ? "$extra; $k->{rate}[2]" : $k->{rate}[2] if defined $k->{rate}[2] && length $k->{rate}[2];
+        push @rows, [ 'Rating', _ssh_cert_tier_html( $k->{rate}[0], $extra ) ];
+    }
+    for my $p ( @{ $k->{params} } ) {
+        my $lab = length $p->[0] ? $p->[0] : '&nbsp;';
+        push @rows, [ $lab, '<code class="ssh-mp">' . esc( $p->[1] ) . '</code>' ];
+    }
+    push @rows, [ 'Fingerprint (SHA256)', '<code>' . esc( $k->{fp256} ) . '</code>' ];
+    push @rows, [ 'Fingerprint (MD5)',    '<code>' . esc( $k->{fpmd5} ) . '</code>' ];
+    print qq{<table class="kv"><tbody>\n};
+    print qq{<tr><th>$_->[0]</th><td>$_->[1]</td></tr>\n} for @rows;
+    print qq{</tbody></table>\n};
+    print qq{<p class="rev-detail">Public key (<code>authorized_keys</code> form):</p>\n};
+    print qq{<pre class="ssh-pub" id="$pubid">} . esc( $k->{publine} ) . qq{</pre>\n};
+    print qq{<div class="action-row"><button type="button" class="btn ssh-copy-pub" }
+        . qq{data-target="$pubid">Copy public key</button></div>\n};
+}
+
+# Render the trusted CA public key(s) the user provided, using the SAME layout as
+# the SSH Key-tools "SSH key decoded" section (Format / Key type / Algorithm /
+# Rating / Comment / Contains / Encryption / fingerprints / authorized_keys). Each
+# key is annotated with whether it signs a certificate loaded in the same request.
+sub _sshcert_ca_section
+{
+    my ( $query, $trusted, $items ) = @_;
+    return unless $trusted && @$trusted;
+    require MIME::Base64;
+    my $multi = ( @$trusted > 1 );
+    my $i = 0;
+    for my $ca ( @$trusted )
+    {
+        $i++;
+        my $line = $ca->{type} . ' ' . MIME::Base64::encode_base64( $ca->{blob}, '' )
+                 . ( defined $ca->{comment} && length $ca->{comment} ? ' ' . $ca->{comment} : '' );
+        my $meta = eval { _ssh_decode_meta($line) };
+        next unless $meta;
+        # Relationship to the certificate(s) loaded alongside, if any.
+        my @sign;
+        if ( $items && @$items )
+        {
+            for my $j ( 0 .. $#$items )
+            {
+                push @sign, ( @$items > 1 ? 'certificate #' . ( $j + 1 ) : 'the certificate' )
+                    if $items->[$j]{cakey} eq $ca->{blob};
+            }
+        }
+        push @{ $meta->{notes} },
+              @sign                    ? 'Signs ' . join( ', ', @sign ) . ' loaded above.'
+            : ( $items && @$items )    ? 'Does not sign any certificate loaded above.'
+            :                            'No certificate loaded; shown for inspection only.';
+        my $title = $multi ? "CA key decoded #$i" : 'CA key decoded';
+        _sshkey_result_section( $query, $meta, undef, $title, "ca$i" );
+    }
+}
+
+sub sshcert_decode_page
+{
+    my $query = shift;
+    unless ( is_https($query) && _ssh_have() )
+    {
+        return _sshcert_err( $query,
+            $ENABLE_SSH_KEY
+              ? 'SSH Cert-tools require HTTPS and the CryptX modules, which are not available.'
+              : 'SSH Cert-tools are disabled on this server ($ENABLE_SSH_KEY is off).' );
+    }
+
+    # Certificate input is now optional: a CA key may be loaded on its own just
+    # to inspect it.
+    my $data = '';
+    my $fh = eval { $query->upload('p_sshcert_dfile') };
+    if ($fh) { local $/; binmode $fh; my $d = <$fh>; $data = $d if defined $d; }
+    unless ( length $data )
+    {
+        my $txt = $query->param('p_sshcert_dtext');
+        $data = $txt if defined $txt && length $txt;
+    }
+
+    # Optional / standalone trusted CA key(s): turns the integrity check into a
+    # trust check, and is shown in full on its own. PUBLIC keys only; a private
+    # key is refused without being parsed or echoed.
+    my $ca_in = '';
+    my $cfh = eval { $query->upload('p_sshcert_cafile') };
+    if ($cfh) { local $/; binmode $cfh; my $d = <$cfh>; $ca_in = $d if defined $d; }
+    unless ( length $ca_in )
+    {
+        my $t = $query->param('p_sshcert_catext');
+        $ca_in = $t if defined $t && length $t;
+    }
+    my ( $trusted, $ca_warn );
+    if ( length $ca_in )
+    {
+        if ( $ca_in =~ /PRIVATE KEY|PuTTY-User-Key-File-/ )
+        {
+            $ca_warn = 'The trusted-CA input looked like a private key and was ignored. '
+                     . 'Provide the CA public key only.';
+        }
+        else
+        {
+            my @k = _ssh_cert_parse_ca_keys($ca_in);
+            if   (@k) { $trusted = \@k; }
+            else      { $ca_warn = 'No usable CA public key was found in the trusted-CA input.'; }
+        }
+    }
+    _ssh_wipe($ca_in);
+
+    my $have_cert = length $data ? 1 : 0;
+    return _sshcert_err( $query,
+        'Nothing to show - upload or paste a certificate, a CA key, or both.' )
+        unless $have_cert || $trusted || $ca_warn;
+
+    # Decode the certificate(s), if any. authorized_keys-style lines split per
+    # line; an RFC 4716 block or a bare blob decodes as a single unit.
+    my ( @items, @errs ); my $single = 1;
+    if ($have_cert)
+    {
+        my @chunks;
+        if ( $data =~ /----\s*BEGIN SSH2 PUBLIC KEY\s*----/ )
+        {
+            my $rest = $data;
+            while ( $rest =~ s/(----[ ]*BEGIN SSH2 PUBLIC KEY[ ]*----.*?----[ ]*END SSH2 PUBLIC KEY[ ]*----)//s )
+            { push @chunks, $1; }
+        }
+        else
+        {
+            for my $ln ( split /\r?\n/, $data )
+            {
+                next if $ln =~ /^\s*$/ || $ln =~ /^\s*#/;
+                push @chunks, $ln if $ln =~ /\S+-cert-v01\@openssh\.com\s+[A-Za-z0-9+\/]/;
+            }
+        }
+        @chunks = ( $data ) unless @chunks;
+        $single = ( @chunks == 1 );
+        for my $chunk ( @chunks )
+        {
+            my ( $c, $err );
+            eval { $c = _ssh_cert_decode($chunk); 1 } or $err = $@;
+            if ( $c ) { push @items, $c; }
+            else { chomp( my $e = $err // 'could not decode' ); push @errs, $e; }
+        }
+    }
+
+    # A certificate was supplied but nothing decoded, and there is no CA key to
+    # fall back on: report the decode error as before.
+    if ( $have_cert && !@items && !$trusted )
+    {
+        my $msg = ( $single && @errs ) ? $errs[0]
+                : 'Could not decode any certificate from the input.';
+        return _sshcert_err( $query, $msg );
+    }
+
+    page_head( $query, no_store => 1 );
+    print _tool_topnav( $query, 'sshcert' );
+
+    my $multi = ( @items > 1 );
+    print qq{<p class="rev-detail">Decoded } . scalar(@items) . qq{ certificates}
+        . ( @errs ? ' (' . scalar(@errs) . ' input line(s) could not be decoded)' : '' )
+        . qq{.</p>\n} if $multi;
+
+    if ( $ca_warn ) {
+        print qq{<p class="rev-detail" style="color:#9a6700">&#9888; } . esc($ca_warn) . qq{</p>\n};
+    }
+    elsif ( $trusted && @items ) {
+        print qq{<p class="rev-detail">Checking the signing CA against } . scalar(@$trusted)
+            . qq{ trusted CA key} . ( @$trusted == 1 ? '' : 's' ) . qq{ you provided.</p>\n};
+    }
+    elsif ( $trusted ) {
+        print qq{<p class="rev-detail">No certificate loaded; showing the CA key}
+            . ( @$trusted == 1 ? '' : 's' ) . qq{ you provided.</p>\n};
+    }
+
+    my $idx = 0;
+    for my $it ( @items )
+    {
+        $idx++;
+        my $t = $multi ? "SSH certificate decoded #$idx" : 'SSH certificate decoded';
+        _sshcert_result_section( $query, $it, $t, $idx, $trusted );
+    }
+
+    _sshcert_ca_section( $query, $trusted, \@items ) if $trusted;
+
+    for my $e ( @errs )
+    {
+        print qq{<p class="rev-detail" style="color:var(--color-danger)">&#9888; } . esc($e) . qq{</p>\n};
+    }
+
+    # Copy-public-key handler (same contract as the SSH Key-tools page).
+    print qq{<script nonce="$CSP_NONCE">\n};
+    print <<'COPYJS';
+(function(){
+  var bs = document.querySelectorAll('button.ssh-copy-pub'); if (!bs.length) return;
+  Array.prototype.forEach.call(bs, function(b){
+    b.addEventListener('click', function(){
+      var el = document.getElementById(b.getAttribute('data-target')); if (!el) return;
+      var txt = el.textContent, ok = function(){ var o=b.textContent; b.textContent='Copied'; setTimeout(function(){ b.textContent=o; }, 1200); };
+      if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(txt).then(ok, function(){}); }
+      else { var r=document.createRange(); r.selectNodeContents(el); var s=window.getSelection(); s.removeAllRanges(); s.addRange(r); try { document.execCommand('copy'); ok(); } catch(e){} s.removeAllRanges(); }
+    });
+  });
+  })();
+COPYJS
+    print qq{</script>\n};
+
+    page_foot( $query, new_query => 1 );
+}
+
+# Error page for the SSH Cert-tools tile.
+sub _sshcert_err
+{
+    my ( $query, $msg ) = @_;
+    $msg =~ s/\s+$//;
+    page_head( $query, no_store => 1 );
+    print "<h1>SSH Cert-tools</h1>\n";
+    print qq{<div class="tool-section"><div class="cert-error">} . esc($msg) . qq{</div>\n}
+        . qq{<p class="rev-detail"><a class="btn" href="} . _tool_url('sshcert')
+        . qq{">Back to SSH Cert-tools</a></p></div>\n};
+    page_foot( $query, new_query => 1 );
+}
+
+# The empty ?tool=sshcert form (green input box).
+sub _form_sshcert
+{
+    my $query = shift;
+    unless ( is_https($query) )
+    {
+        print qq{<div class="tool-section">\n};
+        print qq{<h2 class="tool-section-title">SSH Cert-tools</h2>\n};
+        print qq{<div class="conv-caution">}
+            . esc( 'SSH Cert-tools are available over HTTPS only.' )
+            . qq{</div>\n</div>\n};
+        return;
+    }
+    print qq{<div class="tool-section">\n};
+    print qq{<h2 class="tool-section-title">SSH Cert-tools &ndash; Decode certificate</h2>\n};
+    print qq{<p class="rev-detail">Paste or upload an OpenSSH certificate }
+        . qq{(<code>*-cert-v01\@openssh.com</code>, e.g. an <code>id_*-cert.pub</code>) and inspect it in full }
+        . qq{&ndash; subject key, serial, principals, validity, critical options and extensions, the signing CA, }
+        . qq{and a security rating with signature verification. Nothing is uploaded or stored.</p>\n};
+    print $query->start_multipart_form( -method => 'POST' );
+    print qq{<input type="hidden" name="p_sshcert_decode" value="1">\n};
+    print qq{<div class="file-row"><label for="p_sshcert_dfile">Certificate file: </label>}
+        . qq{<input type="file" name="p_sshcert_dfile" id="p_sshcert_dfile"></div>\n};
+    print _upload_limit_hint();
+    print qq{<p class="file-hint">An OpenSSH <code>*-cert.pub</code>, an RFC 4716 (SSH2) block, or the base64 blob. }
+        . qq{One or more certificates.</p>\n};
+    print qq{<div class="file-row"><label for="p_sshcert_dtext">or paste certificate: </label>}
+        . qq{<textarea name="p_sshcert_dtext" id="p_sshcert_dtext" class="cer-input" rows="6" }
+        . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+
+    # Optional trusted-CA key(s): if given, the certificate's signing CA is
+    # checked against this set (public keys only).
+    print qq{<div class="file-row"><label for="p_sshcert_cafile">Trusted CA key (optional): </label>}
+        . qq{<input type="file" name="p_sshcert_cafile" id="p_sshcert_cafile"></div>\n};
+    print qq{<p class="file-hint"><strong>Optional.</strong> One or more trusted CA <strong>public</strong> keys }
+        . qq{&ndash; an <code>authorized_keys</code> / <code>TrustedUserCAKeys</code> line, a known_hosts }
+        . qq{<code>\@cert-authority</code> line, or an RFC 4716 block. If given, the certificate's signing CA }
+        . qq{is checked against this set and the CA key is shown in full. You may also load a CA key on its }
+        . qq{own (no certificate) just to inspect it. Public keys only &ndash; never a private key.</p>\n};
+    print qq{<div class="file-row"><label for="p_sshcert_catext">or paste CA key(s): </label>}
+        . qq{<textarea name="p_sshcert_catext" id="p_sshcert_catext" class="cer-input" rows="3" }
+        . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+
+    print qq{<div class="action-row">};
+    print $query->submit( -name => 'p_sshcert_decode', -value => 'Decode certificate', -class => 'btn' );
+    print qq{</div>\n};
+    print $query->end_form;
+    print qq{</div>\n};
 }
 
 # Overwrite a scalar's buffer in place with NULs (best-effort; see caller).
@@ -20491,6 +21270,8 @@ if ( defined $query->param('p_jwk')
 # by the shared tool-page frame via _form_sshkey, like the other tile forms.
 if ( defined $query->param('p_sshkey_decode') )
 { sshkey_decode_page($query); %CRL_MEM = (); exit 0; }
+if ( defined $query->param('p_sshcert_decode') )
+{ sshcert_decode_page($query); %CRL_MEM = (); exit 0; }
 if ( defined $query->param('p_sshkey_gen') || defined $query->param('p_sshkey_conv') )
 { sshkey_result_page($query); %CRL_MEM = (); exit 0; }
 if ( defined $query->param('p_sshaudit') )

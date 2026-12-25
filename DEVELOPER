@@ -981,6 +981,16 @@ Validity, email & end-to-end
 	  introspection: type/size/comment/cipher/KDF/MAC/SHA256+MD5 fp)
 	  (_ssh_*)
 
+  File: 100-sshcert
+  Covers: SSH Cert-tools engine: decode an OpenSSH certificate
+	  (-cert-v01@openssh.com) of every key family
+	  (RSA/DSA/ECDSA/Ed25519/Ed448, sk-); field parse, subject/CA key
+	  parameters, validity window, unknown critical-option/extension
+	  flagging, signature-algorithm rating, signature verification
+	  valid/tampered/cross-key, the optional trusted-CA parse + exact-blob
+	  match, and the standalone CA-key section render (_ssh_cert_,
+	  _sshcert_)
+
 15. How to add things
 =====================
 

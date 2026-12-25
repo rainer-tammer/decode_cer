@@ -204,7 +204,7 @@ be set here.
 |-----|-------|-------|
 | `PFX_EXPORT_LEGACY` | optional | `1` allows legacy-encrypted PFX export |
 | `ENABLE_ONLINE_CHECK` | optional | `1` shows the **"Check a live server"** tab (live TLS inspector). Off by default - it makes the container open outbound TLS connections; egress uses the proxy above |
-| `ENABLE_SSH_KEY` | optional | The **"SSH Key-tools"** tab (generate/convert SSH keys, OpenSSH + PuTTY `.ppk`). **On by default**; set `0` to hide. Entirely local (no outbound), HTTPS-only. PPK v3 encryption uses `Crypt::Argon2` (installed in the image) |
+| `ENABLE_SSH_KEY` | optional | The **"SSH Key-tools"** tab (generate/convert SSH keys, OpenSSH + PuTTY `.ppk`) and the **"SSH Cert-tools"** tab (decode an OpenSSH `*-cert-v01@openssh.com` certificate). **On by default**; set `0` to hide both. Entirely local (no outbound), HTTPS-only. PPK v3 encryption uses `Crypt::Argon2` (installed in the image) |
 | `ENABLE_AIA_FETCH` | optional | `1` offers AIA caIssuers fetch of a missing issuer. Off by default (outbound) |
 | `AIA_MAX_URLS`, `AIA_MAX_FETCHES`, `REQ_BUDGET` | optional | bounds on AIA chasing and on one request's total outbound wall-clock time (defaults 3 / 10 / 90 s) |
 | `ENABLE_PROXY`, `PROXY` | **edit** | your egress proxy, or `ENABLE_PROXY = 0` for a direct route |

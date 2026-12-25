@@ -220,9 +220,10 @@ set here.
   Key: ENABLE_SSH_KEY
   Edit?: optional
   Notes: The "SSH Key-tools" tab (generate/convert SSH keys, OpenSSH + PuTTY
-	 .ppk). On by default; set 0 to hide. Entirely local (no outbound),
-	 HTTPS-only. PPK v3 encryption uses Crypt::Argon2 (installed in the
-	 image)
+	 .ppk) and the "SSH Cert-tools" tab (decode an OpenSSH
+	 *-cert-v01@openssh.com certificate). On by default; set 0 to hide both.
+	 Entirely local (no outbound), HTTPS-only. PPK v3 encryption uses
+	 Crypt::Argon2 (installed in the image)
 
   Key: ENABLE_AIA_FETCH
   Edit?: optional
