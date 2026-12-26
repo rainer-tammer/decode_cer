@@ -48,8 +48,8 @@ ok( $gen, 'csr_generate_page located' );
 like( $gen, qr/unless is_https\(\$query\)/,        'generation requires HTTPS' );
 # the success page carries the standard result top-nav ("New query" / "<- Tools"),
 # emitted right after page_head - like every other result page.
-like( $gen, qr/page_head\([^\n]*\);\s*\n\s*print _result_topnav\(\$query\);/,
-      'the generated-CSR page emits the result top-nav after page_head' );
+like( $gen, qr/page_head\([^\n]*\);\s*\n\s*print _result_header\( \$query, 'Certificate signing request' \);/,
+      'the generated-CSR page emits the shared result header after page_head' );
 like( $gen, qr/unless \(\s*\$query->param\('p_allowconv'\)\s*\)/,
       'a NEW key requires the Allow-conversion checkbox' );
 like( $gen, qr/conv_bundle_store\(\s*\{\s*key\s*=>\s*\$key_pem/,

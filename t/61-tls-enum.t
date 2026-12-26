@@ -27,7 +27,8 @@ use warnings 'redefine', 'once';
 our $TLS_ENUM_OPENSSL_CONF = '';
 our ( $OPENSSL, $_TLS_PROTO_FOR, %_TLS_PROTO_COMPILED );
 main::load_decls( 'sub _tls_enum_cipher_spec', 'sub _tls_enum_env',
-                  'sub _tls_proto_compiled', 'sub tls_enum_section' );
+                  'sub _tls_proto_compiled', 'sub tls_enum_section',
+                  'sub _tls_enum_partial_text' );
 
 #--- _tls_proto_compiled caches per binary: at most one shell-out per id --------
 {

@@ -248,4 +248,28 @@ SKIP: {
   is( main::ssh_report_pdf( undef, {} ), undef, 'ssh_report_pdf: no result -> undef' );
 }
 
+#--- the ratings table is re-read when the file changes (mod_perl) ---------------
+{
+    require File::Temp;
+    my $td = File::Temp::tempdir( CLEANUP => 1 );
+    my $f  = "$td/ssh_audit_db.txt";
+    my $wr = sub {
+        my ( $gen, $tier, $mtime ) = @_;
+        open my $w, '>', $f or die $!;
+        print $w "# generated: $gen\nenc|aes128-ctr|$tier||\n";
+        close $w;
+        utime $mtime, $mtime, $f;
+    };
+    local $SSH_AUDIT_DB = $f;
+    $wr->( '2026-12-01T00:00:00Z', 'good', time - 1000 );
+    my ( $db, $meta ) = main::_ssh_audit_db();
+    is( $db->{enc}{'aes128-ctr'}{tier}, 'good',                 'table loaded from the configured path' );
+    is( $meta->{generated},             '2026-12-01T00:00:00Z', 'generated header read' );
+    ok( !exists $db->{kex}, 'the previously cached table was dropped, not merged' );
+    $wr->( '2026-12-08T00:00:00Z', 'weak', time - 10 );
+    ( $db, $meta ) = main::_ssh_audit_db();
+    is( $db->{enc}{'aes128-ctr'}{tier}, 'weak',                 'a refreshed table is picked up without a restart' );
+    is( $meta->{generated},             '2026-12-08T00:00:00Z', 'and so is its generated header' );
+}
+
 done_testing();

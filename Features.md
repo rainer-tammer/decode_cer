@@ -29,7 +29,7 @@ shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 
 | Tile | What it does |
 |---|---|
-| **Decode PEM/DER** | Decode one or many certificates, keys, CSRs, CRLs and PKCS#7 bundles |
+| **Decode PEM / DER** | Decode one or many certificates, keys, CSRs, CRLs and PKCS#7 bundles |
 | **Generate CSR** | Build a PKCS#10 CSR from a certificate's subject/SAN, with a new or existing key; optionally **email the request** (opt-in) |
 | **PKCS#12 / PFX** | Open a password-protected `.pfx`/`.p12`, decode its contents, export formats |
 | **Java KeyStore** | Read/build `.jks` / `.jceks` keystores &ndash; a built-in **pure-Perl engine** (CryptX, no Java) or a `keytool` bridge, selectable per request |
@@ -42,6 +42,7 @@ shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 | **Trust Store Viewer** | Browse the public root stores (incl. distrusted) and your enterprise CAs; view any cert, download PEM |
 | **Cached CA Viewer** | Browse the harvested intermediates/roots used to complete chains; view any cert, download PEM |
 | **JWK / JWKS** | Inspect a JSON Web Key or key set — type, curve/RSA size, exponent, `use`/`alg`/`kid`/`key_ops`, **RFC 7638 thumbprint**, private/secret detection, and any embedded **`x5c`** chain decoded + trust-checked with an **exact-SPKI certificate binding** and `x5t`/`x5t#S256` verification (needs `JSON::PP`) |
+| **Reference data** | Health of the reference data the refresh scripts download (CT log list, Mozilla TLS policy, trust and distrust stores, SSH algorithm ratings): what is present, its version, its age and the feature each one feeds |
 | **Glossary** | In-app, letter-grouped definitions of the abbreviations the tool uses and the wider PKI/TLS terms |
 
 An **About** dialog (click the title-bar logo) shows the tool version, OpenSSL
@@ -357,8 +358,10 @@ container), plus licence.
   build-capability note is shown), separate from one the server *declines*. It is an
   **inventory only** — nothing is graded or flagged — and reuses the same SSRF
   vetting and proxy routing for each probe, and reports its own **scan time** (and
-  how many protocols/suites it found). SSLv3 needs a binary built with `enable-ssl3
-  enable-ssl3-method` (the container image is).
+  how many protocols/suites it found). The probe lists every accepted suite
+  within the request time budget; a list that may be incomplete is marked as such,
+  and a protocol the budget no longer covered is shown as *not checked*. SSLv3 needs
+  a binary built with `enable-ssl3 enable-ssl3-method` (the container image is).
 - Optional **cipher-suite rating** (opt-in checkbox, `RATE_CIPHERS`) — rates the
   enumerated suites against the **Mozilla Server-Side TLS** profiles
   (modern / intermediate / old): a per-suite verdict (recommended / acceptable /
@@ -486,7 +489,7 @@ behind your network ACL.)*
 - The generated **private key is downloadable on every step** of the e-mail flow
   (compose, preview, send), and a **← Back to the generated CSR** button returns
   to the full result page (CSR, decoded summary, composer and key download). The
-  key is never part of the message — only the `.csr` is attached — and its
+  key is never part of the message: only the `.csr` is attached. The key's
   download panel carries a live countdown of the key bundle's remaining lifetime.
 
 ---

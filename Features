@@ -31,7 +31,7 @@ The tools
 The home page is a grid of tool tiles; only the tools your deployment supports
 are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 
-  Tile: Decode PEM/DER
+  Tile: Decode PEM / DER
   What it does: Decode one or many certificates, keys, CSRs, CRLs and PKCS#7
 		bundles
 
@@ -135,6 +135,12 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 		private/secret detection, and any embedded x5c chain decoded +
 		trust-checked with an exact-SPKI certificate binding and
 		x5t/x5t#S256 verification (needs JSON::PP)
+
+  Tile: Reference data
+  What it does: Health of the reference data the refresh scripts download (CT
+		log list, Mozilla TLS policy, trust and distrust stores, SSH
+		algorithm ratings): what is present, its version, its age and
+		the feature each one feeds
 
   Tile: Glossary
   What it does: In-app, letter-grouped definitions of the abbreviations the tool
@@ -455,8 +461,11 @@ Live server check (TLS inspector)
   build-capability note is shown), separate from one the server declines. It is
   an inventory only — nothing is graded or flagged — and reuses the same SSRF
   vetting and proxy routing for each probe, and reports its own scan time (and
-  how many protocols/suites it found). SSLv3 needs a binary built with
-  enable-ssl3 enable-ssl3-method (the container image is).
+  how many protocols/suites it found). The probe lists every accepted suite
+  within the request time budget; a list that may be incomplete is marked as
+  such, and a protocol the budget no longer covered is shown as not checked.
+  SSLv3 needs a binary built with enable-ssl3 enable-ssl3-method (the container
+  image is).
 - Optional cipher-suite rating (opt-in checkbox, RATE_CIPHERS) — rates the
   enumerated suites against the Mozilla Server-Side TLS profiles (modern /
   intermediate / old): a per-suite verdict (recommended / acceptable /
@@ -585,6 +594,12 @@ behind your network ACL.)
   from a 0600 file. Every send is logged.
 - Header fields are stripped of CR/LF (header-injection defence) and the
   connection is per-request (never cached across mod_perl requests).
+- The generated private key is downloadable on every step of the e-mail flow
+  (compose, preview, send), and a ← Back to the generated CSR button returns to
+  the full result page (CSR, decoded summary, composer and key download). The
+  key is never part of the message: only the .csr is attached. The key's
+  download panel carries a live countdown of the key bundle's remaining
+  lifetime.
 
 --------------------------------------------------------------------------------
 

@@ -150,7 +150,7 @@ per-verdict rules and the "membership is not a browser verdict" note.
 ## Features
 
 - **Tile-based landing screen.** The home page opens on a responsive grid of
-  tool tiles, Decode PEM/DER, Generate CSR, PKCS#12/PFX, Java KeyStore,
+  tool tiles, Decode PEM / DER, Generate CSR, PKCS#12/PFX, Java KeyStore,
   Check a live server, CMS/PKCS#7, Cisco config, SSH Key-tools, SSH Cert-tools,
   Trust Store Viewer, Cached CA Viewer, JWK/JWKS and Glossary (only
   the ones the deployment supports are shown), each
@@ -436,7 +436,7 @@ per-verdict rules and the "membership is not a browser verdict" note.
   [Validation & check flows](#validation--check-flows)), the HTTP POST goes via
   `LWP`. Result per certificate: *good / revoked / unknown*, or a *warning* when
   the responder is unreachable or returns a soft `tryLater` after one retry.
-- **Online certificate check** — opt-in, **off by default** (set
+- **Check a live server** (the online check) — opt-in, **off by default** (set
   `$ENABLE_ONLINE_CHECK = 1`). A **Check a live server** form opens a TLS
   connection to a `host:port` and decodes the certificate **chain the server
   actually serves**, running it through the same chain analysis, trust table and
@@ -527,10 +527,14 @@ per-verdict rules and the "membership is not a browser verdict" note.
     (`CIPHER_POLICY_URL` → `CIPHER_POLICY_FILE`, default `mozilla-tls.json`) and
     parsed with core `JSON::PP`; until it is present the checkbox is disabled with a
     warning.
-  - **Reference data tile** (next to the glossary) — shows what the prime script has
-    downloaded (CT log list, Mozilla TLS policy, trust/distrust stores) with
-    presence, age and the feature each feeds; when a needed list is missing or stale
-    a light-red box appears below the tiles and links there.
+  - **Reference data tile** (next to the glossary) — shows what the refresh scripts
+    have downloaded (CT log list, Mozilla TLS policy, trust/distrust stores from
+    `prime_trust.pl`; the SSH algorithm ratings from `gen_ssh_audit_db.pl`) with
+    presence, age and the feature each feeds; when a needed `prime_trust.pl` list is
+    missing or stale a light-red box appears below the tiles and links there. The
+    age of the SSH ratings is the time of the last fetch (the table's
+    `# generated:` header, not the file date); the table counts as current for one
+    month (31 days) and is shown on this page only.
 
 - **CMS / PKCS#7** — decode a CMS message (a `.p7b`/`.p7c` certificate bundle, a
   signed `.p7s`/`.p7m`, or an enveloped message), supplied as **DER or PEM**
@@ -1413,6 +1417,32 @@ at decode time with core `JSON::PP`; the fetch refuses a download whose version 
 older than the pinned copy. `RATE_CIPHERS = 0` hides the feature entirely. The
 rating is inert until the policy is present.
 
+**Grouped security notes.** Whenever the protocol and cipher inventory runs, the
+result also groups what it found by cause and explains each group, in the same
+style as the SSH cipher test:
+
+- **cipher suites**: no forward secrecy (static RSA or plain PSK key exchange),
+  CBC mode, SHA-1 MAC, MD5 MAC, Triple-DES, single DES, RC4, export-grade, NULL
+  and anonymous suites;
+- **protocols**: TLS 1.0 / 1.1 (deprecated by RFC 8996) and SSLv3 (POODLE);
+- **the leaf certificate**: a SHA-1 or MD5 signature, or an RSA key below 2048
+  bits.
+
+Each note states why the item is weak or legacy, lists the affected protocols or
+suites, names a fix and links a reference. The notes are **advisory only** and
+never change the trust verdict. They need no Mozilla policy (the suite classifier
+works on the suite name), so they also appear when only *Enumerate supported
+protocols & ciphers* is ticked, and they are part of the PDF report. An anonymous
+suite (`ADH-*`, `AECDH-*`) is listed as anonymous, not as lacking forward
+secrecy, because its key exchange is ephemeral.
+
+**Incomplete lists are marked.** Every suite costs one handshake, so a server
+with many suites enabled takes longer to scan. The probe stops when the request
+time budget is used up (a guard of 128 suites per protocol exists too, above
+what an OpenSSL build can offer). A protocol whose list may therefore be
+incomplete carries a note saying so, and a protocol that could not be probed any
+more is shown as *not checked* rather than left out.
+
 ---
 
 ## Certificate Transparency (SCT signature verification)
@@ -1560,6 +1590,14 @@ The flow is **compose → preview → confirm → send**:
    with the attachment named. Nothing has been sent yet.
 3. **Confirm send** — only this actually sends. A result banner reports success
    (with the recipients) or the SMTP error (nothing delivered).
+
+Every page of the flow keeps the generated request within reach. When the CSR was
+created with a **new private key**, the key's download panel (traditional PEM,
+PKCS#8, encrypted PKCS#8) is shown on the compose, preview and result pages, with
+a countdown of the time the key bundle remains on the server. A **← Back to the
+generated CSR** button returns to the full result page (request, decoded summary,
+composer and key download). The key is never part of the message; only the `.csr`
+is attached.
 
 The e-mail uses the **same branded styling as the trust-store priming summary**
 (the Certificate Toolbox logo card with a decoded-details table), with a
@@ -1776,6 +1814,20 @@ out of the web-user-owned `$CA_CACHE`). Tier mapping: any ssh-audit *failure* �
 in the tarball at `data/ssh_audit_db.txt`; build or refresh it with
 `gen_ssh_audit_db.pl` (next section). Ratings derived from **ssh-audit** (MIT, ©
 Joe Testa; see `COPYING`).
+
+**Grouped security notes.** Below the per-algorithm tables the result groups the
+offered algorithms by the weakness they share: NIST P-curves, SHA-1, Triple-DES,
+CBC-mode ciphers, RC4/arcfour, MD5 MACs, encrypt-and-MAC MACs and the 1024-bit
+`diffie-hellman-group1-sha1` group. Each note explains the weakness, lists the
+affected algorithms, names a fix and links a reference (opened in a new tab).
+The notes are advisory: the overall result is still driven by the per-algorithm
+tiers.
+
+**PDF report.** With `PDF::API2` installed the form offers *Generate PDF report*.
+The result page then carries an *Export PDF* button for a formatted report of the
+scan: target, banner, SSH versions, host key, the rated algorithm tables and the
+grouped security notes. It uses the same token download as the certificate
+report, so the file is available for `CONV_BUNDLE_TTL` seconds.
 
 ---
 
@@ -2636,9 +2688,9 @@ The tiles, in the order they appear:
   complete chains (shown when the CA cache is enabled).
 - **JWK / JWKS** — inspect a JSON Web Key or key set: type, curve/size, use, kid,
   RFC 7638 thumbprint and any embedded `x5c` certificate chain.
-- **Reference data** — the health of the reference data the prime script
-  downloads (CT log list, Mozilla TLS policy, trust and distrust stores): what is
-  present, its version and how fresh it is.
+- **Reference data** — the health of the reference data the refresh scripts
+  download (CT log list, Mozilla TLS policy, trust and distrust stores, SSH
+  algorithm ratings): what is present, its version and how fresh it is.
 - **Glossary** — plain-language definitions of the abbreviations and wider
   PKI/TLS terms this tool uses.
 
@@ -2884,6 +2936,25 @@ a CA above it) now reports **REJECTED** where it previously read TRUSTED; set
 Unknown critical extensions are a **caution** by default (`STRICT_CRITICAL_EXT =
 0`). Both switches are documented in `decode_cer.cfg.sample`. Replace the scripts
 (or pull the new container image); nothing else changes.
+
+### From 1.4.7 to 1.4.8
+
+No config key was added or changed. Replace the scripts and `decode_cer.css` (or
+pull the new container image). Two points touch an existing setup:
+
+- **CSR e-mail** (`ALLOW_CSR_MAIL = 1` only). With `CSR_MAIL_RECIPIENTS` set and
+  `CSR_MAIL_SENDER_DOMAINS` empty, the From address must now itself be an allowed
+  recipient, because it always receives a copy. If your requesters use their own
+  addresses, set `CSR_MAIL_SENDER_DOMAINS` to your mail domain(s).
+- **Apache vhost.** The sample vhosts (`certtool.conf-sample-apache-2.2.x` /
+  `-2.4.x`) and the container vhost now offer forward-secret AEAD suites only
+  and set the security headers with `Header always set`; the 2.4 sample and the
+  container vhost also disable session tickets.
+  An installed vhost is not touched by an upgrade; compare it with the new sample
+  and take over what fits your clients.
+
+The service-identity result changed without a switch: a certificate that carries
+the host name only in the Common Name (no SAN) now reads *does NOT match*.
 
 
 ## OpenSSL 1.0.x and 3.x (providers, legacy PKCS#12)
@@ -3370,6 +3441,11 @@ time (`data/ssh_audit_db.txt`). It downloads ssh-audit's algorithm database
 `category|algname|tier|since|reason` table, and adds the fixed SSHv1 rows. The
 ratings and reason texts are derived from **ssh-audit** (MIT, © Joe Testa; see
 `COPYING`).
+
+Every successful run stamps the table with a `# generated:` header. The
+**Reference data** page shows the age of that fetch and marks the table *stale*
+once it is older than 31 days. The web tool re-reads a refreshed table on the
+next request; no Apache restart is needed.
 
 **Pass `--run`** to do the work (or `--dry-run` for a no-write preview); like
 `prime_trust.pl`, a bare invocation just prints the help, so an accidental run

@@ -10,15 +10,22 @@ use FindBin ();
 my $dir = "$FindBin::Bin/..";
 sub slurp { my $p = shift; open my $f, '<', $p or return undef; local $/; <$f> }
 
-# These are pure TEXT-LINT checks on the shipped container/ configuration files
-# (Containerfile, Apache conf, Quadlet units, kube manifest, entrypoint, ...).
-# They execute no podman and need no Linux, so they apply wherever those files
-# are present - crucially INCLUDING inside the image itself, where
-# `make container_test` runs the suite and podman is deliberately absent (the
-# runtime image is not a podman host). Gating on podman-in-PATH wrongly skipped
-# the lint exactly there. Skip only when the container config is not in the tree
-# at all (e.g. a stripped native-only checkout); a per-file SKIP below still
-# covers any individual file that is missing.
+# These are text-lint checks on the shipped container/ configuration files
+# (Containerfile, Apache conf, Quadlet units, kube manifest, entrypoint, ...)
+# and on the container targets of the generated Makefile. Two gates:
+#
+#  1. Linux only. The image can only be built on Linux (container/preflight.sh
+#     refuses anything else) and Makefile.PL emits the container targets on
+#     Linux only, because they use GNU make's `?=`, which AIX make cannot parse.
+#     On a native-only platform such as AIX the generated Makefile therefore has
+#     no `container` / `container_test` target and these checks do not apply -
+#     `make test` must still pass there.
+#  2. The container config must be in the tree. Do NOT gate on podman being in
+#     PATH: `make container_test` runs this suite inside the image, where podman
+#     is deliberately absent, and the lint has to run exactly there.
+if ( $^O ne 'linux' ) {
+    plan skip_all => "container tests apply to Linux only (this is $^O)";
+}
 unless ( -d "$dir/container" && -f "$dir/container/httpd-decode_cer.conf" ) {
     plan skip_all => 'container configuration files are not present in this tree';
 }

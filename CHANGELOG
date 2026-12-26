@@ -13,9 +13,11 @@ stamped into the rendered documentation.
 [1.4.8] - 2026-12-26
 ====================
 
-A documentation/presentation batch, plus fixes from a focused security and
-standards-conformity review (SSRF/CSRF surface, certificate parsing against RFC
-5280/X.690, and the service-identity rules).
+Fixes from a focused security and standards-conformity review (SSRF/CSRF
+surface, certificate parsing against RFC 5280/X.690, and the service-identity
+rules), grouped security notes for the live TLS check and the SSH cipher test, a
+PDF report for the SSH cipher test, and a pre-release pass over logic, user
+interface and documentation.
 
 Security
 --------
@@ -34,11 +36,12 @@ Security
   with ALLOW_CSR_MAIL=1.)
 - Hardened sample TLS configuration. The sample Apache vhosts and the container
   vhost now offer forward-secret AEAD suites only (dropping the non-FS and CBC
-  suites the looser AESGCM:HIGH list allowed), disable session tickets, and set
-  X-Content-Type-Options, Referrer-Policy, Permissions-Policy,
-  Cross-Origin-Opener-Policy and X-Frame-Options via Header always set so the
-  static assets (css/js/fonts/help) and error responses carry them too. The
-  app's own CSP gains form-action 'self'.
+  suites the looser AESGCM:HIGH list allowed), disable session tickets (Apache
+  2.4 sample and container vhost), and set X-Content-Type-Options,
+  Referrer-Policy, Permissions-Policy, Cross-Origin-Opener-Policy and
+  X-Frame-Options via Header always set so the static assets (css/js/fonts/help)
+  and error responses carry them too. The app's own CSP gains form-action
+  'self'.
 - Help pages make no third-party request. The rendered help/README pages now
   self-host the IBM Plex web fonts shipped under fonts/ (the same files the app
   uses) instead of loading them from Google Fonts, so viewing the documentation
@@ -54,7 +57,10 @@ Changed
   whether the CN would have matched, but as a reference line, not a match, and
   the Overall assessment's Identity dimension reads does NOT match. This also
   means a CA constrained by nameConstraints can no longer be bypassed by putting
-  the host in the CN (the CN was previously accepted as identity).
+  the host in the CN (the CN was previously accepted as identity). The Strict
+  identity option of the decoder is relabelled accordingly: it no longer selects
+  SAN-only matching (that is always on), it only hides the Common-Name reference
+  line.
 
 Fixed
 -----
@@ -93,6 +99,33 @@ Fixed
   match every host under that suffix if it is an official TLD/ccTLD. The note is
   informational and does not change the verdict (the public-suffix list cannot
   be checked offline).
+- Cipher classification of anonymous, NULL and RC4 suites. An anonymous suite
+  (ADH-, AECDH-, _anon_) was counted as lacking forward secrecy although its key
+  exchange is ephemeral; it is now reported as anonymous only. A NULL or RC4
+  suite no longer carries the CBC, not AEAD reason, which applies to block
+  ciphers in CBC mode only. This affects the per-suite reasons, the forward
+  secrecy: N of M count and the grouped security notes.
+- Cipher enumeration lists all suites, and an incomplete list is marked. The
+  probe stopped after 48 suites per protocol, fewer than a server with
+  everything enabled accepts for TLS 1.2, and it ended silently there and when
+  the request time budget was used up. So a long list looked complete and a
+  protocol that was never probed looked like one the server declined. The
+  per-protocol guard is now 128, above what an OpenSSL build can offer, so only
+  the time budget limits the scan. When that happens the affected protocol
+  carries a note ("list may be incomplete") and a protocol the budget no longer
+  covered is shown as not checked, in the HTML result and in the PDF report. A
+  server with very many suites enabled takes correspondingly longer to scan.
+- make container_test runs the container-config lint. t/50-container-config.t
+  was skipped wherever podman is not in PATH, which includes the image the suite
+  runs in. It is now skipped on non-Linux platforms only (AIX: the generated
+  Makefile has no container targets) and runs on Linux whenever the container
+  files are in the tree.
+- CSR e-mail: the summary shows the SAN values. The SAN row of the request
+  summary in the message listed the name types only; it now lists the names
+  (DNS:www.acme.com, ...), as the result page does.
+- Forms post to a fixed URL. Every form now names the script as its action.
+  CGI.pm otherwise derives the action from the request and, where the server
+  does not pass REQUEST_URI, writes all posted fields into the action URL.
 
 Added
 -----
@@ -109,7 +142,17 @@ Added
   in both the HTML result and the online-check PDF report. The ratings stay
   data-driven (Mozilla policy JSON); only the explanations live in code, and a
   test keeps every detectable weakness tied to exactly one description. The SSH
-  and TLS advisories now share one renderer.
+  and TLS notes share one renderer. In the PDF report the notes precede the
+  per-protocol cipher lists, as on the page.
+- Reference data: SSH algorithm ratings. The Reference data page now lists the
+  SSH ratings table (ssh_audit_db.txt) beside the prime_trust.pl datasets, with
+  status, age and the tools it feeds (SSH cipher test, SSH Cert-tools). The age
+  is the time of the last gen_ssh_audit_db.pl fetch, read from the table's #
+  generated: header, not the file date (the table also ships in the tarball and
+  the image). It counts as current for 31 days. The page states when the table
+  was generated and from which source and links to the rating list. A refreshed
+  table is now picked up on the next request under mod_perl too; it used to stay
+  cached until the Apache child was recycled.
 - SSH cipher test: PDF report. A "Generate PDF report" option (shown when
   PDF::API2 is installed, like the certificate report) produces a formatted PDF
   of the scan - target, banner, SSH versions, host key, the rated algorithm
@@ -165,6 +208,22 @@ Fixed (presentation)
   escaped) text and the hex view — now sits in an inset code box, so it reads as
   a distinct block instead of blending into the section's tinted background (the
   same treatment as the SSH public-key block).
+- One page header for every result page. Each result or error page now starts
+  with the tool's name as heading, followed by New query and ← Tools; entry
+  forms and viewers show ← Tools and their section, without a second heading
+  (the CMS and JWK forms had one). Result pages that had no heading or no
+  navigation (SSH tools, CSR e-mail, download errors) follow the same rule. The
+  tool names are the same on tile, heading and in the documentation: Check a
+  live server and Decode PEM / DER.
+- Presentation moved from inline style attributes to the stylesheet. The pages
+  carry classes only (the CSR e-mail body keeps inline styles, because mail
+  clients need them). Two rules that referred to undefined CSS variables, and so
+  had no effect, now apply. decode_cer.css must be deployed together with the
+  script, as with every release.
+- One button style. A few buttons (Run test, Generate CSR, New query, Export
+  PDF, the CSR e-mail steps) used a second class that only made the label
+  semi-bold. All buttons now use the one btn style; the unused class is removed
+  from the stylesheet.
 
     Upgrade note. The service-identity check changed to match browsers: a
     Common-Name-only certificate (no SAN) now reports does NOT match where it
@@ -173,9 +232,13 @@ Fixed (presentation)
     a SAN-less leaf now reads VALID WITH CAUTIONS rather than all checks
     passed), and a certificate with a present-but-unverifying issuer now reads
     NOT VALID. A duplicate extension is now a hard parse error. These are
-    accuracy fixes, not toggles - there is no config switch. The sample vhosts
-    changed their TLS suites and added security headers; review them before
-    copying over a tuned deployment.
+    accuracy fixes, not toggles - there is no config switch. With
+    ALLOW_CSR_MAIL=1 and CSR_MAIL_RECIPIENTS set but no CSR_MAIL_SENDER_DOMAINS,
+    a From address that is not itself an allowed recipient is now refused; set
+    CSR_MAIL_SENDER_DOMAINS to allow requesters from your own domain(s). The
+    sample vhosts changed their TLS suites and added security headers; review
+    them before copying over a tuned deployment. No config key was added or
+    changed.
 
 [1.4.7] - 2026-12-25
 ====================

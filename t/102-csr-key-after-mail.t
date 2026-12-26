@@ -93,7 +93,8 @@ unlike( $src, qr/name="p_mail_body"[^>]*\$key_pem/, 'the private key is never in
     sub start_form { return "<form method=\"POST\">" }
     sub end_form   { return "</form>" }
   }
-  main::load_decls('sub _csr_mail_followups');
+  our $ProgName = 'decode_cer.mpl';
+  main::load_decls( 'sub _csr_mail_followups', 'sub _form_action' );
 
   my $q = MockQ2->new;
   my $out = '';

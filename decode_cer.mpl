@@ -253,7 +253,7 @@ our $INTERCEPT_CA = '';
 our $VALIDITY_PERIODE =
   '2015-04-01/1185;2018-03-01/825;2020-09-01/398;2026-03-15/200;2027-03-15/100;2029-03-15/47';
 
-# Online certificate check: connect to a live host:port and decode the served
+# "Check a live server" (the online check): connect to a live host:port and decode the served
 # chain (openssl s_client). OFF by default - enable deliberately per deployment.
 # Internal (RFC1918) targets are allowed by a checkbox that defaults ON; loopback,
 # link-local and multicast stay blocked. External targets go through the proxy
@@ -575,7 +575,7 @@ our $CIPHER_POLICY_URL   = 'https://ssl-config.mozilla.org/guidelines/latest.jso
 our $PERSIST_FORM_STATE  = 1;          # 0 = do not remember form option state
 
 our $CHECK_HOST      = '';             # request-scoped: hostname/IP to match vs SAN/CN
-our $IDENTITY_STRICT = 0;              # request-scoped: strict identity (SAN only, no CN fallback)
+our $IDENTITY_STRICT = 0;              # request-scoped: also hide the CN reference note (matching is always SAN-only)
 our $CHECK_PURPOSE   = '';             # request-scoped: EKU purpose to validate the leaf for
 our $VALIDATE_TRUST = 1;               # request-scoped: "Validate trust" checkbox (default on)
 our $REQ_TOOL       = '';              # request-scoped: the tool this request belongs to
@@ -3495,11 +3495,6 @@ sub _ip_ntop
   return undef;
 }
 
-# RFC 9525 service-identity match. Returns ( matched, how ) where how is one of
-# 'san-ip' | 'san-dns' | 'cn' | 'none'. An IP reference is matched ONLY against
-# iPAddress SANs (never DNS, never CN). A DNS reference is matched against
-# dNSName SANs (RFC 6125 single-label wildcard), then - unless $strict - the
-# subject CN as a legacy fallback (RFC 9525 deprecates CN entirely).
 # ---- Standard length limits on names and values --------------------------------
 # Enforced server-side wherever a name is accepted from a request or taken from
 # a peer, so nothing downstream ever works on an over-long value (the browser's
@@ -4339,7 +4334,7 @@ sub about_modal_html
   }
   return <<"ABOUT";
 <div id="app-about" class="app-modal" role="dialog" aria-modal="true" aria-labelledby="app-about-title">
-  <div class="app-modal-box app-about-box">
+  <div class="app-modal-box">
     <button type="button" id="app-about-x" class="app-about-close" aria-label="Close">&#215;</button>
     <h2 id="app-about-title" class="app-about-title">About Certificate Toolbox</h2>
     <p class="app-about-lead">A web front-end to decode and check X.509 certificates, CSRs, keys and live TLS servers.</p>
@@ -4841,7 +4836,7 @@ sub _form_decode { my $query = shift;
       . qq{each block is decoded separately and any text outside the BEGIN/END }
       . qq{markers is ignored. Private keys are only processed over HTTPS and }
       . qq{only their public parameters are shown.</p>\n};
-  print $query->start_multipart_form( -method => 'POST' );
+  print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
   print qq{<div class="cer-form">\n};
   print qq{<label for="p_cert">PEM input &ndash; certificates, CSRs, CRLs or private keys:</label>\n};
   print $query->textarea(
@@ -4869,7 +4864,7 @@ sub _form_decode { my $query = shift;
       . qq{value="$hn_val" placeholder="e.g. www.example.com, 192.0.2.10, ::1" autocapitalize="off" spellcheck="false"></div>\n};
   my $strict_chk = $query->param('p_strict_identity') ? ' checked' : '';
   print qq{<div class="file-row"><label><input type="checkbox" name="p_strict_identity" value="1"$strict_chk> }
-      . qq{Strict identity &ndash; match SAN only, no Common-Name fallback (RFC 9525)</label></div>\n};
+      . qq{Strict identity &ndash; also hide the Common-Name reference note (matching is always SAN-only, RFC 9525)</label></div>\n};
   my $pur_sel = scalar( $query->param('p_purpose') // '' );
   my @pur_opts = ( [ '', '(any / not checked)' ],
                    [ 'serverAuth',      'TLS server auth (serverAuth)' ],
@@ -4923,10 +4918,10 @@ sub _form_csr { my $query = shift;
         . qq{scratch &ndash; fill in the subject and SAN, then generate a new key or }
         . qq{paste an existing one. You can also start one pre-filled from any }
         . qq{decoded end-entity certificate via its &ldquo;New CSR&rdquo; button.</p>\n};
-    print $query->start_form( -method => 'POST' );
+    print $query->start_form( -method => 'POST', -action => _form_action() );
     print qq{<input type="hidden" name="p_csr_new" value="1">\n};
     print qq{<div class="action-row">}
-        . qq{<button type="submit" class="btn btn-primary">Generate CSR</button></div>\n};
+        . qq{<button type="submit" class="btn">Generate CSR</button></div>\n};
     print $query->end_form;
     print qq{</div>\n};
 }
@@ -4937,7 +4932,7 @@ sub _form_pfx { my $query = shift;
     print qq{<p class="rev-detail">Upload a .pfx/.p12 file to decode its }
         . qq{certificate(s) and the public parameters of its key. HTTPS only; }
         . qq{the private key itself is never shown.</p>\n};
-    print $query->start_multipart_form( -method => 'POST' );
+    print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
     print qq{<div class="pw-field"><label for="p_pfx">PFX file: </label>}
         . qq{<input type="file" name="p_pfx" id="p_pfx" accept=".pfx,.p12"></div>\n};
     print _upload_limit_hint();
@@ -4965,7 +4960,7 @@ sub _form_jks { my $query = shift;
         . qq{of their own). To extract a <strong>private key</strong> to PEM/PFX, tick }
         . qq{&ldquo;Allow conversion&rdquo; (HTTPS only) and, if the store holds more }
         . qq{than one key, name the <em>key alias</em>.</p>\n};
-    print $query->start_multipart_form( -method => 'POST' );
+    print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
     print qq{<div class="pw-field"><label for="p_jks">Keystore file: </label>}
         . qq{<input type="file" name="p_jks" id="p_jks" accept=".jks,.jceks,.keystore,.ks"></div>\n};
     print _upload_limit_hint();
@@ -5016,7 +5011,7 @@ sub _form_online { my $query = shift;
     my $host_val = esc( scalar $query->param('p_host') // '' );
     my $stls_val = lc( scalar $query->param('p_starttls') // '' );
     my $sel = sub { ( $stls_val eq $_[0] ) ? ' selected' : '' };
-    print $query->start_form( -method => 'POST' );
+    print $query->start_form( -method => 'POST', -action => _form_action() );
     print qq{<div class="file-row"><label for="p_host">Host (host or host:port): </label>}
         . qq{<input type="text" name="p_host" id="p_host" class="pw-input" maxlength="255" }
         . qq{value="$host_val" placeholder="e.g. ldap.acme.com:636" autocapitalize="off" }
@@ -5042,14 +5037,14 @@ sub _form_online { my $query = shift;
       my $cur = $query->param('p_proxy_mode');
       $cur = ( $query->param('p_no_proxy') ? 'direct' : 'auto' )
           unless defined $cur && $cur =~ /^(?:auto|direct|proxy)$/;
-      print qq{<fieldset class="proxy-mode" style="border:0;margin:0;padding:0;">}
-          . qq{<legend style="padding:0;font-weight:600;">Proxy }
+      print qq{<fieldset class="proxy-mode">}
+          . qq{<legend>Proxy }
           . qq{<span class="info-tip" title="$tip" aria-label="$tip">&#9432;</span></legend>};
       for my $o ( [ 'auto', 'Auto' ], [ 'direct', 'Force direct' ], [ 'proxy', 'Force proxy' ] )
       {
         my ( $val, $lbl ) = @$o;
         my $ck = ( $cur eq $val ) ? ' checked' : '';
-        print qq{<label class="radio-label" style="margin-right:1em;">}
+        print qq{<label class="radio-label">}
             . qq{<input type="radio" name="p_proxy_mode" value="$val"$ck> }
             . esc($lbl) . qq{</label>};
       }
@@ -5182,7 +5177,7 @@ sub _form_cisco { my $query = shift;
         . qq{extracted and decoded in full below &ndash; exactly like a pasted PEM, }
         . qq{with chain analysis and PEM/DER download. Trust-pool and other config }
         . qq{lines are ignored.</p>\n};
-    print $query->start_multipart_form( -method => 'POST' );
+    print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
     print qq{<input type="hidden" name="p_cisco" value="1">\n};
     # No "accept" filter: Cisco configs come under many names, and the common
     # TFTP dumps are extensionless with a hyphen (router-confg, router-config)
@@ -5212,7 +5207,7 @@ sub _form_cms { my $query = shift;
         . qq{signers, recipients and any embedded certificates are shown. Nothing }
         . qq{is verified and no content is decrypted - this is a structural view }
         . qq{only.</p>\n};
-    print $query->start_multipart_form( -method => 'POST' );
+    print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
     print qq{<input type="hidden" name="p_cms" value="1">\n};
     print qq{<div class="file-row"><label for="p_cms_file">File (DER or PEM): </label>}
         . qq{<input type="file" name="p_cms_file" id="p_cms_file" }
@@ -5629,11 +5624,10 @@ sub cms_decode_page
 {
   my $query = shift;
   page_head( $query, no_store => 1 );
-  print "<h1>CMS / PKCS#7 decoder</h1>\n";
-  print _tool_topnav( $query, 'cms' );
 
   if ( !$HAVE_OPENSSL )
   {
+    print _tool_topnav( $query, 'cms' );
     print page_banner( 'error', '&#9888; The CMS decoder needs the OpenSSL '
         . 'binary, which is not available in this build.' );
     page_foot( $query, new_query => 1 );
@@ -5644,6 +5638,7 @@ sub cms_decode_page
 
   if ( !defined $der )
   {
+    print _tool_topnav( $query, 'cms' );              # the entry form carries no page title
     if ( defined $err && length $err ) {
       print page_banner( 'error', '&#9888; ' . esc($err) );
     }
@@ -5675,6 +5670,7 @@ sub cms_decode_page
   }
   if ( !$sum )
   {
+    print _tool_topnav( $query, 'cms' );
     print page_banner( 'error', '&#9888; This does not look like a CMS / '
         . 'PKCS#7 ContentInfo structure.' );
     _form_cms($query);
@@ -5682,6 +5678,7 @@ sub cms_decode_page
     return;
   }
 
+  print _result_header( $query, 'CMS / PKCS#7 decoder' );
   print _render_cms_summary( $query, $sum, $der );
   page_foot( $query, new_query => 1 );
 }
@@ -5782,6 +5779,13 @@ sub _current_tool
 }
 
 # URL back to this script, optionally selecting a tool.
+# The explicit POST target of every form. Without an -action, CGI.pm's
+# start_form falls back to self_url() when REQUEST_URI is not set, and self_url
+# carries EVERY current field (download tokens, pasted input) into the action
+# URL - and so into access logs. Apache always sets REQUEST_URI, but naming the
+# script here makes the forms independent of the environment.
+sub _form_action { return '/cgi-bin/' . $ProgName; }
+
 sub _tool_url
 {
   my $id = shift; $id = '' unless defined $id;
@@ -6083,11 +6087,11 @@ sub _render_tiles
     my $mode_line   = $in_container
         ? q{Under a <code>--read-only</code> / <code>ReadOnly=true</code> deployment every RW path must be a tmpfs or volume (WRITABLE) and the RO paths — the root FS and the seeded trust stores — must be READ-ONLY. }
         : q{On a native install every RW path (the caches) must be owned by, or writable by, the web user, and the RO paths — the root-seeded trust stores — must stay READ-ONLY to it (root-owned). };
-    print qq{<div class="rwprobe" style="margin-top:2em;padding:1em;border:1px dashed #b00;border-radius:6px;">\n};
-    print qq{<h2 style="margin-top:0;color:#b00;">$probe_title <small>(admin diagnostic)</small></h2>\n};
+    print qq{<div class="rwprobe">\n};
+    print qq{<h2>$probe_title <small>(admin diagnostic)</small></h2>\n};
     print qq{<p>Writes a probe file into each path <b>as the web user</b> and reports the result. $mode_line<b>Owner</b> is the directory's owner:group and mode; <b>Root&nbsp;write</b> says whether <i>root</i> (the entrypoint / <code>prime_trust.pl</code>) can write it even where the web user cannot — <code>yes</code> on a read-write FS (e.g. a root-owned dir on the cache volume), <code>no</code> on a read-only mount.</p>\n};
-    print qq{<table style="border-collapse:collapse;width:100%;">\n};
-    print qq{<tr>} . join( '', map { qq{<th style="text-align:left;border-bottom:1px solid #ccc;padding:3px 8px;">$_</th>} }
+    print qq{<table>\n};
+    print qq{<tr>} . join( '', map { qq{<th>$_</th>} }
         'Config var', 'Path', 'Purpose', 'Needs', 'Result', 'Owner', 'Root write', 'Verdict', 'Note' ) . qq{</tr>\n};
     for my $r (@rows) {
       my ( $path, $purpose, $want, $var ) = @$r;
@@ -6099,21 +6103,21 @@ sub _render_tiles
                   : ( $want eq 'rw'
                         ? ( $in_container ? 'NEEDS MOUNT' : 'NOT WRITABLE' )
                         : 'WRITABLE (unexpected)' );
-      my $vcol    = $ok ? '#070' : '#b00';
+      my $vcls    = $ok ? 'rw-ok' : 'rw-bad';
       print qq{<tr>}
-          . qq{<td style="padding:3px 8px;font-family:monospace;color:#555;">} . esc( defined $var ? $var : '' ) . qq{</td>}
-          . qq{<td style="padding:3px 8px;font-family:monospace;">} . esc( defined $path ? $path : '(unset)' ) . qq{</td>}
-          . qq{<td style="padding:3px 8px;">} . esc($purpose) . qq{</td>}
-          . qq{<td style="padding:3px 8px;">} . ( $want eq 'rw' ? 'RW' : 'RO' ) . qq{</td>}
-          . qq{<td style="padding:3px 8px;">} . esc($res) . qq{</td>}
-          . qq{<td style="padding:3px 8px;font-family:monospace;color:#555;">} . esc($perm) . qq{</td>}
-          . qq{<td style="padding:3px 8px;">} . esc( $rootw ) . qq{</td>}
-          . qq{<td style="padding:3px 8px;color:$vcol;font-weight:bold;">} . esc($verdict) . qq{</td>}
-          . qq{<td style="padding:3px 8px;color:#666;">} . esc($note) . qq{</td>}
+          . qq{<td class="rw-mono rw-dim">} . esc( defined $var ? $var : '' ) . qq{</td>}
+          . qq{<td class="rw-mono">} . esc( defined $path ? $path : '(unset)' ) . qq{</td>}
+          . qq{<td>} . esc($purpose) . qq{</td>}
+          . qq{<td>} . ( $want eq 'rw' ? 'RW' : 'RO' ) . qq{</td>}
+          . qq{<td>} . esc($res) . qq{</td>}
+          . qq{<td class="rw-mono rw-dim">} . esc($perm) . qq{</td>}
+          . qq{<td>} . esc( $rootw ) . qq{</td>}
+          . qq{<td class="$vcls">} . esc($verdict) . qq{</td>}
+          . qq{<td class="rw-dim">} . esc($note) . qq{</td>}
           . qq{</tr>\n};
     }
     print qq{</table>\n};
-    print qq{<p style="color:#666;">Admin diagnostic — shown only when enabled (<code>ALLOW_RWPROBE=1</code> in the config, or <code>DECODE_CER_RWPROBE=1</code> in a container) and only on <code>?rwprobe=1</code>. Off by default; works natively and in a container.</p>\n};
+    print qq{<p class="rw-dim">Admin diagnostic — shown only when enabled (<code>ALLOW_RWPROBE=1</code> in the config, or <code>DECODE_CER_RWPROBE=1</code> in a container) and only on <code>?rwprobe=1</code>. Off by default; works natively and in a container.</p>\n};
     print qq{</div>\n};
   }
   # <<< RWPROBE <<<
@@ -6129,6 +6133,15 @@ sub _tool_topnav
        . qq{</div>\n};
 }
 
+# The one header every RESULT (and tool error) page uses: the page title as
+# <h1>, then the result top nav. Entry forms and viewers carry no <h1> - they
+# start with _tool_topnav and the green section. $title is trusted HTML.
+sub _result_header
+{
+  my ( $query, $title ) = @_;
+  return "<h1>$title</h1>\n" . _result_topnav($query);
+}
+
 # Top nav for a RESULT page: a blue "New query" (back to the same tool's input
 # form) next to "<- Tools" (back to the picker), so both are one click from the
 # top of a result as well as the bottom. $cur is the tool that produced this
@@ -6139,7 +6152,7 @@ sub _result_topnav
   my $cur   = _current_tool($query);
   my $tools = _tool_url('');
   return qq{<div class="tool-topnav">}
-       . qq{<a class="btn btn-primary" href="} . _tool_url($cur) . qq{">New query</a>}
+       . qq{<a class="btn" href="} . _tool_url($cur) . qq{">New query</a>}
        . qq{<a class="btn btn-tools" href="$tools">&#8592; Tools</a>}
        . qq{</div>\n};
 }
@@ -6584,7 +6597,7 @@ sub _form_truststore
       . qq{<span class="ts-count" id="ts-pub-count"></span></div>\n};
   if (@$pub)
   {
-    print qq{<table class="list ts-list"><thead><tr><th>Subject</th><th>Stores</th><th>Status</th><th>Key</th><th>Expires</th><th>SHA-256</th><th>Actions</th></tr></thead><tbody id="ts-pub-tb">\n};
+    print qq{<table class="list"><thead><tr><th>Subject</th><th>Stores</th><th>Status</th><th>Key</th><th>Expires</th><th>SHA-256</th><th>Actions</th></tr></thead><tbody id="ts-pub-tb">\n};
     print _trust_row_html($_) for @$pub;
     print qq{</tbody></table>\n};
   }
@@ -6602,7 +6615,7 @@ sub _form_truststore
       . qq{<span class="ts-count">} . scalar(@$cust) . qq{ enterprise root(s) &middot; <span class="v-mono">} . esc($cdir) . qq{</span></span></div>\n};
   if (@$cust)
   {
-    print qq{<table class="list ts-list"><thead><tr><th>Subject</th><th>Status</th><th>Key</th><th>Expires</th><th>SHA-256</th><th>Actions</th></tr></thead><tbody id="ts-cust-tb">\n};
+    print qq{<table class="list"><thead><tr><th>Subject</th><th>Status</th><th>Key</th><th>Expires</th><th>SHA-256</th><th>Actions</th></tr></thead><tbody id="ts-cust-tb">\n};
     for my $r (@$cust)
     {
       my $fp = $r->{fp};
@@ -6652,7 +6665,7 @@ sub _form_cachedca
       . qq{<span class="ts-count">} . scalar(@$rows) . qq{ cached CA(s)</span></div>\n};
   if (@$rows)
   {
-    print qq{<table class="list ts-list"><thead><tr><th>Subject</th><th>Role</th><th>Issuer</th><th>Key</th><th>Expires</th><th>SHA-256</th><th>Actions</th></tr></thead><tbody id="cc-tb">\n};
+    print qq{<table class="list"><thead><tr><th>Subject</th><th>Role</th><th>Issuer</th><th>Key</th><th>Expires</th><th>SHA-256</th><th>Actions</th></tr></thead><tbody id="cc-tb">\n};
     for my $r (@$rows)
     {
       my $fp   = $r->{fp};
@@ -6789,7 +6802,7 @@ sub emit_pdf_report_button
   return unless defined $tok;
   my $url    = '/cgi-bin/' . esc($ProgName) . '?pdf=' . $tok;
   my $detail = $o{detail} // 'Full report of this decode (all certificates, trust, revocation).';
-  print qq{<div class="action-row"><a class="btn btn-primary" href="$url">Export PDF</a> }
+  print qq{<div class="action-row"><a class="btn" href="$url">Export PDF</a> }
       . qq{<span class="rev-detail">} . esc($detail) . qq{</span></div>\n};
 }
 
@@ -7235,7 +7248,7 @@ sub _form_jwk
       . qq{(<code>x5c</code>) is decoded and trust-checked like a pasted }
       . qq{certificate, and <code>x5t</code> / <code>x5t#S256</code> are verified }
       . qq{against it.</p>\n};
-  print $query->start_multipart_form( -method => 'POST' );
+  print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_jwk" value="1">\n};
   print qq{<div class="file-row"><label for="p_jwk_file">File (.json / .jwk / .jwks): </label>}
       . qq{<input type="file" name="p_jwk_file" id="p_jwk_file" accept=".json,.jwk,.jwks,.txt"></div>\n};
@@ -7372,7 +7385,6 @@ sub jwk_decode_page
 {
   my $query = shift;
   page_head( $query, no_store => 1 );
-  print "<h1>JWK / JWKS viewer</h1>\n";
 
   if ( !$HAVE_JSON )
   {
@@ -7423,7 +7435,7 @@ sub jwk_decode_page
     return;
   }
 
-  print _result_topnav($query);                     # New query + Tools (results)
+  print _result_header( $query, 'JWK / JWKS viewer' );
   my $MAXK = 50;
   my $ntot = scalar @keys;
   if ( @keys > $MAXK )
@@ -8120,7 +8132,7 @@ sub decode_one
   my $csr_btn = ( !$is_ca && $HAVE_OPENSSL )
       ? qq{<form class="csr-new-form" method="POST" action="/cgi-bin/} . esc($ProgName) . qq{">}
         . qq{<input type="hidden" name="p_csr_cert" value="} . esc($pem) . qq{">}
-        . qq{<button type="submit" class="btn btn-primary btn-small">New CSR</button></form>}
+        . qq{<button type="submit" class="btn btn-small">New CSR</button></form>}
       : '';
 
   # "Open in decoder" button (right-aligned in the header): posts this
@@ -8228,7 +8240,7 @@ sub decode_one
   # end-entity (leaf) certificate, so it is suppressed for CA certificates. The
   # field may hold several comma-separated DNS names or IP addresses; each is
   # checked against the SAN (dNSName / iPAddress) and reported with the basis of
-  # the match. In strict mode the legacy Common-Name fallback is disabled.
+  # the match. Matching is SAN-only; strict mode also hides the CN reference note.
   if ( defined $CHECK_HOST && length $CHECK_HOST && !$is_ca )
   {
     # SAN decoded from the DER (Crypt::X509 renders iPAddress as raw bytes, so use
@@ -9059,6 +9071,29 @@ sub report_pdf
       $txt->translate($ML,$y); $txt->text($ln); $y-=($sz+2.5); }
     $y-=3;
   };
+  # Grouped "Security notes" (shared layout of both PDF reports). The heading, its
+  # intro and the first note are kept on one page, and every note's title stays
+  # with its description, so no heading is left orphaned at a page bottom.
+  my $notes_block = sub {
+    my ( $issues, $intro, $title ) = @_;
+    return unless $issues && @$issues;
+    $need->(130);
+    $section->($title);
+    $para->( $intro, color => $C{soft}, size => 8.5 );
+    for my $it (@$issues) {
+      my $weak = ( ( $it->{sev} // '' ) eq 'weak' ) ? 1 : 0;
+      my @dl   = $wrap->( $it->{desc}, $FN, 9, $CW );
+      $need->( 14 + 11.5 * ( @dl > 4 ? 4 : scalar @dl ) + 14 );
+      $txt->font($FB,10); $txt->fillcolor( $weak ? $C{bad} : $C{warn} ); $txt->translate($ML,$y);
+      $txt->text( $fit1->( ( $weak ? '[weak] ' : '[advisory] ' ) . $it->{title}, $FB, 10, $CW ) );
+      $y -= 13;
+      $para->( $it->{desc}, size => 9 );
+      $kv->( [ [ 'Affected', join( ', ', @{ $it->{affected} || [] } ) ] ], label_w => 70, mono => 1 );
+      $para->( 'Solution: ' . $it->{sol}, size => 9, color => $C{label} );
+      $para->( "$_->[0] - $_->[1]", size => 8, color => $C{soft} ) for @{ $it->{refs} || [] };
+      $y -= 3;
+    }
+  };
   my $grid = sub {
     my ($hd,$rows,$w,%o)=@_; my $sc=$o{state_col}; my $rh=13; $need->($rh*(1+@$rows)+6);
     $gfx->fillcolor($C{head}); $gfx->rect($ML,$y-3,$CW,$rh); $gfx->fill;
@@ -9329,6 +9364,16 @@ sub report_pdf
                label_w => 120 );
       }
     }
+    # Grouped Security notes, in the same place as on the HTML page (after the
+    # rating summary, before the per-protocol inventory): why each weak/legacy
+    # protocol, suite or certificate signature is flagged. $notes_block keeps the
+    # heading, its intro and the first note together, and each note's title with
+    # its description, so nothing is orphaned at a page bottom.
+    $notes_block->( $ctx->{tls_issues},
+        'Advisory only - these never change the trust verdict; they explain why '
+      . 'the protocols, cipher suites or certificate signature are rated weak or '
+      . 'legacy.',
+        'Security notes (' . scalar( @{ $ctx->{tls_issues} || [] } ) . ')' );
     for my $r ( @{ $ctx->{ciphers} } ) {
       my $label = $r->{label} // '';
       if ( $r->{status} eq 'accepted' ) {
@@ -9361,10 +9406,15 @@ sub report_pdf
           }
           $y-=11;
         }
+        if ( length( my $pt = _tls_enum_partial_text( $r->{partial} ) ) ) {
+          $need->(11); $txt->font($FN,8); $txt->fillcolor($C{soft});
+          $txt->translate($ML+14,$y); $txt->text( $fit1->( "($pt)", $FN, 8, $CW-14 ) ); $y-=11;
+        }
         $y-=3;
       }
       else {
         my $msg = $r->{status} eq 'refused' ? 'not offered by the server'
+                : $r->{status} eq 'skipped' ? 'not checked (request time budget reached)'
                 : 'not compiled into this OpenSSL build';
         $need->(13); $txt->font($FB,9.5); $txt->fillcolor($C{soft});
         $txt->translate($ML,$y); $txt->text("$label - $msg"); $y-=13;
@@ -9372,28 +9422,6 @@ sub report_pdf
     }
     $y-=4;
 
-    # Grouped Security notes (same advisory list as the HTML page): why each
-    # weak/legacy protocol, suite or certificate signature is flagged.
-    if ( $ctx->{tls_issues} && @{ $ctx->{tls_issues} } ) {
-      $section->( 'Security notes' );
-      $para->( 'Advisory only - these never change the trust verdict; they explain '
-             . 'why the protocols, cipher suites or certificate signature above are '
-             . 'rated weak or legacy.', color => $C{soft}, size => 8.5 );
-      for my $it ( @{ $ctx->{tls_issues} } ) {
-        my $c = $it->{sev} && $it->{sev} eq 'weak' ? $C{bad} : $C{warn};
-        $need->(26);
-        $txt->font($FB,9.5); $txt->fillcolor($c);
-        $txt->translate($ML,$y); $txt->text( $fit1->( $it->{title}, $FB, 9.5, $CW ) ); $y-=12;
-        $para->( $it->{desc}, size => 9 );
-        $para->( 'Affected: ' . join( ', ', @{ $it->{affected} || [] } ), size => 8.5, color => $C{soft} );
-        $para->( 'Solution: ' . $it->{sol}, size => 9 );
-        if ( $it->{refs} && @{ $it->{refs} } ) {
-          $para->( 'References: ' . join( "\n", map { "$_->[0] - $_->[1]" } @{ $it->{refs} } ),
-                   size => 8, color => $C{soft} );
-        }
-        $y-=2;
-      }
-    }
   }
 
   # every certificate in the chain (leaf, intermediate(s), root), full detail
@@ -9592,6 +9620,29 @@ sub ssh_report_pdf
       $txt->translate($ML,$y); $txt->text($ln); $y-=($sz+2.5); }
     $y-=3;
   };
+  # Grouped "Security notes" (shared layout of both PDF reports). The heading, its
+  # intro and the first note are kept on one page, and every note's title stays
+  # with its description, so no heading is left orphaned at a page bottom.
+  my $notes_block = sub {
+    my ( $issues, $intro, $title ) = @_;
+    return unless $issues && @$issues;
+    $need->(130);
+    $section->($title);
+    $para->( $intro, color => $C{soft}, size => 8.5 );
+    for my $it (@$issues) {
+      my $weak = ( ( $it->{sev} // '' ) eq 'weak' ) ? 1 : 0;
+      my @dl   = $wrap->( $it->{desc}, $FN, 9, $CW );
+      $need->( 14 + 11.5 * ( @dl > 4 ? 4 : scalar @dl ) + 14 );
+      $txt->font($FB,10); $txt->fillcolor( $weak ? $C{bad} : $C{warn} ); $txt->translate($ML,$y);
+      $txt->text( $fit1->( ( $weak ? '[weak] ' : '[advisory] ' ) . $it->{title}, $FB, 10, $CW ) );
+      $y -= 13;
+      $para->( $it->{desc}, size => 9 );
+      $kv->( [ [ 'Affected', join( ', ', @{ $it->{affected} || [] } ) ] ], label_w => 70, mono => 1 );
+      $para->( 'Solution: ' . $it->{sol}, size => 9, color => $C{label} );
+      $para->( "$_->[0] - $_->[1]", size => 8, color => $C{soft} ) for @{ $it->{refs} || [] };
+      $y -= 3;
+    }
+  };
   # tier -> colour (weak = red, legacy = amber, good = green; info/unrated = soft)
   my %tcol = ( good=>$C{ok}, legacy=>$C{warn}, weak=>$C{bad} );
   my $alg_grid = sub {
@@ -9660,26 +9711,10 @@ sub ssh_report_pdf
   }
 
   my @issues = _ssh_audit_issues($res);
-  if (@issues)
-  {
-    $section->( 'Security notes (' . scalar(@issues) . ')' );
-    $para->( 'Weaknesses grouped across the algorithms the server offers. Advisory: the '
-           . 'result above is driven by the per-algorithm ratings.', color=>$C{soft}, size=>8.5 );
-    for my $i (@issues)
-    {
-      my $sc = $i->{sev} eq 'weak' ? $C{bad} : $C{warn};
-      $need->(28);
-      $para->( ( $i->{sev} eq 'weak' ? '[weak] ' : '[advisory] ' ) . $i->{title}, bold=>1, color=>$sc, size=>10 );
-      $para->( $i->{desc}, size=>9 );
-      $kv->( [ [ 'Affected', join( ', ', @{ $i->{affected} } ) ] ], label_w=>70, mono=>1 );
-      $para->( 'Solution: ' . $i->{sol}, size=>9, color=>$C{label} );
-      if ( $i->{refs} && @{ $i->{refs} } )
-      {
-        for my $r ( @{ $i->{refs} } ) { $para->( $r->[0] . ' - ' . $r->[1], size=>8, color=>$C{soft} ); }
-      }
-      $y -= 3;
-    }
-  }
+  $notes_block->( \@issues,
+      'Weaknesses grouped across the algorithms the server offers. Advisory: the '
+    . 'result above is driven by the per-algorithm ratings.',
+      'Security notes (' . scalar(@issues) . ')' );
 
   return $pdf->stringify;
 }
@@ -10310,7 +10345,7 @@ sub render_chain
       : '';
 
   #--- HTML -----------------------------------------------------------------
-  my $html = qq{<div id="cert-chain-section" style="display:none">\n}
+  my $html = qq{<div id="cert-chain-section" class="is-hidden">\n}
            . qq{<div class="tool-section">\n}
            . qq{<h2 class="tool-section-title">Certificate chain</h2>\n}
            . qq{<p class="summary-line">Links matched by Issuer DN = Subject DN }
@@ -10347,7 +10382,7 @@ sub render_chain
   if (!btn || !sec) return;
   var rendered = false;
   btn.addEventListener('click', function(){
-    sec.style.display = 'block';
+    sec.classList.remove('is-hidden');
     if (!rendered) {
       rendered = true;
       try {
@@ -10872,7 +10907,7 @@ sub safe_lwp_get_routed
 }
 
 #------------------------------------------------------------------------------#
-# Online certificate check: connect to a live host:port, capture the served    #
+# "Check a live server" (online check): connect to a live host:port, capture    #
 # chain with `openssl s_client -showcerts`, and decode it like a pasted chain. #
 # Guarded by $ENABLE_ONLINE_CHECK. Internal (RFC1918) targets are allowed by a #
 # per-request flag (default on). The proxy path uses a pure-Perl CONNECT tunnel#
@@ -11649,7 +11684,11 @@ our @TLS_ENUM_PROTOS = (
   [ 'ssl3',   'SSLv3',   '-ssl3'   ],
 );
 
-our $TLS_ENUM_MAX_CIPHERS = 48;     # per-protocol safety cap on the probe loop
+# Per-protocol guard on the probe loop. It sits above the number of suites an
+# OpenSSL build can offer for one protocol (about 90 for TLS 1.2 at SECLEVEL 0),
+# so a complete list is never cut short by it; the request time budget is the
+# limit that applies in practice.
+our $TLS_ENUM_MAX_CIPHERS = 128;
 
 # Vet the target once (same SSRF checks as online_fetch_chain) and return a
 # connection context, or ( undef, $err ). The context carries either a pinned
@@ -11772,7 +11811,14 @@ sub _tls_enum_ciphers_legacy
     push @found, $c;
     $exclude .= ':!' . $c;                      # openssl short name excludes the suite
   }
-  return \@found;
+  # Say so when the list may be incomplete: the loop ran into the request time
+  # budget, or it found a suite on every one of its $TLS_ENUM_MAX_CIPHERS probes
+  # (the server may accept more). List context returns ( \@found, $partial ) with
+  # $partial '' | 'cap' | 'budget'; scalar context keeps returning the list ref.
+  my $partial = _req_over_budget()                 ? 'budget'
+              : ( @found >= $TLS_ENUM_MAX_CIPHERS ) ? 'cap'
+              :                                       '';
+  return wantarray ? ( \@found, $partial ) : \@found;
 }
 
 # Enumerate which fixed TLS 1.3 suites a server accepts.
@@ -11787,7 +11833,8 @@ sub _tls_enum_ciphers_13
         _tls_enum_probe( $ctx, $starttls, [ '-tls1_3', '-ciphersuites', $suite ], $timeout );
     push @found, $suite if defined $s->{tls_cipher} && length $s->{tls_cipher};
   }
-  return \@found;
+  my $partial = _req_over_budget() ? 'budget' : '';
+  return wantarray ? ( \@found, $partial ) : \@found;
 }
 
 # Top-level: enumerate every protocol + its ciphers. Returns ( \@rows, $err ).
@@ -11933,8 +11980,14 @@ sub tls_enumerate
   my @rows;
   for my $p (@TLS_ENUM_PROTOS)
   {
-    last if _req_over_budget();                 # S4: request wall-clock budget
     my ( $id, $label, $flag ) = @$p;
+    # S4: request wall-clock budget. A protocol that could not be probed any more
+    # is listed as 'skipped' (not checked) instead of silently missing.
+    if ( _req_over_budget() )
+    {
+      push @rows, { id => $id, label => $label, status => 'skipped', ciphers => [] };
+      next;
+    }
 
     # Build capability first (local, no network): a method the binary was not
     # compiled with can never be offered, whatever the server or policy says.
@@ -11952,24 +12005,39 @@ sub tls_enumerate
         push @rows, { id => $id, label => $label, status => 'refused', ciphers => [] };
         next;
       }
-      my $cs = _tls_enum_ciphers_13( $ctx, $starttls, $timeout );
-      push @rows, { id => $id, label => $label, status => 'accepted', ciphers => $cs };
+      my ( $cs, $part ) = _tls_enum_ciphers_13( $ctx, $starttls, $timeout );
+      push @rows, { id => $id, label => $label, status => 'accepted', ciphers => $cs,
+                    partial => $part };
       next;
     }
 
     # <=1.2: enumerate by elimination under the relaxed policy.
-    my $cs = _tls_enum_ciphers_legacy( $ctx, $starttls, $flag, $timeout );
+    my ( $cs, $part ) = _tls_enum_ciphers_legacy( $ctx, $starttls, $flag, $timeout );
     if ( !@$cs )
     {
-      push @rows, { id => $id, label => $label, status => 'refused', ciphers => [] };
+      push @rows, { id => $id, label => $label,
+                    status => ( $part eq 'budget' ? 'skipped' : 'refused' ), ciphers => [] };
       next;
     }
-    push @rows, { id => $id, label => $label, status => 'accepted', ciphers => $cs };
+    push @rows, { id => $id, label => $label, status => 'accepted', ciphers => $cs,
+                  partial => $part };
   }
   return ( \@rows, undef );
 }
 
 # Render the enumeration rows as a results section.
+# Why an accepted protocol's cipher list may be incomplete (row {partial}), as
+# plain text shared by the HTML page and the PDF report. '' when it is complete.
+sub _tls_enum_partial_text
+{
+  my $part = shift // '';
+  return "list may be incomplete: the probe stops after $TLS_ENUM_MAX_CIPHERS suites per protocol, the server may accept more"
+      if $part eq 'cap';
+  return 'list may be incomplete: the request time budget was reached before the enumeration finished'
+      if $part eq 'budget';
+  return '';
+}
+
 sub tls_enum_section
 {
   my ( $rows, $elapsed, $rate, $issues ) = @_;
@@ -12017,11 +12085,18 @@ sub tls_enum_section
               } @c )
             . qq{</div>}
           : qq{<span class="st-success">accepted</span> &ndash; no cipher could be enumerated};
+      my $pt = _tls_enum_partial_text( $r->{partial} );
+      $v .= qq{<div class="rev-detail tls-enum-partial">&#9432; } . esc($pt) . qq{.</div>}
+          if length $pt;
       $out .= "<tr><th>$label</th><td>$v</td></tr>\n";
     }
     elsif ( $r->{status} eq 'refused' )
     {
       $out .= "<tr><th>$label</th><td><span class=\"rev-unknown\">not offered by the server</span></td></tr>\n";
+    }
+    elsif ( $r->{status} eq 'skipped' )
+    {
+      $out .= "<tr><th>$label</th><td><span class=\"rev-unknown\">not checked &ndash; the request time budget was reached</span></td></tr>\n";
     }
     else   # unavailable: the method is not compiled into this OpenSSL build
     {
@@ -12146,19 +12221,29 @@ sub _cipher_attrs
     my $n = uc( $_[0] );
     return @{ $CIPHER_ATTRS_MEM{$n} } if $CIPHER_ATTRS_MEM{$n};
     my @f;
-    my $pfs  = ( $n =~ /(?:^|[-_])(?:ECDHE|DHE|EECDH|EDH)(?:[-_])/ ) ? 1 : 0;
+    # Anonymous suites (OpenSSL ADH-/AECDH-, IANA *_DH_anon_* / *_ECDH_anon_*)
+    # still use EPHEMERAL Diffie-Hellman: they lack authentication, not forward
+    # secrecy, so they count as forward-secret here and are flagged 'anonymous'.
+    my $anon = ( $n =~ /(?:^|[-_])A(?:DH|ECDH|NULL)(?:[-_]|$)/ || $n =~ /_ANON_/ ) ? 1 : 0;
+    my $pfs  = ( $n =~ /(?:^|[-_])(?:ECDHE|DHE|EECDH|EDH|ADH|AECDH)(?:[-_])/
+              || $n =~ /_E?CDH_ANON_|_DH_ANON_/ ) ? 1 : 0;
     my $aead = ( $n =~ /(?:GCM|CHACHA20|POLY1305|CCM)/ )             ? 1 : 0;
     # TLS 1.3 suites (TLS_*) are always AEAD + ephemeral - never flag them for it.
     my $is13 = ( $n =~ /^TLS_(?:AES|CHACHA)/ ) ? 1 : 0;
+    # A NULL or RC4 suite carries an HMAC but is not a CBC block cipher (no
+    # encryption / a stream cipher), so it must not be reported as CBC.
+    my $null = ( $n =~ /(?:^|[-_])E?NULL(?:[-_]|$)/ ) ? 1 : 0;
+    my $rc4  = ( $n =~ /RC4/ ) ? 1 : 0;
     push @f, 'no forward secrecy' if !$pfs && !$is13;
-    push @f, 'CBC, not AEAD'      if !$aead && !$is13 && $n =~ /(?:[-_]CBC[-_]|[-_]SHA\d*$)/;
+    push @f, 'CBC, not AEAD'      if !$aead && !$is13 && !$null && !$rc4
+                                  && $n =~ /(?:[-_]CBC[-_]|[-_]SHA\d*$)/;
     push @f, 'SHA-1 MAC'          if $n =~ /[-_]SHA$/;
     push @f, '3DES'               if $n =~ /3DES|DES[-_]CBC3/;
     push @f, 'single DES'         if $n =~ /(?:^|[-_])DES[-_]CBC[-_]/ && $n !~ /3DES|DES[-_]CBC3/;
-    push @f, 'RC4'                if $n =~ /RC4/;
+    push @f, 'RC4'                if $rc4;
     push @f, 'export-grade'       if $n =~ /EXP(?:ORT)?/;
-    push @f, 'NULL cipher'        if $n =~ /(?:^|[-_])E?NULL(?:[-_]|$)/;
-    push @f, 'anonymous (no auth)' if $n =~ /(?:^|[-_])A(?:DH|ECDH|NULL)/;
+    push @f, 'NULL cipher'        if $null;
+    push @f, 'anonymous (no auth)' if $anon;
     push @f, 'MD5'                if $n =~ /MD5/;
     $CIPHER_ATTRS_MEM{$n} = \@f;
     return @f;
@@ -12199,10 +12284,11 @@ sub _tls_issue_defs
     return (
         # --- cipher-suite weaknesses (keyed by the _cipher_attrs reason) -------
         {   id => 'nopfs', sev => 'warn', kind => 'cipher', attr => 'no forward secrecy',
-            title => 'Cipher suites without forward secrecy (static RSA key exchange)',
-            desc  => 'These suites derive the session key from the server\'s long-term '
-                   . 'RSA key, so a single later compromise of that key lets an attacker '
-                   . 'decrypt every past session that was recorded.',
+            title => 'Cipher suites without forward secrecy',
+            desc  => 'These suites use a static key exchange (RSA key transport or a '
+                   . 'plain pre-shared key) with no ephemeral Diffie-Hellman, so a later '
+                   . 'compromise of the long-term key lets an attacker decrypt every '
+                   . 'past session that was recorded.',
             sol   => 'Prefer ECDHE/DHE suites (or TLS 1.3, which is always ephemeral) so '
                    . 'each session has an independent, forward-secret key.',
             refs  => [ [ 'Mozilla, Server-Side TLS', 'https://wiki.mozilla.org/Security/Server_Side_TLS' ] ],
@@ -12218,7 +12304,7 @@ sub _tls_issue_defs
         {   id => 'sha1mac', sev => 'warn', kind => 'cipher', attr => 'SHA-1 MAC',
             title => 'Cipher suites with a SHA-1 MAC',
             desc  => 'The suite authenticates records with HMAC-SHA-1. SHA-1 is deprecated '
-                   . 'for security use; such suites are also CBC rather than AEAD.',
+                   . 'for security use, and an AEAD suite needs no separate MAC at all.',
             sol   => 'Prefer AEAD suites (AES-GCM, ChaCha20-Poly1305) that need no separate '
                    . 'MAC.',
             refs  => [ [ 'NIST SP 800-131A Rev. 2', 'https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-131Ar2.pdf' ] ],
@@ -12520,8 +12606,8 @@ sub _cipher_rating_summary
     $out .= qq{<div class="cr-card"><div class="cr-k">Forward secrecy</div>}
           . qq{<div class="cr-val">$pfs_yes / $total</div></div>};
     $out .= qq{<div class="cr-card"><div class="cr-k">Legacy</div><div class="cr-val">$n{legacy}</div></div>};
-    my $fv = $n{forbidden} ? qq{ style="color:#a32d2d"} : qq{ style="color:#3b6d11"};
-    $out .= qq{<div class="cr-card"><div class="cr-k">Forbidden</div><div class="cr-val"$fv>$n{forbidden}</div></div>};
+    my $fv = $n{forbidden} ? 'cr-val cr-val--bad' : 'cr-val cr-val--ok';
+    $out .= qq{<div class="cr-card"><div class="cr-k">Forbidden</div><div class="$fv">$n{forbidden}</div></div>};
     $out .= qq{</div>\n};
 
     $out .= qq{<p class="rev-detail">Rated against the Mozilla Server-Side TLS }
@@ -12577,11 +12663,15 @@ sub _cipher_rating_summary
 }
 
 # ---- Reference-data health -------------------------------------------------
-# Status of the reference data prime_trust.pl downloads. Each row:
+# Status of the reference data the refresh scripts download: prime_trust.pl
+# (trust/distrust stores, CT log list, Mozilla TLS policy) and
+# gen_ssh_audit_db.pl (SSH algorithm ratings). Each row:
 #   { key, label, feature, path, needed, alert, present, mtime, age_days,
 #     max_age, status } ; status: off|missing|stale|ok.
-# 'alert' rows drive the tiles-screen warning box; non-alert rows (root stores)
-# are shown on the Reference data page only, so a partial store set is not noisy.
+# 'alert' rows drive the tiles-screen warning box; non-alert rows (root stores,
+# SSH ratings) are shown on the Reference data page only. A row may carry
+# 'stamp', a code ref returning the data's own timestamp (epoch); the age is
+# then taken from it and the file's mtime is only the fallback.
 sub _primed_data_status
 {
     my $d = sub { my $v = shift; ( defined $v && $v ne '' ) ? $v : "$TRUSTED_CA_DIR/" . shift };
@@ -12600,6 +12690,15 @@ sub _primed_data_status
           path => $d->( $MICROSOFT_CA, 'microsoft_trust.pem' ), needed => 1, alert => 0, max => 90 },
         { key => 'apple_ca', label => 'Apple root store', feature => 'Trust verdict',
           path => $d->( $APPLE_CA, 'apple_trust.pem' ), needed => 1, alert => 0, max => 90 },
+        # The table ships with the tool and gen_ssh_audit_db.pl refreshes it
+        # (weekly); its age is the "# generated:" header (the fetch time), not the
+        # mtime. The ratings change rarely upstream, so the table counts as
+        # current for one month (31 days). The tiles warning box names
+        # prime_trust.pl, so this row does not alert.
+        { key => 'ssh_audit', label => 'SSH algorithm ratings',
+          feature => 'SSH cipher test, SSH Cert-tools',
+          path => _ssh_audit_db_path(), needed => ( $SSH_AUDIT_ENABLE || $ENABLE_SSH_KEY ) ? 1 : 0,
+          alert => 0, max => 31, stamp => \&_ssh_audit_generated },
     );
     my @rows;
     for my $r (@defs)
@@ -12609,7 +12708,13 @@ sub _primed_data_status
         {
             $present = 1;
             $mtime   = ( stat _ )[9] || 0;
+            if ( $r->{stamp} )
+            {
+                my $t = $r->{stamp}->( $r->{path} );
+                $mtime = $t if defined $t;
+            }
             $age     = int( ( time - $mtime ) / 86400 ) if $mtime;
+            $age     = 0 if defined $age && $age < 0;      # clock skew
         }
         my $status = !$r->{needed} ? 'off'
                    : !$present     ? 'missing'
@@ -12633,12 +12738,14 @@ sub _form_refdata
 {
     my $rows = _primed_data_status();
     print qq{<h2 class="tool-section-title">Reference data &mdash; health</h2>\n};
-    print qq{<p class="rev-detail">What the prime script (<code>prime_trust.pl</code>) }
-        . qq{downloads and keeps fresh. These feed the trust verdict, SCT }
-        . qq{verification and cipher rating. Refresh them with }
-        . qq{<code>prime_trust.pl --config</code> (the nightly timer normally does }
-        . qq{this). Features stay usable; a missing or stale list only reduces the }
-        . qq{affected check.</p>\n};
+    print qq{<p class="rev-detail">What the refresh scripts download and keep fresh. }
+        . qq{These feed the trust verdict, SCT verification, cipher rating and the }
+        . qq{SSH algorithm ratings. <code>prime_trust.pl --config</code> refreshes }
+        . qq{the trust and distrust stores, the CT log list and the Mozilla TLS }
+        . qq{policy (the nightly timer normally does this); }
+        . qq{<code>gen_ssh_audit_db.pl --run</code> refreshes the SSH algorithm }
+        . qq{ratings (weekly). Features stay usable; a missing or stale list only }
+        . qq{reduces the affected check.</p>\n};
     print qq{<table class="kv refdata-tbl">\n};
     print qq{<tr><th>Dataset</th><th>Status</th><th>Age</th><th>Feeds</th></tr>\n};
     my %sc = ( ok => [ 'st-success', 'current' ], stale => [ 'st-warn', 'stale' ],
@@ -12673,6 +12780,22 @@ sub _form_refdata
                 . qq{. (Mozilla v6 removed the <i>Old</i> profile; a suite outside the }
                 . qq{remaining profiles that is not cryptographically broken rates }
                 . qq{<span class="cr-badge cr-dep">legacy</span> rather than forbidden.)</p>\n};
+        }
+    }
+
+    # SSH ratings detail: when the table was fetched and from what.
+    if ( $SSH_AUDIT_ENABLE || $ENABLE_SSH_KEY )
+    {
+        my ( $db, $meta ) = _ssh_audit_db();
+        my $n = 0; $n += scalar keys %{ $db->{$_} } for keys %$db;
+        if ( $n )
+        {
+            print qq{<p class="rev-detail">SSH algorithm ratings &mdash; generated <b>}
+                . esc( $meta->{generated} // 'unknown' ) . qq{</b>}
+                . ( $meta->{'source-project'} ? ' from ' . esc( $meta->{'source-project'} ) : '' )
+                . qq{; $n algorithms.}
+                . qq{ <a href="/cgi-bin/} . esc($ProgName) . qq{?ssh_ratings=1">View rating list</a>.}
+                . qq{</p>\n};
         }
     }
 }
@@ -15441,7 +15564,7 @@ sub csr_form_page
     return;
   }
 
-  print $query->start_form( -method => 'POST' );
+  print $query->start_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_csr_go" value="1">\n};
 
   # One outer (green) tool-section holds the whole form; its title bar names the
@@ -15575,7 +15698,7 @@ sub csr_form_page
       ? qq{<button type="submit" form="csr-cancel-form" class="btn">Cancel</button>}
       : qq{<button type="reset" class="btn">Clear</button>};
   print qq{<div class="action-row">}
-      . qq{<button type="submit" class="btn btn-primary">Generate CSR</button> }
+      . qq{<button type="submit" class="btn">Generate CSR</button> }
       . $mid
       . qq{ <a class="btn btn-tools" href="} . _tool_url('') . qq{">&#8592; Tools</a></div>\n};
   print qq{</div>\n};          # close the outer green tool-section
@@ -15725,7 +15848,7 @@ sub csr_generate_page
 
   # Success: now emit the page and show the generated CSR (and key, if new).
   page_head( $query, no_store => 1 );
-  print _result_topnav($query);               # "New query" / "<- Tools", as on every result page
+  print _result_header( $query, 'Certificate signing request' );
   _csr_result_render( $query, $csr_pem, $key_tok, $cn_base );
   page_foot( $query, new_query => 1 );
 }
@@ -15741,7 +15864,6 @@ sub _csr_result_render
 {
   my ( $query, $csr_pem, $key_tok, $cn_base ) = @_;
   $cn_base = 'request' unless defined $cn_base && length $cn_base;
-  print "<h1>Certificate signing request</h1>\n";
 
   #--- the CSR (public) -----------------------------------------------------
   print qq{<div class="tool-section"><h2 class="tool-section-title">Generated CSR</h2>\n};
@@ -15811,8 +15933,7 @@ sub csr_result_page
   if ( !length $pem )
   {
     page_head( $query, no_store => 1 );
-    print _result_topnav($query);
-    print "<h1>Certificate signing request</h1>\n";
+    print _result_header( $query, 'Certificate signing request' );
     print page_banner( 'error', '&#9888; The request could not be shown again. '
         . 'Please generate it anew.' );
     page_foot( $query, new_query => 1 );
@@ -15826,7 +15947,7 @@ sub csr_result_page
   my $cn_base = ( defined $cn && length $cn ) ? safe_name($cn) : 'request';
 
   page_head( $query, no_store => 1 );
-  print _result_topnav($query);
+  print _result_header( $query, 'Certificate signing request' );
   _csr_result_render( $query, $pem, $keytok, $cn_base );
   page_foot( $query, new_query => 1 );
 }
@@ -15845,7 +15966,7 @@ sub _csr_key_dl_section
       . qq{request above. Keep it safe &ndash; it is streamed only to you over this HTTPS }
       . qq{connection (<code>Cache-Control: no-store</code>), built from a 0600 server-side file }
       . qq{that is removed immediately, and is never shown on the page.</div>\n};
-  print $query->start_form( -method => 'POST' );
+  print $query->start_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_allowconv" value="1">\n};
   print qq{<input type="hidden" name="cv_token" value="$tok">\n};
   my $item = sub {
@@ -15907,7 +16028,7 @@ sub _csr_mail_followups
   my ( $query, $pem, $keytok ) = @_;
   if ( defined $pem && length $pem )
   {
-    print $query->start_form( -method => 'POST' );
+    print $query->start_form( -method => 'POST', -action => _form_action() );
     print qq{<input type="hidden" name="p_csr_result" value="1">\n};
     print qq{<input type="hidden" name="p_mail_csr" value="} . esc($pem) . qq{">\n};
     print qq{<input type="hidden" name="p_mail_keytok" value="} . esc($keytok) . qq{">\n}
@@ -16097,7 +16218,16 @@ sub _csr_text_summary
     push @p, "$kp->{keylen} bits"  if defined $kp->{keylen}  && $kp->{keylen};
     push @rows, [ 'Key size', join( ', ', @p ) ] if @p;
   }
-  my @san = eval { $csr->subjectAltName };
+  # SAN values, not just their types: Crypt::PKCS10's subjectAltName() returns
+  # the list of component TYPES in list context ("dNSName"), so decode the SAN
+  # from the request DER (as decode_csr does) and fall back to the module's
+  # scalar form ("dNSName:host,...") only if that finds nothing.
+  my @san = eval { _csr_san_display($der) };
+  if ( !@san )
+  {
+    my $ss = eval { scalar $csr->subjectAltName };
+    @san = ($ss) if defined $ss && length $ss;
+  }
   push @rows, [ 'SAN', join( ', ', @san ) ] if @san;
   my $sig = eval { $csr->signatureAlgorithm };
   push @rows, [ 'Signature', $sig ] if defined $sig && length $sig;
@@ -16634,7 +16764,7 @@ sub _mail_compose_form
       . qq{<em>To</em> may hold several addresses, separated by a comma.</p>\n};
   print page_banner( 'error', '&#9888; ' . esc($error) ) if defined $error && length $error;
 
-  print $query->start_form( -method => 'POST' );
+  print $query->start_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_mail" value="preview">\n};
   print qq{<input type="hidden" name="p_mail_csr" value="} . esc($pem) . qq{">\n};
   print qq{<input type="hidden" name="p_mail_keytok" value="} . esc($keytok) . qq{">\n}
@@ -16673,7 +16803,7 @@ sub _mail_compose_form
       . qq{<textarea name="p_mail_body" id="p_mail_body" class="cer-input" rows="12">}
       . esc($body) . qq{</textarea></div>\n};
   print qq{<div class="action-row">}
-      . qq{<button type="submit" class="btn btn-primary">Preview email &rarr;</button></div>\n};
+      . qq{<button type="submit" class="btn">Preview email &rarr;</button></div>\n};
   print $query->end_form;
   print qq{</div>\n};
 }
@@ -16716,7 +16846,7 @@ sub _mail_preview_page
   my @sdoms = _csr_mail_sender_domains();
   my ( $flocal, $fdom ) = $f->{from} =~ /^([^@]+)\@(.+)$/ ? ( $1, $2 ) : ( $f->{from}, '' );
 
-  print $query->start_form( -method => 'POST' );
+  print $query->start_form( -method => 'POST', -action => _form_action() );
   $hid->( 'p_mail',         'send' );
   $hid->( 'p_mail_csr',     $pem );
   $hid->( 'p_mail_keytok',  $keytok ) if defined $keytok && length $keytok;
@@ -16729,11 +16859,11 @@ sub _mail_preview_page
   # refuses without it, so a cross-site POST that never previewed cannot send.
   $hid->( 'p_mail_token',   _csr_mail_issue_token($f) );
   print qq{<div class="action-row">}
-      . qq{<button type="submit" class="btn btn-primary">Confirm send</button></div>\n};
+      . qq{<button type="submit" class="btn">Confirm send</button></div>\n};
   print $query->end_form;
 
   # "Edit" re-opens the compose form with the same values (separate POST).
-  print $query->start_form( -method => 'POST' );
+  print $query->start_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_mail" value="compose">\n};
   print qq{<input type="hidden" name="p_mail_csr" value="} . esc($pem) . qq{">\n};
   print qq{<input type="hidden" name="p_mail_keytok" value="} . esc($keytok) . qq{">\n}
@@ -16849,7 +16979,7 @@ sub csr_mail_page
   if ( !$ok )
   {
     page_head( $query, no_store => 1 );
-    print "<h1>Email a request</h1>\n";
+    print _result_header( $query, 'Email a request' );
     print page_banner( 'error', '&#9888; The e-mail feature is not available: ' . esc($why) );
     page_foot( $query, new_query => 1 );
     return;
@@ -16859,7 +16989,7 @@ sub csr_mail_page
   if ( !length $pem )
   {
     page_head( $query, no_store => 1 );
-    print "<h1>Email a request</h1>\n";
+    print _result_header( $query, 'Email a request' );
     print page_banner( 'error', '&#9888; No certificate signing request was supplied.' );
     page_foot( $query, new_query => 1 );
     return;
@@ -16872,7 +17002,7 @@ sub csr_mail_page
   if ( $step eq 'compose' )
   {
     page_head( $query, no_store => 1 );
-    print "<h1>Email a request</h1>\n";
+    print _result_header( $query, 'Email a request' );
     _mail_compose_form( $query, $pem, undef, $keytok );
     _csr_mail_followups( $query, $pem, $keytok );
     page_foot( $query, new_query => 1 );
@@ -16883,7 +17013,7 @@ sub csr_mail_page
   {
     my ( $f, $err ) = _mail_collect( $query, $pem );
     page_head( $query, no_store => 1 );
-    print "<h1>Email a request</h1>\n";
+    print _result_header( $query, 'Email a request' );
     if ($err) { _mail_compose_form( $query, $pem, $err, $keytok ); _csr_mail_followups( $query, $pem, $keytok ); }
     else      { _mail_preview_page( $query, $pem, $f, $keytok ); }
     page_foot( $query, new_query => 1 );
@@ -16897,7 +17027,7 @@ sub csr_mail_page
   if ( !$REQ_WRITE_OK )
   {
     page_head( $query, no_store => 1 );
-    print "<h1>Email a request</h1>\n";
+    print _result_header( $query, 'Email a request' );
     print page_banner( 'error', '&#9888; This request did not originate from the '
         . 'composer on this site, so nothing was sent. Please preview and send again.' );
     _mail_compose_form( $query, $pem, undef, $keytok );
@@ -16910,7 +17040,7 @@ sub csr_mail_page
   if ($err)
   {
     page_head( $query, no_store => 1 );
-    print "<h1>Email a request</h1>\n";
+    print _result_header( $query, 'Email a request' );
     _mail_compose_form( $query, $pem, $err, $keytok );
     _csr_mail_followups( $query, $pem, $keytok );
     page_foot( $query, new_query => 1 );
@@ -16924,7 +17054,7 @@ sub csr_mail_page
   if ( !$tok_ok )
   {
     page_head( $query, no_store => 1 );
-    print "<h1>Email a request</h1>\n";
+    print _result_header( $query, 'Email a request' );
     print page_banner( 'error', '&#9888; The request was not sent: ' . esc($tok_why) . '.' );
     _mail_preview_page( $query, $pem, $f, $keytok );
     page_foot( $query, new_query => 1 );
@@ -16935,7 +17065,7 @@ sub csr_mail_page
   email_log( $f, ( $sent ? 'ok' : 'error' ), $serr );
 
   page_head( $query, no_store => 1 );
-  print "<h1>Email a request</h1>\n";
+  print _result_header( $query, 'Email a request' );
   if ($sent)
   {
     print page_banner( 'ok', '&#10003; The request was sent to <code>'
@@ -17537,14 +17667,42 @@ sub _ssh_audit_db_dir {
     return length $d ? $d : '.';
 }
 
+# When the ratings table was generated, as epoch seconds: the "# generated:"
+# header gen_ssh_audit_db.pl writes on every successful fetch (ISO 8601, UTC).
+# This - not the file's mtime - is the age of the data: the table also ships in
+# the tarball and in the image, where the mtime is the install or build time.
+# Returns undef when the file or the header is missing or malformed.
+sub _ssh_audit_generated {
+    my $path = @_ ? shift : _ssh_audit_db_path();
+    open my $fh, '<', $path or return undef;
+    my $t;
+    while ( my $ln = <$fh> ) {
+        last if $. > 20 || $ln !~ /^\s*#/;         # header lines only
+        next unless $ln =~ /^#\s*generated\s*:\s*(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z\s*$/;
+        require Time::Local;
+        $t = eval { Time::Local::timegm( $6, $5, $4, $3, $2 - 1, $1 ) };
+        last;
+    }
+    close $fh;
+    return ( defined $t && $t > 0 ) ? $t : undef;
+}
+
 # Load and cache the ratings table. Returns ( \%db, \%meta ) where
 # $db{category}{algname} = { tier, since, reason } and %meta carries the header
 # provenance (generated, source, project).
+#
+# The cache is keyed on the file's path, mtime and size, so a table refreshed by
+# gen_ssh_audit_db.pl is picked up on the next request under mod_perl too (the
+# process outlives the weekly refresh), without re-reading it on every request.
 our ( %_SSH_AUDIT_DB, %_SSH_AUDIT_META, $_SSH_AUDIT_LOADED );
 sub _ssh_audit_db {
-    return ( \%_SSH_AUDIT_DB, \%_SSH_AUDIT_META ) if $_SSH_AUDIT_LOADED;
-    $_SSH_AUDIT_LOADED = 1;
     my $path = _ssh_audit_db_path();
+    my @st   = stat $path;
+    my $sig  = @st ? "$path|$st[9]|$st[7]" : "$path|-";
+    return ( \%_SSH_AUDIT_DB, \%_SSH_AUDIT_META )
+        if defined $_SSH_AUDIT_LOADED && $_SSH_AUDIT_LOADED eq $sig;
+    $_SSH_AUDIT_LOADED = $sig;
+    %_SSH_AUDIT_DB = (); %_SSH_AUDIT_META = ();
     open my $fh, '<', $path or return ( \%_SSH_AUDIT_DB, \%_SSH_AUDIT_META );
     while ( my $ln = <$fh> ) {
         chomp $ln;
@@ -17967,13 +18125,18 @@ sub _ssh_audit_rate {
     return ( \@rows, $worst // 'good', $unrated );
 }
 
+# CSS class for a rating tier (good / legacy / weak; anything else is neutral).
+# One place for the tier colours of the SSH cipher test, Key-tools and Cert-tools.
+sub _tier_class {
+    my $t = lc( shift // '' );
+    return $t eq 'good' ? 'tier-good' : $t eq 'legacy' ? 'tier-legacy' : $t eq 'weak' ? 'tier-weak' : 'tier-none';
+}
+
 # A coloured tier badge (good / legacy / weak), shared by the result page and
 # the ratings list.
 sub _ssh_audit_badge {
     my $tier = shift;
-    my %col = ( good => 'var(--color-success)', legacy => '#9a6700', weak => 'var(--color-danger)' );
-    my $c = $col{$tier} // 'var(--muted)';
-    return qq{<span style="color:$c;font-weight:600">} . esc($tier) . qq{</span>};
+    return qq{<span class="} . _tier_class($tier) . qq{">} . esc($tier) . qq{</span>};
 }
 
 # The SSH cipher test input form.
@@ -17987,16 +18150,16 @@ sub _form_ssh_audit {
     print qq{<p class="rev-detail">Connect to an SSH server and rate the host-key, key-exchange, }
         . qq{cipher and MAC algorithms it offers. Only the cleartext handshake is read &ndash; no }
         . qq{login is attempted. SSHv2 and SSHv1 are both detected.</p>\n};
-    print qq{<form method="post" action="/cgi-bin/} . esc($ProgName) . qq{" class="tool-form">\n};
-    print qq{<div class="conv-row"><label class="checkbox-label" style="margin:0">Host / IP: }
-        . qq{<input type="text" name="p_ssh_host" maxlength="255" class="pw-input" style="width:16em" }
+    print qq{<form method="post" action="/cgi-bin/} . esc($ProgName) . qq{">\n};
+    print qq{<div class="conv-row"><label class="checkbox-label inline-field">Host / IP: }
+        . qq{<input type="text" name="p_ssh_host" maxlength="255" class="pw-input" }
         . qq{placeholder="ssh01.rz.intern or 10.0.0.5" autocomplete="off"></label>}
-        . qq{ <label class="checkbox-label" style="margin:0">Port: }
-        . qq{<input type="text" name="p_ssh_port" maxlength="5" value="22" class="pw-input pw-sm" style="width:5em"></label></div>\n};
+        . qq{ <label class="checkbox-label inline-field">Port: }
+        . qq{<input type="text" name="p_ssh_port" maxlength="5" value="22" class="pw-input pw-port"></label></div>\n};
     print qq{<p class="rev-detail">Permitted ports: <code>} . esc( $SSH_AUDIT_PORTS // '22' ) . qq{</code>.</p>\n};
     print qq{<div class="conv-row">} . pdf_report_checkbox() . qq{</div>\n} if $HAVE_PDF;
     print qq{<div class="action-row">};
-    print $query->submit( -name => 'p_sshaudit', -value => 'Run test', -class => 'btn btn-primary' );
+    print $query->submit( -name => 'p_sshaudit', -value => 'Run test', -class => 'btn' );
     print qq{ <a class="btn" href="/cgi-bin/} . esc($ProgName) . qq{?ssh_ratings=1">View rating list</a></div>\n};
     print qq{</form>\n</div>\n};
 }
@@ -18013,14 +18176,14 @@ sub _ssh_audit_section {
       $names = [ @{$names}[ 0 .. $SSH_MAX_LIST_SHOWN - 1 ] ];
     }
     my ( $rows ) = _ssh_audit_rate( $cat, $names );
-    my $h = qq{<div class="conv-row conv-note" style="font-weight:600;margin-top:10px">} . esc($title) . qq{</div>\n};
+    my $h = qq{<div class="conv-row sub-title">} . esc($title) . qq{</div>\n};
     $h .= qq{<table class="kv"><tbody>\n};
     for my $r (@$rows) {
         $h .= qq{<tr><td><code>} . esc( $r->{name} ) . qq{</code></td>}
-            . qq{<td style="white-space:nowrap">} . _ssh_audit_badge( $r->{tier} ) . qq{</td>}
-            . qq{<td class="muted" style="font-size:12px">} . esc( $r->{reason} ) . qq{</td></tr>\n};
+            . qq{<td class="nowrap">} . _ssh_audit_badge( $r->{tier} ) . qq{</td>}
+            . qq{<td class="muted cell-note">} . esc( $r->{reason} ) . qq{</td></tr>\n};
     }
-    $h .= qq{<tr><td colspan="3" class="muted" style="font-size:12px">$more further name}
+    $h .= qq{<tr><td colspan="3" class="muted cell-note">$more further name}
         . ( $more == 1 ? '' : 's' ) . qq{ offered by the server not listed</td></tr>\n} if $more;
     $h .= qq{</tbody></table>\n};
     return $h;
@@ -18160,20 +18323,18 @@ sub _issue_notes_section {
     my ( $intro, $aff_label, @issues ) = @_;
     return '' unless @issues;
     $aff_label = 'algorithms' unless defined $aff_label && length $aff_label;
-    my %col = ( weak => 'var(--color-danger)', warn => '#9a6700' );
-    my $h = qq{<h3 style="margin:20px 0 4px;font-size:15px;border-bottom:1px solid #ccd3da;padding-bottom:3px">}
-          . qq{Security notes (} . scalar(@issues) . qq{)</h3>\n}
+    my $h = qq{<h3 class="result-subhead">Security notes (} . scalar(@issues) . qq{)</h3>\n}
           . qq{<p class="rev-detail">} . esc($intro) . qq{</p>\n};
     for my $i (@issues) {
-        my $c = $col{ $i->{sev} } // 'var(--muted)';
-        $h .= qq{<div class="conv-note" style="border-left:3px solid $c;padding:8px 10px;margin:8px 0">\n}
-            . qq{<div style="font-weight:600;color:$c">} . esc( $i->{title} ) . qq{</div>\n}
-            . qq{<div class="rev-detail" style="margin:3px 0">} . esc( $i->{desc} ) . qq{</div>\n}
-            . qq{<div style="margin:3px 0"><span class="muted" style="font-size:12px">Affected $aff_label:</span><br>}
+        my $sev = ( ( $i->{sev} // '' ) eq 'weak' ) ? 'weak' : 'warn';
+        $h .= qq{<div class="sec-note sec-note--$sev">\n}
+            . qq{<div class="sec-note-title">} . esc( $i->{title} ) . qq{</div>\n}
+            . qq{<div class="rev-detail sec-note-line">} . esc( $i->{desc} ) . qq{</div>\n}
+            . qq{<div class="sec-note-line"><span class="muted cell-note">Affected $aff_label:</span><br>}
             . join( '<br>', map { '<code>' . esc($_) . '</code>' } @{ $i->{affected} } ) . qq{</div>\n}
-            . qq{<div class="rev-detail" style="margin:3px 0"><strong>Solution:</strong> } . esc( $i->{sol} ) . qq{</div>\n};
+            . qq{<div class="rev-detail sec-note-line"><strong>Solution:</strong> } . esc( $i->{sol} ) . qq{</div>\n};
         if ( $i->{refs} && @{ $i->{refs} } ) {
-            $h .= qq{<div class="rev-detail" style="margin:3px 0"><strong>References:</strong><br>}
+            $h .= qq{<div class="rev-detail sec-note-line"><strong>References:</strong><br>}
                 . join( '<br>', map {
                       my ( $t, $u ) = @$_;
                       qq{<a href="} . esc($u) . qq{" target="_blank" rel="noopener noreferrer">} . esc($t) . qq{</a>}
@@ -18199,8 +18360,8 @@ sub _ssh_audit_issue_section {
 sub ssh_audit_page {
     my $query = shift;
     page_head( $query, no_store => 1 );
-    print _result_topnav($query);
-    print qq{<div class="tool-section">\n<h2 class="tool-section-title">SSH cipher test</h2>\n};
+    print _result_header( $query, 'SSH cipher test' );
+    print qq{<div class="tool-section">\n<h2 class="tool-section-title">Scan result</h2>\n};
     my $fail = sub {
         print qq{<div class="cert-error">} . esc( $_[0] ) . qq{</div>\n</div>\n};
         page_foot( $query, new_query => 1 );
@@ -18257,13 +18418,13 @@ sub ssh_audit_page {
 
     if ( ( $res->{proto} // '' ) =~ /^1(\.99)?$/ ) {
         my ( $rows, $tier ) = _ssh_audit_rate( 'ssh1', ['protocol'] );
-        print qq{<div class="cert-error" style="margin-top:10px">} . _ssh_audit_badge('weak')
+        print qq{<div class="cert-error ssh-v1-warn">} . _ssh_audit_badge('weak')
             . qq{ &ndash; } . esc( $rows->[0]{reason} ) . qq{</div>\n};
     }
     my $proto = $res->{proto} // '';
     my $both  = $proto eq '1.99';
     my $subhdr = sub {
-        qq{<h3 style="margin:18px 0 2px;font-size:15px;border-bottom:1px solid #ccd3da;padding-bottom:3px">}
+        qq{<h3 class="result-subhead">}
             . esc( $_[0] ) . qq{</h3>\n};
     };
     if ( $proto eq '1' ) {
@@ -18316,7 +18477,7 @@ sub ssh_audit_page {
     my $unote = $unrated
         ? " ($unrated algorithm" . ( $unrated == 1 ? '' : 's' ) . ' not in the ratings table - unrated)'
         : '';
-    print qq{<p class="conv-row" style="margin-top:12px"><strong>Result:</strong> }
+    print qq{<p class="conv-row ssh-result"><strong>Result:</strong> }
         . _ssh_audit_badge($worst) . qq{ &ndash; } . esc( $label{$worst} . $unote ) . qq{</p>\n};
 
     # Optional PDF report of this scan (same token/download flow as the cert report).
@@ -18340,7 +18501,7 @@ sub ssh_audit_page {
             my $tok = conv_bundle_store( { pdf => $bytes, cn => $hn, pdf_name => "ssh-cipher-report-$hn" } );
             if ( defined $tok ) {
                 my $url = '/cgi-bin/' . esc($ProgName) . '?pdf=' . $tok;
-                print qq{<div class="action-row"><a class="btn btn-primary" href="$url">Export PDF</a> }
+                print qq{<div class="action-row"><a class="btn" href="$url">Export PDF</a> }
                     . qq{<span class="rev-detail">Full report of this scan: algorithms, ratings and security notes.</span></div>\n};
             }
         }
@@ -18349,7 +18510,7 @@ sub ssh_audit_page {
     # Ratings-table provenance footnote.
     my ( undef, $meta ) = _ssh_audit_db();
     if ( $meta->{generated} || $meta->{'source-project'} ) {
-        print qq{<p class="rev-detail" style="margin-top:14px;border-top:0.5px solid var(--border);padding-top:8px">}
+        print qq{<p class="rev-detail ssh-db-foot">}
             . qq{Ratings table: generated } . esc( $meta->{generated} // '?' )
             . ( $meta->{'source-project'} ? ' from ' . esc( $meta->{'source-project'} ) : '' )
             . qq{. <a href="/cgi-bin/} . esc($ProgName) . qq{?ssh_ratings=1">View full list</a>.</p>\n};
@@ -18363,7 +18524,7 @@ sub ssh_audit_page {
 sub ssh_audit_ratings_page {
     my $query = shift;
     page_head( $query, no_store => 1 );
-    print _result_topnav($query);
+    print _result_header( $query, 'SSH cipher test' );
     my ( $db, $meta ) = _ssh_audit_db();
     print qq{<div class="tool-section">\n<h2 class="tool-section-title">SSH algorithm rating list</h2>\n};
     unless ( %$db ) {
@@ -18378,13 +18539,13 @@ sub ssh_audit_ratings_page {
                   mac => 'MACs', ssh1 => 'SSHv1' );
     for my $cat (qw( key kex enc mac ssh1 )) {
         next unless $db->{$cat};
-        print qq{<div class="conv-row conv-note" style="font-weight:600;margin-top:12px">} . esc( $title{$cat} ) . qq{</div>\n};
+        print qq{<div class="conv-row sub-title">} . esc( $title{$cat} ) . qq{</div>\n};
         print qq{<table class="kv"><tbody>\n};
         for my $alg ( sort keys %{ $db->{$cat} } ) {
             my $e = $db->{$cat}{$alg};
             print qq{<tr><td><code>} . esc($alg) . qq{</code></td>}
-                . qq{<td style="white-space:nowrap">} . _ssh_audit_badge( $e->{tier} ) . qq{</td>}
-                . qq{<td class="muted" style="font-size:12px">} . esc( $e->{reason} ) . qq{</td></tr>\n};
+                . qq{<td class="nowrap">} . _ssh_audit_badge( $e->{tier} ) . qq{</td>}
+                . qq{<td class="muted cell-note">} . esc( $e->{reason} ) . qq{</td></tr>\n};
         }
         print qq{</tbody></table>\n};
     }
@@ -18625,7 +18786,7 @@ sub _form_sshkey
   print qq{<p class="rev-detail">Load an OpenSSH or PuTTY key (public or private) and inspect it }
       . qq{&ndash; key type, size, comment, fingerprints and the public key. Encrypted private }
       . qq{keys and PPK v3 need the passphrase; nothing is uploaded or stored.</p>\n};
-  print $query->start_multipart_form( -method => 'POST' );
+  print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_sshkey_decode" value="1">\n};
   print qq{<div class="file-row"><label for="p_sshkey_dfile">Key file: </label>}
       . qq{<input type="file" name="p_sshkey_dfile" id="p_sshkey_dfile"></div>\n};
@@ -18656,7 +18817,7 @@ sub _form_sshkey
       if defined $SSH_KEYTYPE_ADVISORY && length $SSH_KEYTYPE_ADVISORY;
   print qq{<div class="ssh-note">} . $SSH_DEFAULT_NOTE . qq{</div>\n}
       if defined $SSH_DEFAULT_NOTE && length $SSH_DEFAULT_NOTE;
-  print $query->start_form( -method => 'POST' );
+  print $query->start_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_sshkey_gen" value="1">\n};
   print qq{<div class="file-row"><label for="p_ssh_type">Key type: </label>}
       . qq{<select name="p_ssh_type" id="p_ssh_type">}
@@ -18683,12 +18844,12 @@ sub _form_sshkey
       . qq{<option value="3072">3072</option>}
       . qq{<option value="4096" selected>4096</option></select></div>\n};
   # Deprecation / interoperability warnings (revealed by JS for the selected type).
-  print qq{<div class="conv-caution ssh-warn" id="ssh-warn-ed448" hidden>}
+  print qq{<div class="conv-caution" id="ssh-warn-ed448" hidden>}
       . esc( 'Ed448 is a standard SSH key type (RFC 8709) supported by PuTTY / Pageant, '
            . 'but OpenSSH does not implement ssh-ed448 (as of 2026). The .ppk works with '
            . 'PuTTY; the private key is provided as a PKCS#8 PEM for OpenSSL and other '
            . 'libraries that accept Ed448.' ) . qq{</div>\n};
-  print qq{<div class="conv-caution ssh-warn" id="ssh-warn-dsa" hidden>}
+  print qq{<div class="conv-caution" id="ssh-warn-dsa" hidden>}
       . esc( 'DSA (ssh-dss) is obsolete and weak: OpenSSH disabled it by default in '
            . '7.0 (2015) and removed it entirely in 10.0 (2025). It is fixed at 1024 '
            . 'bits. Generate it only for legacy systems that still require ssh-dss.' )
@@ -18751,7 +18912,7 @@ SSHJS
   my $cv_from = $query->param('cv_from');
   $cv_from = ( defined $cv_from && $cv_from =~ /\A[a-f0-9]{32}\z/ ) ? $cv_from : undef;
   my $loaded = defined $cv_from;
-  print $query->start_multipart_form( -method => 'POST' );
+  print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_sshkey_conv" value="1">\n};
   if ($loaded)
   {
@@ -18800,7 +18961,7 @@ sub _sshkey_err
   my ( $query, $msg ) = @_;
   $msg =~ s/\s+$//;
   page_head( $query, no_store => 1 );
-  print "<h1>SSH Key-tools</h1>\n";
+  print _result_header( $query, 'SSH Key-tools' );
   print qq{<div class="tool-section"><div class="cert-error">} . esc($msg) . qq{</div>\n}
       . qq{<p class="rev-detail"><a class="btn" href="} . _tool_url('sshkey')
       . qq{">Back to SSH Key-tools</a></p></div>\n};
@@ -18960,8 +19121,7 @@ sub sshkey_result_page
   } );
 
   page_head( $query, no_store => 1 );
-  print _tool_topnav( $query, 'sshkey' );
-  print "<h1>SSH key ready</h1>\n";
+  print _result_header( $query, 'SSH key ready' );
   print qq{<div class="tool-section conv-section">\n};
   print qq{<div class="conv-caution">The <strong>private key</strong> files below contain your }
       . qq{key material. They are built on demand and streamed only to you over this HTTPS }
@@ -18984,7 +19144,7 @@ sub sshkey_result_page
     return;
   }
 
-  print $query->start_form( -method => 'POST' );
+  print $query->start_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_allowconv" value="1">\n};
   print qq{<input type="hidden" name="cv_token" value="$tok">\n};
   my $item = sub {
@@ -19061,8 +19221,7 @@ sub _sshkey_result_section
     my ( $tier, $sbits, $note ) = _ssh_rate_from_meta( $meta->{alg}, $meta->{size} );
     if ( defined $tier )
     {
-      my %col = ( good => 'var(--color-success)', legacy => '#9a6700', weak => 'var(--color-danger)' );
-      my $txt = qq{<span style="color:$col{$tier};font-weight:600">} . esc($tier) . qq{</span>};
+      my $txt = qq{<span class="} . _tier_class($tier) . qq{">} . esc($tier) . qq{</span>};
       $txt .= qq{ &ndash; ~${sbits}-bit security} if $sbits;
       $txt .= qq{ <span class="muted">($note)</span>} if defined $note && length $note;
       push @rows, [ 'Rating', $txt ];
@@ -19083,8 +19242,8 @@ sub _sshkey_result_section
   push @rows, [ 'Key derivation', esc( $meta->{kdf} ) ] if defined $meta->{kdf};
   if ( defined $meta->{mac} )
   {
-    my %mt = ( ok         => '<span style="color:var(--color-success)">OK &ndash; verified</span>',
-               failed     => '<span style="color:var(--color-danger)">verification failed</span>',
+    my %mt = ( ok         => '<span class="t-ok">OK &ndash; verified</span>',
+               failed     => '<span class="t-bad">verification failed</span>',
                unverified => '<span class="muted">not verified (passphrase needed)</span>' );
     push @rows, [ 'Private-MAC', $mt{ $meta->{mac} } // esc( $meta->{mac} ) ];
   }
@@ -19217,7 +19376,7 @@ sub sshkey_decode_page
   return _sshkey_err( $query, 'Could not decode any key from the input.' ) unless @items;
 
   page_head( $query, no_store => 1 );
-  print _tool_topnav( $query, 'sshkey' );
+  print _result_header( $query, 'SSH Key-tools' );
 
   my $multi = ( @items > 1 );
   if ( $multi )
@@ -19238,7 +19397,7 @@ sub sshkey_decode_page
 
   for my $e ( @errs )
   {
-    print qq{<p class="rev-detail" style="color:var(--color-danger)">&#9888; } . esc($e) . qq{</p>\n};
+    print qq{<p class="rev-detail note-bad">&#9888; } . esc($e) . qq{</p>\n};
   }
 
   # One copy-public-key handler wires every "Copy public key" button on the page.
@@ -19335,14 +19494,14 @@ sub _sshcert_opt_row {
     my ( $name, $inner, $data ) = @$o;
     $data = '' unless defined $data;
     my $hex = length $data
-        ? qq{<code class="ssh-mp">0x} . unpack( 'H*', $data ) . qq{</code> }
+        ? qq{<code>0x} . unpack( 'H*', $data ) . qq{</code> }
           . qq{<span class="muted">(} . length($data) . qq{ bytes)</span>}
         : undef;
     my $val;
     if ( ! $known->{$name} ) {
         $val  = $hex // qq{<span class="muted">(no data)</span>};
         $val .= $is_crit
-            ? qq{ <span style="color:var(--color-danger);font-weight:600">&#9888; unknown &ndash; certificate will be rejected</span>}
+            ? qq{ <span class="tier-weak">&#9888; unknown &ndash; certificate will be rejected</span>}
             : qq{ <span class="muted">&#9888; unknown &ndash; ignored</span>};
     }
     elsif ( defined $inner && length $inner ) { $val = esc($inner); }
@@ -19587,9 +19746,7 @@ sub _ssh_cert_utc {
 # Tier colour + label HTML (shared with the key tiles' palette).
 sub _ssh_cert_tier_html {
     my ( $tier, $extra ) = @_;
-    my %col = ( good => 'var(--color-success)', legacy => '#9a6700', weak => 'var(--color-danger)' );
-    my $c = $col{$tier} // 'inherit';
-    my $h = qq{<span style="color:$c;font-weight:600">} . esc( ucfirst $tier ) . qq{</span>};
+    my $h = qq{<span class="} . _tier_class($tier) . qq{">} . esc( ucfirst $tier ) . qq{</span>};
     $h .= qq{ <span class="muted">(} . esc($extra) . qq{)</span>} if defined $extra && length $extra;
     return $h;
 }
@@ -19643,9 +19800,9 @@ sub _sshcert_result_section {
              : 'unknown (' . $c->{role} . ')';
     my $va_txt = $c->{va_max} ? 'always' : _ssh_cert_utc( $c->{valid_after}  ? $c->{valid_after}->numify  : 0 );
     my $vb_txt = $c->{vb_max} ? 'forever (no expiry)' : _ssh_cert_utc( $c->{valid_before} ? $c->{valid_before}->numify : undef );
-    my %vcol = ( valid => 'var(--color-success)', expired => 'var(--color-danger)', notyet => '#9a6700' );
+    my %vcls = ( valid => 'tier-good', expired => 'tier-weak', notyet => 'tier-legacy' );
     my %vtxt = ( valid => 'currently valid', expired => 'EXPIRED', notyet => 'not yet valid' );
-    my $vstat = qq{<span style="color:$vcol{$validity};font-weight:600">} . $vtxt{$validity} . qq{</span>};
+    my $vstat = qq{<span class="$vcls{$validity}">} . $vtxt{$validity} . qq{</span>};
 
     my @rows;
     push @rows, [ 'Certificate type', '<code>' . esc( $c->{type} ) . '</code>' ];
@@ -19706,16 +19863,16 @@ sub _sshcert_result_section {
         push @srows, [ 'Algorithm rating', _ssh_cert_tier_html( $sig_tier, $sig_reason ) . $flag ];
     }
     push @srows, [ 'Signature size', length( $c->{sig_raw} ) . ' bytes' ];
-    my %vr = ( valid       => '<span style="color:var(--color-success);font-weight:600">VALID</span> &ndash; the signature matches the embedded CA key',
-               failed      => '<span style="color:var(--color-danger);font-weight:600">FAILED</span> &ndash; the signature does not match the embedded CA key',
+    my %vr = ( valid       => '<span class="tier-good">VALID</span> &ndash; the signature matches the embedded CA key',
+               failed      => '<span class="tier-weak">FAILED</span> &ndash; the signature does not match the embedded CA key',
                unsupported => '<span class="muted">not checked (CA key type <code>' . esc($ca_alg) . '</code> not supported for verification)</span>' );
     push @srows, [ 'Verification', $vr{$verify} ];
     if ( defined $trust ) {
         my $th = $trust eq 'trusted'
-          ? '<span style="color:var(--color-success);font-weight:600">in your trusted set</span>'
+          ? '<span class="tier-good">in your trusted set</span>'
               . ( $trust_match->{comment} ? ' &ndash; ' . esc( $trust_match->{comment} ) : '' )
               . ' <span class="muted">(' . esc( $trust_match->{fp256} ) . ')</span>'
-          : '<span style="color:#9a6700;font-weight:600">unknown CA</span> '
+          : '<span class="tier-legacy">unknown CA</span> '
               . '<span class="muted">&ndash; not in the trusted set you provided</span>';
         push @srows, [ 'CA trust', $th ];
     }
@@ -19754,7 +19911,7 @@ sub _sshcert_pubkey_block {
     }
     for my $p ( @{ $k->{params} } ) {
         my $lab = length $p->[0] ? $p->[0] : '&nbsp;';
-        push @rows, [ $lab, '<code class="ssh-mp">' . esc( $p->[1] ) . '</code>' ];
+        push @rows, [ $lab, '<code>' . esc( $p->[1] ) . '</code>' ];
     }
     push @rows, [ 'Fingerprint (SHA256)', '<code>' . esc( $k->{fp256} ) . '</code>' ];
     push @rows, [ 'Fingerprint (MD5)',    '<code>' . esc( $k->{fpmd5} ) . '</code>' ];
@@ -19900,7 +20057,7 @@ sub sshcert_decode_page
     }
 
     page_head( $query, no_store => 1 );
-    print _tool_topnav( $query, 'sshcert' );
+    print _result_header( $query, 'SSH Cert-tools' );
 
     my $multi = ( @items > 1 );
     print qq{<p class="rev-detail">Decoded } . scalar(@items) . qq{ certificates}
@@ -19908,7 +20065,7 @@ sub sshcert_decode_page
         . qq{.</p>\n} if $multi;
 
     if ( $ca_warn ) {
-        print qq{<p class="rev-detail" style="color:#9a6700">&#9888; } . esc($ca_warn) . qq{</p>\n};
+        print qq{<p class="rev-detail note-warn">&#9888; } . esc($ca_warn) . qq{</p>\n};
     }
     elsif ( $trusted && @items ) {
         print qq{<p class="rev-detail">Checking the signing CA against } . scalar(@$trusted)
@@ -19931,7 +20088,7 @@ sub sshcert_decode_page
 
     for my $e ( @errs )
     {
-        print qq{<p class="rev-detail" style="color:var(--color-danger)">&#9888; } . esc($e) . qq{</p>\n};
+        print qq{<p class="rev-detail note-bad">&#9888; } . esc($e) . qq{</p>\n};
     }
 
     # Copy-public-key handler (same contract as the SSH Key-tools page).
@@ -19960,7 +20117,7 @@ sub _sshcert_err
     my ( $query, $msg ) = @_;
     $msg =~ s/\s+$//;
     page_head( $query, no_store => 1 );
-    print "<h1>SSH Cert-tools</h1>\n";
+    print _result_header( $query, 'SSH Cert-tools' );
     print qq{<div class="tool-section"><div class="cert-error">} . esc($msg) . qq{</div>\n}
         . qq{<p class="rev-detail"><a class="btn" href="} . _tool_url('sshcert')
         . qq{">Back to SSH Cert-tools</a></p></div>\n};
@@ -19986,7 +20143,7 @@ sub _form_sshcert
         . qq{(<code>*-cert-v01\@openssh.com</code>, e.g. an <code>id_*-cert.pub</code>) and inspect it in full }
         . qq{&ndash; subject key, serial, principals, validity, critical options and extensions, the signing CA, }
         . qq{and a security rating with signature verification. Nothing is uploaded or stored.</p>\n};
-    print $query->start_multipart_form( -method => 'POST' );
+    print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
     print qq{<input type="hidden" name="p_sshcert_decode" value="1">\n};
     print qq{<div class="file-row"><label for="p_sshcert_dfile">Certificate file: </label>}
         . qq{<input type="file" name="p_sshcert_dfile" id="p_sshcert_dfile"></div>\n};
@@ -20031,7 +20188,7 @@ sub handle_download
     # Styled page (HTTP 200, see below) rather than a text/plain 403 that Apache
     # would wrap in its own raw ErrorDocument.
     page_head( $query, no_store => 1 );
-    print "<h1>Conversion unavailable</h1>\n";
+    print _result_header( $query, 'Conversion unavailable' );
     print qq{<div class="tool-section conv-section">\n}
         . qq{<div class="conv-caution">}
         . esc( 'Conversion and download are only available over HTTPS with '
@@ -20053,7 +20210,7 @@ sub handle_download
     # its own raw ErrorDocument) instead of a bare text/plain 400. The key is
     # held server-side only briefly (TTL), so an old download link lands here.
     page_head( $query, no_store => 1 );
-    print "<h1>Download session expired</h1>\n";
+    print _result_header( $query, 'Download session expired' );
     print qq{<div class="tool-section conv-section">\n}
         . qq{<div class="conv-caution">}
         . esc( 'This download link has expired or is no longer valid. For '
@@ -20076,7 +20233,7 @@ sub handle_download
     unless ( $s && ref $s eq 'HASH' )
     {
       page_head( $query, no_store => 1 );
-      print "<h1>Download session expired</h1>\n";
+      print _result_header( $query, 'Download session expired' );
       print qq{<div class="tool-section conv-section"><div class="conv-caution">}
           . esc( 'This download link has expired or is no longer valid. SSH key '
                . 'material is kept on the server only for a short time.' )
@@ -20113,7 +20270,7 @@ sub handle_download
     unless ( defined $pw && length $pw )
     {
       page_head( $query, no_store => 1 );
-      print "<h1>Password required</h1>\n";
+      print _result_header( $query, 'Password required' );
       print qq{<div class="tool-section conv-section">\n}
           . qq{<div class="conv-caution">}
           . esc( 'Enter a password for the encrypted private key before '
@@ -20170,7 +20327,7 @@ sub handle_download
     # Render a proper, styled error page (HTTP 200 so Apache does not replace
     # it with its own ErrorDocument), rather than a bare text/plain 400.
     page_head( $query, no_store => 1 );
-    print "<h1>Conversion failed</h1>\n";
+    print _result_header( $query, 'Conversion failed' );
     print qq{<div class="tool-section conv-section">\n}
         . qq{<div class="conv-caution">}
         . esc( 'Conversion failed: ' . ( $err || 'empty output' ) )
@@ -20267,7 +20424,7 @@ sub conversion_panel
         . qq{intermediate certificate is missing.</div>\n};
   }
 
-  print $query->start_form( -method => 'POST' );
+  print $query->start_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_allowconv" value="1">\n};
   print qq{<input type="hidden" name="cv_token" value="$cv_token">\n};
   print qq{<div class="conv-invalid" role="alert" aria-live="assertive"></div>\n};
@@ -20333,7 +20490,7 @@ sub conversion_panel
   if ( $HAVE_OPENSSL || $HAVE_KEYTOOL || $HAVE_JKS_PERL )
   {
     my $id_cn = ( defined $c->{cn} && length $c->{cn} ) ? $c->{cn} : 'this certificate';
-    print qq{<div class="conv-row conv-note"><strong>Store exports below carry one identity:</strong> }
+    print qq{<div class="conv-row"><strong>Store exports below carry one identity:</strong> }
         . esc($id_cn)
         . ( ( defined $src_alias && length $src_alias )
             ? qq{ (source alias <code>} . esc($src_alias) . qq{</code>)} : '' )
@@ -20347,9 +20504,9 @@ sub conversion_panel
   if ($HAVE_OPENSSL)
   {
     print qq{<div class="conv-block"><span class="conv-label">PKCS#12 / PFX</span>\n};
-    print qq{<div class="conv-row"><label class="checkbox-label" style="margin:0">PFX password: }
+    print qq{<div class="conv-row"><label class="checkbox-label inline-field">PFX password: }
         . qq{<input type="password" name="out_pfxpass" maxlength="256" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" class="pw-input pw-sm"></label>}
-        . qq{ <label class="checkbox-label" style="margin:0">Alias: }
+        . qq{ <label class="checkbox-label inline-field">Alias: }
         . qq{<input type="text" name="out_pfxalias" maxlength="255" value="$alias_def" class="pw-input pw-sm conv-alias"></label></div>\n};
     $item->( 'pfx', 'Build PFX (no root)', 'PKCS#12 with key + leaf + intermediates, without the root (<code>.pfx</code>).' );
     $item->( 'pfx_root', 'Build PFX (with root)', 'PKCS#12 including the root certificate (<code>.pfx</code>).' )
@@ -20364,11 +20521,11 @@ sub conversion_panel
   if ( ( $HAVE_OPENSSL && $HAVE_KEYTOOL ) || $HAVE_JKS_PERL )
   {
     print qq{<div class="conv-block"><span class="conv-label">Java KeyStore</span>\n};
-    print qq{<div class="conv-row"><label class="checkbox-label" style="margin:0">Keystore password: }
+    print qq{<div class="conv-row"><label class="checkbox-label inline-field">Keystore password: }
         . qq{<input type="password" name="out_jkspass" maxlength="256" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" class="pw-input pw-sm"></label>}
-        . qq{ <label class="checkbox-label" style="margin:0">Alias: }
+        . qq{ <label class="checkbox-label inline-field">Alias: }
         . qq{<input type="text" name="out_jksalias" maxlength="255" value="$alias_def" class="pw-input pw-sm conv-alias"></label>}
-        . qq{ <label class="checkbox-label" style="margin:0">Format: }
+        . qq{ <label class="checkbox-label inline-field">Format: }
         . qq{<select name="out_jksfmt" class="pw-input pw-sm">}
         . qq{<option value="JKS" selected>JKS</option>}
         . qq{<option value="JCEKS">JCEKS</option></select></label></div>\n};
@@ -20376,7 +20533,7 @@ sub conversion_panel
     $item->( 'jks', 'Build keystore (no root)', 'Java KeyStore (<code>.jks</code>) or <code>.jceks</code> with key + leaf + intermediates. Password min. 6 chars.' );
     $item->( 'jks_root', 'Build keystore (with root)', 'Keystore including the root certificate.' )
         if $has_root;
-    print qq{<div class="conv-row conv-note">Note: <code>.jks</code> and <code>.jceks</code> are the legacy }
+    print qq{<div class="conv-row">Note: <code>.jks</code> and <code>.jceks</code> are the legacy }
         . qq{Sun keystore formats. On Java 8+ the <code>.p12</code> above also loads directly as a keystore }
         . qq{of type <code>PKCS12</code>.</div>\n};
     print qq{</div>\n};
@@ -23276,7 +23433,7 @@ sub trust_section
       }
     }
     my $head = $multi
-        ? qq{<p class="rev-detail" style="margin:.7em 0 .2em"><strong>}
+        ? qq{<p class="rev-detail chain-name"><strong>}
           . esc( chain_label( $leaf->{cn} ) || 'certificate' ) . qq{</strong></p>\n}
         : '';
     # Finalise the revocation dimension for the Overall assessment: fold the live
@@ -23368,8 +23525,7 @@ sub trust_section
 if ( my $cgierr = $query->cgi_error )
 {
   page_head( $query, no_store => 1 );
-  print "<h1>Request too large</h1>\n";
-  print _result_topnav($query);
+  print _result_header( $query, 'Request too large' );
   my $mb = sprintf( '%.1f', $MAX_POST / ( 1024 * 1024 ) );
   print page_banner( 'error',
       '&#9888; ' . esc($cgierr) . ' &ndash; the request exceeds the '
@@ -23502,7 +23658,7 @@ if ( length $CHECK_HOST > $HOSTLIST_MAX_BYTES )
   $CHECK_HOST =~ s/[\xC0-\xF7][\x80-\xBF]{0,2}\z//;     # no partial UTF-8 sequence
 }
 
-# strict identity (SAN only, no CN fallback) and the optional validation purpose
+# strict identity (hide the CN reference note) and the optional validation purpose
 $IDENTITY_STRICT = $query->param('p_strict_identity') ? 1 : 0;
 $CHECK_PURPOSE = $query->param('p_purpose');
 $CHECK_PURPOSE = '' unless defined $CHECK_PURPOSE && $PURPOSE_OID{$CHECK_PURPOSE};
@@ -23524,8 +23680,7 @@ if ( defined $pfx_name && length $pfx_name )
   # PKCS#12 / PFX decode (HTTPS only - contains a private key)             #
   #-----------------------------------------------------------------------#
   page_head( $query, no_store => 1 );
-  print "<h1>PKCS#12 / PFX decode</h1>\n";
-  print _result_topnav($query);
+  print _result_header( $query, 'PKCS#12 / PFX decode' );
 
   if ( !is_https($query) )
   {
@@ -23605,8 +23760,7 @@ elsif ( length( $query->param('p_jks') // '' ) )
   #   the download panel is additionally gated by "Allow conversion".      #
   #-----------------------------------------------------------------------#
   page_head( $query, no_store => 1 );
-  print "<h1>Java KeyStore (JKS / JCEKS) import</h1>\n";
-  print _result_topnav($query);
+  print _result_header( $query, 'Java KeyStore (JKS / JCEKS) import' );
 
   if ( !$HAVE_KEYTOOL && !$HAVE_JKS_PERL )
   {
@@ -23736,11 +23890,10 @@ elsif ( length( $query->param('p_jks') // '' ) )
 elsif ( length( $query->param('p_host') // '' ) )
 {
   #-----------------------------------------------------------------------#
-  # Online certificate check: fetch and decode a live server's chain.     #
+  # "Check a live server": fetch and decode a live server's chain.          #
   #-----------------------------------------------------------------------#
   page_head( $query, no_store => 1 );
-  print "<h1>Online certificate check</h1>\n";
-  print _result_topnav($query);
+  print _result_header( $query, 'Check a live server' );
 
   if ( !$ENABLE_ONLINE_CHECK )
   {
@@ -23928,10 +24081,9 @@ elsif ( defined $cert_in && length $cert_in )
 
   # no-store header whenever private-key material is involved
   page_head( $query, no_store => ( @key_blocks ? 1 : 0 ) );
-  print( $REQ_TOOL eq 'cisco'
-       ? "<h1>Cisco configuration &ndash; extracted certificates</h1>\n"
-       : "<h1>PEM CER Decode &ndash; Public Key</h1>\n" );
-  print _result_topnav($query);
+  print _result_header( $query, $REQ_TOOL eq 'cisco'
+                                ? 'Cisco configuration &ndash; extracted certificates'
+                                : 'Decode PEM / DER' );
 
   # Arrived here from "Cancel" on the New CSR screen: only the certificate was
   # carried back, so flag that any private key / password-protected material of

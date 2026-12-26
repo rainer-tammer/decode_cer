@@ -327,13 +327,18 @@ cannot silently change existing verdicts).
 | CT / SCT | `_sct_entries`, `_sct_verify`, `_sct_badge`, `_ct_logs`, `ct_policy_verdict`, `_ct_policy_badge` | display only; section 9 |
 | CMS / PKCS#7 | `cms_summary`, `_cms_*`, `cms_decode_page` | BER -> DER fallback via `openssl cms -cmsout` |
 | Cisco config extractor | `_cisco_extract_certs`, `_cisco_to_pem`, `_form_cisco` | unpacks hex-DER certs from an IOS / IOS-XE / ASA config; the resulting PEM is appended to `$cert_in` and flows through the normal `decode_one` pipeline (no dedicated result page) |
-| CSR generate | `csr_form_page`, `csr_generate_page`, `csr_build`, `_csr_newkey` | `openssl` for key + request |
-| CSR mail | `csr_mail_page`, `_mail_build`, `smtp_send`, token helpers | opt-in `$ALLOW_CSR_MAIL` |
+| CSR generate | `csr_form_page`, `csr_generate_page`, `csr_build`, `_csr_newkey`, `_csr_result_render`, `csr_result_page` | `openssl` for key + request; `_csr_result_render` draws the result page and `csr_result_page` re-renders it from the posted PEM without generating again (the *Back to the generated CSR* button) |
+| CSR mail | `csr_mail_page`, `_mail_build`, `smtp_send`, `_csr_mail_followups`, `_csr_mail_key_panel`, `_csr_key_tok_state`, token helpers | opt-in `$ALLOW_CSR_MAIL`; the key-bundle token (`p_mail_keytok`) is threaded through compose, preview and send so the key panel stays available |
 | PKCS#12 | `decode_pfx`, `pfx_components`, `make_pfx` | HTTPS only; `Crypt::OpenSSL::PKCS12` + `openssl` |
-| Java KeyStore | `decode_jks`, `jks_list`, `jks_extract_key` | HTTPS only; shells `keytool` |
+| Java KeyStore | `decode_jks`, `jks_list`, `jks_extract_key`, `_jks_engine`, `_jks_parse`, `_jks_build`, `make_jks_perl` | HTTPS only; two engines selectable per request: the built-in pure-Perl one (CryptX, no Java) and the `keytool` bridge |
 | Key conversion | `conversion_panel`, `key_convert_file`, `key_to_pkcs8`, `chain_to_p7b_der` | downloads gated; conv temp dir |
 | Online check | `online_fetch_chain`, `openssl_sclient`, `_parse_sclient_*` | opt-in `$ENABLE_ONLINE_CHECK` |
-| Cipher rating | `tls_enumerate`, `tls_enum_section`, `_rate_suite`, `_cipher_rating_summary` | Mozilla policy JSON (parsed once, memoised); the `_cipher_attrs` suite classifier is memoised by name |
+| Cipher rating | `tls_enumerate`, `tls_enum_section`, `_rate_suite`, `_cipher_rating_summary`, `_tls_enum_partial_text` | Mozilla policy JSON (parsed once, memoised); the `_cipher_attrs` suite classifier is memoised by name; each protocol row carries `partial` (`cap` / `budget`) when its suite list may be incomplete, and a protocol the time budget no longer covered has status `skipped` |
+| Grouped security notes | `_issue_notes_section`, `_tls_issue_defs`, `_tls_issues`, `_tls_leaf_sig_info`, `_tls_issue_section`, `_ssh_audit_issue_defs`, `_ssh_audit_issues`, `_ssh_audit_issue_section` | one renderer for both tools; the `*_issue_defs` tables hold the reviewed descriptions, the detection is driven by `_cipher_attrs` (TLS) and the rating table (SSH); advisory only |
+| SSH Key-tools | `sshkey_result_page`, `sshkey_decode_page`, `_ssh_load_any`, `_ssh_emit`, `_ssh_decode_meta`, `_ssh_key_rating` | CryptX only, no `ssh-keygen`; OpenSSH + PuTTY `.ppk` v2/v3; HTTPS only for private keys |
+| Reference data | `_form_refdata`, `_primed_data_status`, `_primed_data_alerts`, `_ssh_audit_generated` | one row per dataset (`off` / `missing` / `stale` / `ok`); a row with a `stamp` code ref takes its age from the data's own timestamp (SSH ratings: the `# generated:` header) instead of the mtime; only `alert` rows feed the tiles warning box |
+| SSH cipher test | `ssh_audit_page`, `ssh_audit_ratings_page`, `_ssh_audit_probe`, `_ssh_audit_parse_kexinit`, `_ssh_audit_rate`, `_ssh_audit_db` (cache keyed on path, mtime and size), `ssh_report_pdf` | opt-in; reads the cleartext handshake only; own SSRF guard (`_ssh_audit_ip_blocked`, `_ssh_audit_port_ok`); ratings from `$SSH_AUDIT_DB` |
+| SSH Cert-tools | `sshcert_decode_page`, `_ssh_cert_decode`, `_ssh_cert_verify`, `_ssh_cert_validity` | OpenSSH certificates of every key family; optional signature check against pasted CA keys |
 | Identity / purpose | `identity_match`, `_ip_eq`, `_ip_ntop`, `_purpose_verdict` | section 8 |
 | JWK / JWKS | `jwk_decode_page`, `_render_jwk_key`, `_jwk_spki`, `_jwk_matches_cert` | x5c re-enters `decode_one` |
 | Download | `handle_download`, `stream_download`, `conv_bundle_*` | token-bundled file downloads |
@@ -347,7 +352,8 @@ Two leaf-level checks live outside the trust verdict on purpose, because they
 answer a different question than "does this chain reach a root".
 
 - **`identity_match($host, $dns_aref, $ip_aref, $cn, $strict)`** returns
-  `($matched, $how)` with `$how` one of `san-ip`, `san-dns`, `cn`, `none`. It
+  `($matched, $how)` with `$how` one of `san-ip`, `san-dns`, `cn-ref`, `none`,
+  `invalid`. It
   compares a requested host or IP against the leaf's SANs with RFC 6125 / RFC
   9525 rules: an IP matches only an `iPAddress` SAN, compared by packed bytes
   (`_ip_eq` via `inet_pton`, so `::1` equals the long form); a DNS name matches
@@ -412,8 +418,21 @@ Output is assembled as HTML strings, not through a template engine.
   characters (a literal `-`, not `&ndash;`) and `esc` adds the escaping once.
   When you build a detail string that `esc` will later process, keep it plain
   text.
-- **`_render_tiles`, `_tool_topnav`, `_result_topnav`**: the tile picker and the
-  per-tool navigation.
+- **`_render_tiles`, `_tool_topnav`, `_result_topnav`, `_result_header`**: the
+  tile picker and the per-tool navigation. The page-header rule is fixed: an
+  entry form or viewer prints `_tool_topnav` (the *← Tools* link) and its green
+  section, with no `<h1>`; every result or error page prints
+  `_result_header($query, $title)`, which is the `<h1>` followed by
+  `_result_topnav` (*New query* + *← Tools*). The launcher is the only other
+  page with an `<h1>`.
+- **`_form_action`**: every `start_form` / `start_multipart_form` passes
+  `-action => _form_action()`. Without it CGI.pm falls back to `self_url` when
+  `REQUEST_URI` is unset and writes all posted fields into the form's action URL.
+- **No inline `style` attributes.** Presentation lives in `decode_cer.css`; the
+  markup carries classes only (`_tier_class` maps a rating tier to its class).
+  The one exception is the CSR e-mail body (`_csr_mail_card` / `_csr_mail_html`),
+  because mail clients ignore stylesheets. `t/105` enforces both this and that
+  every `var(--x)` used in the stylesheet is defined.
 - **Viewer helpers** (`_viewer_*`, `_vidx*`, `_trust_row_html`): the trust-store
   and cached-CA browsers.
 
@@ -576,7 +595,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `29-openssl-caps` | OpenSSL capability model and the forked-child provider env |
 | `37-asset-ver` | `asset_ver()` per-asset cache-busting token (mtime, else fallback) |
 | `41-openssl-cap-cache` | `_openssl_probe_cached()` on-disk probe cache keyed by binary path+mtime+size |
-| `50-container-config` | lint the shipped container config (Apache syntax, kube ConfigMap) |
+| `50-container-config` | lint the shipped container config (Apache syntax, kube ConfigMap) and the container targets of the generated Makefile; Linux only (skipped on AIX, where Makefile.PL emits no container targets), not gated on podman so it also runs inside the image |
 | `54-fonts` | `font_face_html()` @font-face from `FONTS_BASE`; nothing when empty |
 | `55-asset-base` | default vhost-root asset URL layout; Help-link gating |
 | `56-file-modes` | every shipped script must be mode 0755 |
@@ -607,7 +626,7 @@ this index is the map. Grouped by area, numeric order within a group.
 
 | File | Covers |
 | --- | --- |
-| `08-distrust` | `_distrust_msg()` legacy-root browser-distrust warnings by date |
+| `08-distrust` | `_distrust_info()` legacy-root browser-distrust warnings by date (the test reads its `msg` field through a local `_distrust_msg` wrapper) |
 | `10-truststore` | `trust_stores()` available-store registry |
 | `13-chrome-distrust` | primed `chrome_distrust.tsv` overrides the curated distrust date |
 | `14-trust-table` | `trust_section()` per-leaf TRUSTED/UNTRUSTED table across stores |
@@ -667,6 +686,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | --- | --- |
 | `05-jks` | JKS generation helpers (alias sanitise, availability/password guards) |
 | `18-jks-import` | JKS/JCEKS import bridge (detect, list, extract a key by alias) |
+| `98-jks` | Pure-Perl JKS/JCEKS codec (CryptX only): build and parse both formats, key-protection round-trips, `_jks_list_perl` / `_jks_extract_key_perl`, wrong key password, wrong store password (store MAC), non-keystore input; a `keytool` interop block runs only where `keytool` is on PATH |
 | `27-pfx-components` | `pfx_components()` passes DER only to `new_from_string` |
 | `33-csr` | CSR generator pure helpers (defaults, subject/SAN injection defence) |
 | `34-csr-wiring` | CSR generator wiring + security gates (source guards) |
@@ -686,7 +706,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `32-menu` | configurable top-right menu parsing (`@self`, max 5) |
 | `39-dup-banner` | `page_banner` levels + duplicate-certificate detection |
 | `42-about` | About dialog + server run-mode detection |
-| `43-tiles` | landing tiles: id normalisation, `?tool=` URL, availability, grid |
+| `43-tiles` | landing tiles: id normalisation, `?tool=` URL, availability, grid; the reference-data status incl. the SSH ratings row (age from the `# generated:` header, 31-day window, mtime fallback, no tiles alert) |
 | `44-ui` | 1.0.1 UI refinements (reveal-eye, info-icon, autofill) (source) |
 | `63-upload-limit` | upload-size label/hint + client-guard plumbing |
 | `77-glossary` | Glossary tile: known, last in the catalogue, grouped render |
@@ -716,10 +736,12 @@ this index is the map. Grouped by area, numeric order within a group.
 | `89-e2e-cgi` | end-to-end: run the real CGI with a pasted cert, assert the HTML |
 | `96-pdf-report` | end-to-end PDF report export (`cert_fields` -> `report_pdf` -> `?pdf=`) |
 | `97-sshkey` | SSH Key-tools engine: generate/convert/**decode** RSA/DSA/ECDSA/Ed25519/Ed448 in OpenSSH + PuTTY `.ppk` (v2/v3), MAC self-check, round-trips, and `_ssh_decode_meta` (public-or-private introspection: type/size/comment/cipher/KDF/MAC/SHA256+MD5 fp) (`_ssh_*`) |
-| `99-sshaudit` | SSH cipher test: port allow-list, SSRF address blocking, `KEXINIT` parsing, rating tiers (good/legacy/weak, *unrated*, markers), RFC 4251 algorithm-name limits, and a loopback server that hangs up mid-probe (no `SIGPIPE`) |
+| `99-sshaudit` | SSH cipher test: port allow-list, SSRF address blocking, `KEXINIT` parsing, rating tiers (good/legacy/weak, *unrated*, markers), RFC 4251 algorithm-name limits, and a loopback server that hangs up mid-probe (no `SIGPIPE`), and the ratings table being re-read when the file changes |
 | `100-sshcert` | SSH Cert-tools engine: decode an OpenSSH certificate (`*-cert-v01@openssh.com`) of every key family (RSA/DSA/ECDSA/Ed25519/Ed448, `sk-*`); field parse, subject/CA key parameters, validity window, unknown critical-option/extension flagging, signature-algorithm rating, signature verification valid/tampered/cross-key, the optional trusted-CA parse + exact-blob match, and the standalone CA-key section render (`_ssh_cert_*`, `_sshcert_*`) |
 | `101-review-1_4_8` | 1.4.8 security/conformity review: inner/outer sigAlg, duplicate-extension reject, DER validity (UTCTime pivot / GeneralizedTime), SAN-only identity, wildcard-suffix advisory, aggregate caution folding, signature-failure vs unknown-root, SSH-test gate, CSR-mail From allow-list |
 | `102-csr-key-after-mail` | The generated key stays downloadable after the CSR is e-mailed: `_csr_key_tok_state` (live/expired/malformed/absent) against a real key bundle, the `p_mail_keytok` threading through compose→preview→send, the shared `_csr_result_render`, and the `p_csr_result` "back to the generated CSR" re-render (no regeneration/send) |
+| `104-tls-notes` | Grouped TLS/SSL security notes: `_tls_issues` detection per cipher attribute, protocol and leaf signature/key (`_tls_leaf_sig_info`), ordering and severity, the shared `_issue_notes_section` renderer (new-tab reference links, escaping), the PDF hand-over (`@PDF_TLS_ISSUES`), and a consistency check that every weakness `_cipher_attrs` can report has exactly one description in `_tls_issue_defs` |
+| `105-prerelease-1_4_8` | 1.4.8 pre-release review fixes: SAN value in the CSR mail summary, the `_cipher_attrs` cases for anonymous / NULL / RC4 suites (forward secrecy, no CBC tag), the incomplete-enumeration marker (`partial`, status `skipped`, `_tls_enum_partial_text`), the strict-identity label, `-action => _form_action()` on every form, no inline `style` outside the mail HTML, every stylesheet `var(--x)` defined, the single `btn` button class, and the PDF security notes placed before the cipher list |
 
 ## 15. How to add things
 

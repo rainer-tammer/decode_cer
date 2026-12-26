@@ -44,14 +44,26 @@ like( $css, qr/\@media print\s*\{\s*\.page-nav\s*\{\s*display:\s*none/, 'nav hid
 unlike( $src, qr/>Tools<\/a>/, 'no bare ">Tools</a>" link remains (all use "← Tools")' );
 like( $src, qr/&#8592; Tools/, 'the arrow "← Tools" label is used' );
 
-# The decode result pages carry a top nav (via _result_topnav) with BOTH a blue
-# "New query" and "← Tools", like the buttons at the bottom of the page, so both
-# are one click from the top of a result.
-for my $pg ( 'PEM CER Decode &ndash; Public Key', 'PKCS#12 / PFX decode',
-             'Java KeyStore \(JKS / JCEKS\) import', 'Online certificate check' )
+# Every RESULT page uses the one header helper: the title as <h1>, then the top
+# nav with BOTH a blue "New query" and "← Tools" (like the buttons at the bottom
+# of the page). Entry forms carry no <h1> and start with _tool_topnav.
+like( $src, qr/sub _result_header\b[\s\S]{0,200}"<h1>\$title<\/h1>\\n" \. _result_topnav\(\$query\)/,
+      '_result_header emits the <h1> title followed by the result top nav' );
+for my $pg ( 'Decode PEM \/ DER', 'PKCS#12 \/ PFX decode',
+             'Java KeyStore \(JKS \/ JCEKS\) import', 'Check a live server',
+             'Certificate signing request', 'Email a request', 'SSH cipher test',
+             'SSH Key-tools', 'SSH key ready', 'SSH Cert-tools',
+             'CMS \/ PKCS#7 decoder', 'JWK \/ JWKS viewer' )
 {
-    like( $src, qr/<h1>$pg<\/h1>\\n"[\s\S]{0,120}print _result_topnav\(/,
-          "result page \"$pg\" has a top nav (New query + ← Tools)" );
+    like( $src, qr/_result_header\(\s*\$query,[\s\S]{0,200}?'$pg'/,
+          "result page \"$pg\" uses the shared header (title + New query + ← Tools)" );
+}
+# No page prints its own <h1>: only the helper and the tool launcher do, so a
+# result page cannot drift back to a different header pattern.
+{
+    ( my $code = $src ) =~ s/^\s*#.*$//mg;
+    my $n = () = $code =~ /<h1/g;
+    is( $n, 2, 'the only <h1> sources are _result_header and the launcher' );
 }
 # _result_topnav emits both buttons.
 like( $src, qr/sub _result_topnav\b[\s\S]{0,400}>New query<\/a>[\s\S]{0,80}&#8592; Tools/,

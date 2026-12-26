@@ -201,6 +201,7 @@ t/100-sshcert.t
 t/101-review-1_4_8.t
 t/102-csr-key-after-mail.t
 t/104-tls-notes.t
+t/105-prerelease-1_4_8.t
 t/testlib.pl
 tools/gen-help-pdf.sh
 tools/gen-syntax-diagrams.py

@@ -33,6 +33,10 @@ our $CIPHER_POLICY_FILE = '';
 our $CIPHER_POLICY_URL  = '';
 our $TRUSTED_CA_DIR     = '/nonexistent-trust-dir';
 our $CONV_BUNDLE_TTL    = 600;         # drives the "N minutes" key-cache notice
+# The SSH ratings row of the reference-data status. Off here (with $ENABLE_SSH_KEY
+# unset) so the tile tests see no extra dataset; the block at the end turns it on.
+our $SSH_AUDIT_ENABLE   = 0;
+our $SSH_AUDIT_DB       = '/nonexistent-ssh-ratings/ssh_audit_db.txt';
 no warnings 'redefine', 'once';
 *main::esc        = sub { my $s = $_[0]; defined $s ? $s : '' };
 *main::is_https   = sub { $_[0] && $_[0]->{https} ? 1 : 0 };
@@ -47,6 +51,7 @@ main::load_decls(
     'sub _rwprobe_enabled',   # _render_tiles' ?rwprobe=1 gate calls this
     'sub _primed_data_alerts', 'sub _primed_data_status',  # reference-data warning box
     'sub _cipher_policy_path',
+    'sub _ssh_audit_db_path', 'sub _ssh_audit_generated',  # SSH ratings row of the status
 );
 
 # a minimal CGI-ish object with a param() reader
@@ -148,6 +153,64 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     like( $out, qr/128-bit key/,               'notice names the key size' );
     like( $out, qr/5 minutes/,             'notice carries the configured TTL (300 s -> "5 minutes")' );
     like( $out, qr/<svg class="warn-ic"/,  'notice carries the warning-triangle icon' );
+}
+
+#--- Reference data: the SSH ratings table and the age of its fetch --------------
+{
+    require File::Temp;
+    my $td = File::Temp::tempdir( CLEANUP => 1 );
+    my $iso = sub { my @t = gmtime shift;
+                    sprintf '%04d-%02d-%02dT%02d:%02d:%02dZ', $t[5] + 1900, $t[4] + 1, @t[ 3, 2, 1, 0 ] };
+    my $mk = sub {
+        my ( $name, $hdr, $mtime ) = @_;
+        my $f = "$td/$name";
+        open my $w, '>', $f or die $!;
+        print $w "# decode_cer SSH algorithm rating table\n";
+        print $w "# generated: $hdr\n" if defined $hdr;
+        print $w "# format: category|algname|tier|since|reason\nenc|aes128-ctr|good||\n";
+        close $w;
+        utime $mtime, $mtime, $f if $mtime;
+        return $f;
+    };
+    my $row = sub { ( grep { $_->{key} eq 'ssh_audit' } @{ _primed_data_status() } )[0] };
+    my $day = 86400;
+    my $now = time;
+
+    local $SSH_AUDIT_ENABLE = 1;
+    local $SSH_AUDIT_DB     = $mk->( 'fresh.txt', $iso->( $now - 10 * $day - 60 ), $now );
+    my $r = $row->();
+    ok( $r, 'the reference-data status has an SSH ratings row' );
+    is( $r->{label}, 'SSH algorithm ratings', 'row label' );
+    is( $r->{status},   'ok', 'a table fetched 10 days ago is current' );
+    is( $r->{age_days}, 10,   'the age is the "# generated:" fetch time, not the file mtime (mtime = now)' );
+    is( $r->{alert},    0,    'the row does not feed the tiles warning box (that box names prime_trust.pl)' );
+
+    $SSH_AUDIT_DB = $mk->( 'month.txt', $iso->( $now - 31 * $day - 60 ), $now );
+    is( $row->()->{status}, 'ok', 'still current at 31 days (usable for one month)' );
+    $SSH_AUDIT_DB = $mk->( 'old.txt', $iso->( $now - 32 * $day - 60 ), $now );
+    $r = $row->();
+    is( $r->{status},   'stale', 'stale once the fetch is older than 31 days, whatever the mtime says' );
+    is( $r->{age_days}, 32,      'stale row reports the fetch age' );
+
+    $SSH_AUDIT_DB = $mk->( 'nohdr.txt', undef, $now - 5 * $day - 60 );
+    is( $row->()->{age_days}, 5, 'no "generated" header: falls back to the file mtime' );
+    $SSH_AUDIT_DB = $mk->( 'badhdr.txt', 'yesterday', $now - 3 * $day - 60 );
+    is( $row->()->{age_days}, 3, 'malformed "generated" header: falls back to the file mtime' );
+    $SSH_AUDIT_DB = $mk->( 'future.txt', $iso->( $now + 2 * $day ), $now );
+    is( $row->()->{age_days}, 0, 'a fetch time in the future (clock skew) reads as 0 days, not negative' );
+
+    $SSH_AUDIT_DB = "$td/absent.txt";
+    $r = $row->();
+    is( $r->{status}, 'missing', 'no table: missing' );
+    is( scalar @{ _primed_data_alerts() } >= 0 && !grep( { $_->{key} eq 'ssh_audit' } @{ _primed_data_alerts() } ) ? 1 : 0,
+        1, 'a missing SSH table is not listed in the tiles warning box' );
+
+    { local $SSH_AUDIT_ENABLE = 0; local $ENABLE_SSH_KEY = 0;
+      is( $row->()->{status}, 'off', 'both SSH features off: the row reads "feature off"' ); }
+    { local $SSH_AUDIT_ENABLE = 0; local $ENABLE_SSH_KEY = 1;
+      is( $row->()->{status}, 'missing', 'SSH Cert-tools alone (ENABLE_SSH_KEY) also needs the table' ); }
+
+    is( _ssh_audit_generated("$td/absent.txt"), undef, '_ssh_audit_generated: undef for a missing file' );
 }
 
 done_testing();
