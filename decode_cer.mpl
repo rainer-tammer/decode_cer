@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.7';
+our $VERSION = '1.4.8';
 
 # Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
 # is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer
@@ -770,6 +770,7 @@ our @PDF_KEY_ROWS;
 our @PDF_SERVER_ROWS;     # online check: [label, value, state, mono] rows
 our @PDF_CIPHER_ROWS;     # online check: the tls_enumerate() row structure
 our $PDF_CIPHER_RATED;    # online check: 1 if the Mozilla rating was run
+our @PDF_TLS_ISSUES;      # online check: grouped TLS/SSL "Security notes" for the PDF
 
 # Request-scoped per-leaf verdict stash, keyed by certificate fingerprint (_fp).
 # decode_one records the checks it actually ran for each leaf (identity, purpose,
@@ -786,7 +787,7 @@ our %PDF_COMBINED_FP;
 sub _pdf_rows_reset
 {
   @PDF_TRUST_ROWS = @PDF_MATCH_ROWS = @PDF_KEY_ROWS
-      = @PDF_SERVER_ROWS = @PDF_CIPHER_ROWS = ();
+      = @PDF_SERVER_ROWS = @PDF_CIPHER_ROWS = @PDF_TLS_ISSUES = ();
   $PDF_CIPHER_RATED = 0;
   %REQ_LEAF_VERDICTS = ();
   %PDF_COMBINED_FP   = ();
@@ -2403,12 +2404,52 @@ sub _tls_leaf_hygiene
     my $txt = _ip_ntop($ipr) // unpack( 'H*', $ipr );
     push @bad, "IP:$txt ($cls)";
   }
-  push @notes, 'SAN contains internal or reserved identifiers that publicly-trusted '
-             . 'certificates may not use: ' . join( ', ', @bad )
+  # One identifier per line (newline before each entry): the HTML view turns the
+  # newlines into <br> so a long SAN list stays readable; the PDF/text wrap treats
+  # them as whitespace and reflows. The comma stays at the end of each line, and
+  # the trailing "(fine for an internal CA ...)" rides with the last entry.
+  push @notes, "SAN contains internal or reserved identifiers that publicly-trusted "
+             . "certificates may not use:\n" . join( ",\n", @bad )
              . ' (fine for an internal CA; a public CA would reject them)'
       if @bad;
 
   return @notes;
+}
+
+# L8: the leftmost-label wildcard SANs in $der that sit directly on a registry
+# suffix (see _wildcard_suffix_risk), as "DNS:*.suffix" display strings. Reserved
+# internal names are left out (they are covered by the hygiene notes). This is
+# advisory and deliberately NOT part of the Security-warnings list, so it never
+# changes the Overall assessment - we cannot know offline whether the suffix is
+# an official public suffix.
+sub _wildcard_suffix_notes
+{
+  my $der = shift;
+  my $san = eval { _cert_san( $der, 1 ) } || { dns => [] };
+  my @wild;
+  for my $d ( @{ $san->{dns} } )
+  {
+    next if lc($d) =~ /\.(?:local|localhost|internal|intranet|lan|home|corp|localdomain)\z/;
+    push @wild, "DNS:$d" if defined _wildcard_suffix_risk($d);
+  }
+  return @wild;
+}
+
+# L8: the registry suffix a leftmost-label wildcard sits directly on, when that
+# makes the wildcard dangerously broad - a single-label rest (*.com, *.example)
+# or one of a short list of well-known two-level ccTLD suffixes (*.co.uk, ...).
+# Returns the suffix, or undef. There is no offline public-suffix list, so the
+# caller presents the result as advisory.
+our %WILD_PUBLIC_SUFFIX2 = map { $_ => 1 } qw(
+    co.uk org.uk ac.uk com.au net.au co.jp ne.jp com.br com.cn com.tr co.za co.nz co.at );
+sub _wildcard_suffix_risk
+{
+  my $d = lc( shift // '' );
+  return undef unless $d =~ /^\*\.(.+)$/;          # leftmost-label wildcard only
+  my $rest = $1;
+  return $rest if $rest !~ /\./;                   # *.TLD  (one dot after the star)
+  return $rest if $WILD_PUBLIC_SUFFIX2{$rest};     # *.<known two-level ccTLD suffix>
+  return undef;
 }
 
 # CA-certificate hygiene (display only; never a trust verdict). Flags a CA that
@@ -3634,6 +3675,19 @@ sub _idna_to_ascii
   return $joined;
 }
 
+# Service-identity check, following current browser behaviour (RFC 9525): a
+# host matches ONLY a dNSName or iPAddress SAN. The subject Common Name is never
+# a positive match - browsers have ignored it for host verification since ~2017.
+# When there is no SAN match we still report whether the CN *would* have matched,
+# purely as a reference, so a legacy (SAN-less) certificate is explained rather
+# than failing silently. Returns ( matched_bool, basis ):
+#   ( 1, 'san-ip' ) | ( 1, 'san-dns' )  - a real match
+#   ( 0, 'invalid' )                     - the reference identity is not a host name
+#   ( 0, 'cn-ref' )                      - no SAN match, but the CN would have
+#                                          matched (shown for reference only -
+#                                          NOT a match, exactly as a browser)
+#   ( 0, 'none' )                        - no match
+# $strict ($IDENTITY_STRICT) suppresses even the CN reference note.
 sub identity_match
 {
   my ( $host, $dns, $ip, $cn, $strict ) = @_;
@@ -3650,10 +3704,11 @@ sub identity_match
   # name at all: report it as invalid rather than as a mismatch.
   return ( 0, 'invalid' ) if !defined $h || _dns_name_problem($h) ne '';
   return ( 1, 'san-dns' ) if host_matches( $h, $dns || [] );
+  # No SAN match. The CN is NOT used for a positive match; only when not in
+  # strict mode, note whether a host-like CN (within the X.520 bound and the DNS
+  # limits) would have matched, so the user understands a legacy certificate.
   unless ($strict)
   {
-    # Legacy CN fallback - only for a CN that could be a host name: within the
-    # X.520 commonName bound (64) and the DNS limits.
     my $cna;
     if ( defined $cn && length $cn && length $cn <= 4 * $X520_MAX_CN )
     {
@@ -3666,7 +3721,7 @@ sub identity_match
         undef $cna if defined $cna && _dns_name_problem($cna) ne '';
       }
     }
-    return ( 1, 'cn' )
+    return ( 0, 'cn-ref' )
         if defined $cna && length $cna && host_matches( $h, [$cna] );
   }
   return ( 0, 'none' );
@@ -4023,7 +4078,8 @@ sub page_head
           . "style-src 'self' 'unsafe-inline'; "
           . "img-src 'self' data:; "
           . "connect-src 'self'; "
-          . "object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
+          . "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; "
+          . "form-action 'self'";          # L6: forms may only submit to this origin
   my @hdr = (
       -charset                 => 'UTF-8',
       -X_Content_Type_Options  => 'nosniff',
@@ -4157,7 +4213,11 @@ sub _conv_ttl_human
 
 sub ttl_countdown_html
 {
-  my $sec = int($CONV_BUNDLE_TTL);
+  # Seed the countdown with the bundle's REAL remaining life when the caller
+  # knows it (so proceeding to another screen shows the true time left, not a
+  # fresh 10:00); fall back to the full TTL only when it is unknown.
+  my $rem = shift;
+  my $sec = ( defined $rem && $rem =~ /\A\d+\z/ ) ? int($rem) : int($CONV_BUNDLE_TTL);
   return <<"TTLJS";
 <script nonce="$CSP_NONCE">
 (function(){
@@ -4569,7 +4629,7 @@ FPJS
       var ovo = document.getElementById('decode-spinner');
       if (ovo){
         var sto = ovo.querySelector('.spinner-text');
-        if (sto) sto.textContent = 'Fetching certificate…';
+        if (sto) sto.textContent = 'Running live test…';
         ovo.classList.add('on'); ovo.setAttribute('aria-hidden', 'false');
       }
     }
@@ -5049,7 +5109,7 @@ sub _form_online { my $query = shift;
     }
     print pdf_report_checkbox();
     print qq{<div class="action-row">};
-    print $query->submit( -name => 'p_onlinebtn', -value => 'Fetch certificate', -class => 'btn' );
+    print $query->submit( -name => 'p_onlinebtn', -value => 'Run live test', -class => 'btn' );
     print qq{</div>\n};
     print $query->end_form;
     print qq{</div>\n};
@@ -5707,7 +5767,8 @@ sub _current_tool
                   || defined $query->param('p_csr_cert')
                   || defined $query->param('p_csr_new')
                   || defined $query->param('p_mail')          # the CSR e-mail flow
-                  || defined $query->param('p_mail_csr');     #   belongs to the CSR tool
+                  || defined $query->param('p_mail_csr')      #   belongs to the CSR tool
+                  || defined $query->param('p_csr_result');   # "back to the request" re-render
   return 'cisco'  if defined $query->param('p_cisco')
                   || defined $query->param('p_ciscobtn');
   return 'sshkey' if defined $query->param('p_sshkey_gen')
@@ -5761,10 +5822,12 @@ sub _glossary_entries
 {
   return (
     [ 'ACME', q{Automatic Certificate Management Environment. The protocol (RFC 8555) that automates certificate issuance and renewal, popularised by Let's Encrypt.} ],
+    [ 'AES', q{Advanced Encryption Standard. The symmetric block cipher behind most TLS and SSH record encryption; seen in suite names as <code>AES-GCM</code> (AEAD) or the older <code>AES-CBC</code> / <code>AES-CTR</code> modes.} ],
     [ 'AIA', q{Authority Information Access. A certificate extension (RFC 5280) that tells a verifier where to find online information about the issuing CA - chiefly the <em>CA Issuers</em> URL (used to fetch a missing intermediate) and the <em>OCSP</em> responder URL.} ],
     [ 'AKI', q{Authority Key Identifier. Identifies the public key of the CA that signed this certificate; pairs with the SKI to link a certificate to its issuer.} ],
     [ 'ASN.1', q{Abstract Syntax Notation One. The structure-definition language X.509 is written in; DER is one way to encode it.} ],
     [ 'BasicConstraints (<code>cA</code>)', q{The extension that marks whether a certificate may act as a CA (<code>cA:TRUE</code>) and, via <code>pathLenConstraint</code>, how many CAs may sit below it in a path.} ],
+    [ 'BER', q{Basic Encoding Rules. The looser superset of DER; the CMS decoder normalises BER input to DER before it parses the message.} ],
     [ 'CA', q{Certificate Authority. An entity that issues and signs certificates; a trust anchor is a self-signed root CA.} ],
     [ 'CAA', q{Certification Authority Authorization. A DNS record naming which CAs may issue certificates for a domain.} ],
     [ 'CA/B Forum', q{CA/Browser Forum. The body whose Baseline Requirements govern publicly trusted certificates.} ],
@@ -5776,23 +5839,35 @@ sub _glossary_entries
     [ 'CT', q{Certificate Transparency. Public append-only logs of issued certificates; see SCT.} ],
     [ 'DER', q{Distinguished Encoding Rules. The binary encoding of an X.509 structure; PEM is its base64 wrapping.} ],
     [ 'DN', q{Distinguished Name. The ordered set of RDNs naming a subject or issuer (e.g. <code>CN=..., O=..., C=...</code>).} ],
+    [ 'DSA', q{Digital Signature Algorithm. The legacy DSS signature algorithm; retired for TLS but still met in old SSH host keys.} ],
     [ 'DV / OV / EV', q{Domain-, Organization- and Extended-Validation: the three assurance levels, by how thoroughly the CA verifies the subject.} ],
+    [ 'ECDH', q{Elliptic Curve Diffie-Hellman. The key-agreement step TLS and SSH use to derive a shared session secret (ephemeral form: ECDHE).} ],
     [ 'ECDSA / EdDSA', q{Elliptic Curve, and Edwards-curve, Digital Signature Algorithms - the two elliptic-curve signature families (alongside RSA).} ],
+    [ 'Ed25519 / Ed448', q{The two Edwards curves used by EdDSA (see <em>ECDSA / EdDSA</em>); common modern SSH and TLS key types.} ],
     [ 'EKU', q{Extended Key Usage. Restricts the purposes a certificate may serve (e.g. TLS server or client authentication).} ],
+    [ 'FIDO', q{The authentication standards (FIDO U2F / WebAuthn / CTAP) behind hardware security keys. In SSH they appear as the OpenSSH <code>sk-*</code> key types (<code>sk-ssh-ed25519@openssh.com</code>, <code>sk-ecdsa-sha2-nistp256@openssh.com</code>) whose private half never leaves the authenticator.} ],
     [ 'FQDN', q{Fully Qualified Domain Name. A complete hostname including every domain label (e.g. <code>host.example.com</code>).} ],
+    [ 'GCM', q{Galois/Counter Mode. An AEAD cipher mode (e.g. <code>AES-GCM</code>) that provides confidentiality and integrity together; preferred in modern TLS suites.} ],
+    [ 'HMAC', q{Hash-based Message Authentication Code. A keyed integrity tag built from a hash (e.g. <code>hmac-sha2-256</code>); the usual MAC construction in TLS and SSH.} ],
     [ 'HSM', q{Hardware Security Module. Tamper-resistant hardware that stores CA private keys and performs the signing.} ],
     [ 'HSTS', q{HTTP Strict Transport Security. A response header (RFC 6797) that tells browsers to reach a site over HTTPS only.} ],
     [ 'HTTPS', q{HTTP over TLS.} ],
+    [ 'IDNA', q{Internationalized Domain Names in Applications. Converting a Unicode hostname (a <em>U-label</em>) to its ASCII <code>xn--</code> <em>A-label</em> form (punycode, RFC 3492/5890); the identity check does this before matching <code>dNSName</code> SANs.} ],
     [ 'IETF', q{Internet Engineering Task Force. The body that publishes the RFC standards, including RFC 5280.} ],
     [ 'ITU-T', q{The telecommunication standards body that defines X.509.} ],
     [ 'JWK', q{JSON Web Key (RFC 7517). A key represented as JSON (<code>kty</code>, <code>crv</code>/<code>n</code>, <code>kid</code>, ...), optionally carrying an X.509 chain in <code>x5c</code>.} ],
     [ 'JWKS', q{JSON Web Key Set. A JSON object with a <code>keys</code> array of JWKs, as served at an OIDC/OAuth <code>jwks_uri</code>.} ],
     [ 'JWT', q{JSON Web Token. A signed or encrypted JSON credential (RFC 7519); related to X.509 only in that both carry signed claims.} ],
+    [ 'KDF', q{Key Derivation Function. Stretches a passphrase into an encryption key to protect a private key on disk (OpenSSH <code>bcrypt</code>-pbkdf, PuTTY-v3 <code>Argon2</code>).} ],
+    [ 'KEX', q{Key Exchange. The SSH negotiation that agrees a shared secret (e.g. <code>curve25519-sha256</code>, ECDH, Diffie-Hellman); the SSH cipher test rates the algorithms a server offers.} ],
     [ 'KU', q{Key Usage. The low-level operations a key is permitted (e.g. <code>keyCertSign</code>, <code>digitalSignature</code>, <code>keyEncipherment</code>).} ],
+    [ 'MAC', q{Message Authentication Code. A keyed integrity tag on each record (usually HMAC-based, or an AEAD cipher's built-in tag); the SSH cipher test rates the MAC algorithms a server offers.} ],
     [ 'MITM', q{Man-in-the-Middle. An attacker who intercepts a connection; trust validation exists to detect exactly this.} ],
     [ 'mTLS', q{Mutual TLS. TLS in which both client and server present certificates.} ],
     [ 'OCSP', q{Online Certificate Status Protocol. A request/response protocol for checking a single certificate's revocation status in real time.} ],
+    [ 'OCSP stapling', q{The server delivering a signed OCSP response inside the TLS handshake (RFC 6066), so the client need not contact the responder. <em>Must-staple</em> (RFC 7633) is a certificate flag that requires it. The live-server check shows and consistency-checks a stapled response, but does not treat it as a verified <q>not revoked</q>.} ],
     [ 'OID', q{Object Identifier. The dotted-number namespace (e.g. <code>2.5.29.19</code>) that names X.509 extensions and algorithms.} ],
+    [ 'OpenSSH', q{The dominant SSH implementation; it defines the key and certificate formats this tool decodes - <code>ssh-ed25519</code> and friends, the <code>*-cert-v01@openssh.com</code> certificate, and the <code>sk-*</code> security-key types.} ],
     [ 'PEM', q{Privacy-Enhanced Mail. The base64 <code>-----BEGIN...-----</code> text encoding of DER.} ],
     [ 'PFX / PKCS#12', q{A password-protected container bundling a certificate (and its chain) with the matching private key.} ],
     [ 'PKCS', q{Public Key Cryptography Standards. The RSA-authored family this tool meets often: #7 (messages), #8 (keys), #10 (CSRs), #12 (bundles).} ],
@@ -5800,6 +5875,7 @@ sub _glossary_entries
     [ 'PKCS#8', q{A standard private-key container, optionally encrypted.} ],
     [ 'PKI', q{Public Key Infrastructure. The whole system of CAs, certificates, revocation and trust that lets parties verify each other's keys.} ],
     [ 'PKIX', q{The IETF profile of X.509 for the Internet (the working group behind RFC 5280).} ],
+    [ 'PPK / PuTTY', q{PuTTY Private Key - PuTTY's own private-key file format (versions 2 and 3); the SSH Key-tools tile reads and writes it alongside OpenSSH keys.} ],
     [ 'RA', q{Registration Authority. The entity that verifies a request before a CA issues; often combined with the CA.} ],
     [ 'RDN', q{Relative Distinguished Name. One component of a DN (e.g. <code>CN=example</code>).} ],
     [ 'RFC', q{Request for Comments. The IETF standards series; X.509 for the Internet is profiled by RFC 5280.} ],
@@ -5811,6 +5887,7 @@ sub _glossary_entries
     [ 'SNI', q{Server Name Indication. The TLS handshake field naming the host, so a server can present the right certificate.} ],
     [ 'SPKI', q{Subject Public Key Info. The public-key structure; its fingerprint links a cross-signed CA to its root.} ],
     [ 'SPKI TLV', q{The standard binary representation of a public key and its algorithm identifier: the SubjectPublicKeyInfo encoded with ASN.1 DER in Tag-Length-Value (TLV) form. The JWK tile builds this from a key to compare it byte-for-byte with a certificate's.} ],
+    [ 'SSH', q{Secure Shell. The remote-login protocol whose keys, certificates and server-offered algorithms the SSH Key-tools, Cert-tools and cipher-test tiles inspect.} ],
     [ 'SSL', q{Secure Sockets Layer. The deprecated predecessor of TLS; the name persists colloquially.} ],
     [ 'SSRF', q{Server-Side Request Forgery. The attack class the online and revocation fetchers are hardened against.} ],
     [ 'STARTTLS', q{An in-band upgrade from a plaintext protocol (SMTP, IMAP, ...) to TLS on the same port; the live-server check can drive it.} ],
@@ -5828,7 +5905,7 @@ sub _form_glossary
   my ($query) = @_;
   print qq{<div class="tool-section">\n};
   print qq{<h2 class="tool-section-title">Glossary</h2>\n};
-  print qq{<p class="rev-detail">Plain-language definitions of the abbreviations this tool and its output use, plus the wider PKI, TLS and web-security terms that place them in context.</p>\n};
+  print qq{<p class="rev-detail">Plain-language definitions of the abbreviations this tool and its output use, plus the wider PKI, TLS, SSH and web-security terms that place them in context.</p>\n};
   my $cur = '';
   for my $row ( _glossary_entries() )
   {
@@ -6700,6 +6777,7 @@ sub emit_pdf_report_button
             server       => ( @PDF_SERVER_ROWS ? [ @PDF_SERVER_ROWS ] : undef ),
             ciphers      => ( @PDF_CIPHER_ROWS ? [ @PDF_CIPHER_ROWS ] : undef ),
             cipher_rated => ( $PDF_CIPHER_RATED ? 1 : 0 ),
+            tls_issues   => ( @PDF_TLS_ISSUES ? [ @PDF_TLS_ISSUES ] : undef ),
             trust        => ( @PDF_TRUST_ROWS ? [ @PDF_TRUST_ROWS ] : undef ),
             combined     => $PDF_COMBINED_FP{ eval { _fp( $metas->[0]{der} ) } // '' },
             keys         => ( @PDF_KEY_ROWS   ? [ @PDF_KEY_ROWS ]   : undef ),
@@ -7436,8 +7514,11 @@ sub cert_fields
   $F{version}    = $decoded->version_string;
   $F{serial_dec} = $decoded->serial;
   $F{serial_hex} = eval { $x509 ? $x509->serial() : undef };
-  my $nb = $decoded->not_before;
-  my $na = $decoded->not_after;
+  # L3: dates read from the DER (correct RFC 5280 UTCTime pivot / GeneralizedTime
+  # scaling); fall back to the library value per field if the DER parse fails.
+  my ( $nb, $na ) = _der_validity($der);
+  $nb = $decoded->not_before unless defined $nb;
+  $na = $decoded->not_after  unless defined $na;
   $F{not_before} = $nb;
   $F{not_after}  = $na;
   {
@@ -7832,6 +7913,140 @@ STRUCT
 #------------------------------------------------------------------------------#
 # decode and render a single certificate -> returns an HTML fragment           #
 #------------------------------------------------------------------------------#
+# L3: parse the validity dates straight from the DER with correct RFC 5280
+# semantics, independent of Convert::ASN1's time decoding (which pivots every
+# UTCTime 2-digit year to 20xx and mis-scales some GeneralizedTime values).
+# Returns ( notBefore_epoch, notAfter_epoch ); a field is undef when it cannot
+# be parsed, so the caller can fall back to the library value.
+sub _der_validity
+{
+  my $der = shift;
+  my ( $t, $hl ) = _tlv( $der, 0 );                  return () unless $t  == 0x30;  # Certificate
+  my ( $tt, $th ) = _tlv( $der, $hl );               return () unless $tt == 0x30;  # tbsCertificate
+  my $p = $hl + $th;
+  my ( $x, $xh, $xl, $xtot );
+  ( $x, $xh, $xl, $xtot ) = _tlv( $der, $p ); $p += $xtot if $x == 0xA0;    # [0] version (opt)
+  ( $x, $xh, $xl, $xtot ) = _tlv( $der, $p ); $p += $xtot;                  # serialNumber
+  ( $x, $xh, $xl, $xtot ) = _tlv( $der, $p ); $p += $xtot;                  # signature
+  ( $x, $xh, $xl, $xtot ) = _tlv( $der, $p ); $p += $xtot;                  # issuer
+  ( $x, $xh, $xl, $xtot ) = _tlv( $der, $p );                              # validity
+  return () unless $x == 0x30;
+  my $vp = $p + $xh; my $vend = $p + $xtot;
+  my @out;
+  for ( 1 .. 2 )
+  {
+    last if $vp >= $vend;
+    my ( $dt, $dh, $dl ) = _tlv( $der, $vp );
+    push @out, _asn1_time_epoch( $dt, substr( $der, $vp + $dh, $dl ) );
+    $vp += $dh + $dl;
+  }
+  return @out == 2 ? @out : ();
+}
+
+# Convert an ASN.1 time (tag 0x17 UTCTime / 0x18 GeneralizedTime) to epoch
+# seconds, or undef. Only the Zulu forms RFC 5280 mandates are accepted (UTCTime
+# YYMMDDHHMMSSZ with the 2000/1900 pivot at year 50; GeneralizedTime
+# YYYYMMDDHHMMSSZ with a four-digit year); an offset, missing seconds, fraction
+# or an out-of-range field returns undef.
+sub _asn1_time_epoch
+{
+  my ( $tag, $s ) = @_;
+  return undef unless defined $s;
+  my ( $y, $mo, $d, $h, $mi, $se );
+  if ( $tag == 0x17 )
+  {
+    return undef unless $s =~ /^(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z$/;
+    ( $y, $mo, $d, $h, $mi, $se ) = ( $1, $2, $3, $4, $5, $6 );
+    $y += ( $y <= 49 ) ? 2000 : 1900;                   # RFC 5280 4.1.2.5.1 pivot
+  }
+  elsif ( $tag == 0x18 )
+  {
+    return undef unless $s =~ /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z$/;
+    ( $y, $mo, $d, $h, $mi, $se ) = ( $1, $2, $3, $4, $5, $6 );
+  }
+  else { return undef; }
+  return undef if $mo < 1 || $mo > 12 || $d < 1 || $d > 31
+               || $h > 23 || $mi > 59 || $se > 60;
+  require Time::Local;
+  my $e = eval { Time::Local::timegm( $se, $mi, $h, $d, $mo - 1, $y ) };
+  return ( defined $e ? $e : undef );
+}
+
+# L2: the first extension OID (dotted) that appears more than once, or undef.
+sub _dup_ext_oid
+{
+  my $der = shift;
+  my %seen;
+  for my $e ( _ext_list($der) ) { return $e->{oid} if $seen{ $e->{oid} }++; }
+  return undef;
+}
+
+# L2: structural RFC 5280 4.1 conformity lints surfaced as Security warnings - a
+# v1 certificate that nonetheless carries extensions, an unknown version, a
+# non-positive serial number, and an empty subject with no critical SAN. Pure
+# _tlv() reader; returns a (possibly empty) list of messages.
+sub _cert_struct_lints
+{
+  my ( $der, $decoded ) = @_;
+  my @w;
+  my ( $t, $hl ) = _tlv( $der, 0 );                  return @w unless $t  == 0x30;
+  my ( $tt, $th ) = _tlv( $der, $hl );               return @w unless $tt == 0x30;
+  my $p = $hl + $th;
+  my ( $vt, $vh, $vl, $vtot ) = _tlv( $der, $p );
+  my $ver = 0;                                        # v1 when the [0] tag is absent
+  if ( $vt == 0xA0 )
+  {
+    my ( $it, $ih, $il ) = _tlv( $der, $p + $vh );
+    $ver = hex( unpack 'H*', substr( $der, $p + $vh + $ih, $il ) ) if $it == 0x02 && $il;
+  }
+  my $has_ext = defined _extensions_der($der);
+  push @w, 'X.509 v1 certificate that carries v3 extensions (invalid under RFC 5280)'
+      if $ver == 0 && $has_ext;
+  push @w, 'unknown X.509 version (v' . ( $ver + 1 ) . '); RFC 5280 defines v1-v3 only'
+      if $ver > 2;
+  # serial number: the INTEGER after the optional version field
+  my $sp = $p; $sp += $vtot if $vt == 0xA0;
+  my ( $st, $sh, $sl ) = _tlv( $der, $sp );
+  if ( $st == 0x02 && $sl )
+  {
+    my $bytes = substr( $der, $sp + $sh, $sl );
+    push @w, 'certificate serial number is negative (RFC 5280 requires a positive integer)'
+        if ord( substr $bytes, 0, 1 ) & 0x80;
+    push @w, 'certificate serial number is zero (RFC 5280 requires a positive integer)'
+        if $bytes =~ /^\x00+$/;
+  }
+  my $subj = $decoded ? eval { $decoded->Subject } : undef;
+  unless ( $subj && @$subj )
+  {
+    my ($san_crit) = grep { $_->{oid} eq '2.5.29.17' && $_->{crit} } _ext_list($der);
+    push @w, 'empty subject DN'
+           . ( $san_crit ? '' : ' with no critical SubjectAltName (RFC 5280 requires'
+                              . ' the SAN to be critical when the subject is empty)' );
+  }
+  return @w;
+}
+
+# L1: RFC 5280 4.1.1.2 / 4.1.2.3 - the outer signatureAlgorithm MUST equal the
+# inner tbsCertificate.signature AlgorithmIdentifier. A mismatch is malformed (or
+# altered): a verifier and a display can then disagree on the algorithm. Returns
+# 1 when they differ.
+sub _sigalg_mismatch
+{
+  my $der = shift;
+  my ( $t, $hl ) = _tlv( $der, 0 );                  return 0 unless $t  == 0x30;
+  my ( $tt, $th, $tl, $tv ) = _tlv( $der, $hl );     return 0 unless $tt == 0x30;  # tbsCertificate
+  my $after = $hl + $tv;                             # outer AlgorithmIdentifier starts here
+  my ( $ot, $oh, $ol, $otot ) = _tlv( $der, $after );return 0 unless $ot == 0x30;
+  my $outer = substr( $der, $after, $otot );
+  my $p = $hl + $th;                                 # first tbs field
+  my ( $x, $xh, $xl, $xtot ) = _tlv( $der, $p );
+  $p += $xtot if $x == 0xA0;                          # [0] version (opt)
+  ( $x, $xh, $xl, $xtot ) = _tlv( $der, $p ); $p += $xtot;   # serialNumber
+  my ( $st, $sh, $sl, $stot ) = _tlv( $der, $p );    return 0 unless $st == 0x30;  # signature AlgId
+  my $inner = substr( $der, $p, $stot );
+  return ( $inner ne $outer ) ? 1 : 0;
+}
+
 sub decode_one
 {
   my ( $b64raw, $n, $do_crl, $cached, $served, $from_aia ) = @_;
@@ -7856,6 +8071,17 @@ sub decode_one
   {
     return qq{<div class="cert-error">Certificate #$n: error parsing certificate: }
          . esc( _clean_err( $decoded->error ) ) . qq{</div>\n};
+  }
+
+  # L2: RFC 5280 4.2 - "A certificate MUST NOT include more than one instance of
+  # a particular extension." A duplicate is malformed and is exactly how a parser
+  # can be steered to read a different value than the verifier, so fail closed
+  # (as OpenSSL's path validation does) rather than silently using one instance.
+  if ( my $dup = _dup_ext_oid($der) )
+  {
+    return qq{<div class="cert-error">Certificate #$n: malformed certificate &ndash; }
+         . qq{the X.509v3 extension <code>} . esc($dup) . qq{</code> appears more than }
+         . qq{once (RFC 5280 forbids duplicate extensions).</div>\n};
   }
 
   # rebuild a clean PEM (64-column body) for Crypt::OpenSSL::X509
@@ -7985,6 +8211,17 @@ sub decode_one
         '<span class="v-mono">'
         . join( '<br>', map { esc($_) } @san_disp )
         . '</span>' );
+    # L8: advisory (not a scored warning). A leftmost-label wildcard sitting
+    # directly on a registry suffix (*.com, *.co.uk, ...) would match every host
+    # under it. We cannot check the public-suffix list offline, so this only
+    # matters if the suffix is an official TLD/ccTLD.
+    my @wild = _wildcard_suffix_notes($der);
+    $out .= row( 'Wildcard scope',
+        '<span class="rev-detail">&#9432; ' . esc( join( ', ', @wild ) )
+      . ' &ndash; a wildcard directly on a registry suffix matches every host under '
+      . 'it. Harmless for an internal name; if the suffix is an official TLD/ccTLD a '
+      . 'public CA would reject it.</span>' )
+        if @wild;
   }
 
   # optional service-identity (RFC 9525) match - only meaningful for an
@@ -8017,7 +8254,6 @@ sub decode_one
       $ident_all = 0 unless $ok;
       my $basis = $how eq 'san-ip'  ? ' (IP SAN)'
                 : $how eq 'san-dns' ? ' (DNS SAN)'
-                : $how eq 'cn'      ? ' (legacy CN match &ndash; not valid under RFC 9525)'
                 :                     '';
       # an over-long name is echoed shortened - it is not worth a screenful
       my $shown = $h;
@@ -8033,6 +8269,10 @@ sub decode_one
           : $how eq 'invalid'
           ? qq{<span class="st-failed">} . esc($shown) . qq{ is not a valid host name }
             . qq{(RFC 1035: at most $DNS_MAX_NAME characters, $DNS_MAX_LABEL per label)</span>}
+          : $how eq 'cn-ref'
+          ? qq{<span class="st-failed">} . esc($shown) . qq{ does NOT match a SAN</span>}
+            . qq{ <span class="rev-detail">(the Common Name would match, but browsers }
+            . qq{no longer use it for host verification &ndash; RFC 9525; the certificate needs a SAN)</span>}
           : qq{<span class="st-failed">}  . esc($shown) . qq{ does NOT match</span>};
     }
     if ($dropped)
@@ -8045,9 +8285,9 @@ sub decode_one
     if (@lines)
     {
       my $note = $IDENTITY_STRICT
-          ? ' <span class="rev-detail">(strict: SAN only, no CN fallback)</span>'
+          ? ' <span class="rev-detail">(strict: SAN only, CN reference suppressed)</span>'
           : ( !$has_san
-                ? ' <span class="rev-detail">(no SAN &ndash; CN fallback used; modern clients would reject)</span>'
+                ? ' <span class="rev-detail">(certificate has no SAN; only a dNSName / iPAddress SAN can match)</span>'
                 : '' );
       $out .= row( 'Identity match', join( '<br>', @lines ) . $note );
       $REQ_LEAF_VERDICTS{ _fp($der) }{identity} = $ident_all ? 'pass' : 'fail';
@@ -8100,8 +8340,9 @@ sub decode_one
     $out .= row( 'MTC', qq{<span class="mtc-note">$note</span>} );
   }
 
-  my $nb = $decoded->not_before;
-  my $na = $decoded->not_after;
+  my ( $nb, $na ) = _der_validity($der);                 # L3: correct date semantics
+  $nb = $decoded->not_before unless defined $nb;
+  $na = $decoded->not_after  unless defined $na;
   $out .= row_text( 'Do not use before', gmtime($nb) . ' GMT' );
   $out .= row_text( 'Do not use after',  gmtime($na) . ' GMT' );
 
@@ -8169,7 +8410,9 @@ sub decode_one
       # qualification). Leaf-only, display-only. Shown only for an end-entity.
       unless ($is_ca)
       {
-        my ( $nb, $na ) = ( $decoded->not_before, $decoded->not_after );
+        my ( $nb, $na ) = _der_validity($der);         # L3
+        $nb = $decoded->not_before unless defined $nb;
+        $na = $decoded->not_after  unless defined $na;
         my $life = ( defined $nb && defined $na && $na > $nb ) ? ( $na - $nb ) / 86400 : undef;
         my $cv = ct_policy_verdict( \@results, $life );
         my ( $ccls, $clbl ) = _ct_policy_badge( $cv->{verdict} );
@@ -8257,12 +8500,23 @@ sub decode_one
     push @warn, 'certificate is not yet valid'    if defined $nb && $nb > $now;
     push @warn, 'issued by an intercepting proxy CA (TLS inspection)'
         if _ic_match_cn( $decoded->issuer_cn );
+    push @warn, 'inner and outer signature algorithms differ (RFC 5280 violation; '
+              . 'the certificate is malformed or has been altered)'
+        if _sigalg_mismatch($der);                                    # L1
+    push @warn, _cert_struct_lints( $der, $decoded );                 # L2
     if (@warn)
     {
+      # Each warning on its own &#9888;-prefixed line; a warning that itself spans
+      # several lines (e.g. the SAN-identifier list carries "\n" before each
+      # entry) breaks on those newlines too, without repeating the warning sign.
       $out .= row( 'Security warnings',
           '<span class="st-failed">&#9888; '
-          . join( '<br>&#9888; ', map { esc($_) } @warn )
+          . join( '<br>&#9888; ', map { ( my $e = esc($_) ) =~ s/\n/<br>/g; $e } @warn )
           . '</span>' );
+      # M4: a Security warning is a caution shown on the page, so the Overall
+      # assessment must not read "all checks passed". Record it for the model;
+      # worst-wins keeps a genuine failure (expired, revoked) as NOT VALID.
+      $REQ_LEAF_VERDICTS{ _fp($der) }{hygiene} = 1;
     }
     # Hand the same warning list to the model so report_pdf() shows it too (the
     # HTML page and the PDF then never disagree).
@@ -8755,19 +9009,25 @@ sub report_pdf
   my $wrap = sub {
     my ($s,$f,$sz,$w) = @_;
     return ('') unless defined $s && length $s;
-    my @out; my $line='';
-    for my $word (split /\s+/, $s) {
-      while ( ! $fits->($word,$f,$sz,$w) ) {
-        my $fit='';
-        for my $ch (split //,$word) { last unless $fits->($fit.$ch,$f,$sz,$w); $fit.=$ch; }
-        last unless length $fit;
-        if ($fit=~/:/ && $fit!~/:$/ && length($fit)<length($word)) { (my $t=$fit)=~s/[^:]*$//; $fit=$t if length $t; }
-        push @out, length $line ? "$line $fit" : $fit; $line=''; $word=substr($word,length $fit);
+    my @out;
+    # Honor hard line breaks: a "\n" in the text forces a new output line (e.g.
+    # the SAN internal-identifier warning carries one before each DNS:/IP: entry);
+    # each resulting segment is then word-wrapped to the column width.
+    for my $seg (split /\n/, $s) {
+      my $line='';
+      for my $word (split /\s+/, $seg) {
+        while ( ! $fits->($word,$f,$sz,$w) ) {
+          my $fit='';
+          for my $ch (split //,$word) { last unless $fits->($fit.$ch,$f,$sz,$w); $fit.=$ch; }
+          last unless length $fit;
+          if ($fit=~/:/ && $fit!~/:$/ && length($fit)<length($word)) { (my $t=$fit)=~s/[^:]*$//; $fit=$t if length $t; }
+          push @out, length $line ? "$line $fit" : $fit; $line=''; $word=substr($word,length $fit);
+        }
+        my $try = length $line ? "$line $word" : $word;
+        if ($fits->($try,$f,$sz,$w)) { $line=$try; } else { push @out,$line if length $line; $line=$word; }
       }
-      my $try = length $line ? "$line $word" : $word;
-      if ($fits->($try,$f,$sz,$w)) { $line=$try; } else { push @out,$line if length $line; $line=$word; }
+      push @out,$line;          # end of this hard-break segment (may be empty)
     }
-    push @out,$line if length $line;
     @out ? @out : ('');
   };
   my $fit1 = sub {
@@ -9111,6 +9371,29 @@ sub report_pdf
       }
     }
     $y-=4;
+
+    # Grouped Security notes (same advisory list as the HTML page): why each
+    # weak/legacy protocol, suite or certificate signature is flagged.
+    if ( $ctx->{tls_issues} && @{ $ctx->{tls_issues} } ) {
+      $section->( 'Security notes' );
+      $para->( 'Advisory only - these never change the trust verdict; they explain '
+             . 'why the protocols, cipher suites or certificate signature above are '
+             . 'rated weak or legacy.', color => $C{soft}, size => 8.5 );
+      for my $it ( @{ $ctx->{tls_issues} } ) {
+        my $c = $it->{sev} && $it->{sev} eq 'weak' ? $C{bad} : $C{warn};
+        $need->(26);
+        $txt->font($FB,9.5); $txt->fillcolor($c);
+        $txt->translate($ML,$y); $txt->text( $fit1->( $it->{title}, $FB, 9.5, $CW ) ); $y-=12;
+        $para->( $it->{desc}, size => 9 );
+        $para->( 'Affected: ' . join( ', ', @{ $it->{affected} || [] } ), size => 8.5, color => $C{soft} );
+        $para->( 'Solution: ' . $it->{sol}, size => 9 );
+        if ( $it->{refs} && @{ $it->{refs} } ) {
+          $para->( 'References: ' . join( "\n", map { "$_->[0] - $_->[1]" } @{ $it->{refs} } ),
+                   size => 8, color => $C{soft} );
+        }
+        $y-=2;
+      }
+    }
   }
 
   # every certificate in the chain (leaf, intermediate(s), root), full detail
@@ -9211,6 +9494,191 @@ sub report_pdf
   if ( $ctx->{match} && @{$ctx->{match}} ) {
     $band->('Key / request match');
     $grid->( ['Check','Result'], $ctx->{match}, [$CW-170,170], state_col=>1 );
+  }
+
+  return $pdf->stringify;
+}
+
+#------------------------------------------------------------------------------#
+# SSH cipher-test PDF report. Same page furniture and base-14 fonts as          #
+# report_pdf (kept self-contained so the certificate report is untouched).      #
+# $ctx: host, banner, versions, hostkey, worst, unrated, generated.             #
+# Returns the PDF bytes, or undef when PDF::API2 is absent.                      #
+#------------------------------------------------------------------------------#
+sub ssh_report_pdf
+{
+  my ( $res, $ctx ) = @_;
+  return undef unless $HAVE_PDF && $res;
+  $ctx ||= {};
+
+  my $pdf = PDF::API2->new;
+  my $FN  = $pdf->corefont('Helvetica');
+  my $FB  = $pdf->corefont('Helvetica-Bold');
+  my $FM  = $pdf->corefont('Courier');
+
+  my ( $PW, $PH, $ML, $MR, $MT, $MB ) = ( 595.28, 841.89, 54, 54, 70, 54 );
+  my $CW = $PW - $ML - $MR;
+  my %C = ( brand=>'#164a8f', band=>'#2a6fc4', ok=>'#1a7f37', warn=>'#b06a00',
+            bad=>'#b00020', rule=>'#d0d7e2', soft=>'#555555', label=>'#334155', head=>'#eef2f8' );
+
+  my $host = ( defined $ctx->{host} && length $ctx->{host} ) ? $ctx->{host} : 'SSH server';
+  my $when = $ctx->{generated} || ( gmtime() . ' UTC' );
+  my ( $page, $gfx, $txt, $y, $np ) = ( undef, undef, undef, 0, 0 );
+
+  my $new_page = sub {
+    $np++;
+    $page = $pdf->page; $page->mediabox( $PW, $PH );
+    $gfx = $page->graphics; $txt = $page->text;
+    $gfx->fillcolor($C{brand}); $gfx->rect(0, $PH-46, $PW, 46); $gfx->fill;
+    $txt->font($FB,15); $txt->fillcolor('#ffffff');
+    $txt->translate($ML,$PH-30); $txt->text('Certificate Toolbox');
+    $txt->font($FN,10); $txt->translate($PW-$MR,$PH-30); $txt->text_right('SSH cipher test report');
+    $gfx->fillcolor($C{rule}); $gfx->rect($ML,$MB-8,$CW,0.8); $gfx->fill;
+    $txt->font($FN,8); $txt->fillcolor($C{soft});
+    $txt->translate($ML,$MB-20);
+    $txt->text("decode_cer v$VERSION  |  generated $when");
+    $txt->translate($PW-$MR,$MB-20); $txt->text_right("$host  -  page $np");
+    $y = $PH - $MT;
+  };
+  my $need = sub { my $h = shift; $new_page->() if $y - $h < $MB; };
+  my $fits = sub { my ($s,$f,$sz,$w)=@_; $txt->advancewidth($s, font=>$f, fontsize=>$sz) <= $w };
+  my $wrap = sub {
+    my ($s,$f,$sz,$w) = @_;
+    return ('') unless defined $s && length $s;
+    my @out;
+    # Honor hard line breaks ("\n") first, then word-wrap each segment (kept in
+    # step with the certificate report's wrapper).
+    for my $seg (split /\n/, $s) {
+      my $line='';
+      for my $word (split /\s+/, $seg) {
+        while ( ! $fits->($word,$f,$sz,$w) ) {
+          my $fit='';
+          for my $ch (split //,$word) { last unless $fits->($fit.$ch,$f,$sz,$w); $fit.=$ch; }
+          last unless length $fit;
+          push @out, length $line ? "$line $fit" : $fit; $line=''; $word=substr($word,length $fit);
+        }
+        my $try = length $line ? "$line $word" : $word;
+        if ($fits->($try,$f,$sz,$w)) { $line=$try; } else { push @out,$line if length $line; $line=$word; }
+      }
+      push @out,$line;
+    }
+    @out ? @out : ('');
+  };
+  my $fit1 = sub {
+    my ($s,$f,$sz,$w)=@_; $s='' unless defined $s;
+    return $s if $fits->($s,$f,$sz,$w);
+    my $o=''; for my $ch (split //,$s){ last if ! $fits->($o.$ch.'.',$f,$sz,$w); $o.=$ch; } return "$o.";
+  };
+  my $section = sub {
+    my ($title)=@_; $need->(34); $y-=8;
+    $txt->font($FB,11.5); $txt->fillcolor($C{brand}); $txt->translate($ML,$y); $txt->text($title);
+    $y-=5; $gfx->fillcolor($C{band}); $gfx->rect($ML,$y,$CW,1.2); $gfx->fill; $y-=14;
+  };
+  my $kv = sub {
+    my ($rows,%o)=@_; my $lw=$o{label_w}//120; my $vf=$o{mono}?$FM:$FN; my $vs=$o{mono}?8.5:9.5;
+    for my $r (@$rows) {
+      my ($k,$v)=@$r; $v='' unless defined $v;
+      my @vl=$wrap->($v,$vf,$vs,$CW-$lw-8); $need->(12*@vl+2);
+      $txt->font($FN,9.5); $txt->fillcolor($C{label}); $txt->translate($ML,$y); $txt->text($k);
+      $txt->font($vf,$vs); $txt->fillcolor('#111111');
+      for my $ln (@vl){ $txt->translate($ML+$lw,$y); $txt->text($ln); $y-=12; }
+      $y-=1;
+    }
+    $y-=4;
+  };
+  my $para = sub {
+    my ($s,%o)=@_; my $c=$o{color}||'#111111'; my $sz=$o{size}||9.5; my $f=$o{bold}?$FB:$FN;
+    for my $ln ($wrap->($s,$f,$sz,$CW)){ $need->($sz+2.5); $txt->font($f,$sz); $txt->fillcolor($c);
+      $txt->translate($ML,$y); $txt->text($ln); $y-=($sz+2.5); }
+    $y-=3;
+  };
+  # tier -> colour (weak = red, legacy = amber, good = green; info/unrated = soft)
+  my %tcol = ( good=>$C{ok}, legacy=>$C{warn}, weak=>$C{bad} );
+  my $alg_grid = sub {
+    my ($cat,$names)=@_;
+    my ($rows)=_ssh_audit_rate($cat,$names);
+    return unless @$rows;
+    my @w = ( $CW*0.46, $CW*0.14, $CW*0.40 );
+    my $rh=13; $need->($rh*(1+@$rows)+6);
+    $gfx->fillcolor($C{head}); $gfx->rect($ML,$y-3,$CW,$rh); $gfx->fill;
+    my @hd=('Algorithm','Rating','Note'); my $x=$ML+4; $txt->font($FB,8.5); $txt->fillcolor($C{label});
+    for my $i (0..2){ $txt->translate($x,$y); $txt->text($fit1->($hd[$i],$FB,8.5,$w[$i]-6)); $x+=$w[$i]; }
+    $y-=$rh;
+    for my $r (@$rows){ $need->($rh); $x=$ML+4;
+      my @cells = ( $r->{name}, $r->{tier}, $r->{reason} );
+      for my $i (0..2){
+        my $col = $i==1 ? ( $tcol{ $r->{tier} } // $C{soft} ) : '#111111';
+        my $f   = $i==1 ? $FB : ( $i==0 ? $FM : $FN );
+        my $sz  = $i==0 ? 8 : 8.5;
+        $txt->font($f,$sz); $txt->fillcolor($col);
+        $txt->translate($x,$y); $txt->text($fit1->($cells[$i]//'',$f,$sz,$w[$i]-6)); $x+=$w[$i];
+      }
+      $y-=$rh; $gfx->fillcolor($C{rule}); $gfx->rect($ML,$y+$rh-4,$CW,0.4); $gfx->fill;
+    }
+    $y-=6;
+  };
+  my $badge = sub {
+    my ($label,$state)=@_; my $col=$C{$state}||$C{soft};
+    my $w=$txt->advancewidth($label,font=>$FB,fontsize=>9)+16;
+    $gfx->fillcolor($col); $gfx->rect($ML,$y-3,$w,16); $gfx->fill;
+    $txt->font($FB,9); $txt->fillcolor('#ffffff'); $txt->translate($ML+8,$y+1); $txt->text($label);
+    $y-=22;
+  };
+
+  $new_page->();
+
+  # Overall verdict badge + one-line summary.
+  my $worst = $ctx->{worst} // 'good';
+  my %vst   = ( good=>'ok', legacy=>'warn', weak=>'bad' );
+  my %vlab  = ( good=>'All rated algorithms good', legacy=>'Legacy algorithms present',
+                weak=>'Weak algorithms present' );
+  $badge->( uc( $worst eq 'good' ? 'OK' : $worst ), $vst{$worst} // 'soft' );
+  my $unote = $ctx->{unrated}
+      ? " ($ctx->{unrated} algorithm" . ( $ctx->{unrated}==1 ? '' : 's' ) . ' not in the ratings table)'
+      : '';
+  $para->( ( $vlab{$worst} // 'Result' ) . $unote, color=>$C{soft}, size=>9 );
+
+  $section->('Target');
+  my @t = ( [ 'Host / port', $ctx->{host} ] );
+  push @t, [ 'Banner',       $ctx->{banner} ]   if defined $ctx->{banner}   && length $ctx->{banner};
+  push @t, [ 'SSH versions', $ctx->{versions} ] if defined $ctx->{versions} && length $ctx->{versions};
+  push @t, [ 'Host key',     $ctx->{hostkey} ]  if defined $ctx->{hostkey}  && length $ctx->{hostkey};
+  push @t, [ 'Scanned',      $when ];
+  $kv->( \@t );
+
+  $section->('Algorithms offered');
+  for my $sec ( [ 'Host-key algorithms', 'key', $res->{hostkey} ],
+                [ 'Key exchange',        'kex', $res->{kex} ],
+                [ 'Ciphers',             'enc', $res->{enc} ],
+                [ 'MACs',                'mac', $res->{mac} ],
+                [ 'SSHv1 ciphers',       'ssh1', $res->{ssh1_ciphers} ] )
+  {
+    my ( $title, $cat, $names ) = @$sec;
+    next unless $names && @$names;
+    $para->( $title, bold=>1, size=>9.5, color=>$C{label} );
+    $alg_grid->( $cat, [ @$names > $SSH_MAX_LIST_SHOWN ? @{$names}[0..$SSH_MAX_LIST_SHOWN-1] : @$names ] );
+  }
+
+  my @issues = _ssh_audit_issues($res);
+  if (@issues)
+  {
+    $section->( 'Security notes (' . scalar(@issues) . ')' );
+    $para->( 'Weaknesses grouped across the algorithms the server offers. Advisory: the '
+           . 'result above is driven by the per-algorithm ratings.', color=>$C{soft}, size=>8.5 );
+    for my $i (@issues)
+    {
+      my $sc = $i->{sev} eq 'weak' ? $C{bad} : $C{warn};
+      $need->(28);
+      $para->( ( $i->{sev} eq 'weak' ? '[weak] ' : '[advisory] ' ) . $i->{title}, bold=>1, color=>$sc, size=>10 );
+      $para->( $i->{desc}, size=>9 );
+      $kv->( [ [ 'Affected', join( ', ', @{ $i->{affected} } ) ] ], label_w=>70, mono=>1 );
+      $para->( 'Solution: ' . $i->{sol}, size=>9, color=>$C{label} );
+      if ( $i->{refs} && @{ $i->{refs} } )
+      {
+        for my $r ( @{ $i->{refs} } ) { $para->( $r->[0] . ' - ' . $r->[1], size=>8, color=>$C{soft} ); }
+      }
+      $y -= 3;
+    }
   }
 
   return $pdf->stringify;
@@ -9811,7 +10279,20 @@ sub render_chain
         $status = 'complete -> self-signed root';
         last;
       }
-      if ( exists $parent{$cur} ) { $cur = $parent{$cur}; next; }
+      if ( exists $parent{$cur} )
+      {
+        # M5: the parent edge is a Subject-DN = Issuer-DN match. Flag it when the
+        # parent's key does not actually verify the child's signature (tampering
+        # or a wrong key), so a forged link is not shown as a clean chain.
+        my $pidx = $parent{$cur};
+        if ( $m->{der} && $byidx{$pidx} && $byidx{$pidx}{der}
+             && !cert_signed_by( $m->{der}, $byidx{$pidx}{der} ) )
+        {
+          $status = "signature does NOT verify: #$cur is not signed by #$pidx";
+          last;
+        }
+        $cur = $pidx; next;
+      }
       $status = 'incomplete -> issuer not provided: '
               . chain_label( $missing_issuer{$cur} );
       last;
@@ -11491,7 +11972,7 @@ sub tls_enumerate
 # Render the enumeration rows as a results section.
 sub tls_enum_section
 {
-  my ( $rows, $elapsed, $rate ) = @_;
+  my ( $rows, $elapsed, $rate, $issues ) = @_;
   return '' unless $rows && @$rows;
   my $pol = $rate ? _cipher_policy() : undef;
   my $out = qq{<div class="tool-section">\n}
@@ -11510,6 +11991,10 @@ sub tls_enum_section
               : qq{This is an inventory only - no suite is rated or flagged.} )
           . qq{</p>\n};
   $out .= _cipher_rating_summary( $rows, $pol ) if $pol;
+  # Grouped "Security notes" explaining why each weak/legacy protocol, cipher
+  # suite or certificate signature is flagged (advisory only; shared renderer
+  # with the SSH cipher test).
+  $out .= _tls_issue_section( @$issues ) if $issues && @$issues;
   $out .= qq{<table class="kv tls-enum">\n};
   for my $r (@$rows)
   {
@@ -11688,6 +12173,218 @@ sub _cipher_broken
     my %f = map { $_ => 1 } _cipher_attrs( $_[0] );
     return ( $f{'RC4'} || $f{'3DES'} || $f{'single DES'} || $f{'export-grade'}
           || $f{'NULL cipher'} || $f{'anonymous (no auth)'} || $f{'MD5'} ) ? 1 : 0;
+}
+
+#=============================================================================#
+# TLS/SSL grouped "Security notes" - the explanatory counterpart to the SSH   #
+# cipher test's advisories, for the online check. Advisory ONLY: these never  #
+# change the trust verdict, they explain WHY an offered protocol/suite (or    #
+# the leaf's own signature) is weak or legacy.                                #
+#                                                                             #
+# Maintenance split (see the SSH DB / Mozilla policy JSON): the *ratings* are #
+# data (ssh_audit_db.txt, mozilla-tls.json, re-primable); these *descriptions*#
+# are reviewed code. Cipher groups are keyed off the exact reason strings     #
+# _cipher_attrs() emits and protocol groups off @TLS_ENUM_PROTOS ids, so a    #
+# weakness the classifier can detect always has a home - t/ asserts the two   #
+# stay in lockstep (every detectable weakness has exactly one description).   #
+#                                                                             #
+# Each def: { id, sev (weak=hard break / warn=legacy-or-advisory), kind       #
+# (cipher|proto|cert), title, desc, sol, refs=>[[text,url],...], and the key: #
+#   cipher -> attr   (one _cipher_attrs reason string)                        #
+#   proto  -> protos (one or more @TLS_ENUM_PROTOS ids)                       #
+#   cert   -> test (sub($leaf)->bool) + affected (sub($leaf)->string) }.      #
+#=============================================================================#
+sub _tls_issue_defs
+{
+    return (
+        # --- cipher-suite weaknesses (keyed by the _cipher_attrs reason) -------
+        {   id => 'nopfs', sev => 'warn', kind => 'cipher', attr => 'no forward secrecy',
+            title => 'Cipher suites without forward secrecy (static RSA key exchange)',
+            desc  => 'These suites derive the session key from the server\'s long-term '
+                   . 'RSA key, so a single later compromise of that key lets an attacker '
+                   . 'decrypt every past session that was recorded.',
+            sol   => 'Prefer ECDHE/DHE suites (or TLS 1.3, which is always ephemeral) so '
+                   . 'each session has an independent, forward-secret key.',
+            refs  => [ [ 'Mozilla, Server-Side TLS', 'https://wiki.mozilla.org/Security/Server_Side_TLS' ] ],
+        },
+        {   id => 'cbc', sev => 'warn', kind => 'cipher', attr => 'CBC, not AEAD',
+            title => 'CBC-mode cipher suites enabled',
+            desc  => 'CBC-with-HMAC suites are not authenticated encryption and have a '
+                   . 'history of padding-oracle and timing attacks (BEAST, Lucky Thirteen).',
+            sol   => 'Prefer AEAD suites (AES-GCM, ChaCha20-Poly1305); on TLS 1.3 every '
+                   . 'suite is AEAD.',
+            refs  => [ [ 'AlFardan & Paterson, Lucky Thirteen', 'https://www.isg.rhul.ac.uk/tls/Lucky13.html' ] ],
+        },
+        {   id => 'sha1mac', sev => 'warn', kind => 'cipher', attr => 'SHA-1 MAC',
+            title => 'Cipher suites with a SHA-1 MAC',
+            desc  => 'The suite authenticates records with HMAC-SHA-1. SHA-1 is deprecated '
+                   . 'for security use; such suites are also CBC rather than AEAD.',
+            sol   => 'Prefer AEAD suites (AES-GCM, ChaCha20-Poly1305) that need no separate '
+                   . 'MAC.',
+            refs  => [ [ 'NIST SP 800-131A Rev. 2', 'https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-131Ar2.pdf' ] ],
+        },
+        {   id => '3des', sev => 'weak', kind => 'cipher', attr => '3DES',
+            title => 'Triple-DES (3DES) cipher suites enabled',
+            desc  => '3DES is a 64-bit block cipher and is vulnerable to the SWEET32 '
+                   . 'birthday attack on long-lived connections, which can recover plaintext.',
+            sol   => 'Disable all 3DES / DES-CBC3 suites; use an AEAD cipher instead.',
+            refs  => [ [ 'Bhargavan & Leurent, SWEET32', 'https://sweet32.info/' ],
+                       [ 'NIST SP 800-131A Rev. 2', 'https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-131Ar2.pdf' ] ],
+        },
+        {   id => 'singledes', sev => 'weak', kind => 'cipher', attr => 'single DES',
+            title => 'Single-DES cipher suites enabled',
+            desc  => 'Single DES has a 56-bit key and is brute-forceable in practice.',
+            sol   => 'Disable all DES-CBC suites; use an AEAD cipher instead.',
+            refs  => [ [ 'NIST SP 800-131A Rev. 2', 'https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-131Ar2.pdf' ] ],
+        },
+        {   id => 'rc4', sev => 'weak', kind => 'cipher', attr => 'RC4',
+            title => 'RC4 cipher suites enabled',
+            desc  => 'RC4 has strongly biased keystream output and is prohibited for TLS.',
+            sol   => 'Disable all RC4 suites; use an AEAD cipher instead.',
+            refs  => [ [ 'RFC 7465 - Prohibiting RC4 Cipher Suites', 'https://www.rfc-editor.org/rfc/rfc7465' ] ],
+        },
+        {   id => 'export', sev => 'weak', kind => 'cipher', attr => 'export-grade',
+            title => 'Export-grade cipher suites enabled',
+            desc  => 'Export suites use deliberately crippled key sizes and enable '
+                   . 'downgrade attacks (FREAK, Logjam) that break the connection outright.',
+            sol   => 'Disable every EXPORT suite.',
+            refs  => [ [ 'Beurdouche et al., FREAK (SMACK)', 'https://mitls.org/pages/attacks/SMACK' ],
+                       [ 'Adrian et al., Logjam', 'https://weakdh.org/' ] ],
+        },
+        {   id => 'null', sev => 'weak', kind => 'cipher', attr => 'NULL cipher',
+            title => 'NULL (no-encryption) cipher suites enabled',
+            desc  => 'A NULL cipher performs no encryption at all - the traffic is sent in '
+                   . 'the clear.',
+            sol   => 'Disable every NULL / eNULL suite.',
+            refs  => [ [ 'RFC 7525 - Recommendations for Secure Use of TLS', 'https://www.rfc-editor.org/rfc/rfc7525' ] ],
+        },
+        {   id => 'anon', sev => 'weak', kind => 'cipher', attr => 'anonymous (no auth)',
+            title => 'Anonymous (unauthenticated) cipher suites enabled',
+            desc  => 'Anonymous suites skip server authentication, so the connection is '
+                   . 'trivially intercepted by a man in the middle.',
+            sol   => 'Disable every aNULL / ADH / AECDH suite.',
+            refs  => [ [ 'RFC 7525 - Recommendations for Secure Use of TLS', 'https://www.rfc-editor.org/rfc/rfc7525' ] ],
+        },
+        {   id => 'md5', sev => 'weak', kind => 'cipher', attr => 'MD5',
+            title => 'Cipher suites with an MD5 MAC',
+            desc  => 'MD5 is cryptographically broken and unsuitable as a MAC hash.',
+            sol   => 'Disable every MD5 suite; use an AEAD cipher instead.',
+            refs  => [ [ 'RFC 6151 - MD5 and HMAC-MD5 Security Considerations', 'https://www.rfc-editor.org/rfc/rfc6151' ] ],
+        },
+        # --- legacy protocols (keyed by @TLS_ENUM_PROTOS id) ------------------
+        {   id => 'tls10_11', sev => 'warn', kind => 'proto', protos => [qw(tls1_1 tls1)],
+            title => 'Deprecated TLS 1.0 / 1.1 enabled',
+            desc  => 'TLS 1.0 and 1.1 are formally deprecated (RFC 8996); they lack modern '
+                   . 'AEAD/forward-secret defaults and pull the connection onto weak primitives.',
+            sol   => 'Offer only TLS 1.2 and TLS 1.3.',
+            refs  => [ [ 'RFC 8996 - Deprecating TLS 1.0 and TLS 1.1', 'https://www.rfc-editor.org/rfc/rfc8996' ] ],
+        },
+        {   id => 'ssl3', sev => 'weak', kind => 'proto', protos => [qw(ssl3)],
+            title => 'Obsolete SSLv3 enabled (POODLE)',
+            desc  => 'SSLv3 is broken by the POODLE padding-oracle attack (CVE-2014-3566) '
+                   . 'and must not be used.',
+            sol   => 'Disable SSLv3 entirely; offer only TLS 1.2 and TLS 1.3.',
+            refs  => [ [ 'Moeller et al., POODLE (CVE-2014-3566)', 'https://www.openssl.org/~bodo/ssl-poodle.pdf' ],
+                       [ 'RFC 7568 - Deprecating SSLv3', 'https://www.rfc-editor.org/rfc/rfc7568' ] ],
+        },
+        # --- the leaf certificate's own signature / key -----------------------
+        {   id => 'certsha1', sev => 'weak', kind => 'cert',
+            test     => sub { ( $_[0]->{sig_hash} // '' ) =~ /^SHA-?1$/ && !$_[0]->{selfsigned} },
+            affected => sub { 'signature algorithm: SHA-1' },
+            title => 'Leaf certificate signed with SHA-1',
+            desc  => 'SHA-1 has practical collision attacks and is rejected by modern '
+                   . 'browsers for leaf and intermediate certificates.',
+            sol   => 'Re-issue the certificate with a SHA-256 (or stronger) signature.',
+            refs  => [ [ 'Stevens et al., "The first collision for full SHA-1"', 'https://shattered.io/' ] ],
+        },
+        {   id => 'certmd5', sev => 'weak', kind => 'cert',
+            test     => sub { ( $_[0]->{sig_hash} // '' ) =~ /^MD5$/ && !$_[0]->{selfsigned} },
+            affected => sub { 'signature algorithm: MD5' },
+            title => 'Leaf certificate signed with MD5',
+            desc  => 'MD5 is broken; chosen-prefix collisions were used to forge a rogue CA '
+                   . 'certificate.',
+            sol   => 'Re-issue the certificate with a SHA-256 (or stronger) signature.',
+            refs  => [ [ 'Sotirov et al., MD5 considered harmful today', 'https://www.win.tue.nl/hashclash/rogue-ca/' ] ],
+        },
+        {   id => 'certrsa', sev => 'warn', kind => 'cert',
+            test     => sub { defined $_[0]->{rsa_bits} && $_[0]->{rsa_bits} < 2048 },
+            affected => sub { 'RSA public key: ' . $_[0]->{rsa_bits} . '-bit' },
+            title => 'Leaf certificate RSA key is under 2048 bits',
+            desc  => 'An RSA key shorter than 2048 bits no longer meets the accepted '
+                   . 'security floor and is rejected by public CAs and modern clients.',
+            sol   => 'Re-issue with a >= 2048-bit RSA key (or an ECDSA P-256 key).',
+            refs  => [ [ 'NIST SP 800-131A Rev. 2', 'https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-131Ar2.pdf' ] ],
+        },
+    );
+}
+
+# Scan the enumerated protocol/cipher rows (tls_enumerate structure) and the
+# decoded leaf against _tls_issue_defs(). Returns the fired issues (in definition
+# order), each { %def, affected => [names] }. $leaf is from _tls_leaf_sig_info()
+# (or undef - then the certificate-signature groups are simply skipped).
+sub _tls_issues
+{
+    my ( $rows, $leaf ) = @_;
+    $rows ||= [];
+    my ( %attr_seen, %attr_order, %proto );
+    for my $r (@$rows)
+    {
+        next unless $r->{status} && $r->{status} eq 'accepted';
+        $proto{ $r->{id} } = $r->{label} if defined $r->{id};
+        for my $s ( @{ $r->{ciphers} || [] } )
+        {
+            next unless defined $s && length $s;
+            for my $reason ( _cipher_attrs($s) )
+            {
+                next if $attr_seen{$reason}{$s}++;
+                push @{ $attr_order{$reason} }, $s;
+            }
+        }
+    }
+    my @out;
+    for my $d ( _tls_issue_defs() )
+    {
+        my @aff;
+        if    ( $d->{kind} eq 'cipher' ) { @aff = @{ $attr_order{ $d->{attr} } || [] }; }
+        elsif ( $d->{kind} eq 'proto' )  { @aff = grep { defined } map { $proto{$_} } @{ $d->{protos} }; }
+        elsif ( $d->{kind} eq 'cert' )   { next unless $leaf && $d->{test}->($leaf); @aff = ( $d->{affected}->($leaf) ); }
+        push @out, { %$d, affected => [ @aff ] } if @aff;
+    }
+    return @out;
+}
+
+# Decode the leaf DER just enough for the certificate-signature groups above:
+# its signature hash, RSA modulus bits (if RSA), and whether it is self-signed
+# (a self-signed server cert's own signature is not browser-verified, so SHA-1 /
+# MD5 there is not flagged). Returns a hashref, or undef when it cannot decode.
+sub _tls_leaf_sig_info
+{
+    my $der = shift;
+    return undef unless defined $der && length $der;
+    my $d = eval { Crypt::X509->new( cert => $der ) };
+    return undef unless $d && !$d->error;
+    my $sh   = uc( $d->SigHashAlg // '' );
+    my $self = eval { _self_signed($d) } ? 1 : 0;
+    my $rsa_bits;
+    if ( ( $d->pubkey_algorithm // '' ) eq '1.2.840.113549.1.1.1' )
+    {
+        my $x = eval {
+            Crypt::OpenSSL::X509->new_from_string( $der, Crypt::OpenSSL::X509::FORMAT_ASN1() );
+        };
+        $rsa_bits = _rsa_modulus_bits($x) if $x;
+    }
+    return { sig_hash => $sh, rsa_bits => $rsa_bits, selfsigned => $self };
+}
+
+# Render the TLS/SSL grouped advisories (thin wrapper over the shared renderer).
+sub _tls_issue_section
+{
+    my @issues = @_;
+    return _issue_notes_section(
+        'Grouped weaknesses among the protocols and cipher suites this server '
+      . 'offers, and the certificate\'s own signature. These are advisory only - '
+      . 'they never change the trust verdict - and explain the ratings above.',
+        'protocols / cipher suites', @issues );
 }
 
 # Verdict for one suite against the policy.
@@ -13011,6 +13708,25 @@ sub conv_bundle_load
   return ( ref $c eq 'HASH' ) ? $c : undef;
 }
 
+# Seconds of life left in a token's on-disk bundle: $CONV_BUNDLE_TTL minus its
+# age (the bundle's mtime is set once at conv_bundle_store and never touched, so
+# the real expiry is fixed at creation - re-rendering a download panel on a later
+# screen does NOT extend it). Returns the remaining seconds (0 if already past
+# the TTL), or undef when the token is malformed or the bundle is gone - the
+# countdown then falls back to the full TTL. Mirrors conv_bundle_load's path and
+# TTL arithmetic exactly, so the widget and the server agree on the deadline.
+sub conv_bundle_remaining
+{
+  my $tok = shift;
+  return undef unless defined $tok && $tok =~ /\A[a-f0-9]{32}\z/;
+  require Digest::SHA;
+  my $p = conv_tmp_dir() . '/cvb_' . Digest::SHA::sha256_hex($tok) . '.dat';
+  my @st = stat $p;
+  return undef unless @st;
+  my $rem = int($CONV_BUNDLE_TTL) - ( time - $st[9] );
+  return $rem > 0 ? $rem : 0;
+}
+
 # Serve a previously-rendered PDF report by token (?pdf=<token>). The bytes were
 # stashed in a conv bundle at decode time; this streams them as application/pdf.
 # No private-key / p_allowconv gate: the report is only a formatted view of the
@@ -13023,11 +13739,21 @@ sub pdf_report_download
   return 0 unless defined $tok && $tok =~ /\A[a-f0-9]{32}\z/;
   my $c = conv_bundle_load($tok);
   return 0 unless $c && defined $c->{pdf} && length $c->{pdf};
-  my $name = $c->{cn};
-  $name = 'certificate' unless defined $name && length $name;
-  $name =~ s/[^A-Za-z0-9._-]+/_/g;
-  $name = substr( $name, 0, 60 );
-  stream_download( $query, "cert-report-$name.pdf", 'application/pdf', $c->{pdf} );
+  # A report may carry its own base file name (e.g. the SSH scan report);
+  # otherwise fall back to the certificate-report naming.
+  my $fname;
+  if ( defined $c->{pdf_name} && length $c->{pdf_name} ) {
+    ( $fname = $c->{pdf_name} ) =~ s/[^A-Za-z0-9._-]+/_/g;
+    $fname = substr( $fname, 0, 72 ) . '.pdf';
+  }
+  else {
+    my $name = $c->{cn};
+    $name = 'certificate' unless defined $name && length $name;
+    $name =~ s/[^A-Za-z0-9._-]+/_/g;
+    $name = substr( $name, 0, 60 );
+    $fname = "cert-report-$name.pdf";
+  }
+  stream_download( $query, $fname, 'application/pdf', $c->{pdf} );
   return 1;
 }
 
@@ -14986,9 +15712,35 @@ sub csr_generate_page
 
   return $fail->( $cerr || 'CSR generation failed.' ) unless defined $csr_pem;
 
+  #--- the new private key: store it server-side now so the SAME download token
+  #    can be threaded through the e-mail flow (and the "back to the request"
+  #    re-render). The user must still be able to download the generated key
+  #    after e-mailing the request, so those paths carry this token. ----------
+  my $key_tok;
+  if ( $genkey && defined $key_pem && length $key_pem )
+  {
+    conv_tmp_reap();
+    $key_tok = conv_bundle_store( { key => $key_pem, cn => $subj{CN} } );
+  }
+
   # Success: now emit the page and show the generated CSR (and key, if new).
   page_head( $query, no_store => 1 );
   print _result_topnav($query);               # "New query" / "<- Tools", as on every result page
+  _csr_result_render( $query, $csr_pem, $key_tok, $cn_base );
+  page_foot( $query, new_query => 1 );
+}
+
+# Re-render the "Generated CSR" result page without generating anything: the CSR
+# (public), its decoded summary, the "Email this request" composer and the new
+# private key's download panel. Shared by csr_generate_page (fresh generation)
+# and csr_result_page (the "back to the request" button in the e-mail flow), so
+# the user can return to the full result after e-mailing without minting a new
+# key. $key_tok is the download token of the already-stored key bundle (undef
+# when the request used an existing key); $cn_base names the .csr download.
+sub _csr_result_render
+{
+  my ( $query, $csr_pem, $key_tok, $cn_base ) = @_;
+  $cn_base = 'request' unless defined $cn_base && length $cn_base;
   print "<h1>Certificate signing request</h1>\n";
 
   #--- the CSR (public) -----------------------------------------------------
@@ -15013,7 +15765,7 @@ sub csr_generate_page
   if ($ALLOW_CSR_MAIL)
   {
     my ( $mok, $mwhy ) = mail_enabled();
-    if ($mok) { _mail_compose_form( $query, $csr_pem ); }
+    if ($mok) { _mail_compose_form( $query, $csr_pem, undef, $key_tok ); }
     else
     {
       print qq{<div class="tool-section"><h2 class="tool-section-title">Email this request</h2>\n};
@@ -15023,37 +15775,7 @@ sub csr_generate_page
   }
 
   #--- the new private key (secret; gated download via the token bundle) ----
-  if ( $genkey && defined $key_pem && length $key_pem )
-  {
-    conv_tmp_reap();
-    my $tok = conv_bundle_store( { key => $key_pem, cn => $subj{CN} } );
-    if ( defined $tok )
-    {
-      print qq{<div class="tool-section conv-section"><h2 class="tool-section-title">New private key</h2>\n};
-      print qq{<div class="conv-caution">This is the <strong>unencrypted private key</strong> for the }
-          . qq{request above. Keep it safe &ndash; it is streamed only to you over this HTTPS }
-          . qq{connection (<code>Cache-Control: no-store</code>), built from a 0600 server-side file }
-          . qq{that is removed immediately, and is never shown on the page.</div>\n};
-      print $query->start_form( -method => 'POST' );
-      print qq{<input type="hidden" name="p_allowconv" value="1">\n};
-      print qq{<input type="hidden" name="cv_token" value="$tok">\n};
-      my $item = sub {
-        my ( $val, $label, $desc ) = @_;
-        print qq{<div class="conv-item"><button type="submit" name="dl" value="$val" }
-            . qq{class="btn conv-btn">$label</button><span class="conv-desc">$desc</span></div>\n};
-      };
-      $item->( 'key_trad',  'Private key &ndash; traditional', 'Unencrypted PKCS#1 / SEC1 (<code>RSA/EC PRIVATE KEY</code>).' );
-      $item->( 'key_pkcs8', 'Private key &ndash; PKCS#8',      'Unencrypted PKCS#8 (<code>PRIVATE KEY</code>).' );
-      $item->( 'key_enc',   'Private key &ndash; encrypted',   'AES-256 PKCS#8; set the password at right.' );
-      print qq{<div class="pw-field"><label>Password for the encrypted key }
-          . qq{<input type="password" name="out_keypass" maxlength="256" }
-          . qq{autocomplete="off" data-lpignore="true" data-1p-ignore="true" }
-          . qq{data-bwignore="true" data-form-type="other"></label></div>\n};
-      print $query->end_form;
-      print qq{</div>\n};
-      print ttl_countdown_html();        # server-side key bundle: show its TTL
-    }
-  }
+  _csr_mail_key_panel( $query, $key_tok ) if defined $key_tok;
 
   print qq{<script nonce="$CSP_NONCE">\n};
   print <<'JS';
@@ -15077,7 +15799,124 @@ sub csr_generate_page
 })();
 JS
   print qq{</script>\n};
+}
+
+# "Back to the generated CSR" from the e-mail flow: re-render the result page
+# from the carried request (p_mail_csr) and key token (p_mail_keytok). Pure
+# re-render - nothing is generated, signed or sent - so it needs no write gate.
+sub csr_result_page
+{
+  my $query = shift;
+  my $pem   = _mail_csr_param($query);
+  if ( !length $pem )
+  {
+    page_head( $query, no_store => 1 );
+    print _result_topnav($query);
+    print "<h1>Certificate signing request</h1>\n";
+    print page_banner( 'error', '&#9888; The request could not be shown again. '
+        . 'Please generate it anew.' );
+    page_foot( $query, new_query => 1 );
+    return;
+  }
+  # Only re-offer a key whose server-side bundle is still live.
+  my $keytok = scalar $query->param('p_mail_keytok');
+  $keytok = undef unless _csr_key_tok_state($keytok) eq 'live';
+  # Derive the .csr filename from the request's own CN.
+  my ( undef, undef, $cn ) = _csr_text_summary($pem);
+  my $cn_base = ( defined $cn && length $cn ) ? safe_name($cn) : 'request';
+
+  page_head( $query, no_store => 1 );
+  print _result_topnav($query);
+  _csr_result_render( $query, $pem, $keytok, $cn_base );
   page_foot( $query, new_query => 1 );
+}
+
+# Render the "New private key" gated-download panel for an already-stored key
+# bundle token. Shared by the generate-result page and every step of the e-mail
+# flow, so a freshly generated key stays downloadable even after the request has
+# been e-mailed. The key itself is never in the HTML - only the opaque token,
+# which the server resolves to the 0600 bundle on a download POST (handle_download).
+sub _csr_key_dl_section
+{
+  my ( $query, $tok ) = @_;
+  return unless defined $tok && length $tok;
+  print qq{<div class="tool-section conv-section"><h2 class="tool-section-title">New private key</h2>\n};
+  print qq{<div class="conv-caution">This is the <strong>unencrypted private key</strong> for the }
+      . qq{request above. Keep it safe &ndash; it is streamed only to you over this HTTPS }
+      . qq{connection (<code>Cache-Control: no-store</code>), built from a 0600 server-side file }
+      . qq{that is removed immediately, and is never shown on the page.</div>\n};
+  print $query->start_form( -method => 'POST' );
+  print qq{<input type="hidden" name="p_allowconv" value="1">\n};
+  print qq{<input type="hidden" name="cv_token" value="$tok">\n};
+  my $item = sub {
+    my ( $val, $label, $desc ) = @_;
+    print qq{<div class="conv-item"><button type="submit" name="dl" value="$val" }
+        . qq{class="btn conv-btn">$label</button><span class="conv-desc">$desc</span></div>\n};
+  };
+  $item->( 'key_trad',  'Private key &ndash; traditional', 'Unencrypted PKCS#1 / SEC1 (<code>RSA/EC PRIVATE KEY</code>).' );
+  $item->( 'key_pkcs8', 'Private key &ndash; PKCS#8',      'Unencrypted PKCS#8 (<code>PRIVATE KEY</code>).' );
+  $item->( 'key_enc',   'Private key &ndash; encrypted',   'AES-256 PKCS#8; set the password at right.' );
+  print qq{<div class="pw-field"><label>Password for the encrypted key }
+      . qq{<input type="password" name="out_keypass" maxlength="256" }
+      . qq{autocomplete="off" data-lpignore="true" data-1p-ignore="true" }
+      . qq{data-bwignore="true" data-form-type="other"></label></div>\n};
+  print $query->end_form;
+  print qq{</div>\n};
+  print ttl_countdown_html( conv_bundle_remaining($tok) );   # true time left, not a fresh 10:00
+}
+
+# Decide what the e-mail flow should do with a carried key-download token:
+# returns 'live' (bundle still holds a private key -> re-show the panel),
+# 'expired' (a well-formed token whose bundle is gone -> tell the user plainly),
+# or '' (no key was generated for this request -> show nothing). conv_bundle_load
+# validates the token shape and ownership and enforces the TTL.
+sub _csr_key_tok_state
+{
+  my $tok = shift;
+  return '' unless defined $tok && length $tok;
+  my $b = conv_bundle_load($tok);
+  return 'live' if $b && defined $b->{key} && length $b->{key};
+  # Shape-valid token (32 hex) but no live bundle -> it expired or was consumed.
+  return ( $tok =~ /\A[a-f0-9]{32}\z/ ) ? 'expired' : '';
+}
+
+# Re-show the generated private key's download panel (or an "expired" note) on an
+# e-mail-flow page, given the token carried in p_mail_keytok. No-op when no key
+# was generated. Keeps the key reachable through compose -> preview -> send.
+sub _csr_mail_key_panel
+{
+  my ( $query, $tok ) = @_;
+  my $state = _csr_key_tok_state($tok);
+  return unless $state;
+  if ( $state eq 'live' ) { _csr_key_dl_section( $query, $tok ); return; }
+  # expired
+  print qq{<div class="tool-section conv-section"><h2 class="tool-section-title">New private key</h2>\n};
+  print qq{<div class="conv-caution">The download for the generated private key has }
+      . qq{expired &ndash; for safety the key is held on the server for only a short time }
+      . qq{after it is generated. Generate the request again if you still need the key.</div>\n};
+  print qq{</div>\n};
+}
+
+# Footer shared by every e-mail-flow page: a "back to the generated CSR" button
+# (re-renders the result page from the carried request + key token, nothing is
+# generated or sent) followed by the key-download panel. The button shows even
+# when no key was generated, since the full result page is still worth returning
+# to; the panel is a no-op without a live key token.
+sub _csr_mail_followups
+{
+  my ( $query, $pem, $keytok ) = @_;
+  if ( defined $pem && length $pem )
+  {
+    print $query->start_form( -method => 'POST' );
+    print qq{<input type="hidden" name="p_csr_result" value="1">\n};
+    print qq{<input type="hidden" name="p_mail_csr" value="} . esc($pem) . qq{">\n};
+    print qq{<input type="hidden" name="p_mail_keytok" value="} . esc($keytok) . qq{">\n}
+        if defined $keytok && length $keytok;
+    print qq{<div class="action-row"><button type="submit" class="btn">}
+        . qq{&larr; Back to the generated CSR</button></div>\n};
+    print $query->end_form;
+  }
+  _csr_mail_key_panel( $query, $keytok );
 }
 
 #==============================================================================#
@@ -15760,7 +16599,11 @@ sub _mail_csr_param
 # from the submitted params when present, else from the per-CSR defaults.
 sub _mail_compose_form
 {
-  my ( $query, $pem, $error ) = @_;
+  my ( $query, $pem, $error, $keytok ) = @_;
+  # Carry the generated key's download token (if any) through to the next step so
+  # the key stays reachable after the mail is composed/sent. Fall back to the one
+  # already in the request when the caller did not pass one (re-render on error).
+  $keytok = scalar $query->param('p_mail_keytok') unless defined $keytok;
   my ( $d_subj, $d_body, undef ) = _mail_defaults($pem);
 
   # prefill: From from the CSR's own emailAddress if present; To from CONTACT_EMAIL.
@@ -15794,6 +16637,8 @@ sub _mail_compose_form
   print $query->start_form( -method => 'POST' );
   print qq{<input type="hidden" name="p_mail" value="preview">\n};
   print qq{<input type="hidden" name="p_mail_csr" value="} . esc($pem) . qq{">\n};
+  print qq{<input type="hidden" name="p_mail_keytok" value="} . esc($keytok) . qq{">\n}
+      if defined $keytok && length $keytok;
   my $row = sub {
     my ( $label, $name, $val, $ph, $maxlen ) = @_;
     $maxlen ||= 255;
@@ -15837,7 +16682,8 @@ sub _mail_compose_form
 # hidden fields so Confirm/Edit re-post them; nothing is sent until Confirm.
 sub _mail_preview_page
 {
-  my ( $query, $pem, $f ) = @_;   # $f: cleaned {from,to,cc,replyto,subject,body,att}
+  my ( $query, $pem, $f, $keytok ) = @_;   # $f: cleaned {from,to,cc,replyto,subject,body,att}
+  $keytok = scalar $query->param('p_mail_keytok') unless defined $keytok;
   print qq{<div class="tool-section"><h2 class="tool-section-title">Preview &ndash; confirm to send</h2>\n};
   print qq{<p class="rev-detail">Nothing is sent until you press <strong>Confirm send</strong>.</p>\n};
 
@@ -15873,6 +16719,7 @@ sub _mail_preview_page
   print $query->start_form( -method => 'POST' );
   $hid->( 'p_mail',         'send' );
   $hid->( 'p_mail_csr',     $pem );
+  $hid->( 'p_mail_keytok',  $keytok ) if defined $keytok && length $keytok;
   if (@sdoms) { $hid->( 'p_mail_fromlocal', $flocal ); $hid->( 'p_mail_fromdomain', $fdom ); }
   else        { $hid->( 'p_mail_from',      $f->{from} ); }
   $hid->( 'p_mail_to',      $f->{to} );
@@ -15889,6 +16736,8 @@ sub _mail_preview_page
   print $query->start_form( -method => 'POST' );
   print qq{<input type="hidden" name="p_mail" value="compose">\n};
   print qq{<input type="hidden" name="p_mail_csr" value="} . esc($pem) . qq{">\n};
+  print qq{<input type="hidden" name="p_mail_keytok" value="} . esc($keytok) . qq{">\n}
+      if defined $keytok && length $keytok;
   if (@sdoms) { print qq{<input type="hidden" name="p_mail_fromlocal" value="} . esc($flocal)
                     . qq{">\n<input type="hidden" name="p_mail_fromdomain" value="} . esc($fdom) . qq{">\n}; }
   else        { print qq{<input type="hidden" name="p_mail_from" value="} . esc( $f->{from} ) . qq{">\n}; }
@@ -15898,6 +16747,9 @@ sub _mail_preview_page
   print qq{<div class="action-row"><button type="submit" class="btn">&larr; Edit</button></div>\n};
   print $query->end_form;
   print qq{</div>\n};
+
+  # Keep the generated key reachable, and offer the way back, on the preview step.
+  _csr_mail_followups( $query, $pem, $keytok );
 }
 
 # Collect + validate the compose fields into a message hash. Returns ($f, $err):
@@ -15947,6 +16799,14 @@ sub _mail_collect
     my @bad = grep { !_rcpt_allowed($_) } @to;
     return ( undef, 'Recipient not permitted: ' . join( ', ', @bad )
            . '. Allowed: ' . $CSR_MAIL_RECIPIENTS . '.' ) if @bad;
+    # M2: the From address is always Cc'd, so it is itself a recipient. In
+    # sender-domain mode its domain is already constrained to the allow-list;
+    # with a free-form From it must satisfy the recipient allow-list too, or the
+    # Cc turns the composer into an open relay to any address.
+    return ( undef, 'The From address is sent a copy, so it must be an allowed '
+           . 'recipient (' . $CSR_MAIL_RECIPIENTS . '), or set '
+           . 'CSR_MAIL_SENDER_DOMAINS to constrain the sender instead.' )
+        if !@sdoms && !_rcpt_allowed($from);
   }
 
   return ( undef, 'The subject must not be empty.' ) unless length $subj;
@@ -16005,11 +16865,16 @@ sub csr_mail_page
     return;
   }
 
+  # The generated key's download token rides along every step so the key stays
+  # reachable after the request is e-mailed (it never enters the message itself).
+  my $keytok = scalar $query->param('p_mail_keytok');
+
   if ( $step eq 'compose' )
   {
     page_head( $query, no_store => 1 );
     print "<h1>Email a request</h1>\n";
-    _mail_compose_form( $query, $pem );
+    _mail_compose_form( $query, $pem, undef, $keytok );
+    _csr_mail_followups( $query, $pem, $keytok );
     page_foot( $query, new_query => 1 );
     return;
   }
@@ -16019,8 +16884,8 @@ sub csr_mail_page
     my ( $f, $err ) = _mail_collect( $query, $pem );
     page_head( $query, no_store => 1 );
     print "<h1>Email a request</h1>\n";
-    if ($err) { _mail_compose_form( $query, $pem, $err ); }
-    else      { _mail_preview_page( $query, $pem, $f ); }
+    if ($err) { _mail_compose_form( $query, $pem, $err, $keytok ); _csr_mail_followups( $query, $pem, $keytok ); }
+    else      { _mail_preview_page( $query, $pem, $f, $keytok ); }
     page_foot( $query, new_query => 1 );
     return;
   }
@@ -16035,7 +16900,8 @@ sub csr_mail_page
     print "<h1>Email a request</h1>\n";
     print page_banner( 'error', '&#9888; This request did not originate from the '
         . 'composer on this site, so nothing was sent. Please preview and send again.' );
-    _mail_compose_form( $query, $pem );
+    _mail_compose_form( $query, $pem, undef, $keytok );
+    _csr_mail_followups( $query, $pem, $keytok );
     page_foot( $query, new_query => 1 );
     return;
   }
@@ -16045,7 +16911,8 @@ sub csr_mail_page
   {
     page_head( $query, no_store => 1 );
     print "<h1>Email a request</h1>\n";
-    _mail_compose_form( $query, $pem, $err );
+    _mail_compose_form( $query, $pem, $err, $keytok );
+    _csr_mail_followups( $query, $pem, $keytok );
     page_foot( $query, new_query => 1 );
     return;
   }
@@ -16059,7 +16926,7 @@ sub csr_mail_page
     page_head( $query, no_store => 1 );
     print "<h1>Email a request</h1>\n";
     print page_banner( 'error', '&#9888; The request was not sent: ' . esc($tok_why) . '.' );
-    _mail_preview_page( $query, $pem, $f );
+    _mail_preview_page( $query, $pem, $f, $keytok );
     page_foot( $query, new_query => 1 );
     return;
   }
@@ -16079,6 +16946,9 @@ sub csr_mail_page
     print page_banner( 'error', '&#9888; The message could not be sent: ' . esc($serr)
         . '. Nothing was delivered.' );
   }
+  # The request has now been sent (or attempted); keep the generated key
+  # downloadable right here so the user never loses it by e-mailing first.
+  _csr_mail_followups( $query, $pem, $keytok );
   page_foot( $query, new_query => 1 );
 }
 
@@ -17124,6 +17994,7 @@ sub _form_ssh_audit {
         . qq{ <label class="checkbox-label" style="margin:0">Port: }
         . qq{<input type="text" name="p_ssh_port" maxlength="5" value="22" class="pw-input pw-sm" style="width:5em"></label></div>\n};
     print qq{<p class="rev-detail">Permitted ports: <code>} . esc( $SSH_AUDIT_PORTS // '22' ) . qq{</code>.</p>\n};
+    print qq{<div class="conv-row">} . pdf_report_checkbox() . qq{</div>\n} if $HAVE_PDF;
     print qq{<div class="action-row">};
     print $query->submit( -name => 'p_sshaudit', -value => 'Run test', -class => 'btn btn-primary' );
     print qq{ <a class="btn" href="/cgi-bin/} . esc($ProgName) . qq{?ssh_ratings=1">View rating list</a></div>\n};
@@ -17155,6 +18026,175 @@ sub _ssh_audit_section {
     return $h;
 }
 
+# ssh-audit-style grouped advisories. Instead of (or beside) the per-algorithm
+# good/legacy/weak rating, these group the SERVER'S OFFERED algorithms by the
+# weakness they share and explain it with a solution and references. They are
+# advisory: the "Result" roll-up is still driven by the per-algorithm tiers, so
+# a note never changes the verdict on its own (some notes, e.g. NIST curves or
+# encrypt-and-MAC, cover algorithms the ratings table still counts as good).
+# Descriptions are our own wording; the references are the standard public ones.
+sub _ssh_audit_issue_defs {
+    return (
+        {   id    => 'nistp', sev => 'warn',
+            title => 'Possibly back-doored NIST P-curves in use',
+            cats  => [qw(hostkey kex)],
+            match => qr/nistp(?:256|384|521)/,
+            desc  => 'The NIST P-256/384/521 curves rely on unexplained seed '
+                   . 'constants and are widely distrusted as potentially '
+                   . 'weakened. They are not known to be broken, but the '
+                   . 'Curve25519 family avoids the concern entirely.',
+            sol   => 'Prefer curve25519-sha256 for key exchange and ssh-ed25519 '
+                   . '(or RSA) host keys over the ecdsa-/ecdh-sha2-nistp* algorithms.',
+            refs  => [ [ 'Bernstein & Lange, SafeCurves', 'https://safecurves.cr.yp.to/' ] ],
+        },
+        {   id    => 'sha1', sev => 'weak',
+            title => 'Deprecated, weak SHA-1 algorithm in use',
+            cats  => [qw(hostkey kex mac)],
+            match => qr/sha1|^ssh-rsa(?:-cert-v01\@openssh\.com)?$/,
+            desc  => 'SHA-1 has practical collision attacks and is deprecated '
+                   . 'for security use (the ssh-rsa host-key algorithm also '
+                   . 'signs with SHA-1).',
+            sol   => 'Use the SHA-2 variants instead: rsa-sha2-256/512 host keys, '
+                   . 'hmac-sha2-256/512 MACs, diffie-hellman-group-exchange-sha256 '
+                   . 'or curve25519-sha256 key exchange.',
+            refs  => [ [ 'Stevens et al., "The first collision for full SHA-1"', 'https://shattered.io/' ],
+                       [ 'Google, "Gradually sunsetting SHA-1"', 'https://security.googleblog.com/2014/09/gradually-sunsetting-sha-1.html' ] ],
+        },
+        {   id    => '3des', sev => 'weak',
+            title => 'Vulnerable Triple-DES cipher enabled',
+            cats  => [qw(enc ssh1_ciphers)],
+            match => qr/3des/,
+            desc  => '3DES is a 64-bit block cipher and is vulnerable to the '
+                   . 'SWEET32 birthday attack on long-lived connections, which '
+                   . 'can let an eavesdropper recover plaintext.',
+            sol   => 'Disable the 3des-cbc / 3des-ctr ciphers; use an AEAD cipher '
+                   . '(aes256-gcm@openssh.com, chacha20-poly1305@openssh.com).',
+            refs  => [ [ 'Bhargavan & Leurent, SWEET32', 'https://sweet32.info/' ],
+                       [ 'NIST SP 800-131A Rev. 1', 'https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-131Ar1.pdf' ] ],
+        },
+        {   id    => 'cbc', sev => 'warn',
+            title => 'CBC-mode cipher enabled',
+            cats  => [qw(enc ssh1_ciphers)],
+            match => qr/-cbc$/,
+            desc  => 'CBC-mode ciphers in SSH have a known plaintext-recovery '
+                   . 'weakness (CVE-2008-5161) and provide no authenticated '
+                   . 'encryption.',
+            sol   => 'Prefer AEAD ciphers (aes*-gcm@openssh.com, '
+                   . 'chacha20-poly1305@openssh.com), or CTR ciphers with an '
+                   . 'encrypt-then-MAC (*-etm@openssh.com) MAC.',
+            refs  => [ [ 'OpenSSH advisory, SSH CBC plaintext recovery (CVE-2008-5161)', 'https://www.openssh.com/txt/cbc.adv' ] ],
+        },
+        {   id    => 'rc4', sev => 'weak',
+            title => 'Broken RC4 (arcfour) cipher enabled',
+            cats  => [qw(enc ssh1_ciphers)],
+            match => qr/arcfour|(?:^|[-_])rc4\b/,
+            desc  => 'RC4/arcfour has strongly biased keystream output; it is '
+                   . 'prohibited for TLS (RFC 7465) and should not be used in SSH.',
+            sol   => 'Disable arcfour, arcfour128 and arcfour256.',
+            refs  => [ [ 'RFC 7465 - Prohibiting RC4 Cipher Suites', 'https://www.rfc-editor.org/rfc/rfc7465' ] ],
+        },
+        {   id    => 'md5', sev => 'weak',
+            title => 'Broken MD5-based MAC enabled',
+            cats  => [qw(mac)],
+            match => qr/-md5/,
+            desc  => 'MD5 is cryptographically broken and unsuitable as a MAC '
+                   . 'hash.',
+            sol   => 'Disable the hmac-md5* MACs; use hmac-sha2-256/512, '
+                   . 'preferably the -etm@openssh.com variants.',
+            refs  => [ [ 'NIST SP 800-131A Rev. 1', 'https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-131Ar1.pdf' ] ],
+        },
+        {   id    => 'eam', sev => 'warn',
+            title => 'Encrypt-and-MAC algorithm enabled',
+            cats  => [qw(mac)],
+            match => sub { my $n = shift; $n =~ /^(?:hmac-|umac-)/ && $n !~ /-etm\@openssh\.com$/ },
+            desc  => 'A non-ETM MAC authenticates the plaintext (encrypt-and-MAC), '
+                   . 'which is theoretically weaker than encrypt-then-MAC against '
+                   . 'chosen-ciphertext and malleability attacks.',
+            sol   => 'Prefer the *-etm@openssh.com MACs, or an AEAD cipher '
+                   . '(aes*-gcm, chacha20-poly1305) that needs no separate MAC.',
+            refs  => [ [ 'Bellare & Namprempre, "Authenticated Encryption: Relations among notions"', 'https://cseweb.ucsd.edu/~mihir/papers/oem.pdf' ] ],
+        },
+        {   id    => 'dhgroup1', sev => 'weak',
+            title => 'Weak 1024-bit Diffie-Hellman group enabled',
+            cats  => [qw(kex)],
+            match => qr/^diffie-hellman-group1-sha1$/,
+            desc  => 'diffie-hellman-group1-sha1 uses a fixed 1024-bit MODP '
+                   . 'group, within reach of state-level precomputation (Logjam).',
+            sol   => 'Disable group1; use curve25519-sha256 or '
+                   . 'diffie-hellman-group-exchange-sha256 (>= 2048-bit).',
+            refs  => [ [ 'Adrian et al., "Imperfect Forward Secrecy" (Logjam)', 'https://weakdh.org/' ] ],
+        },
+    );
+}
+
+# Match the offered algorithms in $res against the issue definitions. Returns a
+# list of { title, sev, desc, sol, refs, affected => [names] } for the issues
+# that actually apply, preserving definition order.
+sub _ssh_audit_issues {
+    my $res = shift;
+    my @out;
+    for my $d ( _ssh_audit_issue_defs() ) {
+        my %seen;
+        my @aff;
+        for my $cat ( @{ $d->{cats} } ) {
+            for my $n ( @{ $res->{$cat} || [] } ) {
+                next unless defined $n && length $n;
+                next unless _ssh_alg_name_ok($n);               # ignore junk names
+                my $hit = ref $d->{match} eq 'CODE' ? $d->{match}->($n) : ( $n =~ $d->{match} );
+                next unless $hit;
+                push @aff, $n unless $seen{$n}++;
+            }
+        }
+        push @out, { %$d, affected => \@aff } if @aff;
+    }
+    return @out;
+}
+
+# Render a grouped-advisory "Security notes" section (ssh-audit-style). Shared by
+# the SSH cipher test and the online TLS/SSL check so both read identically and
+# cannot drift. $intro is the lead-in sentence; each issue is
+# { sev (weak/warn), title, desc, affected => [names], sol, refs => [[text,url]] }.
+# $aff_label names the affected list ("algorithms" for SSH, "protocols / suites"
+# for TLS). All text is HTML-escaped; reference links open in a new tab.
+sub _issue_notes_section {
+    my ( $intro, $aff_label, @issues ) = @_;
+    return '' unless @issues;
+    $aff_label = 'algorithms' unless defined $aff_label && length $aff_label;
+    my %col = ( weak => 'var(--color-danger)', warn => '#9a6700' );
+    my $h = qq{<h3 style="margin:20px 0 4px;font-size:15px;border-bottom:1px solid #ccd3da;padding-bottom:3px">}
+          . qq{Security notes (} . scalar(@issues) . qq{)</h3>\n}
+          . qq{<p class="rev-detail">} . esc($intro) . qq{</p>\n};
+    for my $i (@issues) {
+        my $c = $col{ $i->{sev} } // 'var(--muted)';
+        $h .= qq{<div class="conv-note" style="border-left:3px solid $c;padding:8px 10px;margin:8px 0">\n}
+            . qq{<div style="font-weight:600;color:$c">} . esc( $i->{title} ) . qq{</div>\n}
+            . qq{<div class="rev-detail" style="margin:3px 0">} . esc( $i->{desc} ) . qq{</div>\n}
+            . qq{<div style="margin:3px 0"><span class="muted" style="font-size:12px">Affected $aff_label:</span><br>}
+            . join( '<br>', map { '<code>' . esc($_) . '</code>' } @{ $i->{affected} } ) . qq{</div>\n}
+            . qq{<div class="rev-detail" style="margin:3px 0"><strong>Solution:</strong> } . esc( $i->{sol} ) . qq{</div>\n};
+        if ( $i->{refs} && @{ $i->{refs} } ) {
+            $h .= qq{<div class="rev-detail" style="margin:3px 0"><strong>References:</strong><br>}
+                . join( '<br>', map {
+                      my ( $t, $u ) = @$_;
+                      qq{<a href="} . esc($u) . qq{" target="_blank" rel="noopener noreferrer">} . esc($t) . qq{</a>}
+                  } @{ $i->{refs} } )
+                . qq{</div>\n};
+        }
+        $h .= qq{</div>\n};
+    }
+    return $h;
+}
+
+# Render the SSH grouped advisories (thin wrapper over the shared renderer).
+sub _ssh_audit_issue_section {
+    my @issues = @_;
+    return _issue_notes_section(
+        'Grouped weaknesses among the algorithms this server offers. '
+      . 'These are advisory and explain the ratings above; the overall result '
+      . 'is still driven by the per-algorithm tiers.',
+        'algorithms', @issues );
+}
+
 # Run the audit and render the result.
 sub ssh_audit_page {
     my $query = shift;
@@ -17167,6 +18207,14 @@ sub ssh_audit_page {
     };
     return $fail->('This tool is available over HTTPS only.') unless is_https($query);
     return $fail->('SSH cipher test is disabled.') unless $SSH_AUDIT_ENABLE;
+    # M1: the probe makes the server open an outbound SSH connection to a
+    # caller-named host, so - exactly like the online certificate check and the
+    # CRL/OCSP/AIA fetches - it runs only for a same-origin POST. A cross-site
+    # GET or POST (e.g. an <img>/<form> on another page aimed at ?p_sshaudit=1)
+    # must not be able to drive an intranet browser into scanning internal hosts.
+    return $fail->( 'This request did not originate from the form on this site, '
+                  . 'so no connection was made. Please run the test again from the form.' )
+        unless $REQ_WRITE_OK;
 
     my $host = $query->param('p_ssh_host'); $host = '' unless defined $host;
     $host =~ s/^\s+|\s+$//g;
@@ -17247,6 +18295,9 @@ sub ssh_audit_page {
         }
     }
 
+    # ssh-audit-style grouped advisories across everything the server offered.
+    print _ssh_audit_issue_section( _ssh_audit_issues($res) );
+
     # Overall verdict.
     my %rank = ( good => 0, legacy => 1, weak => 2 );
     my $worst = 'good';
@@ -17267,6 +18318,33 @@ sub ssh_audit_page {
         : '';
     print qq{<p class="conv-row" style="margin-top:12px"><strong>Result:</strong> }
         . _ssh_audit_badge($worst) . qq{ &ndash; } . esc( $label{$worst} . $unote ) . qq{</p>\n};
+
+    # Optional PDF report of this scan (same token/download flow as the cert report).
+    if ( $HAVE_PDF && $query->param('p_pdfreport') ) {
+        my $v2l = 'SSHv2'; my $pv = $res->{proto} // '';
+        my $vers = $pv eq '1' ? 'SSHv1' : $pv eq '1.99' ? 'SSHv2 and SSHv1' : $pv eq '2' ? 'SSHv2' : '';
+        my $bytes = eval {
+            ssh_report_pdf( $res, {
+                host      => "$host ($ip):$port",
+                banner    => $res->{banner},
+                versions  => $vers,
+                hostkey   => ( $res->{v2_hostkey} // '' ) || ( $res->{v1_hostbits} ? "$res->{v1_hostbits}-bit RSA (SSHv1)" : '' ),
+                worst     => $worst,
+                unrated   => $unrated,
+                generated => scalar( gmtime() ) . ' UTC',
+            } );
+        };
+        if ( defined $bytes && length $bytes ) {
+            conv_tmp_reap();
+            ( my $hn = $host ) =~ s/[^A-Za-z0-9._-]+/_/g;
+            my $tok = conv_bundle_store( { pdf => $bytes, cn => $hn, pdf_name => "ssh-cipher-report-$hn" } );
+            if ( defined $tok ) {
+                my $url = '/cgi-bin/' . esc($ProgName) . '?pdf=' . $tok;
+                print qq{<div class="action-row"><a class="btn btn-primary" href="$url">Export PDF</a> }
+                    . qq{<span class="rev-detail">Full report of this scan: algorithms, ratings and security notes.</span></div>\n};
+            }
+        }
+    }
 
     # Ratings-table provenance footnote.
     my ( undef, $meta ) = _ssh_audit_db();
@@ -17941,7 +19019,7 @@ sub sshkey_result_page
   $item->( 'ssh_pub', 'OpenSSH public', "OpenSSH public key (<code>$base.pub</code>) &ndash; for <code>authorized_keys</code>" );
   print $query->end_form;
   print qq{</div>\n};
-  print ttl_countdown_html();            # server-side key bundle: show its TTL
+  print ttl_countdown_html( conv_bundle_remaining($tok) );   # true time left, not a fresh 10:00
 
   # Best-effort scrub of the plaintext passphrase and private-key scalars before
   # they leave scope. The at-rest copy in the conv bundle is ciphertext (0600,
@@ -19306,7 +20384,7 @@ sub conversion_panel
 
   print $query->end_form;
   print qq{</div>\n};
-  print ttl_countdown_html();            # server-side key bundle: show its TTL
+  print ttl_countdown_html( conv_bundle_remaining($cv_token) );   # true time left, not a fresh 10:00
 }
 
 # gather normalised components from a decoded PFX
@@ -19480,6 +20558,28 @@ sub cert_pubkey
 # Try the pure-Perl CryptX path first; if it cannot confirm, fall back to an
 # openssl signature check (robust across CryptX versions / key encodings).
 our %CERT_SIGNED_MEMO;      # (child_fp:issuer_fp) -> 0|1, reset per request (L2/F4)
+
+# L4: per-request cache of a certificate's Subject DN + SKI, keyed by its
+# fingerprint. The issuer search and the trust walk re-examine the same pool
+# certificates for every node of the chain; without this each visit re-ran a
+# full ASN.1 decode, which dominated the cost of a deep chain (a 20-level chain
+# was ~18 s, almost all of it in Convert::ASN1). Reset per request.
+our %REQ_SUBJ_SKI;
+sub _cert_subj_ski
+{
+  my $der = shift;
+  my $fp  = _fp($der);
+  return @{ $REQ_SUBJ_SKI{$fp} } if $REQ_SUBJ_SKI{$fp};
+  my ( $sub, $ski ) = ( '', '' );
+  my $cd = eval { Crypt::X509->new( cert => $der ) };
+  if ( $cd && !$cd->error )
+  {
+    my $s = $cd->Subject;              $sub = ( $s && @$s ) ? join( ',', @$s ) : '';
+    my $k = $cd->subject_keyidentifier; $ski = defined $k ? uc unpack( 'H*', $k ) : '';
+  }
+  $REQ_SUBJ_SKI{$fp} = [ $sub, $ski ];
+  return ( $sub, $ski );
+}
 sub cert_signed_by
 {
   my ( $child_der, $issuer_der ) = @_;
@@ -19771,13 +20871,8 @@ sub find_issuer_candidates
     next if _fp( $cand->{der} ) eq $child_fp;
     my $csub = $cand->{subject};
     my $cski = $cand->{ski};
-    if ( !defined $csub || !defined $cski )
-    {
-      my $cd = eval { Crypt::X509->new( cert => $cand->{der} ) };
-      next if !$cd || $cd->error;
-      my $s = $cd->Subject; $csub = ( $s && @$s ) ? join( ',', @$s ) : '';
-      my $k = $cd->subject_keyidentifier; $cski = defined $k ? uc unpack( 'H*', $k ) : '';
-    }
+    ( $csub, $cski ) = _cert_subj_ski( $cand->{der} )     # L4: memoised decode
+        if !defined $csub || !defined $cski;
     my $match = ( length $akihex && length $cski && $akihex eq $cski )
              || ( length $idn && length $csub && $idn eq $csub );
     next unless $match;
@@ -19786,6 +20881,42 @@ sub find_issuer_candidates
     push @matched, $cand->{der};
   }
   return @matched;
+}
+
+# M5: tell a forged/corrupt signature apart from a merely unknown root. A DN or
+# AKI match identifies the certificate's *intended* issuer; if such a candidate
+# is in the pool but NONE of them actually signed the child, the signature does
+# not verify (tampering or a mismatched key) - a hard failure, not an internal
+# CA. Unlike find_issuer_candidates(), the match here is by name only, so the
+# unverified case is detectable. Returns 1 only when a name-match exists and no
+# candidate verifies.
+sub _issuer_present_but_unverified
+{
+  my ( $child_der, $known ) = @_;
+  my $d = eval { Crypt::X509->new( cert => $child_der ) };
+  return 0 if !$d || $d->error || _self_signed($d);
+  my $iss    = $d->Issuer;
+  my $idn    = ( $iss && @$iss ) ? join( ',', @$iss ) : '';
+  my $aki    = $d->key_identifier;
+  my $akihex = defined $aki ? uc unpack( 'H*', $aki ) : '';
+  return 0 unless length $idn || length $akihex;
+  my $child_fp = _fp($child_der);
+  my @pool = map { { der => $_ } } @$known;
+  push @pool, @{ ca_cache_list() };
+  push @pool, map { { der => $_ } } @{ customer_trust_ders() };
+  my $name_match = 0;
+  for my $cand (@pool)
+  {
+    next if _fp( $cand->{der} ) eq $child_fp;
+    my ( $csub, $cski ) = ( $cand->{subject}, $cand->{ski} );
+    ( $csub, $cski ) = _cert_subj_ski( $cand->{der} )     # L4: memoised decode
+        if !defined $csub || !defined $cski;
+    next unless ( length $akihex && length $cski && $akihex eq $cski )
+             || ( length $idn    && length $csub && $idn eq $csub );
+    $name_match = 1;
+    return 0 if cert_signed_by( $child_der, $cand->{der} );   # a genuine signer exists
+  }
+  return $name_match ? 1 : 0;        # name-matched candidate(s) exist, none signs
 }
 
 # Single best issuer for chain/diagram building (no trust store in play): prefer
@@ -21679,12 +22810,17 @@ sub chain_validity
   my $ders = shift;
   for my $c (@$ders)
   {
-    my $d = eval { Crypt::X509->new( cert => $c ) };
-    next if !$d || $d->error;
-    my $na = eval { $d->not_after };
-    my $nb = eval { $d->not_before };
-    return 'expired'       if defined $na && $na =~ /^\d+$/ && time > $na;
-    return 'not yet valid' if defined $nb && $nb =~ /^\d+$/ && time < $nb;
+    # L3: DER-parsed dates with correct RFC 5280 semantics; fall back per field.
+    my ( $nb, $na ) = _der_validity($c);
+    unless ( defined $nb && defined $na )
+    {
+      my $d = eval { Crypt::X509->new( cert => $c ) };
+      next if !$d || $d->error;
+      $nb = eval { $d->not_before } unless defined $nb;
+      $na = eval { $d->not_after }  unless defined $na;
+    }
+    return 'expired'       if defined $na && $na =~ /^-?\d+$/ && time > $na;
+    return 'not yet valid' if defined $nb && $nb =~ /^-?\d+$/ && time < $nb;
   }
   return '';
 }
@@ -21774,6 +22910,7 @@ sub _combined_verdict_model
             $n{trusted}    ? ( $n{distrusted} ? ( 1, 'trusted (some stores distrust)' ) : ( 2, 'trusted' ) )
           : $n{distrusted} ? ( 0, 'DISTRUSTED by every store that knows the root' )
           : $n{rejected}   ? ( 0, 'path rejected' )
+          : $v->{sig_invalid} ? ( 0, 'signature does NOT verify against the provided issuer' )
           :                  ( 1, 'no trusted path (internal/unknown root)' );
     }
     push @dims, [ 'Trust', $score, $label ];
@@ -21820,6 +22957,20 @@ sub _combined_verdict_model
               expired => [ 0, 'EXPIRED' ], notyet => [ 0, 'not yet valid' ] );
     my $dd = $d{ $v->{validity} } || [ 1, $v->{validity} ];
     push @dims, [ 'Validity', @$dd ];
+  }
+  # M4: RFC 5280 path validation raised a caution (an unprocessed critical
+  # extension not rejected because STRICT_CRITICAL_EXT=0). Reflect it so the
+  # summary is never greener than the panel below it.
+  if ( $v->{path_warn} )
+  {
+    push @dims, [ 'Path validation', 1, 'has a caution (see RFC 5280 panel)' ];
+  }
+  # M4: the leaf raised Security warnings (SHA-1/MD5 signature, weak key, no SAN,
+  # hygiene lints, ...). They appear on the page with a caution icon, so the
+  # aggregate must say "VALID WITH CAUTIONS", not "all checks passed".
+  if ( $v->{hygiene} )
+  {
+    push @dims, [ 'Certificate', 1, 'has security warnings (see below)' ];
   }
 
   return undef unless @dims;
@@ -22029,6 +23180,11 @@ sub trust_section
       $pv ||= ( map { $_->{vinfo} } grep { $_->{vinfo} && $_->{vinfo}{ok} } @results )[0];
       if ($pv)
       {
+        # M4: an RFC 5280 check that is a caution (e.g. an unprocessed critical
+        # extension, which STRICT_CRITICAL_EXT=0 does not reject) must pull the
+        # Overall assessment down to "VALID WITH CAUTIONS".
+        $REQ_LEAF_VERDICTS{ _fp( $leaf->{der} ) }{path_warn} = 1
+            if grep { $_->{warn} } @{ $pv->{checks} };
         my $prows = qq{<tr><th>RFC 5280 check</th><th>Result</th></tr>\n};
         for my $c ( @{ $pv->{checks} } )
         {
@@ -22148,6 +23304,20 @@ sub trust_section
             muststaple => _must_staple( $leaf->{der} ) );
       }
     }
+    # M5: when no store trusts or rejects the leaf and the chain is in date, it
+    # is "untrusted" - but that reads as an internal/unknown root. Separate the
+    # case where the named issuer IS present and simply does not verify the
+    # signature, which is a hard failure the Overall assessment must show.
+    {
+      my $fp = _fp( $leaf->{der} );
+      my $any_trusted  = grep { ( $_->{verdict} // '' ) eq 'TRUSTED' } @results;
+      my $any_rejected = grep { $_->{rejected} } @results;
+      if ( !$any_trusted && !$any_rejected && !length $validity
+           && _issuer_present_but_unverified( $leaf->{der}, [ map { $_->{der} } @c ] ) )
+      {
+        $REQ_LEAF_VERDICTS{$fp}{sig_invalid} = 1;
+      }
+    }
     my $cmodel = _combined_verdict_model( $leaf->{der}, \@results, $validity );
     $PDF_COMBINED_FP{ _fp( $leaf->{der} ) } = $cmodel if $cmodel;   # for report_pdf
     my $combined = _combined_verdict_html( $cmodel );
@@ -22189,6 +23359,7 @@ sub trust_section
 # replaced or removed anchor would stay "trusted" until Apache reloaded.
 %TRUST_DER_CACHE = ();
 %CERT_SIGNED_MEMO = ();   # F4 signature-verification memo (bounded per request)
+%REQ_SUBJ_SKI = ();       # L4 per-request subject/SKI decode cache
 
 # A POST larger than $MAX_POST makes CGI.pm abort parsing and set cgi_error (a
 # "413 Request Entity Too Large" string); the request then carries no params.
@@ -22240,6 +23411,10 @@ if ( defined $query->param('p_csr_cert') ) { csr_form_page($query);     %CRL_MEM
 if ( defined $query->param('p_csr_new')
      || _norm_tool( scalar $query->param('tool') ) eq 'csr' )
 { csr_form_page($query); %CRL_MEM = (); exit 0; }
+
+# "Back to the generated CSR" from the e-mail flow: re-render the result page
+# from the carried request + key token (no generation, no send).
+if ( defined $query->param('p_csr_result') ) { csr_result_page($query); %CRL_MEM = (); exit 0; }
 
 # E-mail a generated CSR (opt-in; ALLOW_CSR_MAIL). The compose/preview/send
 # flow fully renders and exits before the decode dispatch below.
@@ -22657,8 +23832,12 @@ elsif ( length( $query->param('p_host') // '' ) )
           }
           else
           {
-            print tls_enum_section( $erows, $TLS_ENUM_TIME, $want_rate ? 1 : 0 );
+            # Grouped Security notes: weak/legacy protocols & suites, plus the
+            # leaf's own signature/key. Advisory only - never changes the verdict.
+            my @tls_issues = _tls_issues( $erows, _tls_leaf_sig_info( $ders->[0] ) );
+            print tls_enum_section( $erows, $TLS_ENUM_TIME, $want_rate ? 1 : 0, \@tls_issues );
             @PDF_CIPHER_ROWS  = @$erows;          # captured for the optional PDF report
+            @PDF_TLS_ISSUES   = @tls_issues;      #   "   (same notes in the PDF)
             $PDF_CIPHER_RATED = $want_rate ? 1 : 0;
           }
         }

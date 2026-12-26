@@ -120,7 +120,11 @@ sub load_decls
     # Extracted subs reference the tool's package globals ($CONV_TMP, %SIGALG,
     # ...) without their original 'our' declarations, so relax strict 'vars'
     # for the eval'd code; the globals resolve against $pkg.
-    my $code  = "package $pkg;\nno strict 'vars';\n"
+    # Re-pulling a declaration that an earlier load_decls()/limit_decls() batch
+    # already defined is intentional and harmless (the body is identical source),
+    # so silence the "Subroutine redefined" warning that overlap would otherwise
+    # print during `make test`.
+    my $code  = "package $pkg;\nno strict 'vars';\nno warnings 'redefine';\n"
               . join( '', map { grab($_) } @names );
     local $@;
     eval $code;                      ## no critic

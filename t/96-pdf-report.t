@@ -96,4 +96,38 @@ unlike( $plain, qr/Export PDF/, 'no pill when the PDF checkbox is unticked' );
 my $bad = run_cgi( query => 'pdf=' . ( 'f' x 32 ) );
 unlike( $bad, qr/%PDF-1\./, 'unknown token does not stream a PDF' );
 
+# 5) the SAN internal-identifier warning wraps one DNS: entry per line in the PDF
+#    (the report wrapper honours the hard "\n" breaks the note carries, instead
+#    of reflowing the identifiers into one run-on paragraph).
+SKIP: {
+    my $pdftotext = do { my $p = `sh -c 'command -v pdftotext' 2>/dev/null`; chomp $p; $p };
+    skip 'pdftotext not available', 3 unless $pdftotext && -x $pdftotext;
+
+    # a leaf with several single-label SANs -> triggers _tls_leaf_hygiene
+    open my $ie, '>', "$dir/int.ext" or die;
+    print $ie "basicConstraints=CA:FALSE\n"
+            . "subjectAltName=DNS:smail,DNS:owa,DNS:spgex01,DNS:spgex02\n"; close $ie;
+    system("$openssl req -new -newkey rsa:2048 -nodes -keyout $dir/int.key "
+         . "-subj /CN=smail -out $dir/int.csr 2>/dev/null");
+    system("$openssl x509 -req -in $dir/int.csr -CA $dir/ca.pem -CAkey $dir/ca.key "
+         . "-CAcreateserial -days 90 -extfile $dir/int.ext -out $dir/int.pem 2>/dev/null");
+    my $intpem = do { local $/; open my $f, '<', "$dir/int.pem" or die; <$f> };
+    skip 'internal-SAN fixture build failed', 3 unless $intpem =~ /BEGIN CERTIFICATE/;
+
+    my $ih = run_cgi( body => 'p_cert=' . $enc->($intpem) . '&p_pdfreport=1' );
+    my ($itok) = $ih =~ /\?pdf=([a-f0-9]{32})/;
+    skip 'no PDF token for the internal-SAN cert', 3 unless $itok;
+    my $ipdf = run_cgi( query => "pdf=$itok" );
+    my $i = index( $ipdf, '%PDF' );
+    skip 'no PDF streamed for the internal-SAN cert', 3 if $i < 0;
+
+    open my $pf, '>:raw', "$dir/int.pdf" or die; print $pf substr( $ipdf, $i ); close $pf;
+    my $txt = `\Q$pdftotext\E -layout \Q$dir\E/int.pdf - 2>/dev/null`;
+
+    like( $txt, qr/^\s*DNS:owa\b/m,    'in the PDF, DNS:owa starts its own line' );
+    like( $txt, qr/^\s*DNS:spgex01\b/m, 'in the PDF, DNS:spgex01 starts its own line' );
+    # the fix: smail and owa are no longer on the same physical line
+    unlike( $txt, qr/DNS:smail\b[^\n]*DNS:owa\b/, 'identifiers are not reflowed onto one run-on line' );
+}
+
 done_testing();

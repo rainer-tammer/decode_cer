@@ -28,7 +28,8 @@ main::load_decls( map { "sub $_" } qw(
     _ssh_audit_db _ssh_audit_db_path _ssh_audit_rate
     _ssh_audit_uniq _ssh_audit_parse_kexinit
     _ssh_audit_probe _ssh_audit_read _ssh_audit_read_banner _ssh_audit_v2_packet
-    _ssh_audit_v2_hostkey _ssh_wstr _ssh_v2_wire ) );
+    _ssh_audit_v2_hostkey _ssh_wstr _ssh_v2_wire
+    _ssh_audit_issue_defs _ssh_audit_issues ssh_report_pdf ) );
 
 sub p4 { Socket::inet_pton( Socket::AF_INET(),  $_[0] ) }
 sub p6 { Socket::inet_pton( Socket::AF_INET6(), $_[0] ) }
@@ -184,6 +185,67 @@ SKIP: {
     ok( ref $r eq 'HASH', 'probe returns normally when the server hangs up' );
     is( $got_pipe, 0, '... without a SIGPIPE reaching the request' );
     is_deeply( $r->{kex}, ['curve25519-sha256'], '... and still reports what the server offered' );
+}
+
+# --- grouped security-issue advisories (ssh-audit-style) --------------------
+{
+  my $res = {
+    hostkey => [qw(ssh-ed25519 rsa-sha2-512 ssh-rsa ecdsa-sha2-nistp256)],
+    kex     => [qw(curve25519-sha256 ecdh-sha2-nistp256 diffie-hellman-group14-sha1
+                   diffie-hellman-group1-sha1 ext-info-s)],
+    enc     => [qw(chacha20-poly1305@openssh.com aes256-gcm@openssh.com aes128-ctr
+                   3des-cbc aes256-cbc arcfour)],
+    mac     => [qw(hmac-sha2-256-etm@openssh.com hmac-sha2-512 hmac-sha2-256 hmac-sha1 hmac-md5)],
+  };
+  my %by = map { $_->{id} => $_ } main::_ssh_audit_issues($res);
+  is_deeply( $by{nistp}{affected}, [qw(ecdsa-sha2-nistp256 ecdh-sha2-nistp256)],
+             'issues: NIST P-curves grouped from host-key and kex' );
+  is_deeply( $by{sha1}{affected},
+             [qw(ssh-rsa diffie-hellman-group14-sha1 diffie-hellman-group1-sha1 hmac-sha1)],
+             'issues: SHA-1 (incl. ssh-rsa) grouped across categories' );
+  is_deeply( $by{'3des'}{affected}, [qw(3des-cbc)], 'issues: 3DES' );
+  is_deeply( $by{cbc}{affected},  [qw(3des-cbc aes256-cbc)], 'issues: CBC-mode ciphers' );
+  is_deeply( $by{rc4}{affected},  [qw(arcfour)], 'issues: RC4/arcfour' );
+  is_deeply( $by{md5}{affected},  [qw(hmac-md5)], 'issues: MD5 MAC' );
+  is_deeply( $by{dhgroup1}{affected}, [qw(diffie-hellman-group1-sha1)], 'issues: weak DH group1' );
+  # encrypt-and-MAC: every non-ETM hmac/umac, and ONLY those
+  is_deeply( $by{eam}{affected}, [qw(hmac-sha2-512 hmac-sha2-256 hmac-sha1 hmac-md5)],
+             'issues: encrypt-and-MAC lists non-ETM MACs only (ETM excluded)' );
+  is( $by{nistp}{sev}, 'warn', 'issues: NIST curves are advisory (warn)' );
+  is( $by{sha1}{sev},  'weak', 'issues: SHA-1 is weak' );
+  ok( @{ $by{sha1}{refs} } >= 1 && $by{sha1}{refs}[0][1] =~ m{^https://},
+      'issues: each note carries a reference URL' );
+}
+# a clean, modern offer raises no advisories
+{
+  my $res = {
+    hostkey => [qw(ssh-ed25519 rsa-sha2-512)],
+    kex     => [qw(curve25519-sha256 sntrup761x25519-sha512@openssh.com)],
+    enc     => [qw(chacha20-poly1305@openssh.com aes256-gcm@openssh.com)],
+    mac     => [qw(hmac-sha2-256-etm@openssh.com hmac-sha2-512-etm@openssh.com)],
+  };
+  is_deeply( [ main::_ssh_audit_issues($res) ], [], 'issues: a modern offer raises no advisories' );
+}
+
+# --- PDF report of a scan ---------------------------------------------------
+SKIP: {
+  skip 'PDF::API2 not installed', 4 unless eval { require PDF::API2; 1 };
+  our ( $HAVE_PDF, $VERSION );
+  local $HAVE_PDF = 1; local $VERSION = '1.4.8';
+  my $res = {
+    proto => '2', banner => 'SSH-2.0-OpenSSH_8.0',
+    hostkey => [qw(ssh-rsa ssh-ed25519)],
+    kex     => [qw(curve25519-sha256 diffie-hellman-group1-sha1)],
+    enc     => [qw(aes256-gcm@openssh.com 3des-cbc)],
+    mac     => [qw(hmac-sha2-256-etm@openssh.com hmac-sha1)],
+  };
+  my $pdf = main::ssh_report_pdf( $res, { host => 'ssh01.example:22', banner => $res->{banner},
+      versions => 'SSHv2', hostkey => 'RSA 3072-bit', worst => 'weak', unrated => 0,
+      generated => 'Sat Dec 26 00:00:00 2026 UTC' } );
+  ok( defined $pdf && length $pdf > 800, 'ssh_report_pdf returns PDF bytes' );
+  like( substr( $pdf, 0, 5 ), qr/^%PDF-/, '... with a PDF header' );
+  like( $pdf, qr/%%EOF\s*\z/, '... and a PDF trailer' );
+  is( main::ssh_report_pdf( undef, {} ), undef, 'ssh_report_pdf: no result -> undef' );
 }
 
 done_testing();

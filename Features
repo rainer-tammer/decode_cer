@@ -1,4 +1,4 @@
-decode_cer version 1.4.7
+decode_cer version 1.4.8
 
 decode_cer — Feature Overview
 =============================
@@ -21,7 +21,7 @@ on AIX and Linux, or as a Podman container.
 
     This page lists what the tool can do. For installation, configuration keys
     and security internals, see the README and CONTAINER.install docs that ship
-    with the package. Reflects v1.4.7.
+    with the package. Reflects v1.4.8.
 
 --------------------------------------------------------------------------------
 
@@ -94,7 +94,11 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 		resolve-then-pin), a port allow-list and timeouts. Ratings
 		derived from ssh-audit (MIT); the table ships and is refreshed
 		by gen_ssh_audit_db.pl. Off by default (SSH_AUDIT_ENABLE),
-		HTTPS-only
+		HTTPS-only Plus grouped security notes (ssh-audit style) that
+		cluster the offered algorithms by shared weakness (NIST
+		P-curves, SHA-1, 3DES, CBC, RC4, MD5, encrypt-and-MAC, weak DH
+		group) with remediation and references. Optional PDF report of
+		the scan.
 
   Tile: SSH Cert-tools
   What it does: Decode an OpenSSH certificate (-cert-v01@openssh.com) of any key
@@ -308,16 +312,17 @@ Validation & checks
   comma-separated **DNS names or IP addresses** against the leaf's SAN. DNS
   names match dNSName SANs (single-label . wildcard); IP addresses match
   iPAddress SANs (IPv4 and IPv6, compared by packed form so ::1 == 0:0:…:1); an
-  IP is never matched against a DNS SAN or CN. Each result reports the basis of
-  the match (DNS SAN / IP SAN / legacy CN). A Strict identity option disables
-  the Common-Name fallback entirely (SAN-only, as RFC 9525 requires); without
-  it, a CN-only match is still shown but flagged as legacy. An internationalised
-  (IDN) hostname entered in Unicode is converted to its A-label (xn--…) form
-  (pure-Perl RFC 3492 punycode) before comparison, so it matches the A-label
-  dNSName SANs that RFC 5280 mandates. Names are held to the DNS limits (253
-  characters, 63 per label); one outside them is reported as not a valid host
-  name*. The check is pure string/byte comparison — it performs no DNS
-  resolution.
+  IP is never matched against a DNS SAN or CN. Following current browser
+  behaviour, the subject Common Name is never a positive match; when nothing in
+  the SAN matches, the tool notes whether the CN would have matched, as a
+  reference only, and the result reads does NOT match. Each successful result
+  reports the basis (DNS SAN / IP SAN). A Strict identity option additionally
+  suppresses the CN reference line. An internationalised (IDN) hostname entered
+  in Unicode is converted to its A-label (xn--…) form (pure-Perl RFC 3492
+  punycode) before comparison, so it matches the A-label dNSName SANs that RFC
+  5280 mandates. Names are held to the DNS limits (253 characters, 63 per
+  label); one outside them is reported as not a valid host name*. The check is
+  pure string/byte comparison — it performs no DNS resolution.
 - Purpose-aware validation — optionally pick an application purpose (serverAuth,
   clientAuth, codeSigning, emailProtection, timeStamping, OCSPSigning) and get
   an explicit **"Suitable for purpose" verdict for the leaf: the purpose must be
@@ -459,6 +464,14 @@ Live server check (TLS inspector)
   counts, a legacy-protocol warning, and the oldest compatible clients. Display
   only — never changes the trust verdict. The policy JSON is primed by
   prime_trust.pl; the checkbox is disabled with a warning until it is present.
+- Grouped TLS/SSL security notes (ssh-audit style, shown with the enumeration) —
+  cluster the weaknesses found by shared cause and explain each: cipher groups
+  (no forward secrecy, CBC, SHA-1/MD5 MAC, 3DES, single-DES, RC4, export, NULL,
+  anonymous), deprecated protocols (TLS 1.0/1.1 per RFC 8996, SSLv3/POODLE) and
+  the leaf certificate's own signature/key (SHA-1 or MD5 signature, sub-2048-bit
+  RSA), each with the affected protocols/suites, a fix and a reference. Advisory
+  only — never changes the trust verdict — and included in the online-check PDF
+  report. Shares one renderer with the SSH cipher test.
 - StartTLS for smtp / imap / pop3 / ftp (implicit TLS otherwise).
 - Proxy-aware — non-local targets tunnelled via a built-in Perl CONNECT
   forwarder (works even on OpenSSL 1.0.2u); a 3-way Proxy control (Auto / Force

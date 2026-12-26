@@ -26,6 +26,7 @@ our ( $stub_validity, $stub_info ) = ( '', { msg => '', active => 0, stores => {
 # The combined "Overall assessment" box has its own coverage in t/90; stub it out
 # here so this file stays focused on the per-store trust table.
 *main::_combined_verdict_model = sub { undef };
+*main::_issuer_present_but_unverified = sub { 0 };
 *main::_combined_verdict_html  = sub { '' };
 *main::_sct_timestamps = sub { () };
 *main::trust_store_ders = sub { [ $_[0] ] };          # marker = the store path

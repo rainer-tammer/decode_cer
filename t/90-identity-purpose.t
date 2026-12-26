@@ -68,7 +68,7 @@ is((identity_match('192.0.2.10',[],['192.0.2.11'],undef,0))[0],
 
 # --- identity_match: CN fallback + strict ----------------------------------
 is_deeply([identity_match('legacy.example.com',[],[],'legacy.example.com',0)],
-          [1,'cn'], 'CN fallback matches when not strict');
+          [0,'cn-ref'], 'CN is never a positive match (browser behaviour); reported as a reference only');
 is((identity_match('legacy.example.com',[],[],'legacy.example.com',1))[0],
           0, 'strict mode disables the CN fallback');
 is((identity_match('other.example.net',['www.example.com'],[],'cn.example.com',0))[0],
@@ -360,8 +360,10 @@ ok( !_mail_addr_len_ok( ( 'l' x 60 ) . '@' . join( '.', ( 'd' x 60 ) x 4 ) ), 'm
   my $longcn = ( 'c' x 60 ) . '.example';                    # 68 characters
   is( ( identity_match( $longcn, [], [], $longcn, 0 ) )[1], 'none',
       'identity: a CN over 64 characters is not used for the legacy fallback' );
-  is( ( identity_match( 'host.example', [], [], 'host.example', 0 ) )[1], 'cn',
-      'identity: an in-bounds CN still matches as before' );
+  is( ( identity_match( 'host.example', [], [], 'host.example', 0 ) )[1], 'cn-ref',
+      'identity: an in-bounds CN is reported as a reference (cn-ref), not a match' );
+  is( ( identity_match( 'host.example', [], [], 'host.example', 0 ) )[0], 0,
+      'identity: a CN-only would-be match is NOT a match' );
 }
 
 done_testing();

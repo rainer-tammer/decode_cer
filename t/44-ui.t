@@ -191,18 +191,44 @@ like( $src, qr/act === 'key_enc' \|\| act === 'key_der_enc'[\s\S]{0,200}?Enter a
 #--- download-TTL countdown in the title bar -----------------------------------
 like( $src, qr/<div class="app-ttl" id="dl-ttl" hidden[^>]*>Download&nbsp;TTL:/,
       'the title bar carries a hidden, centered Download-TTL element' );
-like( $src, qr/sub ttl_countdown_html\b[\s\S]{0,400}?my \$sec = int\(\$CONV_BUNDLE_TTL\)/,
-      'the countdown helper starts from the bundle TTL' );
+like( $src, qr/sub ttl_countdown_html\b[\s\S]{0,400}?my \$sec = \(\s*defined \$rem[\s\S]{0,80}?int\(\$rem\)\s*:\s*int\(\$CONV_BUNDLE_TTL\)/,
+      'the countdown helper seeds from the real remaining time, falling back to the full TTL' );
 like( $src, qr/sub ttl_countdown_html\b[\s\S]*?script nonce="\$CSP_NONCE"/,
       'the countdown script carries the CSP nonce' );
-# every bundle-bearing panel (CSR new key, conversion panel, SSH Key-tools) activates it
-my $n_ttl = () = $src =~ /print ttl_countdown_html\(\);/g;
-is( $n_ttl, 3, 'all server-side-bundle panels show the TTL countdown' );
+# every bundle-bearing panel (CSR new key, conversion panel, SSH Key-tools) activates
+# it, seeded from the bundle's real remaining life (not a fresh TTL on each screen).
+my $n_ttl = () = $src =~ /print ttl_countdown_html\(\s*conv_bundle_remaining\(/g;
+is( $n_ttl, 3, 'all server-side-bundle panels show the real-remaining TTL countdown' );
 like( $css, qr/\.app-ttl\{position:absolute;left:50%/,
       'the TTL clock is centered in the title bar' );
 # base rule must not set display, or it would defeat the [hidden] attribute
 unlike( $css, qr/\.app-ttl\{position:absolute[^}]*display:/,
       'the .app-ttl base rule leaves display unset so [hidden] still hides it' );
+
+#--- SAN internal-identifier warning wraps one identifier per line -------------
+# _tls_leaf_hygiene puts a newline before each DNS:/IP: entry, and the Security-
+# warnings renderer turns those newlines into <br> so a long SAN list is readable
+# instead of one run-on line.
+like( $src, qr/may not use:\\n" \. join\( ",\\n", \@bad \)/,
+      'the SAN-identifier note places each identifier on its own line (newline-separated)' );
+like( $src, qr/join\( '<br>&#9888; ', map \{ \( my \$e = esc\(\$_\) \) =~ s\/\\n\/<br>\/g; \$e \} \@warn \)/,
+      'the Security-warnings renderer turns a warning\'s newlines into <br>' );
+
+# End-to-end on the transformation the renderer applies: a multi-line warning
+# becomes one <br>-separated line per identifier, with no raw newline leaking and
+# the warning sign not repeated on continuation lines.
+{
+  my $esc = sub { my $s = shift; $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s };
+  my @bad = map { "DNS:$_ (single-label, not an FQDN)" } qw(smail owa spgex01);
+  my $note = "SAN contains internal or reserved identifiers that publicly-trusted "
+           . "certificates may not use:\n" . join( ",\n", @bad )
+           . ' (fine for an internal CA; a public CA would reject them)';
+  ( my $html = $esc->($note) ) =~ s/\n/<br>/g;
+  unlike( $html, qr/\n/,                 'no raw newline survives into the HTML' );
+  my $n = () = $html =~ /<br>DNS:/g;
+  is( $n, 3, 'each DNS: identifier starts on its own line' );
+  unlike( $html, qr/<br>&#9888;.*DNS:/s, 'continuation lines do not repeat the warning sign' );
+}
 
 #--- proxy is named only when one is active ------------------------------------
 # the spinner's revocation note and the OCSP result note append " through the
@@ -218,12 +244,15 @@ like( $src, qr/Revocation and issuer lookups \(CRL \/ OCSP \/ AIA\) query the ne
       'the spinner latency note covers AIA issuer fetches, not only CRL/OCSP' );
 
 #--- the online check (p_host) shows the spinner on submit, like the decode tools
-# The TLS fetch takes a few seconds; without this the "Fetch certificate" button
+# The TLS fetch takes a few seconds; without this the "Run live test" button
 # has no feedback until the result page arrives.
 like( $src, qr/form\.querySelector\('\[name="p_host"\]'\)/,
       'the submit handler recognises the online-check form' );
-like( $src, qr/sto\.textContent = 'Fetching certificate/,
-      'the online check shows the spinner with its own "Fetching certificate" text' );
+like( $src, qr/sto\.textContent = 'Running live test/,
+      'the online check shows the spinner with its own "Running live test" text' );
+# the submit button and its spinner text stay in step
+like( $src, qr/-value => 'Run live test'/,
+      'the online-check submit button is labelled "Run live test"' );
 like( $src, qr/std\.textContent = 'Decoding/,
       'the decode tools set their own spinner text (no stale text bleed)' );
 

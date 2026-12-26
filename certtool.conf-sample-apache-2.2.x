@@ -60,14 +60,21 @@
   SSLEngine             on
   SSLProtocol           -all +TLSv1.2
   SSLHonorCipherOrder   on
-  SSLCipherSuite        ECDHE+AESGCM:DHE+AESGCM:AESGCM:HIGH:!aNULL:!eNULL:!MD5:!RC4:!3DES:!EXP:!PSK:!SRP:!DSS
+  # Forward-secret AEAD suites only (ECDHE/DHE + AES-GCM / ChaCha20-Poly1305);
+  # drops the non-FS and CBC suites the looser "AESGCM:HIGH" list allowed.
+  SSLCipherSuite        ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:!aNULL:!eNULL:!MD5:!RC4:!3DES:!SHA1:!EXP:!PSK:!SRP:!DSS
   SSLCompression        off
   SSLCertificateFile    /usr/local/apache2/conf/ssl.crt/acme.com.crt
   SSLCertificateKeyFile /usr/local/apache2/conf/ssl.key/acme.com.key
 
-  # Optional; enable after a successful test. The app also emits HSTS on HTTPS
-  # (config key HSTS), so this vhost line is belt-and-suspenders.
-  #Header always set Strict-Transport-Security "max-age=31536000"
+  # Security response headers (also set by the app; set here too so STATIC files
+  # are covered). "always" so they are sent on error responses. mod_headers req'd.
+  Header always set Strict-Transport-Security "max-age=63072000; includeSubDomains"
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set Referrer-Policy "no-referrer"
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+  Header always set Cross-Origin-Opener-Policy "same-origin"
+  Header always set X-Frame-Options "SAMEORIGIN"
 
   #
   # Redirects (HTTPS)

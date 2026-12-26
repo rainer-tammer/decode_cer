@@ -131,6 +131,22 @@ my $readme = slurp($README_IN);
 
 my $STYLE = <<'CSS';
 <style>
+  /* L5: self-host the IBM Plex web fonts shipped under ../fonts/ (same files the
+     app's decode_cer.css uses), so the rendered help pages make NO third-party
+     request. font-display:swap falls back to the system stack if the fonts are
+     not deployed. */
+  @font-face{font-family:'IBM Plex Sans';font-weight:400;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexSans-Regular.woff2) format('woff2'),
+        url(../fonts/IBMPlexSans-Regular.woff)  format('woff');}
+  @font-face{font-family:'IBM Plex Sans';font-weight:600;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexSans-SemiBold.woff2) format('woff2'),
+        url(../fonts/IBMPlexSans-SemiBold.woff)  format('woff');}
+  @font-face{font-family:'IBM Plex Mono';font-weight:400;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexMono-Regular.woff2) format('woff2'),
+        url(../fonts/IBMPlexMono-Regular.woff)  format('woff');}
+  @font-face{font-family:'IBM Plex Mono';font-weight:600;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexMono-SemiBold.woff2) format('woff2'),
+        url(../fonts/IBMPlexMono-SemiBold.woff)  format('woff');}
   :root{
     --bg:#fbfbf9;
     --surface:#f1f4f4;
@@ -691,9 +707,6 @@ if (looks_like_license($README_IN)) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>$brand_e &mdash; $title_e</title>
 $FAVICON_LINK
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght\@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght\@400;500;600&display=swap" rel="stylesheet">
 $style
 <style>
   .license-wrap{max-width:900px;margin:0 auto;padding:40px 22px 64px;}
@@ -1380,9 +1393,6 @@ my $page = <<"PAGE";
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>$page_title</title>
 $FAVICON_LINK
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght\@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght\@400;500;600&display=swap" rel="stylesheet">
 $style
 </head>
 <body>

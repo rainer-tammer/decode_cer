@@ -63,18 +63,28 @@
   # Add SSLCertificateChainFile if your leaf needs intermediates.)
   #
   SSLEngine             on
-  SSLProtocol           -all +TLSv1.2
-  # With OpenSSL 1.1.1+ you can also offer TLS 1.3:
-  #SSLProtocol          -all +TLSv1.2 +TLSv1.3
+  # TLS 1.2 + 1.3 only (needs OpenSSL 1.1.1+). Drop +TLSv1.3 for an older OpenSSL.
+  SSLProtocol           -all +TLSv1.2 +TLSv1.3
   SSLHonorCipherOrder   on
-  SSLCipherSuite        ECDHE+AESGCM:DHE+AESGCM:AESGCM:HIGH:!aNULL:!eNULL:!MD5:!RC4:!3DES:!EXP:!PSK:!SRP:!DSS
+  # Forward-secret AEAD suites only: ECDHE/DHE + AES-GCM or ChaCha20-Poly1305.
+  # This drops the non-FS and CBC suites the looser "AESGCM:HIGH" list allowed.
+  SSLCipherSuite        ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:!aNULL:!eNULL:!MD5:!RC4:!3DES:!SHA1:!EXP:!PSK:!SRP:!DSS
+  # TLS 1.3 suites (OpenSSL picks these itself; listed for completeness):
+  SSLCipherSuite TLSv1.3 TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256
   SSLCompression        off
+  SSLSessionTickets     off
   SSLCertificateFile    /usr/local/apache2/conf/ssl.crt/acme.com.crt
   SSLCertificateKeyFile /usr/local/apache2/conf/ssl.key/acme.com.key
 
-  # Optional; enable after a successful test. The app also emits HSTS on HTTPS
-  # (config key HSTS), so this vhost line is belt-and-suspenders.
-  #Header always set Strict-Transport-Security "max-age=31536000"
+  # Security response headers. The app sets these on its own responses too; set
+  # them at the vhost as well so STATIC files (css/js/fonts/help) are covered.
+  # "always" so they are sent on error responses as well. (mod_headers required.)
+  Header always set Strict-Transport-Security "max-age=63072000; includeSubDomains"
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set Referrer-Policy "no-referrer"
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+  Header always set Cross-Origin-Opener-Policy "same-origin"
+  Header always set X-Frame-Options "SAMEORIGIN"
 
   #
   # Redirects (HTTPS)

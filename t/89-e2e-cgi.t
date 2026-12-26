@@ -112,8 +112,9 @@ like( $hip, qr/192\.0\.2\.10.{0,60}matches.{0,30}IP SAN/s,
 unlike( decode_pem( $ipsan, p_hostname => '192.0.2.99' ),
         qr/matches.{0,30}IP SAN/s, 'a different IP does not match the IP SAN' );
 
-like( decode_pem( $nosan, p_hostname => 'nosan.example' ),
-      qr/matches.{0,60}legacy CN/s, 'CN fallback matches a CN-only leaf when not strict' );
+{ my $h = decode_pem( $nosan, p_hostname => 'nosan.example' );
+  unlike( $h, qr/&#10003; matches/, 'a CN-only leaf (no SAN) does NOT match - browsers ignore the CN' );
+  like( $h, qr/Common Name would match/, '... but the CN is reported as a reference' ); }
 unlike( decode_pem( $nosan, p_hostname => 'nosan.example', p_strict_identity => '1' ),
         qr/&#10003; matches/, 'strict identity rejects a CN-only match (no SAN)' );
 

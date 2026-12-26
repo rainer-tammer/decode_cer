@@ -1,4 +1,4 @@
-decode_cer version 1.4.7
+decode_cer version 1.4.8
 
 Changelog
 =========
@@ -9,6 +9,173 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.4.8] - 2026-12-26
+====================
+
+A documentation/presentation batch, plus fixes from a focused security and
+standards-conformity review (SSRF/CSRF surface, certificate parsing against RFC
+5280/X.690, and the service-identity rules).
+
+Security
+--------
+
+- SSH cipher test is now gated like the other outbound actions. The probe makes
+  the server open an SSH connection to a caller-named host; it now runs only for
+  a same-origin POST ($REQ_WRITE_OK), exactly like the online certificate check
+  and the CRL/OCSP/AIA fetches. A cross-site request can no longer drive an
+  intranet browser into scanning internal hosts. (Only reachable with
+  SSH_AUDIT_ENABLE=1.)
+- CSR e-mail: the From address is held to the recipient allow-list. The From is
+  always Cc'd, so it is itself a recipient. With CSR_MAIL_RECIPIENTS set and no
+  CSR_MAIL_SENDER_DOMAINS, a free-form From that is not an allowed recipient is
+  now rejected, closing a path that could deliver attacker-chosen mail to an
+  outside address via the Cc. Sender-domain mode is unaffected. (Only reachable
+  with ALLOW_CSR_MAIL=1.)
+- Hardened sample TLS configuration. The sample Apache vhosts and the container
+  vhost now offer forward-secret AEAD suites only (dropping the non-FS and CBC
+  suites the looser AESGCM:HIGH list allowed), disable session tickets, and set
+  X-Content-Type-Options, Referrer-Policy, Permissions-Policy,
+  Cross-Origin-Opener-Policy and X-Frame-Options via Header always set so the
+  static assets (css/js/fonts/help) and error responses carry them too. The
+  app's own CSP gains form-action 'self'.
+- Help pages make no third-party request. The rendered help/README pages now
+  self-host the IBM Plex web fonts shipped under fonts/ (the same files the app
+  uses) instead of loading them from Google Fonts, so viewing the documentation
+  no longer discloses the reader's IP to a third party.
+
+Changed
+-------
+
+- Service-identity now follows current browser behaviour (RFC 9525). A host
+  matches a certificate only through a dNSName or iPAddress SAN. The subject
+  Common Name is no longer a positive match - browsers have ignored it for host
+  verification since ~2017. When there is no SAN match the tool still reports
+  whether the CN would have matched, but as a reference line, not a match, and
+  the Overall assessment's Identity dimension reads does NOT match. This also
+  means a CA constrained by nameConstraints can no longer be bypassed by putting
+  the host in the CN (the CN was previously accepted as identity).
+
+Fixed
+-----
+
+- Overall assessment no longer reads "all checks passed" when a caution is
+  shown. An RFC 5280 path-validation caution (e.g. an unprocessed critical
+  extension, which STRICT_CRITICAL_EXT=0 does not reject) and any leaf Security
+  warning (SHA-1/MD5 signature, weak key, no SAN, hygiene lint) now pull the
+  aggregate to VALID WITH CAUTIONS. A genuine failure (expired, revoked,
+  rejected path) still reads NOT VALID.
+- A certificate whose issuer is present but whose signature does not verify is
+  reported as a signature failure, not as an "internal/unknown root". The
+  Overall assessment reads NOT VALID - signature does NOT verify against the
+  provided issuer, and the chain text marks the unverified edge, instead of
+  showing the chain as complete.
+- Inner/outer signatureAlgorithm mismatch is flagged (RFC 5280 4.1.1.2 /
+  4.1.2.3): a certificate whose tbsCertificate.signature differs from the outer
+  signatureAlgorithm is malformed or altered, and now raises a Security warning.
+- Duplicate X.509v3 extension is rejected. RFC 5280 forbids more than one
+  instance of an extension; such a certificate is now reported as malformed
+  (fail closed) rather than silently using the first instance.
+- Structural conformity lints surfaced as Security warnings: a v1 certificate
+  that carries extensions, an unknown version, a non-positive serial number, and
+  an empty subject with no critical SAN.
+- Validity dates are parsed from the DER with correct RFC 5280 semantics,
+  independent of the ASN.1 library's time decoding. UTCTime two-digit years now
+  pivot correctly (00-49 → 20xx, 50-99 → 19xx) and GeneralizedTime keeps its
+  four-digit year, so a certificate valid until, say, 1965 or 2900 is no longer
+  mis-dated (one such case was previously read as expired).
+- Deep-chain performance. The issuer search memoises each pool certificate's
+  decoded Subject/SKI per request instead of re-decoding it for every node of
+  the chain; a pathological 20-level chain that took ~18 s now takes ~2 s. No
+  behaviour change (the depth cap and node budget are unchanged).
+- Wildcard-scope advisory. A leftmost-label wildcard SAN sitting directly on a
+  registry suffix (.com, .co.uk, …) now gets an advisory note, because it would
+  match every host under that suffix if it is an official TLD/ccTLD. The note is
+  informational and does not change the verdict (the public-suffix list cannot
+  be checked offline).
+
+Added
+-----
+
+- Online check: grouped TLS/SSL "Security notes". Beside the per-suite Mozilla
+  rating, the protocol/cipher enumeration now groups the weaknesses it found and
+  explains each one - why it is weak or legacy, which offered protocols or
+  cipher suites are affected, how to fix it, and a reference - in the same
+  advisory style as the SSH cipher test. It covers cipher weaknesses (no forward
+  secrecy, CBC, SHA-1/MD5 MAC, 3DES, single-DES, RC4, export, NULL, anonymous),
+  deprecated protocols (TLS 1.0/1.1 per RFC 8996, SSLv3/POODLE) and the leaf
+  certificate's own signature or key (SHA-1/MD5 signature, sub-2048-bit RSA).
+  The notes are advisory only - they never change the trust verdict - and appear
+  in both the HTML result and the online-check PDF report. The ratings stay
+  data-driven (Mozilla policy JSON); only the explanations live in code, and a
+  test keeps every detectable weakness tied to exactly one description. The SSH
+  and TLS advisories now share one renderer.
+- SSH cipher test: PDF report. A "Generate PDF report" option (shown when
+  PDF::API2 is installed, like the certificate report) produces a formatted PDF
+  of the scan - target, banner, SSH versions, host key, the rated algorithm
+  tables with their tier colours, and the grouped security notes with references
+  - served through the same tokenised download flow as the certificate report.
+- SSH cipher test: grouped security advisories. Beside the per-algorithm
+  good/legacy/weak rating, the result now groups the server's offered algorithms
+  by the weakness they share - NIST P-curves, SHA-1, Triple-DES, CBC-mode
+  ciphers, RC4/arcfour, MD5 MACs, encrypt-and-MAC MACs and the 1024-bit
+  Diffie-Hellman group - each with a short description, the affected offered
+  algorithms, a remediation and references (ssh-audit style). The advisories are
+  informational and do not change the overall result, which stays driven by the
+  per-algorithm tiers.
+- Glossary expansion. The Glossary tile (and the README glossary it mirrors) now
+  covers the SSH tooling and the terms introduced in 1.4.7, which were
+  previously undefined: FIDO, SSH, OpenSSH, PPK / PuTTY, KEX, MAC, HMAC, KDF,
+  DSA, ECDH, Ed25519 / Ed448, AES, GCM, BER, IDNA and OCSP stapling.
+
+Fixed (presentation)
+--------------------
+
+- "Check a live server": the submit button is now "Run live test". It was
+  labelled Fetch certificate, which undersold what the form does (trust
+  validation, CRL/OCSP, AIA, protocol/cipher enumeration and rating, offered
+  groups, PDF report). The submit spinner text was updated to match ("Running
+  live test...").
+- CSR generator: the new private key stays downloadable after the request is
+  e-mailed. Composing/sending the e-mail used to navigate away from the
+  generated-CSR result page, and because that page is a no-store POST, the
+  browser's Back landed on Document Expired — the freshly generated key could no
+  longer be downloaded. The key's download panel is now re-shown on every step
+  of the e-mail flow (compose → preview → send result), and a "← Back to the
+  generated CSR" button re-renders the full result page (request, decoded
+  summary, composer and key download) from the carried request and key token. No
+  key or CSR is regenerated and nothing is re-sent; the key itself never travels
+  in the page or the e-mail — only the opaque server-side bundle token does, and
+  it still expires after CONV_BUNDLE_TTL.
+- Download-TTL countdown shows the real time left, not a fresh 10:00 on every
+  screen. The key/PFX/SSH download panels previously seeded the countdown with
+  the full CONV_BUNDLE_TTL each time they rendered, so moving to another screen
+  (e.g. through the CSR e-mail flow or "back to the request") made the timer
+  jump back to 10:00 while the server-side bundle was in fact still counting
+  down from when it was generated. The countdown is now seeded from the bundle's
+  actual remaining life (its on-disk age, which re-rendering never resets), so
+  the timer and the server agree on the real deadline.
+- SAN internal-identifier warning wraps one identifier per line. The "SAN
+  contains internal or reserved identifiers …" Security warning (common on
+  internal-CA certificates with many DNS: names) was a single run-on line that
+  was hard to scan. Each DNS:/IP: entry now starts on its own line, in both the
+  HTML view and the PDF report — the report's text wrapper now honours the hard
+  line breaks the note carries instead of reflowing them into one block.
+- CMS "Signed content" preview. The extracted payload — the Content (source,
+  escaped) text and the hex view — now sits in an inset code box, so it reads as
+  a distinct block instead of blending into the section's tinted background (the
+  same treatment as the SSH public-key block).
+
+    Upgrade note. The service-identity check changed to match browsers: a
+    Common-Name-only certificate (no SAN) now reports does NOT match where it
+    previously showed a legacy CN match. The Overall assessment is stricter
+    about cautions (an unprocessed critical extension, a weak/SHA-1/MD5 leaf, or
+    a SAN-less leaf now reads VALID WITH CAUTIONS rather than all checks
+    passed), and a certificate with a present-but-unverifying issuer now reads
+    NOT VALID. A duplicate extension is now a hard parse error. These are
+    accuracy fixes, not toggles - there is no config switch. The sample vhosts
+    changed their TLS suites and added security headers; review them before
+    copying over a tuned deployment.
 
 [1.4.7] - 2026-12-25
 ====================

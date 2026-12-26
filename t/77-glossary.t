@@ -48,12 +48,23 @@ like( $out, qr{<strong>PKI</strong>},      'PKI present (wider context)' );
 like( $out, qr{<strong>HSTS</strong>},     'HSTS present (wider context)' );
 like( $out, qr{<strong>JWT</strong>},      'JWT present (wider context)' );
 like( $out, qr{<strong>mTLS</strong>},     'mTLS present (wider context)' );
+# SSH-tooling and 1.4.7-feature terminology (the wider set the tool now uses)
+like( $out, qr{<strong>FIDO</strong>},     'FIDO present (sk-* security keys)' );
+like( $out, qr{<strong>SSH</strong>},      'SSH present' );
+like( $out, qr{<strong>OpenSSH</strong>},  'OpenSSH present' );
+like( $out, qr{<strong>PPK / PuTTY</strong>}, 'PPK / PuTTY present' );
+like( $out, qr{<strong>KEX</strong>},      'KEX present (SSH cipher test)' );
+like( $out, qr{<strong>MAC</strong>},      'MAC present (SSH cipher test)' );
+like( $out, qr{<strong>DSA</strong>},      'DSA present' );
+like( $out, qr{<strong>IDNA</strong>},     'IDNA present (identity match)' );
+like( $out, qr{<strong>OCSP stapling</strong>}, 'OCSP stapling present' );
 
 # per-letter subheadings, and they are in order (A before X, no empty 'G')
 like( $out, qr{<h3 class="glossary-letter">A</h3>}, 'letter heading A present' );
 like( $out, qr{<h3 class="glossary-letter">X</h3>}, 'letter heading X present' );
 ok( index( $out, '>A</h3>' ) < index( $out, '>X</h3>' ), 'letters are in order' );
-unlike( $out, qr{<h3 class="glossary-letter">G</h3>}, 'no heading for a letter with no terms' );
+# Q has no terms, so it gets no heading (G now does, via GCM)
+unlike( $out, qr{<h3 class="glossary-letter">Q</h3>}, 'no heading for a letter with no terms' );
 
 # lower-case-initial terms group by their letter: mTLS sits under M, after MITM
 like( $out, qr{<h3 class="glossary-letter">M</h3>[\s\S]*?MITM[\s\S]*?mTLS},

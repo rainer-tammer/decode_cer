@@ -58,9 +58,18 @@ like( $gen, qr/conv_bundle_store\(\s*\{\s*key\s*=>\s*\$key_pem/,
 # the private key PEM must never be escaped into the page markup
 unlike( $gen, qr/esc\(\s*\$key_pem\s*\)/, 'private key is never printed into the page' );
 
+# the generate handler delegates the page body to the shared result renderer,
+# which is reused by the "back to the generated CSR" re-render (csr_result_page).
+like( $gen, qr/_csr_result_render\(\s*\$query,\s*\$csr_pem/,
+      'generate page delegates its body to _csr_result_render' );
+
 #--- the CSR itself is public: shown in a textarea, downloaded client-side ------
-like( $gen, qr/id="csr-pem"/,                 'CSR shown in a textarea (public)' );
-like( $gen, qr/application\/pkcs10/,          'client-side blob download for the CSR' );
+# The markup now lives in the shared renderer (used by both fresh generation and
+# the back-to-result re-render), so assert against that sub.
+my ($ren) = $src =~ /(sub _csr_result_render\b.*?\n\}\n)/s;
+ok( $ren, '_csr_result_render located' );
+like( $ren, qr/id="csr-pem"/,                 'CSR shown in a textarea (public)' );
+like( $ren, qr/application\/pkcs10/,          'client-side blob download for the CSR' );
 
 #--- ?tool=csr opens the real entry mask directly (not the launcher) -----------
 like( $src, qr/_norm_tool\(\s*scalar \$query->param\('tool'\)\s*\)\s*eq\s*'csr'/,

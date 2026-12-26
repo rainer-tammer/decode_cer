@@ -351,7 +351,9 @@ answer a different question than "does this chain reach a root".
   compares a requested host or IP against the leaf's SANs with RFC 6125 / RFC
   9525 rules: an IP matches only an `iPAddress` SAN, compared by packed bytes
   (`_ip_eq` via `inet_pton`, so `::1` equals the long form); a DNS name matches
-  `dNSName` SANs then the CN unless `$strict` forbids the CN fallback. There is
+  `dNSName` SANs only (RFC 9525 / browser behaviour); the CN is never a positive
+  match, but a would-be CN match is reported as a reference (`cn-ref`) unless
+  `$strict` suppresses it. There is
   no DNS resolution. The match is a pure string/byte comparison of what the user
   typed against what the certificate asserts.
 - **`_purpose_verdict($leaf_eku, $survive_eku, $ku_bits, $purpose)`** returns
@@ -716,6 +718,8 @@ this index is the map. Grouped by area, numeric order within a group.
 | `97-sshkey` | SSH Key-tools engine: generate/convert/**decode** RSA/DSA/ECDSA/Ed25519/Ed448 in OpenSSH + PuTTY `.ppk` (v2/v3), MAC self-check, round-trips, and `_ssh_decode_meta` (public-or-private introspection: type/size/comment/cipher/KDF/MAC/SHA256+MD5 fp) (`_ssh_*`) |
 | `99-sshaudit` | SSH cipher test: port allow-list, SSRF address blocking, `KEXINIT` parsing, rating tiers (good/legacy/weak, *unrated*, markers), RFC 4251 algorithm-name limits, and a loopback server that hangs up mid-probe (no `SIGPIPE`) |
 | `100-sshcert` | SSH Cert-tools engine: decode an OpenSSH certificate (`*-cert-v01@openssh.com`) of every key family (RSA/DSA/ECDSA/Ed25519/Ed448, `sk-*`); field parse, subject/CA key parameters, validity window, unknown critical-option/extension flagging, signature-algorithm rating, signature verification valid/tampered/cross-key, the optional trusted-CA parse + exact-blob match, and the standalone CA-key section render (`_ssh_cert_*`, `_sshcert_*`) |
+| `101-review-1_4_8` | 1.4.8 security/conformity review: inner/outer sigAlg, duplicate-extension reject, DER validity (UTCTime pivot / GeneralizedTime), SAN-only identity, wildcard-suffix advisory, aggregate caution folding, signature-failure vs unknown-root, SSH-test gate, CSR-mail From allow-list |
+| `102-csr-key-after-mail` | The generated key stays downloadable after the CSR is e-mailed: `_csr_key_tok_state` (live/expired/malformed/absent) against a real key bundle, the `p_mail_keytok` threading through compose→preview→send, the shared `_csr_result_render`, and the `p_csr_result` "back to the generated CSR" re-render (no regeneration/send) |
 
 ## 15. How to add things
 

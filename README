@@ -1,4 +1,4 @@
-decode_cer version 1.4.7
+decode_cer version 1.4.8
 
 decode_cer
 ==========
@@ -204,19 +204,23 @@ Features
 - Expiry countdown ("valid (expires in N days)", amber within 30 days, red with
   "N days ago" once expired).
 - Service-identity match (RFC 9525 / RFC 6125): an optional check of one or more
-  comma-separated DNS names or IP addresses against the leaf SAN. DNS names
-  match dNSName SANs (single-label . wildcard); IP addresses match iPAddress
-  SANs (IPv4/IPv6, compared by packed form); an IP never matches a DNS SAN or
-  the CN. Each result shows the basis of the match (DNS SAN / IP SAN / legacy
-  CN). A Strict identity checkbox drops the Common-Name fallback (SAN-only per
-  RFC 9525); otherwise a CN-only match is shown but flagged as legacy. The check
-  is pure string/byte comparison and does no DNS resolution. An
-  internationalised name is converted to its A-label (xn--…) form first. Names
-  are held to the DNS limits — 253 characters, 63 per label (RFC 1035) — and a
-  name outside them is reported as not a valid host name* rather than matched;
-  the field takes at most 32 names. The CN fallback is used only for a CN within
-  the X.520 bound of 64 characters. Shown only for end-entity (leaf)
-  certificates.
+  comma-separated DNS names or IP addresses against the leaf SAN, following
+  current browser behaviour — a host matches only a dNSName (single-label .
+  wildcard) or iPAddress SAN (IPv4/IPv6, compared by packed form). The subject
+  Common Name is never a positive match (browsers have ignored it for host
+  verification since ~2017); when there is no SAN match the tool still reports
+  whether the CN would have matched, as a reference line only, and the result
+  reads does NOT match. Each successful result shows the basis (DNS SAN / IP
+  SAN). A Strict identity checkbox additionally suppresses the CN reference
+  line. The check is pure string/byte comparison and does no DNS resolution. A
+  leftmost-label wildcard that sits directly on a registry suffix (.com, .co.uk)
+  gets an advisory note (it would match every host under that suffix if it is an
+  official TLD/ccTLD). An internationalised name is converted to its A-label
+  (xn--…) form first. Names are held to the DNS limits — 253 characters, 63 per
+  label (RFC 1035) — and a name outside them is reported as not a valid host
+  name* rather than matched; the field takes at most 32 names. The CN reference
+  line is computed only for a CN within the X.520 bound of 64 characters, and
+  never counts as a match. Shown only for end-entity (leaf) certificates.
 - Purpose-aware validation: optionally select an application purpose
   (serverAuth, clientAuth, codeSigning, emailProtection, timeStamping,
   OCSPSigning) for an explicit **"Suitable for purpose"** verdict — the leaf EKU
@@ -3986,6 +3990,13 @@ Security notes
   the page, and Mermaid node labels are additionally stripped to a safe
   character set, so a hostile certificate cannot inject script into the decoded
   output.
+- Response headers. Beyond the app's own per-response CSP/HSTS, the sample
+  Apache vhosts and the container vhost set X-Content-Type-Options,
+  Referrer-Policy, Permissions-Policy, Cross-Origin-Opener-Policy and
+  X-Frame-Options via Header always set, so the static assets and error
+  responses are covered too, and offer forward-secret AEAD cipher suites only.
+  The CSP includes form-action 'self'. The rendered help pages self-host the IBM
+  Plex fonts (no third-party font request).
 - Length limits. Names are held to the limits of their standards before any work
   is done on them: host names 253 characters / 63 per label (RFC 1035, RFC
   1123), e-mail addresses 64-character local part / 254 overall (RFC 5321), the
@@ -4151,14 +4162,17 @@ the source.
 Glossary
 ========
 
-Abbreviations used across this tool and its output, plus the wider PKI, TLS and
-web-security terms that help place them in context. Grouped alphabetically.
+Abbreviations used across this tool and its output, plus the wider PKI, TLS, SSH
+and web-security terms that help place them in context. Grouped alphabetically.
 
 A
 -
 
 - ACME — Automatic Certificate Management Environment. The protocol (RFC 8555)
   that automates certificate issuance and renewal, popularised by Let's Encrypt.
+- AES — Advanced Encryption Standard. The symmetric block cipher behind most TLS
+  and SSH record encryption; seen in suite names as AES-GCM (AEAD) or the older
+  AES-CBC / AES-CTR modes.
 - AIA — Authority Information Access. A certificate extension (RFC 5280) that
   tells a verifier where to find online information about the issuing CA —
   chiefly the CA Issuers URL (used to fetch a missing intermediate) and the OCSP
@@ -4175,6 +4189,9 @@ B
 - BasicConstraints (cA) — The extension that marks whether a certificate may act
   as a CA (cA:TRUE) and, via pathLenConstraint, how many CAs may sit below it in
   a path.
+
+- BER — Basic Encoding Rules. The looser superset of DER; the CMS decoder
+  normalises BER input to DER before it parses the message.
 
 C
 -
@@ -4206,26 +4223,44 @@ D
   PEM is its base64 wrapping.
 - DN — Distinguished Name. The ordered set of RDNs naming a subject or issuer
   (e.g. CN=…, O=…, C=…).
+- DSA — Digital Signature Algorithm. The legacy DSS signature algorithm; retired
+  for TLS but still met in old SSH host keys.
 - DV / OV / EV — Domain-, Organization- and Extended-Validation: the three
   assurance levels, by how thoroughly the CA verifies the subject.
 
 E
 -
 
+- ECDH — Elliptic Curve Diffie–Hellman. The key-agreement step TLS and SSH use
+  to derive a shared session secret (ephemeral form: ECDHE).
 - ECDSA / EdDSA — Elliptic Curve, and Edwards-curve, Digital Signature
   Algorithms — the two elliptic-curve signature families (alongside RSA).
+- Ed25519 / Ed448 — The two Edwards curves used by EdDSA (see ECDSA / EdDSA);
+  common modern SSH and TLS key types.
 - EKU — Extended Key Usage. Restricts the purposes a certificate may serve (e.g.
   TLS server or client authentication).
 
 F
 -
 
+- FIDO — The authentication standards (FIDO U2F / WebAuthn / CTAP) behind
+  hardware security keys. In SSH they appear as the OpenSSH sk-* key types
+  (sk-ssh-ed25519@openssh.com, sk-ecdsa-sha2-nistp256@openssh.com) whose private
+  half never leaves the authenticator.
 - FQDN — Fully Qualified Domain Name. A complete hostname including every domain
   label (e.g. host.example.com).
+
+G
+-
+
+- GCM — Galois/Counter Mode. An AEAD cipher mode (e.g. AES-GCM) that provides
+  confidentiality and integrity together; preferred in modern TLS suites.
 
 H
 -
 
+- HMAC — Hash-based Message Authentication Code. A keyed integrity tag built
+  from a hash (e.g. hmac-sha2-256); the usual MAC construction in TLS and SSH.
 - HSM — Hardware Security Module. Tamper-resistant hardware that stores CA
   private keys and performs the signing.
 - HSTS — HTTP Strict Transport Security. A response header (RFC 6797) that tells
@@ -4235,6 +4270,9 @@ H
 I
 -
 
+- IDNA — Internationalized Domain Names in Applications. Converting a Unicode
+  hostname (a U-label) to its ASCII xn-- A-label form (punycode, RFC 3492/5890);
+  the identity check does this before matching dNSName SANs.
 - IETF — Internet Engineering Task Force. The body that publishes the RFC
   standards, including RFC 5280.
 - ITU-T — The telecommunication standards body that defines X.509.
@@ -4252,12 +4290,20 @@ J
 K
 -
 
+- KDF — Key Derivation Function. Stretches a passphrase into an encryption key
+  to protect a private key on disk (OpenSSH bcrypt-pbkdf, PuTTY-v3 Argon2).
+- KEX — Key Exchange. The SSH negotiation that agrees a shared secret (e.g.
+  curve25519-sha256, ECDH, Diffie–Hellman); the SSH cipher test rates the
+  algorithms a server offers.
 - KU — Key Usage. The low-level operations a key is permitted (e.g. keyCertSign,
   digitalSignature, keyEncipherment).
 
 M
 -
 
+- MAC — Message Authentication Code. A keyed integrity tag on each record
+  (usually HMAC-based, or an AEAD cipher's built-in tag); the SSH cipher test
+  rates the MAC algorithms a server offers.
 - MITM — Man-in-the-Middle. An attacker who intercepts a connection; trust
   validation exists to detect exactly this.
 - mTLS — Mutual TLS. TLS in which both client and server present certificates.
@@ -4267,8 +4313,17 @@ O
 
 - OCSP — Online Certificate Status Protocol. A request/response protocol for
   checking a single certificate's revocation status in real time.
+- OCSP stapling — The server delivering a signed OCSP response inside the TLS
+  handshake (RFC 6066), so the client need not contact the responder.
+  Must-staple (RFC 7633) is a certificate flag that requires it. The live-server
+  check shows and consistency-checks a stapled response, but does not treat it
+  as a verified "not revoked".
 - OID — Object Identifier. The dotted-number namespace (e.g. 2.5.29.19) that
   names X.509 extensions and algorithms.
+
+- OpenSSH — The dominant SSH implementation; it defines the key and certificate
+  formats this tool decodes — ssh-ed25519 and friends, the -cert-v01@openssh.com
+  certificate, and the sk- security-key types.
 
 P
 -
@@ -4285,6 +4340,9 @@ P
   revocation and trust that lets parties verify each other's keys.
 - PKIX — The IETF profile of X.509 for the Internet (the working group behind
   RFC 5280).
+
+- PPK / PuTTY — PuTTY Private Key. PuTTY's own private-key file format (versions
+  2 and 3); the SSH Key-tools tile reads and writes it alongside OpenSSH keys.
 
 R
 -
@@ -4316,6 +4374,9 @@ S
   algorithm identifier: the SubjectPublicKeyInfo encoded with ASN.1 DER in
   Tag-Length-Value (TLV) form. The JWK tile builds this from a key to compare it
   byte-for-byte with a certificate's.
+- SSH — Secure Shell. The remote-login protocol whose keys, certificates and
+  server-offered algorithms the SSH Key-tools, Cert-tools and cipher-test tiles
+  inspect.
 - SSL — Secure Sockets Layer. The deprecated predecessor of TLS; the name
   persists colloquially.
 - SSRF — Server-Side Request Forgery. The attack class the online and revocation

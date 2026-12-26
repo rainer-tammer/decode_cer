@@ -5,10 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Installing the Perl prerequisites on SLES 15 SP7 from a repository &mdash; Documentation</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MCA1MCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJjdGJMb2dvIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMmE2ZmM0Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMTY0YThmIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3QgeD0iMSIgeT0iMSIgd2lkdGg9IjQ4IiBoZWlnaHQ9IjQ4IiByeD0iMTEiIGZpbGw9InVybCgjY3RiTG9nbykiLz48cGF0aCBkPSJNMTguNSAyNCBWMTkgYTYuNSA2LjUgMCAwIDEgMTMgMCBWMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48cmVjdCB4PSIxNCIgeT0iMjMiIHdpZHRoPSIyMiIgaGVpZ2h0PSIxNiIgcng9IjMuNSIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik0yMC4zIDMxLjYgbDMgMyBsNi4yIC03IiBmaWxsPSJub25lIiBzdHJva2U9IiMxYTdmMzciIHN0cm9rZS13aWR0aD0iMi45IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
+  /* L5: self-host the IBM Plex web fonts shipped under ../fonts/ (same files the
+     app's decode_cer.css uses), so the rendered help pages make NO third-party
+     request. font-display:swap falls back to the system stack if the fonts are
+     not deployed. */
+  @font-face{font-family:'IBM Plex Sans';font-weight:400;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexSans-Regular.woff2) format('woff2'),
+        url(../fonts/IBMPlexSans-Regular.woff)  format('woff');}
+  @font-face{font-family:'IBM Plex Sans';font-weight:600;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexSans-SemiBold.woff2) format('woff2'),
+        url(../fonts/IBMPlexSans-SemiBold.woff)  format('woff');}
+  @font-face{font-family:'IBM Plex Mono';font-weight:400;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexMono-Regular.woff2) format('woff2'),
+        url(../fonts/IBMPlexMono-Regular.woff)  format('woff');}
+  @font-face{font-family:'IBM Plex Mono';font-weight:600;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexMono-SemiBold.woff2) format('woff2'),
+        url(../fonts/IBMPlexMono-SemiBold.woff)  format('woff');}
   :root{
     --bg:#fbfbf9;
     --surface:#f1f4f4;
@@ -559,7 +572,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.7</span>
+      <span class="pill">v1.4.8</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 

@@ -198,6 +198,9 @@ t/97-sshkey.t
 t/98-jks.t
 t/99-sshaudit.t
 t/100-sshcert.t
+t/101-review-1_4_8.t
+t/102-csr-key-after-mail.t
+t/104-tls-notes.t
 t/testlib.pl
 tools/gen-help-pdf.sh
 tools/gen-syntax-diagrams.py

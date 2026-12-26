@@ -171,7 +171,11 @@ table.kv.cv-combined{margin:.3em 0 .7em;}
 .tls-enum-ciphers{display:flex;flex-wrap:wrap;gap:0.35em;margin-top:0.4em;}
 .tls-enum-ciphers .tls-cipher{display:inline-block;padding:0.1em 0.5em;border:1px solid var(--color-border,#ccc);border-radius:0.3em;background:var(--color-subtle,#f3f4f6);font-size:0.88em;}
 .tls-enum-note{margin-top:0.6em;}
-/* CMS "Signed content" payload previews */
+/* CMS "Signed content" payload previews: an inset code box so the extracted
+   payload is visually distinct from the section's tinted background (same
+   treatment as the SSH public-key block). */
+.payload-text,.payload-hex{background:var(--color-code-bg,#f4f6f8);
+  border:1px solid var(--color-border);border-radius:4px;padding:0.6em 0.8em;}
 .payload-text{white-space:pre-wrap;word-break:break-word;max-height:30em;overflow:auto;}
 .payload-hex{white-space:pre;overflow-x:auto;font-size:0.85em;max-height:20em;}
 /* JKS slot label: which alias (and entry type) the following certificate(s) belong to */

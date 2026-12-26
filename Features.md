@@ -18,7 +18,7 @@ AIX and Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.7**.
+> the package. Reflects **v1.4.8**.
 
 ---
 
@@ -37,7 +37,7 @@ shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 | **CMS / PKCS#7** | Inspect a CMS / PKCS#7 message — type, algorithms, signers, recipients and embedded certificates (structural view only) |
 | **Cisco config** | Extract the certificates embedded as hex DER in a Cisco IOS / IOS-XE / ASA configuration (paste or upload) and decode them like any PEM, with per-certificate PEM/DER download |
 | **SSH Key-tools** | Decode, generate or convert SSH keys (RSA / DSA / ECDSA / Ed25519 / Ed448) in OpenSSH and PuTTY `.ppk` (v2/v3) format with an optional passphrase — CryptX-only, no `ssh-keygen`/`puttygen`. **Decode** inspects a public or private key — OpenSSH, RFC 4716 / SSH2 public, `openssh-key-v1`, PEM or PuTTY `.ppk` — (type, size, comment, cipher/KDF, PuTTY Private-MAC, SHA256+MD5 fingerprints, `authorized_keys` line), with a *Convert this key* hand-off. **Decode also handles FIDO / security-key `sk-*` keys** (`sk-ssh-ed25519` / `sk-ecdsa-sha2-nistp256`) — an `sk-*` public line or an `id_*_sk` file: labelled `*-SK (FIDO)`, rated by the underlying curve with a hardware-backed note, the **FIDO application** string shown, and for a private file the touch / user-verification **flags** (holds a key handle, not a private scalar). Default generated type **RSA 4096** with a dated key-type advisory (Dec 2026 EC guidance; no type tagged "recommended"). Key-type-dependent options and deprecation warnings (DSA removed from OpenSSH 10; Ed448 is PuTTY/RFC 8709, not OpenSSH). Progress spinner during decode/keygen/convert. On by default (`ENABLE_SSH_KEY`; set `0` to hide), HTTPS-only; PPK v3 encryption uses `Crypt::Argon2` |
-| **SSH cipher test** | Connect to an SSH server and rate the algorithms it offers — host-key, key-exchange, cipher and MAC for **SSHv2**, cipher set for **SSHv1** — as good / legacy / weak (an algorithm the table does not know is shown as *unrated*, never as good), reading only the cleartext handshake (banner, `KEXINIT`, or the SSHv1 public-key packet; no key exchange, encryption or login). Dual-stack `SSH-1.99` hosts are split by version. SSRF-safe targeting for an internal host (RFC1918/ULA allowed, special ranges blocked, resolve-then-pin), a port allow-list and timeouts. Ratings derived from **ssh-audit** (MIT); the table ships and is refreshed by `gen_ssh_audit_db.pl`. **Off by default** (`SSH_AUDIT_ENABLE`), HTTPS-only |
+| **SSH cipher test** | Connect to an SSH server and rate the algorithms it offers — host-key, key-exchange, cipher and MAC for **SSHv2**, cipher set for **SSHv1** — as good / legacy / weak (an algorithm the table does not know is shown as *unrated*, never as good), reading only the cleartext handshake (banner, `KEXINIT`, or the SSHv1 public-key packet; no key exchange, encryption or login). Dual-stack `SSH-1.99` hosts are split by version. SSRF-safe targeting for an internal host (RFC1918/ULA allowed, special ranges blocked, resolve-then-pin), a port allow-list and timeouts. Ratings derived from **ssh-audit** (MIT); the table ships and is refreshed by `gen_ssh_audit_db.pl`. **Off by default** (`SSH_AUDIT_ENABLE`), HTTPS-only Plus **grouped security notes** (ssh-audit style) that cluster the offered algorithms by shared weakness (NIST P-curves, SHA-1, 3DES, CBC, RC4, MD5, encrypt-and-MAC, weak DH group) with remediation and references. Optional **PDF report** of the scan. |
 | **SSH Cert-tools** | Decode an OpenSSH certificate (`*-cert-v01@openssh.com`) of any key family (RSA / DSA / ECDSA / Ed25519 / Ed448, incl. `sk-*`), user or host. Shows the certified subject key and the signing CA key (type, size, parameters, SHA256+MD5 fingerprints, `authorized_keys` form), serial, role, principals, validity window (with a current-time valid / not-yet / expired status), critical options and extensions (an unknown option/extension is shown as hex and flagged). Rates the subject key, the CA key and the **signature algorithm** (flagging the SHA-1 `ssh-rsa` CA signature) and **verifies the signature** against the embedded CA key. An **optional** trusted CA public-key box (paste/upload; `authorized_keys` / `TrustedUserCAKeys` / `@cert-authority` / RFC 4716) turns the integrity check into a **trust** check (*in your trusted set* / *unknown CA*) and shows the CA key in full (a *CA key decoded* section like the SSH Key-tools decoder, with a signs/does-not-sign note); a CA key can also be loaded on its own just to inspect it. Public keys only, a private key is refused. Pure wire-format parse (CryptX); nothing uploaded or stored. Shares `ENABLE_SSH_KEY`, HTTPS-only |
 | **Trust Store Viewer** | Browse the public root stores (incl. distrusted) and your enterprise CAs; view any cert, download PEM |
 | **Cached CA Viewer** | Browse the harvested intermediates/roots used to complete chains; view any cert, download PEM |
@@ -216,10 +216,12 @@ container), plus licence.
   comma-separated **DNS names *or* IP addresses** against the leaf's SAN. DNS names
   match `dNSName` SANs (single-label `*.` wildcard); **IP addresses match
   `iPAddress` SANs** (IPv4 and IPv6, compared by packed form so `::1` ==
-  `0:0:…:1`); an IP is never matched against a DNS SAN or CN. Each result reports
-  the **basis** of the match (DNS SAN / IP SAN / legacy CN). A **Strict identity**
-  option disables the Common-Name fallback entirely (SAN-only, as RFC 9525
-  requires); without it, a CN-only match is still shown but flagged as legacy. An
+  `0:0:…:1`); an IP is never matched against a DNS SAN or CN. Following current
+  browser behaviour, the subject **Common Name is never a positive match**; when
+  nothing in the SAN matches, the tool notes whether the CN *would* have matched,
+  as a reference only, and the result reads *does NOT match*. Each successful
+  result reports the **basis** (DNS SAN / IP SAN). A **Strict identity** option
+  additionally suppresses the CN reference line. An
   **internationalised (IDN) hostname** entered in Unicode is converted to its
   A-label (`xn--…`) form (pure-Perl RFC 3492 punycode) before comparison, so it
   matches the A-label `dNSName` SANs that RFC 5280 mandates. Names are held to
@@ -364,6 +366,14 @@ container), plus licence.
   counts, a legacy-protocol warning, and the oldest compatible clients. Display
   only — never changes the trust verdict. The policy JSON is primed by
   `prime_trust.pl`; the checkbox is disabled with a warning until it is present.
+- **Grouped TLS/SSL security notes** (ssh-audit style, shown with the
+  enumeration) — cluster the weaknesses found by shared cause and explain each:
+  cipher groups (no forward secrecy, CBC, SHA-1/MD5 MAC, 3DES, single-DES, RC4,
+  export, NULL, anonymous), deprecated protocols (TLS 1.0/1.1 per RFC 8996,
+  SSLv3/POODLE) and the leaf certificate's own signature/key (SHA-1 or MD5
+  signature, sub-2048-bit RSA), each with the affected protocols/suites, a fix
+  and a reference. Advisory only — never changes the trust verdict — and included
+  in the online-check PDF report. Shares one renderer with the SSH cipher test.
 - **StartTLS** for `smtp` / `imap` / `pop3` / `ftp` (implicit TLS otherwise).
 - **Proxy-aware** — non-local targets tunnelled via a built-in Perl `CONNECT`
   forwarder (works even on OpenSSL 1.0.2u); a 3-way **Proxy** control
