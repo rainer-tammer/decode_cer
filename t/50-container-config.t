@@ -10,14 +10,17 @@ use FindBin ();
 my $dir = "$FindBin::Bin/..";
 sub slurp { my $p = shift; open my $f, '<', $p or return undef; local $/; <$f> }
 
-# The container image is built with podman (see container/preflight.sh, which
-# refuses non-Linux / no-podman hosts such as AIX), and `make container` only
-# emits its Makefile targets on Linux. On a host without podman the container
-# cannot be built and these container-config checks do not apply, so skip the
-# whole file there — a native-only deploy platform (e.g. AIX) must still pass
-# `make test`.
-unless ( grep { -x "$_/podman" } split /:/, ( $ENV{PATH} || '' ) ) {
-    plan skip_all => 'container tests require podman (not installed on this host)';
+# These are pure TEXT-LINT checks on the shipped container/ configuration files
+# (Containerfile, Apache conf, Quadlet units, kube manifest, entrypoint, ...).
+# They execute no podman and need no Linux, so they apply wherever those files
+# are present - crucially INCLUDING inside the image itself, where
+# `make container_test` runs the suite and podman is deliberately absent (the
+# runtime image is not a podman host). Gating on podman-in-PATH wrongly skipped
+# the lint exactly there. Skip only when the container config is not in the tree
+# at all (e.g. a stripped native-only checkout); a per-file SKIP below still
+# covers any individual file that is missing.
+unless ( -d "$dir/container" && -f "$dir/container/httpd-decode_cer.conf" ) {
+    plan skip_all => 'container configuration files are not present in this tree';
 }
 
 #--- N2: no Apache directive line carries a trailing comment --------------------

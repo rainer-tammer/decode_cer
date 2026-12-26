@@ -483,6 +483,11 @@ behind your network ACL.)*
   from a `0600` file. Every send is logged.
 - Header fields are stripped of CR/LF (header-injection defence) and the connection
   is per-request (never cached across mod_perl requests).
+- The generated **private key is downloadable on every step** of the e-mail flow
+  (compose, preview, send), and a **← Back to the generated CSR** button returns
+  to the full result page (CSR, decoded summary, composer and key download). The
+  key is never part of the message — only the `.csr` is attached — and its
+  download panel carries a live countdown of the key bundle's remaining lifetime.
 
 ---
 
