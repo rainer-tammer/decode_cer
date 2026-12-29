@@ -4905,10 +4905,7 @@ sub page_head
       qq{<div class="$spin_cls" id="decode-spinner" role="status" aria-live="polite" aria-hidden="$spin_hidden">\n}
     . qq{  <div class="spinner-box"><div class="spinner"></div>\n}
     . qq{    <div class="spinner-text">Decoding&hellip;</div>\n}
-    . qq{    <div class="spinner-sub">Revocation and issuer lookups (CRL / OCSP / AIA) query the network}
-    . ( proxy_active() ? ' through the proxy' : '' )
-    . qq{ and may take a moment.</div>\n}
-    . qq{    <div class="spinner-sub">The first download of a large CRL (e.g. Sectigo) can take several minutes; it is then cached, so later checks are fast.</div>\n}
+    . _spinner_notes( _current_tool($query) )
     . qq{  </div>\n}
     . qq{</div>\n};
   if ($is_post)
@@ -5419,6 +5416,17 @@ FPJS
         var sto = ovo.querySelector('.spinner-text');
         if (sto) sto.textContent = 'Running live test…';
         ovo.classList.add('on'); ovo.setAttribute('aria-hidden', 'false');
+      }
+    }
+
+    /* OpenPGP keys & signatures: a keyring with many keys takes a few seconds,
+       so show the spinner at once. */
+    if (form.querySelector('[name="p_pgp"]')){
+      var ovp = document.getElementById('decode-spinner');
+      if (ovp){
+        var stp = ovp.querySelector('.spinner-text');
+        if (stp) stp.textContent = 'Decoding…';
+        ovp.classList.add('on'); ovp.setAttribute('aria-hidden', 'false');
       }
     }
 
@@ -6664,6 +6672,43 @@ sub _tool_defs
       desc  => 'Plain-language definitions of the abbreviations this tool uses (AIA, CRL, OCSP, SAN, X.509, ...) and the wider PKI/TLS terms.',
       avail => 1, render => \&_form_glossary },
   );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _spinner_notes()                                              #
+#                                                                              #
+# The lines under the title of the wait overlay, for the tool the page belongs #
+# to. The tools that check a certificate chain say that revocation and issuer  #
+# lookups go to the network and that a large CRL takes time. The tools that    #
+# work on the input alone (OpenPGP, SSH keys and certificates, CSR) say that   #
+# instead, because nothing is looked up there; the SSH audit names the one     #
+# connection it makes.                                                         #
+#------------------------------------------------------------------------------#
+sub _spinner_notes
+{
+  my $tool = shift // '';
+  my @l;
+  if ( $tool eq 'pgp' )
+  {
+    @l = ( 'The keys and signatures are read on this server; no key server is contacted and nothing is looked up on the network.',
+           'A keyring with many keys and signatures can take a few seconds.' );
+  }
+  elsif ( $tool =~ /^(?:sshkey|sshcert|csr)$/ )
+  {
+    @l = ('The input is processed on this server; nothing is looked up on the network.');
+  }
+  elsif ( $tool eq 'sshaudit' )
+  {
+    @l = ('The audit connects to the SSH server and reads what it offers; this may take a moment.');
+  }
+  else
+  {
+    @l = ( qq{Revocation and issuer lookups (CRL / OCSP / AIA) query the network}
+           . ( proxy_active() ? ' through the proxy' : '' )
+           . qq{ and may take a moment.},
+           'The first download of a large CRL (e.g. Sectigo) can take several minutes; it is then cached, so later checks are fast.' );
+  }
+  return join '', map { qq{    <div class="spinner-sub">$_</div>\n} } @l;
 }
 
 #------------------------------------------------------------------------------#
@@ -9680,7 +9725,14 @@ our %PGP_TAG = (
 # Signature subpacket types this viewer understands; an unknown one flagged
 # critical makes the signature invalid (RFC 9580, section 5.2.3.7).
 our %PGP_KNOWN_SUB = map { $_ => 1 } ( 2 .. 7, 9, 11, 12, 16, 20 .. 39 );
-our $PGP_MAX_PACKETS = 2000;     # per input
+# Packets read from one input, at the least. The limit in force grows with the
+# number of keys that may be read (_pgp_max_packets), so that PGP_MAX_KEY_COUNT
+# and not this figure decides how much of a keyring is shown: a key with many
+# certifications by other keys has dozens of packets.
+our $PGP_MAX_PACKETS = 2000;
+# Self-signature checks left in the request that is being evaluated (set by
+# pgp_parse_input; undef = no limit, as when a key is evaluated on its own).
+our $PGP_VERIFY_LEFT;
 our $PGP_MAX_SIGS    = 20;       # signatures verified per request (each hashes the signed data)
 # Digest size in bits of each signature hash (RFC 9580, table 23).
 our %PGP_HASH_BITS = ( 1 => 128, 2 => 160, 3 => 160, 8 => 256, 9 => 384, 10 => 512, 11 => 224, 12 => 256, 14 => 512 );
@@ -9699,6 +9751,37 @@ sub _pgp_max_keys
   return 1   if $n < 1;
   return 250 if $n > 250;
   return $n + 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_max_packets()                                            #
+#                                                                              #
+# Packets read from one input: 400 for each key that may be read               #
+# (PGP_MAX_KEY_COUNT), at least $PGP_MAX_PACKETS and at most 100000. Reading   #
+# and listing a packet is cheap; what costs time is checking signatures, which #
+# has its own limit (_pgp_max_verify).                                         #
+#------------------------------------------------------------------------------#
+sub _pgp_max_packets
+{
+  my $n = 400 * _pgp_max_keys();
+  $n = $PGP_MAX_PACKETS if $n < $PGP_MAX_PACKETS;
+  return $n > 100000 ? 100000 : $n;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_max_verify()                                             #
+#                                                                              #
+# Self-signatures checked in one request: 20 for each key that may be read     #
+# (PGP_MAX_KEY_COUNT), at least 1000. A check is a public-key operation of     #
+# about a millisecond, and nothing else in the tool repeats one as often, so   #
+# this is what bounds the time a request with thousands of self-signatures     #
+# takes. A key has a handful of them; the signatures beyond the limit are      #
+# shown as not checked.                                                        #
+#------------------------------------------------------------------------------#
+sub _pgp_max_verify
+{
+  my $n = 20 * _pgp_max_keys();
+  return $n < 1000 ? 1000 : $n;
 }
 
 #------------------------------------------------------------------------------#
@@ -9808,7 +9891,7 @@ sub _pgp_dearmor
 # Read the packet framing of a binary OpenPGP stream (old and new packet       #
 # formats). Returns ( \@packets, $error ); each packet is { tag, off, hlen,    #
 # len, body }. Bounded: every length is checked against the data, the packet   #
-# count is capped at $PGP_MAX_PACKETS, and partial body lengths (not allowed   #
+# count is capped (_pgp_max_packets), and partial body lengths (not allowed    #
 # in key material) end the parse with an error.                                #
 #------------------------------------------------------------------------------#
 sub _pgp_packets
@@ -9819,7 +9902,7 @@ sub _pgp_packets
   my $n = length $d;
   while ( $o < $n )
   {
-    return ( \@p, 'too many packets' ) if @p >= $PGP_MAX_PACKETS;
+    return ( \@p, 'too many packets' ) if @p >= _pgp_max_packets();
     my $start = $o;
     my $ctb   = ord substr( $d, $o++, 1 );
     return ( \@p, "invalid packet header at offset $start" ) unless $ctb & 0x80;
@@ -10288,7 +10371,9 @@ sub _pgp_uid_frame
 # curves, EdDSA (legacy encoding, Ed25519) and native Ed25519 / Ed448, where   #
 # OpenPGP signs the digest itself. Returns 1 / 0, or undef when the algorithm  #
 # or curve is not verifiable here. Dies when a CryptX class is missing (the    #
-# caller reports that).                                                        #
+# caller reports that). The imported key object is kept with the key           #
+# ($k->{pkobj}): a key checks many signatures, and the import costs more than  #
+# the check.                                                                   #
 #------------------------------------------------------------------------------#
 sub _pgp_pk_verify
 {
@@ -10299,8 +10384,11 @@ sub _pgp_pk_verify
   if ( $rsa->($a) )
   {
     require Crypt::PK::RSA;
-    my $key = Crypt::PK::RSA->new;
-    $key->import_key( { N => unpack( 'H*', _pgp_strip0( $k->{n} ) ), e => unpack( 'H*', _pgp_strip0( $k->{e} ) ) } );
+    my $key = $k->{pkobj} //= do {
+      my $o = Crypt::PK::RSA->new;
+      $o->import_key( { N => unpack( 'H*', _pgp_strip0( $k->{n} ) ), e => unpack( 'H*', _pgp_strip0( $k->{e} ) ) } );
+      $o;
+    };
     my $sig = _pgp_pad( $sv[0], length _pgp_strip0( $k->{n} ) );
     return 0 unless defined $sig;
     return $key->verify_hash( $sig, $dg, $PGP_HASH{ $s->{hash} }[1], 'v1.5' ) ? 1 : 0;
@@ -10308,8 +10396,11 @@ sub _pgp_pk_verify
   if ( $a == 17 )
   {
     require Crypt::PK::DSA;
-    my $key = Crypt::PK::DSA->new;
-    $key->import_key( { map { $_ => unpack( 'H*', _pgp_strip0( $k->{$_} ) ) } qw(p q g y) } );
+    my $key = $k->{pkobj} //= do {
+      my $o = Crypt::PK::DSA->new;
+      $o->import_key( { map { $_ => unpack( 'H*', _pgp_strip0( $k->{$_} ) ) } qw(p q g y) } );
+      $o;
+    };
     my $ql = length _pgp_strip0( $k->{q} );
     my $h  = length $dg > $ql ? substr( $dg, 0, $ql ) : $dg;
     return $key->verify_hash( _pgp_der_sig(@sv), $h ) ? 1 : 0;
@@ -10318,8 +10409,7 @@ sub _pgp_pk_verify
   {
     return undef unless ( $k->{cx} // '' ) =~ /^(?:secp|brainpool)/;
     require Crypt::PK::ECC;
-    my $key = Crypt::PK::ECC->new;
-    $key->import_key_raw( $k->{point}, $k->{cx} );
+    my $key = $k->{pkobj} //= do { my $o = Crypt::PK::ECC->new; $o->import_key_raw( $k->{point}, $k->{cx} ); $o };
     return $key->verify_hash( _pgp_der_sig(@sv), $dg ) ? 1 : 0;
   }
   if ( $a == 22 )
@@ -10330,16 +10420,14 @@ sub _pgp_pk_verify
     my ( $r, $x ) = ( _pgp_pad( $sv[0], 32 ), _pgp_pad( $sv[1], 32 ) );
     return 0 unless defined $r && defined $x;
     require Crypt::PK::Ed25519;
-    my $key = Crypt::PK::Ed25519->new;
-    $key->import_key_raw( substr( $pt, 1 ), 'public' );
+    my $key = $k->{pkobj} //= do { my $o = Crypt::PK::Ed25519->new; $o->import_key_raw( substr( $pt, 1 ), 'public' ); $o };
     return $key->verify_message( $r . $x, $dg ) ? 1 : 0;
   }
   if ( $a == 27 || $a == 28 )
   {
     my $cls = $a == 27 ? 'Crypt::PK::Ed25519' : 'Crypt::PK::Ed448';
     eval "require $cls; 1" or die "$cls is not available\n";
-    my $key = $cls->new;
-    $key->import_key_raw( $k->{raw}, 'public' );
+    my $key = $k->{pkobj} //= do { my $o = $cls->new; $o->import_key_raw( $k->{raw}, 'public' ); $o };
     return $key->verify_message( $sv[0], $dg ) ? 1 : 0;
   }
   return undef;
@@ -10758,9 +10846,18 @@ sub _pgp_evaluate
     return 1 if defined $s->{issuer} && $s->{issuer} eq $P->{keyid};
     return ( !defined $s->{issuer} && !defined $s->{issuer_fp} ) ? 2 : 0;
   };
+  # one self-signature check out of the request's allowance (see _pgp_max_verify)
+  my $verify = sub {
+    my ( $s, $signer, $data ) = @_;
+    return _pgp_verify( $s, $signer, $data ) if !defined $PGP_VERIFY_LEFT;
+    return ( undef, 'not checked: the limit of self-signature checks for one request is reached' )
+        if $PGP_VERIFY_LEFT <= 0;
+    $PGP_VERIFY_LEFT--;
+    return _pgp_verify( $s, $signer, $data );
+  };
   my $check = sub {
     my ( $s, $data, $signer ) = @_;
-    my ( $ok, $why ) = _pgp_verify( $s, $signer, $data );
+    my ( $ok, $why ) = $verify->( $s, $signer, $data );
     $s->{ok}  = $ok;
     $s->{why} = $why;
     $s->{self} = 1;
@@ -10840,7 +10937,7 @@ sub _pgp_evaluate
           my $e = _pgp_parse_sig( $bs->{embedded} );
           if ( !$e->{err} && ( $e->{type} // 0 ) == 0x19 )
           {
-            my ( $ok, $why ) = _pgp_verify( $e, $sk, $fP . $fS );
+            my ( $ok, $why ) = $verify->( $e, $sk, $fP . $fS );
             ( $sk->{back}, $sk->{back_why} ) = ( $ok, $why );
           }
           else { ( $sk->{back}, $sk->{back_why} ) = ( 0, 'the embedded signature is not a primary-key binding' ); }
@@ -11167,7 +11264,10 @@ sub pgp_parse_input
   for my $s (@$streams)
   {
     my ( $pk, $perr ) = _pgp_packets( $s->{data} );
-    push @$notes, ucfirst( $s->{label} ) . ": $perr; the packets before it are shown." if $perr;
+    push @$notes, ucfirst( $s->{label} ) . ": $perr; the packets before it are shown."
+                  . ( $perr eq 'too many packets'
+                      ? ' The limit is ' . _pgp_max_packets() . ' packets per input; it grows with PGP_MAX_KEY_COUNT.' : '' )
+        if $perr;
     my ( $ks, $gerr ) = _pgp_group($pk);
     return ( [], $notes, 'secret' ) if $gerr && $gerr eq 'secret';
     push @$notes, ucfirst( $s->{label} ) . ': no public-key packet found.' unless $ks && @$ks;
@@ -11180,7 +11280,10 @@ sub pgp_parse_input
     push @$notes, 'The input holds ' . scalar(@keys) . ' keys; ' . ( $max == 1 ? 'only the first is shown.' : "the first $max are shown." );
     splice @keys, $max;
   }
+  local $PGP_VERIFY_LEFT = _pgp_max_verify();
   _pgp_evaluate( $_, $now ) for @keys;
+  push @$notes, 'The input holds more than ' . _pgp_max_verify() . ' self-signatures; the ones beyond that number '
+              . 'were not checked and are shown as such.' if $PGP_VERIFY_LEFT <= 0;
   return ( \@keys, $notes, undef );
 }
 

@@ -142,7 +142,11 @@ function lives and what it returns.
     pgp_parse_sigs, _pgp_sig_evaluate). _pgp_verify is the one place that
     decides whether a signature is acceptable (version pairing, creation time,
     hash size, the signature value), for self-signatures and document signatures
-    alike.
+    alike. The limits of one request all follow from PGP_MAX_KEY_COUNT:
+    _pgp_max_keys (keys), _pgp_max_packets (packets read from one input) and
+    _pgp_max_verify (self-signature checks, counted down in $PGP_VERIFY_LEFT by
+    _pgp_evaluate). Reading a packet is cheap, a signature check is not, so the
+    check count is what bounds the time.
   - _jwt_ / _jws_ are the JWT / JWS decoder (_jwt_tokens, _jwt_keys,
     _jwt_evaluate, _jws_verify, _jwt_render).
   - _spki_, _pubkey_, _ocsp_ (response side), _cert_aux_ and decode_pubkey /
@@ -1169,8 +1173,10 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 	  OpenPGP.js), self-signature verification for RSA, DSA, ECDSA (NIST and
 	  brainpool), EdDSA, Ed25519 and Ed448, back-signatures, expiry, key and
 	  user-ID revocation, ratings and security notes, a tampered user ID, a
-	  bad armour checksum, a truncated file, secret-key refusal, the decoder
-	  hint, the HTML renderer and the PDF report
+	  bad armour checksum, a truncated file, secret-key refusal, the key /
+	  packet / self-signature-check limits that follow from
+	  PGP_MAX_KEY_COUNT, the decoder hint, the HTML renderer and the PDF
+	  report
 
 UI, page structure & tiles
 

@@ -174,7 +174,10 @@
 # block is refused), entirely local, not HTTPS-gated. Needs CryptX.
 #ENABLE_OPENPGP      = 1       # on by default; 0 = hide the "OpenPGP keys & signatures" tile
 #PGP_MAX_KEY_COUNT   = 50      # OpenPGP keys read from one request (1 - 250); the
-                              # keys beyond it are counted in a note, not shown
+                              # keys beyond it are counted in a note, not shown.
+                              # The packets read from one input (400 per key) and
+                              # the self-signatures checked (20 per key) follow
+                              # from it.
 # JWT / JWS decoder: decodes a JSON Web Token (header, claims, times) and
 # verifies its signature with a JWK / JWKS, a public key, a certificate or -
 # over HTTPS only - an HMAC secret. Fetches nothing, stores nothing, no PDF.

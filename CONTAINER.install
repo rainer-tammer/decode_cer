@@ -236,8 +236,10 @@ set here.
   Edit?: optional
   Notes: Number of OpenPGP keys read from one request, 1 to 250 (default 50).
 	 The keys beyond it are counted in a note and not shown; a value outside
-	 the range is brought into it. make container_configure asks for it and
-	 refuses anything that is not a number from 1 to 250
+	 the range is brought into it. The packets read from one input and the
+	 self-signatures checked in one request grow with it. make
+	 container_configure asks for it and refuses anything that is not a
+	 number from 1 to 250
 
   Key: ENABLE_JWT
   Edit?: optional

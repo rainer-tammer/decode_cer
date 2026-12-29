@@ -184,7 +184,10 @@ Added
 - PGP_MAX_KEY_COUNT config key: the number of OpenPGP keys read from one
   request, default 50, range 1 to 250 (a value outside the range is brought into
   it). In the same five places; configure.sh refuses an answer that is not a
-  number from 1 to 250.
+  number from 1 to 250. The packets read from one input (400 for each key, at
+  least 2000) and the self-signatures checked in one request (20 for each key,
+  at least 1000; the rest are listed as not checked) follow from it, so a
+  keyring whose keys carry many certifications is shown up to the key limit.
 - Sample files in test-cert/: throwaway public keys, a TRUSTED CERTIFICATE, DH
   and EC parameters and OCSP responses (CA-signed, delegated responder, revoked,
   damaged, look-alike CA) for the Decode box, tokens and a JWKS for the JWT /
@@ -219,6 +222,12 @@ Fixed
   PDFs), an Apache error page. The package now ships favicon.ico (the lock logo,
   16 to 64 pixels) for the top of the DocumentRoot; the container image installs
   it, and the README install step names it.
+- Wait overlay announced CRL / OCSP / AIA lookups on tools that make none. The
+  overlay over a page that is loading had one fixed text. It now depends on the
+  tool: the SSH key, SSH certificate and CSR tools say that the input is
+  processed on the server and nothing is looked up on the network, and the SSH
+  audit names the one connection it makes. The tools that check a certificate
+  chain keep the text about revocation and issuer lookups. Test: t/44-ui.t.
 - "Browser distrust" warning under a table that says TRUSTED. A store that
   trusts nothing in the input (for example a customer store without the chain's
   root) still follows the input and the CA cache as far as they go. When that

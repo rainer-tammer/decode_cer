@@ -67,7 +67,8 @@ ENABLE_SSH_KEY = 1
 # Entirely local (no key-server lookups). On by default; set 0 to hide the tile.
 ENABLE_OPENPGP = 1
 # OpenPGP keys read from one request (1 - 250, default 50); the keys beyond it
-# are counted in a note and not shown.
+# are counted in a note and not shown. The packets read from one input (400 per
+# key) and the self-signatures checked (20 per key) follow from it.
 PGP_MAX_KEY_COUNT = 50
 
 # JWT / JWS decoder: decode a JSON Web Token (header, claims, times) and verify

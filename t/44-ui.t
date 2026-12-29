@@ -243,6 +243,44 @@ unlike( $src, qr/query the network through the proxy and may take a moment/,
 like( $src, qr/Revocation and issuer lookups \(CRL \/ OCSP \/ AIA\) query the network/,
       'the spinner latency note covers AIA issuer fetches, not only CRL/OCSP' );
 
+#--- the wait overlay says what the tool of the page really does ----------------
+# OpenPGP, SSH keys / certificates and the CSR tool look nothing up on the
+# network, so the overlay must not announce CRL / OCSP / AIA lookups there.
+require "$FindBin::Bin/testlib.pl";
+{
+    package SpinT;
+    our $PROXY = 0;
+    sub proxy_active { $PROXY }
+    main::load_decls('sub _spinner_notes');
+    package main;
+    my $lookups = qr/Revocation and issuer lookups \(CRL \/ OCSP \/ AIA\)/;
+    for my $t (qw(decode pfx jks online cms cisco jwk jwt), '', 'nosuchtool')
+    {
+        my $h = SpinT::_spinner_notes($t);
+        like( $h, $lookups, "overlay of '$t': names the revocation and issuer lookups" );
+        like( $h, qr/first download of a large CRL/, "overlay of '$t': names the large-CRL download" );
+    }
+    for my $t (qw(pgp sshkey sshcert csr sshaudit))
+    {
+        my $h = SpinT::_spinner_notes($t);
+        unlike( $h, qr/CRL|OCSP|AIA|proxy/, "overlay of '$t': no CRL / OCSP / AIA lookups announced" );
+        like( $h, qr/\A(?:    <div class="spinner-sub">[^<]+<\/div>\n)+\z/, "overlay of '$t': plain lines" );
+    }
+    like( SpinT::_spinner_notes('pgp'), qr/no key server is contacted and nothing is looked up on the network/, 'OpenPGP: says that nothing is looked up' );
+    like( SpinT::_spinner_notes('pgp'), qr/keyring with many keys and signatures can take a few seconds/, 'OpenPGP: says what can take time' );
+    like( SpinT::_spinner_notes('sshkey'), qr/processed on this server; nothing is looked up on the network/, 'SSH key: local' );
+    like( SpinT::_spinner_notes('sshaudit'), qr/connects to the SSH server/, 'SSH audit: names its one connection' );
+    is( SpinT::_spinner_notes(undef), SpinT::_spinner_notes('decode'), 'no tool: the default text' );
+    unlike( SpinT::_spinner_notes('decode'), qr/through the proxy/, 'no proxy: not mentioned' );
+    { local $SpinT::PROXY = 1; like( SpinT::_spinner_notes('decode'), qr/query the network through the proxy and may take a moment/, 'proxy active: mentioned' );
+      unlike( SpinT::_spinner_notes('pgp'), qr/proxy/, 'OpenPGP: no proxy either way' ); }
+    like( $src, qr/\. _spinner_notes\( _current_tool\(\$query\) \)/, 'page_head takes the lines for the tool of the page' );
+    unlike( $src, qr/spinner-text">Decoding&hellip;<\/div>\\n\}\s*\n\s*\. qq\{\s*<div class="spinner-sub">Revocation/, 'the lookup text is no longer fixed for every page' );
+    # the OpenPGP form shows the overlay on submit (a large keyring takes seconds)
+    like( $src, qr/form\.querySelector\('\[name="p_pgp"\]'\)\)\{\s*var ovp = document\.getElementById\('decode-spinner'\);[\s\S]{0,260}classList\.add\('on'\)/,
+          'the OpenPGP form shows the overlay on submit' );
+}
+
 #--- the online check (p_host) shows the spinner on submit, like the decode tools
 # The TLS fetch takes a few seconds; without this the "Run live test" button
 # has no feedback until the result page arrives.

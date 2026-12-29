@@ -1945,13 +1945,14 @@ server.
 Input. Paste one or more ASCII-armoured keys (-----BEGIN PGP PUBLIC KEY
 BLOCK-----) or upload an .asc, .gpg, .pgp or .key file, armoured or binary.
 Several keys in one input are shown one after the other (at most 50 per request;
-PGP_MAX_KEY_COUNT sets this limit, 1 to 250). Key versions 4 (RFC 4880) and 6
-(RFC 9580) are read in full; v3 keys are shown and rated weak, and v5 (LibrePGP)
-keys are shown with their signatures marked not checked. A secret-key block
-(PRIVATE KEY BLOCK, or a binary secret-key packet) is refused without being
-processed or stored; the page says how to export the public key instead. An
-armour checksum that does not match, or a binary file that ends inside a packet,
-is reported and the readable part is still shown.
+PGP_MAX_KEY_COUNT sets this limit, 1 to 250, and the number of packets read from
+one input grows with it). Key versions 4 (RFC 4880) and 6 (RFC 9580) are read in
+full; v3 keys are shown and rated weak, and v5 (LibrePGP) keys are shown with
+their signatures marked not checked. A secret-key block (PRIVATE KEY BLOCK, or a
+binary secret-key packet) is refused without being processed or stored; the page
+says how to export the public key instead. An armour checksum that does not
+match, or a binary file that ends inside a packet, is reported and the readable
+part is still shown.
 
 What it shows.
 
@@ -3129,8 +3130,14 @@ not):
   Meaning: Number of OpenPGP keys the OpenPGP keys & signatures tool reads from
 	   one request, 1 to 250. The keys beyond it are counted in a note on
 	   the page and not shown. A value outside the range is brought into it
-	   (0 reads one key, 500 reads 250). The packet limit of 2000 per input
-	   applies independently
+	   (0 reads one key, 500 reads 250). Two further limits follow from it,
+	   so that this key alone decides how much of a keyring is shown: one
+	   input may hold 400 packets for each key (at least 2000, at most
+	   100000; 20000 by default), and 20 self-signatures for each key are
+	   checked in one request (at least 1000; the ones beyond that are
+	   listed as not checked, with a note). Measured with ECDSA P-256
+	   self-signatures only, the slowest input takes about 1.5 s at 50 and
+	   about 5 s at 250
 
   Variable: $PRIMER_EMAIL_TO
   Default: ''

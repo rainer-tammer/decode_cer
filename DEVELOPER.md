@@ -160,6 +160,11 @@ function lives and what it returns.
     `_pgp_verify` is the one place that decides whether a signature is
     acceptable (version pairing, creation time, hash size, the signature
     value), for self-signatures and document signatures alike.
+    The limits of one request all follow from `PGP_MAX_KEY_COUNT`:
+    `_pgp_max_keys` (keys), `_pgp_max_packets` (packets read from one input)
+    and `_pgp_max_verify` (self-signature checks, counted down in
+    `$PGP_VERIFY_LEFT` by `_pgp_evaluate`). Reading a packet is cheap, a
+    signature check is not, so the check count is what bounds the time.
   - `_jwt_*` / `_jws_*` are the JWT / JWS decoder (`_jwt_tokens`, `_jwt_keys`,
     `_jwt_evaluate`, `_jws_verify`, `_jwt_render`).
   - `_spki_*`, `_pubkey_*`, `_ocsp_*` (response side), `_cert_aux_*` and
@@ -816,7 +821,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `113-modperl-closure` | Compiles `decode_cer.mpl` as the body of a sub, the way ModPerl::Registry does, and expects no "will not stay shared" warning: no named sub uses a file-scoped `my` variable |
 | `114-cross-certificate` | A generated PKI with a cross-signed root, decoded through the CGI: each trust row says where its store ends, the cross-certificate caution, the stores' root beside the cross-certificate in the chain diagram, both paths in the text chain; a store without the new root is DISTRUSTED with the red warning |
 | `115-render-doc-intro` | `render-doc.pl`: the first paragraph is the lede of the page header, the rest of the intro (paragraphs, blockquote, list, code block) is rendered at the top of the content, the `Author:` line and a closing rule are not; the text rendering has everything |
-| `108-openpgp` | OpenPGP keys & signatures against the public-key fixtures in `t/data/openpgp/` (signature samples from GnuPG and OpenPGP.js in `t/data/openpgp/sig/`: detached, binary, text mode, cleartext, v6, SHA-1, a weak signing key; and the RFC 9580 verifier rules: cleartext headers, version pairing, creation time, hash size, signature cap): v4 and v6 fingerprints and key IDs (expected values from GnuPG and OpenPGP.js), self-signature verification for RSA, DSA, ECDSA (NIST and brainpool), EdDSA, Ed25519 and Ed448, back-signatures, expiry, key and user-ID revocation, ratings and security notes, a tampered user ID, a bad armour checksum, a truncated file, secret-key refusal, the decoder hint, the HTML renderer and the PDF report |
+| `108-openpgp` | OpenPGP keys & signatures against the public-key fixtures in `t/data/openpgp/` (signature samples from GnuPG and OpenPGP.js in `t/data/openpgp/sig/`: detached, binary, text mode, cleartext, v6, SHA-1, a weak signing key; and the RFC 9580 verifier rules: cleartext headers, version pairing, creation time, hash size, signature cap): v4 and v6 fingerprints and key IDs (expected values from GnuPG and OpenPGP.js), self-signature verification for RSA, DSA, ECDSA (NIST and brainpool), EdDSA, Ed25519 and Ed448, back-signatures, expiry, key and user-ID revocation, ratings and security notes, a tampered user ID, a bad armour checksum, a truncated file, secret-key refusal, the key / packet / self-signature-check limits that follow from `PGP_MAX_KEY_COUNT`, the decoder hint, the HTML renderer and the PDF report |
 
 **UI, page structure & tiles**
 

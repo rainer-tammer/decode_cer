@@ -26,7 +26,7 @@ plan skip_all => 'CryptX (Crypt::Digest / Crypt::PK::*) not installed'
 require "$FindBin::Bin/testlib.pl";
 
 our ( $ENABLE_OPENPGP, $_PGP_HAVE, $HAVE_PDF, $VERSION, $ProgName ) = ( 1, undef, 0, '1.4.9', 'decode_cer.mpl' );
-our ( $PGP_MAX_SIGS, $PGP_MAX_KEY_COUNT );
+our ( $PGP_MAX_SIGS, $PGP_MAX_KEY_COUNT, $PGP_MAX_PACKETS, $PGP_VERIFY_LEFT );
 
 # every OpenPGP table, limit and sub, plus the few shared render helpers
 my $src = main::tool_src();
@@ -358,6 +358,54 @@ sub sigcheck
         ( $k, $n ) = parse($sixty);
         like( join( ' ', @$n ), qr/holds 60 keys; only the first is shown\./, 'PGP_MAX_KEY_COUNT = 1: note in the singular' );
     }
+    # The packet limit follows the key limit, so that PGP_MAX_KEY_COUNT decides
+    # how much of a keyring is shown (a key with many certifications has dozens
+    # of packets); the checks of self-signatures have a limit of their own.
+    is( $PGP_MAX_PACKETS, 2000, 'packets per input: at least 2000' );
+    for my $c ( [ 1, 2000, 1000 ], [ 5, 2000, 1000 ], [ 50, 20000, 1000 ], [ 100, 40000, 2000 ], [ 250, 100000, 5000 ] )
+    {
+        local $PGP_MAX_KEY_COUNT = $c->[0];
+        is( _pgp_max_packets(), $c->[1], "PGP_MAX_KEY_COUNT = $c->[0]: up to $c->[1] packets per input" );
+        is( _pgp_max_verify(),  $c->[2], "PGP_MAX_KEY_COUNT = $c->[0]: up to $c->[2] self-signature checks per request" );
+    }
+    {
+        # a keyring whose keys have many packets: 60 keys of 45 packets each
+        # (2700 packets) was cut off at 2000 packets, i.e. after 44 keys
+        my $bytes = sub {
+            my ( $streams ) = _pgp_streams( slurp(shift) );
+            my $d = $streams->[0]{data};
+            my ( $pk ) = _pgp_packets($d);
+            return map { substr( $d, $_->{off}, $_->{hlen} + $_->{len} ) } @$pk;
+        };
+        my $raw = sub { join '', @_ };
+        my ( $pub, $uid, $sig, @rest ) = $bytes->('carol.asc');
+        my $third = ( $bytes->('bob.asc') )[2];            # a certification by another key: listed, not checked
+        my $big   = $raw->( $pub, $uid, $sig ) . ( $raw->($third) x 40 ) . $raw->(@rest);
+        my ( $k, $n ) = parse( $big x 60 );
+        is( scalar @$k, 50, '60 keys of 45 packets each: the key limit decides (50), not the packet count' );
+        unlike( join( ' ', @$n ), qr/too many packets/, 'no "too many packets" note' );
+        ok( !( grep { !$_->{uids}[0]{self} } @$k ), 'every key shown has its verified self-certification' );
+        is( scalar @{ $k->[0]{uids}[0]{third} }, 40, 'the certifications by other keys are listed' );
+
+        # the packet limit itself still holds, and the note names it
+        local $PGP_MAX_KEY_COUNT = 1;
+        ( $k, $n ) = parse( $raw->( $pub, $uid, $sig ) . ( $raw->($third) x 2100 ) . $raw->(@rest) );
+        like( join( ' ', @$n ), qr/too many packets; the packets before it are shown\. The limit is 2000 packets per input; it grows with PGP_MAX_KEY_COUNT\./,
+              'more packets than the limit: the note says what the limit is and what raises it' );
+
+        # self-signature checks are limited per request: the ones beyond the
+        # limit are shown as not checked, the first ones are verified
+        local $PGP_MAX_KEY_COUNT = 50;
+        ( $k, $n ) = parse( $raw->( $pub, $uid ) . ( $raw->($sig) x 1100 ) . $raw->(@rest) );
+        my @s = @{ $k->[0]{uids}[0]{sigs} };
+        is( scalar( grep { $_->{ok} } @s ), 1000, '1100 self-signatures: 1000 are checked' );
+        is( scalar( grep { !defined $_->{ok} && ( $_->{why} // '' ) =~ /^not checked: the limit of self-signature checks/ } @s ), 100,
+            'and 100 are shown as not checked' );
+        like( join( ' ', @$n ), qr/The input holds more than 1000 self-signatures; the ones beyond that number were not checked/, 'with a note' );
+        ok( $k->[0]{uids}[0]{self}, 'the user ID is still valid: its self-certification was among those checked' );
+        ok( !defined $PGP_VERIFY_LEFT, 'the allowance belongs to one request and is gone afterwards' );
+    }
+
     # the key is in the whitelist of the config file, as an integer
     like( main::tool_src(), qr/^\s*PGP_MAX_KEY_COUNT\s*=>\s*'i',/m, 'PGP_MAX_KEY_COUNT is a config key (integer)' );
 
