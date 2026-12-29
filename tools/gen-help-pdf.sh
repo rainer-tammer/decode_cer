@@ -30,7 +30,9 @@ outdir="$root/help"
 
 # Ordered list of the README mermaid blocks: "slug|A3 title".
 # ONE entry per ```mermaid block, in document order. Update this (and the links
-# in README.md) when a diagram is added, removed or reordered.
+# in README.md) when a diagram is added, removed or reordered. The number in a
+# slug is the file's stable name, not its position: the JWT (13), OpenPGP (12,
+# 14) and Cisco (11) diagrams come before CRL priming (10) in README.md.
 set -- \
   "01-input-pipeline|Input pipeline" \
   "02-chain-building|Chain building & cache completion (AIA)" \
@@ -41,8 +43,11 @@ set -- \
   "07-trust-verification|Trust verification & RFC 5280 path validation" \
   "08-jwk-jwks-decode|JWK / JWKS decode" \
   "09-cipher-rating|Cipher-suite rating (Mozilla SST) - per-suite verdict" \
-  "10-crl-priming|CRL priming (prime_trust.pl --crl)" \
-  "11-cisco-extraction|Cisco configuration certificate extraction"
+  "13-jwt-jws-decode|JWT / JWS decode" \
+  "12-openpgp-key-decode|OpenPGP key decode" \
+  "14-openpgp-signature-verify|OpenPGP signature verification" \
+  "11-cisco-extraction|Cisco configuration certificate extraction" \
+  "10-crl-priming|CRL priming (prime_trust.pl --crl)"
 
 note() { printf '%s\n' "$*" >&2; }
 

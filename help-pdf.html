@@ -303,6 +303,8 @@
     border-bottom:1px solid var(--border);
   }
   section:last-of-type{border-bottom:none;}
+  /* the part of the intro below the hero: no kicker, no heading, less air */
+  section.doc-intro{padding:30px 0 6px;}
 
   .section-kicker{
     font-family:var(--font-mono);
@@ -572,7 +574,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.8</span>
+      <span class="pill">v1.4.9</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -594,6 +596,11 @@
     </div>
 
     <div class="content">
+
+<section class="doc-intro">
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Diagram</th></tr></thead><tbody><tr><td><code>01-input-pipeline.a3.pdf</code></td><td>Input pipeline</td></tr><tr><td><code>02-chain-building.a3.pdf</code></td><td>Chain building &amp; cache completion (AIA)</td></tr><tr><td><code>03-revocation-crl.a3.pdf</code></td><td>Revocation — CRL</td></tr><tr><td><code>04-revocation-ocsp.a3.pdf</code></td><td>Revocation — OCSP</td></tr><tr><td><code>05-sct-verification.a3.pdf</code></td><td>SCT signature verification (CT, RFC 6962)</td></tr><tr><td><code>06-ct-log-list-prime.a3.pdf</code></td><td>CT log list acquisition (<code>prime_trust.pl</code>)</td></tr><tr><td><code>07-trust-verification.a3.pdf</code></td><td>Trust verification &amp; RFC 5280 path validation</td></tr><tr><td><code>08-jwk-jwks-decode.a3.pdf</code></td><td>JWK / JWKS decode</td></tr><tr><td><code>09-cipher-rating.a3.pdf</code></td><td>Cipher-suite rating (Mozilla SST) — per-suite verdict</td></tr><tr><td><code>10-crl-priming.a3.pdf</code></td><td>CRL priming (<code>prime_trust.pl --crl</code>)</td></tr><tr><td><code>11-cisco-extraction.a3.pdf</code></td><td>Cisco configuration certificate extraction</td></tr><tr><td><code>12-openpgp-key-decode.a3.pdf</code></td><td>OpenPGP key decode</td></tr><tr><td><code>13-jwt-jws-decode.a3.pdf</code></td><td>JWT / JWS decode</td></tr><tr><td><code>14-openpgp-signature-verify.a3.pdf</code></td><td>OpenPGP signature verification</td></tr></tbody></table></div>
+<p>Each PDF is one A3 page — portrait or landscape is chosen automatically from the diagram&#x27;s aspect ratio — with a title header and a <code>decode_cer</code> version footer. They are linked from the rendered <code>README.html</code> (the <strong>Help</strong> page), so they can be opened and printed straight from the browser, and they live next to <code>README.html</code> under the server&#x27;s <code>/help/</code> path.</p>
+</section>
 
 <section id="source-of-truth">
 <div class="section-kicker">01</div>
@@ -627,7 +634,7 @@ MMDC=/opt/node/bin/mmdc CHROME=/usr/bin/chromium-browser sh tools/gen-help-pdf.s
 <section id="adding-removing-or-reordering-a-diagram">
 <div class="section-kicker">03</div>
 <h2>Adding, removing or reordering a diagram</h2>
-<ol><li>Edit the diagram in <code>README.md</code> (the Mermaid block).</li><li>Update the ordered <code>slug|title</code> list near the top of <code>tools/gen-help-pdf.sh</code> — one entry per Mermaid block, <strong>in document order</strong>. The slug is the PDF filename stem. The script warns if the number of entries no longer matches the number of Mermaid blocks in <code>README.md</code>.</li><li>Update the download links in the <em>Validation &amp; check flows</em> section of <code>README.md</code>, this table, and <code>MANIFEST</code>.</li><li>Run <code>make help-pdf</code>, then <code>make doc</code> to re-render <code>README.html</code>.</li></ol>
+<ol><li>Edit the diagram in <code>README.md</code> (the Mermaid block).</li><li>Update the ordered <code>slug|title</code> list near the top of <code>tools/gen-help-pdf.sh</code> — one entry per Mermaid block, <strong>in document order</strong>. The slug is the PDF filename stem. The script warns if the number of entries no longer matches the number of Mermaid blocks in <code>README.md</code>. Keep existing filenames when inserting a diagram: give the new one the next free number and put its entry at its document position (so <code>12-openpgp-key-decode</code> sits before <code>11-cisco-extraction</code> and <code>10-crl-priming</code>).</li><li>Update the download links in the <em>Validation &amp; check flows</em> section of <code>README.md</code>, this table, and <code>MANIFEST</code>.</li><li>Run <code>make help-pdf</code>, then <code>make doc</code> to re-render <code>README.html</code>.</li></ol>
 </section>
 <section id="container">
 <div class="section-kicker">04</div>

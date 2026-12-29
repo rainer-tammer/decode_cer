@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>test-cert – sample files for trying the tools &mdash; Documentation</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MCA1MCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJjdGJMb2dvIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMmE2ZmM0Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMTY0YThmIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3QgeD0iMSIgeT0iMSIgd2lkdGg9IjQ4IiBoZWlnaHQ9IjQ4IiByeD0iMTEiIGZpbGw9InVybCgjY3RiTG9nbykiLz48cGF0aCBkPSJNMTguNSAyNCBWMTkgYTYuNSA2LjUgMCAwIDEgMTMgMCBWMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48cmVjdCB4PSIxNCIgeT0iMjMiIHdpZHRoPSIyMiIgaGVpZ2h0PSIxNiIgcng9IjMuNSIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik0yMC4zIDMxLjYgbDMgMyBsNi4yIC03IiBmaWxsPSJub25lIiBzdHJva2U9IiMxYTdmMzciIHN0cm9rZS13aWR0aD0iMi45IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=">
+<style>
+  /* L5: self-host the IBM Plex web fonts shipped under ../fonts/ (same files the
+     app's decode_cer.css uses), so the rendered help pages make NO third-party
+     request. font-display:swap falls back to the system stack if the fonts are
+     not deployed. */
+  @font-face{font-family:'IBM Plex Sans';font-weight:400;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexSans-Regular.woff2) format('woff2'),
+        url(../fonts/IBMPlexSans-Regular.woff)  format('woff');}
+  @font-face{font-family:'IBM Plex Sans';font-weight:600;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexSans-SemiBold.woff2) format('woff2'),
+        url(../fonts/IBMPlexSans-SemiBold.woff)  format('woff');}
+  @font-face{font-family:'IBM Plex Mono';font-weight:400;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexMono-Regular.woff2) format('woff2'),
+        url(../fonts/IBMPlexMono-Regular.woff)  format('woff');}
+  @font-face{font-family:'IBM Plex Mono';font-weight:600;font-style:normal;font-display:swap;
+    src:url(../fonts/IBMPlexMono-SemiBold.woff2) format('woff2'),
+        url(../fonts/IBMPlexMono-SemiBold.woff)  format('woff');}
+  :root{
+    --bg:#fbfbf9;
+    --surface:#f1f4f4;
+    --surface-2:#e9edee;
+    --border:#dde3e3;
+    --text:#141a1f;
+    --text-muted:#5b6770;
+    --text-faint:#8a949b;
+    --accent:#0e7c8c;
+    --accent-bright:#22aabb;
+    --accent-soft:#e3f3f5;
+    --danger:#c4432b;
+    --danger-soft:#fbeae6;
+    --success:#1c8a5b;
+    --success-soft:#e8f5ee;
+    --changed:#2451c4;
+    --changed-soft:#e8edfb;
+    --code-bg:#10171c;
+    --code-text:#dce8ec;
+    --code-accent:#7fe0cc;
+    --code-muted:#7f929b;
+    --radius:6px;
+    --font-sans:'IBM Plex Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+    --font-mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Consolas,monospace;
+    --sidebar-w:280px;
+  }
+
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0;
+    font-family:var(--font-sans);
+    color:var(--text);
+    background:var(--bg);
+    font-size:16px;
+    line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+  }
+
+  a{color:var(--accent);text-decoration:none;}
+  a:hover{text-decoration:underline;}
+  a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{
+    outline:2px solid var(--accent-bright);
+    outline-offset:2px;
+  }
+
+  code, kbd{
+    font-family:var(--font-mono);
+    font-size:0.88em;
+    background:var(--surface-2);
+    border:1px solid var(--border);
+    border-radius:4px;
+    padding:0.1em 0.4em;
+    color:var(--text);
+    white-space:nowrap;
+  }
+
+  pre{
+    font-family:var(--font-mono);
+    background:var(--code-bg);
+    color:var(--code-text);
+    border-radius:var(--radius);
+    padding:16px 18px;
+    overflow-x:auto;
+    font-size:0.86rem;
+    line-height:1.65;
+    margin:16px 0;
+    border:1px solid #05090c;
+  }
+  pre code{
+    background:none;
+    border:none;
+    padding:0;
+    white-space:pre;
+    color:inherit;
+    font-size:1em;
+  }
+  pre .c{color:var(--code-muted);} /* comment */
+  pre .s{color:var(--code-accent);} /* string / value */
+  pre .k{color:#e8b95f;} /* keyword / flag */
+
+  h1,h2,h3,h4{
+    font-family:var(--font-sans);
+    font-weight:600;
+    line-height:1.25;
+    color:var(--text);
+    letter-spacing:-0.01em;
+  }
+
+  /* ---------- Layout ---------- */
+  .layout{
+    display:flex;
+    align-items:flex-start;
+    max-width:1600px;
+    margin:0;            /* left-anchored: the sticky sidebar hugs the left
+                            window edge instead of being centered (was 0 auto,
+                            which inset it on windows wider than max-width) */
+  }
+
+  .sidebar{
+    position:sticky;
+    top:0;
+    height:100vh;
+    width:var(--sidebar-w);
+    flex:0 0 var(--sidebar-w);
+    overflow-y:auto;
+    padding:28px 22px 40px;
+    border-right:1px solid var(--border);
+    background:var(--surface);
+  }
+
+  .brand{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    margin-bottom:4px;
+  }
+  .brand-mark{
+    width:30px;height:30px;border-radius:7px;
+    background:linear-gradient(155deg,var(--accent-bright),var(--accent));
+    display:flex;align-items:center;justify-content:center;
+    flex:0 0 auto;
+  }
+  .brand-mark svg{width:17px;height:17px;}
+  .brand-name{font-weight:700;font-size:1.05rem;letter-spacing:-0.01em;}
+
+  .brand-meta{
+    font-family:var(--font-mono);
+    font-size:0.72rem;
+    color:var(--text-muted);
+    margin:6px 0 22px;
+    display:flex;
+    gap:8px;
+    flex-wrap:wrap;
+  }
+  .pill{
+    display:inline-block;
+    padding:2px 8px;
+    border-radius:99px;
+    background:var(--surface-2);
+    border:1px solid var(--border);
+    color:var(--text-muted);
+  }
+
+  .nav-group{margin-bottom:4px;}
+  .nav-group-label{
+    font-size:0.68rem;
+    text-transform:uppercase;
+    letter-spacing:0.08em;
+    color:var(--text-faint);
+    margin:20px 0 6px;
+    font-weight:600;
+  }
+  .nav-group:first-of-type .nav-group-label{margin-top:0;}
+
+  .sidebar nav a{
+    display:block;
+    color:var(--text-muted);
+    font-size:0.885rem;
+    padding:6px 10px;
+    border-radius:5px;
+    text-decoration:none;
+    border-left:2px solid transparent;
+    transition:background 0.12s ease, color 0.12s ease;
+  }
+  .sidebar nav a:hover{background:var(--surface-2);color:var(--text);}
+  .sidebar nav a.active{
+    color:var(--accent);
+    background:var(--accent-soft);
+    border-left-color:var(--accent-bright);
+    font-weight:500;
+  }
+
+  .main-col{
+    flex:1 1 auto;
+    min-width:0;
+    padding:0 0 120px;
+  }
+
+  .content{
+    max-width:1200px;
+    margin:0 auto;
+    padding:0 48px;
+  }
+  /* Keep flowing prose at a comfortable reading measure, but let wide
+     elements (tables, code blocks, diagrams) use the full content width so
+     they don't need a horizontal scrollbar on a wide screen. */
+  .content > p,
+  .content > ul,
+  .content > ol,
+  .content > h2,
+  .content > h3,
+  .content > h4,
+  .content > blockquote{
+    max-width:820px;
+  }
+  .content > .table-wrap,
+  .content > pre,
+  .content > .callout{
+    max-width:100%;
+  }
+
+  /* ---------- Hero ---------- */
+  .hero{
+    padding:64px 48px 48px;
+    max-width:1200px;
+    margin:0 auto;
+    border-bottom:1px solid var(--border);
+  }
+  .hero-eyebrow{
+    font-family:var(--font-mono);
+    font-size:0.78rem;
+    color:var(--accent);
+    margin-bottom:14px;
+  }
+  .hero h1{
+    font-size:2.6rem;
+    margin:0 0 14px;
+    letter-spacing:-0.02em;
+    color:var(--accent);
+  }
+  /* Railroad (IBM-style syntax) diagrams: a committed, self-styled SVG inlined
+     from tools/syntax-cache/ (built by tools/gen-syntax-diagrams.py). */
+  figure.diagram{margin:1.5rem 0;text-align:center;}
+  .diagram-svg{display:block;}
+  .diagram-svg svg{max-width:100%;height:auto;}
+  figure.railroad{margin:1.6rem 0;}
+  figure.railroad .diagram-svg{background:#fbfbf7;border:1px solid #d9d9cf;border-radius:8px;padding:16px 14px;overflow-x:auto;text-align:left;}
+  figure.railroad figcaption{font-size:0.85rem;color:var(--text-muted);margin-top:8px;text-align:left;}
+  .mermaid{
+    /* A mermaid block is a <pre>, so it would otherwise inherit the dark code
+       background/border/padding. Render the diagram on the page background. */
+    margin:1.5rem 0;
+    text-align:center;
+    background:transparent;
+    color:inherit;
+    border:0;
+    padding:0;
+    overflow-x:auto;
+  }
+  /* Until mermaid.js has rendered a block (it stamps data-processed on success),
+     keep the raw diagram source hidden so it is never shown as a wall of text --
+     while the local mermaid bundle loads, or if the runtime is unavailable. mermaid still
+     measures and renders normally while it is hidden; the element reveals itself
+     the moment it is processed. */
+  .mermaid:not([data-processed]){
+    visibility:hidden;
+    height:0;
+    overflow:hidden;
+  }
+  .hero p.lede{
+    font-size:1.13rem;
+    color:var(--text-muted);
+    max-width:640px;
+    margin:0 0 28px;
+    line-height:1.6;
+  }
+  .hero-stats{
+    display:flex;
+    gap:36px;
+    flex-wrap:wrap;
+    margin-top:8px;
+  }
+  .hero-stat .num{
+    font-family:var(--font-mono);
+    font-size:1.6rem;
+    font-weight:600;
+    color:var(--text);
+    display:block;
+  }
+  .hero-stat .label{
+    font-size:0.8rem;
+    color:var(--text-muted);
+  }
+
+  /* ---------- Sections ---------- */
+  section{
+    padding:56px 0 8px;
+    border-bottom:1px solid var(--border);
+  }
+  section:last-of-type{border-bottom:none;}
+  /* the part of the intro below the hero: no kicker, no heading, less air */
+  section.doc-intro{padding:30px 0 6px;}
+
+  .section-kicker{
+    font-family:var(--font-mono);
+    font-size:0.75rem;
+    color:var(--text-faint);
+    margin-bottom:8px;
+  }
+  h2{
+    font-size:1.65rem;
+    margin:0 0 18px;
+    scroll-margin-top:24px;
+  }
+  h3{
+    font-size:1.18rem;
+    margin:34px 0 12px;
+    scroll-margin-top:24px;
+  }
+  h4{
+    font-size:0.98rem;
+    margin:22px 0 8px;
+    color:var(--text);
+    scroll-margin-top:24px;
+  }
+  p{margin:0 0 14px;color:var(--text);}
+  section p, section li{color:var(--text);}
+  ul,ol{padding-left:1.3em;margin:0 0 16px;}
+  li{margin-bottom:6px;}
+  .prose-muted{color:var(--text-muted);}
+
+  .file-label{
+    font-family:var(--font-mono);
+    font-size:0.72rem;
+    color:var(--text-faint);
+    margin:18px 0 -8px;
+    display:block;
+  }
+
+  /* ---------- Callouts ---------- */
+  .callout{
+    border-radius:var(--radius);
+    padding:16px 18px;
+    margin:18px 0;
+    border:1px solid var(--border);
+    background:var(--surface);
+    font-size:0.93rem;
+  }
+  .callout-title{
+    font-weight:600;
+    font-size:0.82rem;
+    text-transform:uppercase;
+    letter-spacing:0.05em;
+    margin-bottom:6px;
+    display:flex;
+    align-items:center;
+    gap:7px;
+  }
+  .callout.warn{background:var(--danger-soft);border-color:#f0c9bd;}
+  .callout.warn .callout-title{color:var(--danger);}
+  .callout.note{background:var(--accent-soft);border-color:#bfe4e9;}
+  .callout.note .callout-title{color:var(--accent);}
+  .callout p:last-child{margin-bottom:0;}
+
+  /* ---------- Tables ---------- */
+  .table-wrap{overflow-x:auto;margin:18px 0 26px;border:1px solid var(--border);border-radius:var(--radius);}
+  hr{border:0;border-top:1px solid var(--border);margin:34px 0 30px;}
+  table{
+    border-collapse:collapse;
+    width:100%;
+    font-size:0.87rem;
+  }
+  caption{
+    text-align:left;
+    font-size:0.78rem;
+    color:var(--text-muted);
+    padding:8px 14px;
+    background:var(--surface);
+    border-bottom:1px solid var(--border);
+    caption-side:top;
+  }
+  th,td{
+    text-align:left;
+    padding:9px 14px;
+    border-bottom:1px solid var(--border);
+    vertical-align:top;
+  }
+  thead th{
+    background:var(--surface);
+    font-weight:600;
+    font-size:0.76rem;
+    text-transform:uppercase;
+    letter-spacing:0.04em;
+    color:var(--text-muted);
+    white-space:nowrap;
+  }
+  tbody tr:last-child td{border-bottom:none;}
+  tbody tr:hover{background:var(--surface);}
+  /* Let long inline-code values (e.g. the $VALIDITY_PERIODE schedule or a long
+     default) wrap instead of forcing the whole table wider than the page. The
+     first column holds the identifier/key and stays on one line so names like
+     $TRUST_FORWARDED_PROTO are never broken mid-token. */
+  td code, th code{white-space:normal;overflow-wrap:anywhere;}
+  th:first-child code, td:first-child code{white-space:nowrap;}
+  .req-yes{color:var(--danger);font-weight:600;font-size:0.82rem;}
+  .req-opt{color:var(--text-faint);font-size:0.82rem;}
+  .req-dash{color:var(--border);}
+  .matrix th, .matrix td{text-align:center;}
+  .matrix td:first-child, .matrix th:first-child{text-align:left;}
+  .matrix{font-size:0.8rem;}
+  .matrix code{white-space:nowrap;}
+
+  /* ---------- Flag reference ---------- */
+  .flag-card{
+    border:1px solid var(--border);
+    border-radius:var(--radius);
+    padding:16px 18px;
+    margin:14px 0;
+    background:var(--bg);
+  }
+  .flag-card + .flag-card{margin-top:10px;}
+  .flag-head{
+    display:flex;
+    align-items:baseline;
+    gap:10px;
+    flex-wrap:wrap;
+    margin-bottom:8px;
+  }
+  .flag-tag{
+    font-family:var(--font-mono);
+    font-weight:600;
+    background:var(--code-bg);
+    color:var(--code-accent);
+    border-radius:4px;
+    padding:3px 9px;
+    font-size:0.86rem;
+  }
+  .flag-req{
+    font-size:0.72rem;
+    font-family:var(--font-mono);
+    color:var(--text-faint);
+  }
+  .flag-card p{margin-bottom:8px;font-size:0.92rem;color:var(--text-muted);}
+  .flag-card p:last-child{margin-bottom:0;}
+  .exit-list{list-style:none;padding:0;margin:8px 0 0;font-family:var(--font-mono);font-size:0.82rem;}
+  .exit-list li{display:flex;gap:10px;margin-bottom:3px;}
+  .exit-list .code{color:var(--text);font-weight:600;min-width:1.6em;}
+
+  /* ---------- Color swatches (email notif) ---------- */
+  .swatches{display:flex;gap:14px;flex-wrap:wrap;margin:18px 0 22px;}
+  .swatch{
+    display:flex;align-items:center;gap:9px;
+    border:1px solid var(--border);border-radius:99px;
+    padding:5px 12px 5px 6px;font-size:0.82rem;background:var(--surface);
+  }
+  .swatch .dot{width:16px;height:16px;border-radius:50%;flex:0 0 auto;border:1px solid rgba(0,0,0,0.12);}
+
+  /* ---------- Toggle tabs (Installation) ---------- */
+  .tabs{margin:18px 0;}
+  input.tab-input{position:absolute;opacity:0;pointer-events:none;}
+  .tab-labels{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:20px;}
+  .tab-labels label{
+    font-size:0.88rem;font-weight:500;color:var(--text-muted);
+    padding:9px 16px;cursor:pointer;border-bottom:2px solid transparent;
+    margin-bottom:-1px;
+  }
+  .tab-panel{display:none;}
+  #tab-unix:checked ~ .tab-labels label[for="tab-unix"],
+  #tab-win:checked ~ .tab-labels label[for="tab-win"]{
+    color:var(--accent);border-bottom-color:var(--accent-bright);
+  }
+  #tab-unix:checked ~ .tab-panels #panel-unix,
+  #tab-win:checked ~ .tab-panels #panel-win{display:block;}
+
+  /* ---------- Device support grid ---------- */
+  .device-grid td:first-child code{font-weight:600;}
+
+  /* ---------- Footer ---------- */
+  .page-footer{
+    max-width:1200px;margin:0 auto;padding:40px 48px 60px;
+    color:var(--text-faint);font-size:0.82rem;
+  }
+  .page-footer a{color:var(--text-muted);}
+
+  /* ---------- Mobile nav ---------- */
+  .nav-toggle{display:none;}
+  .mobile-bar{display:none;}
+
+  @media (max-width: 900px){
+    .sidebar{
+      position:fixed;
+      inset:0 auto 0 0;
+      z-index:40;
+      transform:translateX(-100%);
+      transition:transform 0.2s ease;
+      box-shadow:2px 0 24px rgba(0,0,0,0.15);
+    }
+    .nav-toggle:checked ~ .layout .sidebar{transform:translateX(0);}
+    .mobile-bar{
+      display:flex;align-items:center;justify-content:space-between;
+      position:sticky;top:0;z-index:30;
+      background:var(--bg);border-bottom:1px solid var(--border);
+      padding:14px 20px;
+    }
+    .mobile-bar .brand{margin:0;}
+    .mobile-bar label{
+      font-family:var(--font-mono);font-size:0.8rem;
+      border:1px solid var(--border);border-radius:6px;padding:6px 10px;cursor:pointer;
+    }
+    .content{padding:0 22px;}
+    .hero{padding:36px 22px 32px;}
+    .hero h1{font-size:2rem;}
+    .page-footer{padding:32px 22px 48px;}
+  }
+  @media (min-width:901px){
+    .mobile-bar{display:none !important;}
+  }
+
+  @media print{
+    /* Smaller, print-native type: scale the root (all rem-based headings and
+       spacing) and the body (prose + em-based inline code) down from the 16px
+       screen size; code blocks a touch smaller again since config/diff output
+       is dense. */
+    html{font-size:10pt;}
+    body{font-size:10pt;}
+    pre{font-size:8.5pt;}
+    .sidebar,.mobile-bar{display:none !important;}
+    .layout{display:block;}
+    a{color:inherit;text-decoration:none;}
+    pre{white-space:pre-wrap;}
+    /* Print each Mermaid diagram on its own page.
+       - a section that contains diagrams starts on a new page (its heading and
+         the FIRST diagram share that page);
+       - the section right after it starts fresh too;
+       - every later diagram in the section starts a new page with its intro
+         paragraph (a <p> that has a diagram before it and one right after it);
+       - a diagram never splits across pages. */
+    section:has(pre.mermaid){break-before:page;page-break-before:always;}
+    section:has(pre.mermaid) + section{break-before:page;page-break-before:always;}
+    pre.mermaid ~ p:has(+ pre.mermaid){break-before:page;page-break-before:always;}
+    pre.mermaid{break-inside:avoid;page-break-inside:avoid;background:transparent;}
+    /* Cap the rendered diagram height so a tall diagram (e.g. the CRL flow)
+       scales down to fit on one printed page together with its intro, instead
+       of overflowing and splitting across pages. Shorter diagrams are
+       unaffected. The SVG keeps its aspect ratio (width follows height). */
+    pre.mermaid svg{max-height:200mm !important;height:auto !important;
+                    width:auto !important;max-width:100% !important;}
+  }
+</style>
+
+</head>
+<body>
+
+<input type="checkbox" id="nav-toggle" class="nav-toggle">
+
+<div class="mobile-bar">
+  <div class="brand">
+    <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M4 12h16M4 6h10M4 18h7" stroke="white" stroke-width="2" stroke-linecap="round"/></svg></span>
+    <span class="brand-name">decode_cer</span>
+  </div>
+  <label for="nav-toggle">Menu</label>
+</div>
+
+<div class="layout">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M4 12h16M4 6h10M4 18h7" stroke="white" stroke-width="2" stroke-linecap="round"/></svg></span>
+      <span class="brand-name">decode_cer</span>
+    </div>
+    <div class="brand-meta">
+      <span class="pill">v1.4.9</span>
+      <span class="pill">GPL&#8209;3.0+</span>
+    </div>
+
+    <nav>
+<div class="nav-group"><a href="#decode--decode-pem--der">decode/ – Decode PEM / DER</a></div>
+<div class="nav-group"><a href="#jwt--jwt--jws">jwt/ – JWT / JWS</a></div>
+<div class="nav-group"><a href="#openpgp--openpgp-keys--signatures">openpgp/ – OpenPGP keys &amp; signatures</a></div>
+<div class="nav-group"><a href="#how-the-files-were-made">How the files were made</a></div>
+    </nav>
+  </aside>
+
+  <div class="main-col">
+
+    <div class="hero">
+      <h1 class="hero-title">test-cert – sample files for trying the tools &mdash; Documentation</h1>
+      <p class="lede">Throwaway test material for the Decode box, the <strong>JWT / JWS</strong> decoder and the <strong>OpenPGP keys &amp; signatures</strong> tile. Every identity is a placeholder (<code>acme.com</code>); nothing here is used anywhere. The few private keys and the HMAC key are published test values: never use them for anything else.</p>
+      
+      
+    </div>
+
+    <div class="content">
+
+
+<section id="decode--decode-pem--der">
+<div class="section-kicker">01</div>
+<h2>decode/ – Decode PEM / DER</h2>
+<p>Paste or upload a file into <strong>Decode PEM / DER</strong>.</p>
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Shows</th></tr></thead><tbody><tr><td><code>all-in-one.txt</code></td><td>Everything below at once: the leaf, the CA as a TRUSTED CERTIFICATE, public keys, a private Ed25519 key, DH and EC parameters and an OCSP response; the <strong>Key / request match</strong> section links the leaf and its public key</td></tr><tr><td><code>leaf.pem</code></td><td>Leaf certificate <code>www.acme.com</code>, issued by the test CA, valid until 2028-01-29. Shows one expected warning: its 397 days exceed the CA/B Forum maximum for certificates issued after 2026-03-15</td></tr><tr><td><code>ca.pem</code></td><td>The test CA <code>Acme Test Root CA</code> (self-signed, valid until 2036)</td></tr><tr><td><code>ca-trusted.pem</code></td><td>The same CA as an OpenSSL <strong>TRUSTED CERTIFICATE</strong>: trusted for serverAuth and clientAuth, rejected for emailProtection, alias <code>Acme Test Root CA</code></td></tr><tr><td><code>pub-rsa2048-leaf.pem</code></td><td><code>PUBLIC KEY</code> (SPKI) of the leaf – <strong>matches</strong> <code>leaf.pem</code></td></tr><tr><td><code>pub-rsa1024-pkcs1.pem</code></td><td><code>RSA PUBLIC KEY</code> (PKCS#1), 1024-bit – weak-key warning</td></tr><tr><td><code>pub-ec-p256.pem</code>, <code>pub-ed25519.pem</code>, <code>pub-x25519.pem</code>, <code>pub-dsa2048.pem</code></td><td>Public keys of the other types (DSA with a deprecation warning, X25519 as key agreement only)</td></tr><tr><td><code>test-only-ed25519.key</code>, <code>test-only-ed448.key</code></td><td>PKCS#8 <strong>private</strong> Ed25519 / Ed448 test keys (decoded over HTTPS only); the Ed25519 one matches <code>pub-ed25519.pem</code></td></tr><tr><td><code>dh-ffdhe2048.pem</code></td><td>DH parameters recognised as the RFC 7919 group <strong>ffdhe2048</strong></td></tr><tr><td><code>dh-1024.pem</code></td><td>Locally generated 1024-bit DH parameters – safe prime (with OpenSSL), weak-group warning</td></tr><tr><td><code>dhx-rfc5114-2048-256.pem</code></td><td>X9.42 DH parameters, RFC 5114 group 24 – recognised, with the RFC 8247 warning</td></tr><tr><td><code>ec-p256.pem</code>, <code>ec-p256-explicit.pem</code></td><td>EC parameters: named curve P-256, and the same curve with explicit parameters (warning)</td></tr><tr><td><code>ocsp-good.der</code> / <code>ocsp-good.pem</code></td><td>OCSP response for the leaf: <strong>good</strong>, signed by the CA, valid until 2036. Upload it together with <code>leaf.pem</code> and <code>ca.pem</code> to see the certificate match and <strong>VALID</strong></td></tr><tr><td><code>ocsp-revoked.der</code></td><td>The same responder saying <strong>revoked</strong> (keyCompromise, 2026-12-27)</td></tr><tr><td><code>ocsp-bad-signature.der</code></td><td><code>ocsp-good.der</code> with one signature byte changed – <strong>FAILED</strong> when the CA is in the input</td></tr><tr><td><code>ocsp-delegated.der</code></td><td><strong>good</strong>, signed by a delegated responder (<code>Acme Test OCSP Responder</code>, OCSP Signing EKU, issued by the test CA) whose certificate travels in the response – <strong>VALID</strong> with <code>leaf.pem</code> and <code>ca.pem</code>; without <code>ca.pem</code> the delegation is <em>not checked</em></td></tr><tr><td><code>ocsp-lookalike-ca.der</code></td><td><strong>good</strong> for the leaf&#x27;s serial, but signed by another CA with the same name and a different key – <strong>NOT AUTHORISED</strong> with <code>leaf.pem</code>; on its own <em>not checked</em> (the CA certificate comes from the response itself)</td></tr></tbody></table></div>
+<p>The <code>.der</code> files are binary: upload them as files rather than pasting them.</p>
+</section>
+<section id="jwt--jwt--jws">
+<div class="section-kicker">02</div>
+<h2>jwt/ – JWT / JWS</h2>
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Paste into <strong>Token</strong></th><th>Key field</th><th>Result</th></tr></thead><tbody><tr><td><code>valid-es256.jwt</code>, <code>valid-rs256.jwt</code>, <code>valid-eddsa.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td><strong>VALID</strong> (key picked by <code>kid</code>), expires 2036-12-28</td></tr><tr><td><code>several.txt</code></td><td>four tokens at once</td><td><code>jwks.json</code></td><td>three VALID, one EXPIRED</td></tr><tr><td><code>expired-es256.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td><strong>EXPIRED</strong> – the signature verifies, the token expired on 2026-12-28</td></tr><tr><td><code>long-lived-es256.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td>VALID with a &quot;Long-lived token&quot; note (90 days)</td></tr><tr><td><code>hs256-no-exp.jwt</code></td><td>the token</td><td>–</td><td>NOT CHECKED without a secret; <strong>VALID</strong> with the secret from <code>hmac-test-key.txt</code> in the HMAC secret field (HTTPS only); &quot;No expiry&quot; note either way</td></tr><tr><td><code>x5c-rs256.jwt</code></td><td>the token</td><td>–</td><td>VALID with the leaf certificate carried in <code>x5c</code>, noted as &quot;Key taken from the token itself&quot;; the chain (leaf + test CA) is decoded and trust-checked below</td></tr><tr><td><code>jwe.jwt</code></td><td>the token</td><td>–</td><td>Encrypted token: header only</td></tr><tr><td><code>unsecured.jwt</code></td><td>the token</td><td>–</td><td><strong>UNSECURED</strong> (<code>alg: none</code>)</td></tr><tr><td><code>none-variant.jwt</code></td><td>the token</td><td>–</td><td><strong>UNSECURED</strong> – <code>alg: None</code>, with a note on the non-standard spelling</td></tr><tr><td><code>bad-times.jwt</code></td><td>the token</td><td>–</td><td>NOT CHECKED (HS256, no secret; the signature is a dummy), with the note &quot;Time claim is not a NumericDate (exp, iat)&quot;</td></tr></tbody></table></div>
+</section>
+<section id="openpgp--openpgp-keys--signatures">
+<div class="section-kicker">03</div>
+<h2>openpgp/ – OpenPGP keys &amp; signatures</h2>
+<p><strong>Keys</strong> (<code>keys/</code>, paste or upload into the key field):</p>
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Shows</th></tr></thead><tbody><tr><td><code>alice.asc</code></td><td>Ed25519 + Cv25519 + signing subkey with back-signature, certified by Bob – GOOD</td></tr><tr><td><code>bob.asc</code></td><td>RSA 3072, no expiry</td></tr><tr><td><code>carol.asc</code></td><td>ECDSA / ECDH NIST P-256, expires 2027-12-28 – signer of the signature samples</td></tr><tr><td><code>legacy.asc</code></td><td>A key as GnuPG 1.x made them around 2000: DSA 1024, SHA-1, CAST5 / 3DES / IDEA – WEAK, five security notes</td></tr><tr><td><code>heidi.asc</code></td><td>Expired (2020)</td></tr><tr><td><code>ivan.asc</code></td><td>Revoked key, plus a revoked second user ID</td></tr><tr><td><code>v6-curve25519.asc</code>, <code>v6-curve448.asc</code></td><td>Version 6 keys (RFC 9580)</td></tr><tr><td><code>small-rsa1024.asc</code></td><td>RSA 1024 – WEAK; signer of <code>small.txt.asc</code></td></tr></tbody></table></div>
+<p><strong>Signatures</strong> (<code>signatures/</code>): key in the key field, signature in the signature field, the signed file in &quot;Signed file&quot;:</p>
+<div class="table-wrap"><table><thead><tr><th>Key</th><th>Signature</th><th>Signed file</th><th>Result</th></tr></thead><tbody><tr><td><code>keys/carol.asc</code></td><td><code>release.txt.carol.asc</code> (armoured) or <code>release.txt.carol.sig</code> (binary)</td><td><code>release.txt</code></td><td><strong>VALID</strong></td></tr><tr><td><code>keys/carol.asc</code></td><td><code>release.txt.carol.asc</code></td><td><code>release-changed.txt</code></td><td><strong>FAILED</strong> – the file was changed</td></tr><tr><td>–</td><td><code>release.txt.carol.asc</code></td><td><code>release.txt</code></td><td>NOT CHECKED – the signer&#x27;s key is not given</td></tr><tr><td><code>keys/carol.asc</code></td><td><code>notes.txt.asc</code> (text mode)</td><td><code>notes.txt</code></td><td><strong>VALID</strong> – line endings do not matter</td></tr><tr><td><code>keys/carol.asc</code></td><td><code>SHA256SUMS.asc</code> (cleartext-signed)</td><td>–</td><td><strong>VALID</strong>, with the signed text shown</td></tr><tr><td><code>v6-signer.asc</code></td><td><code>release.txt.v6.asc</code></td><td><code>release.txt</code></td><td><strong>VALID</strong> – a v6 signature (OpenPGP.js)</td></tr><tr><td><code>v6-signer.asc</code></td><td><code>SHA256SUMS-v6.asc</code></td><td>–</td><td><strong>VALID</strong> – a v6 cleartext-signed message</td></tr><tr><td><code>weakhash.asc</code></td><td><code>sha1.txt.asc</code></td><td><code>release.txt</code></td><td><strong>WEAK</strong> – signed with SHA-1</td></tr><tr><td><code>keys/small-rsa1024.asc</code></td><td><code>small.txt.asc</code></td><td><code>small.txt</code></td><td><strong>WEAK</strong> – the signature matches, but the signing key is RSA 1024-bit</td></tr><tr><td><code>keys/carol.asc</code></td><td><code>SHA256SUMS-extra-header.asc</code> (cleartext-signed, with a <code>Comment:</code> line added before the text)</td><td>–</td><td><strong>NOT VALID</strong> – the message has an unsigned header line (RFC 9580, section 7.1)</td></tr></tbody></table></div>
+<p>Tick <strong>Generate PDF report</strong> to get the report with the signature section.</p>
+</section>
+<section id="how-the-files-were-made">
+<div class="section-kicker">04</div>
+<h2>How the files were made</h2>
+<p>Made on 2026-12-28 with OpenSSL 3.0, GnuPG 2.4, OpenPGP.js 6 and the Node <code>jose</code> library. Long validity periods keep most of the samples usable for years; where a result depends on the date it says so.</p>
+</section>
+
+    </div>
+
+    <div class="page-footer">
+      Generated from the decode_cer README &middot; Rainer Tammer &middot; GPL&#8209;3.0-or-later
+    </div>
+
+  </div>
+</div>
+
+<script>
+  // Scroll-spy: highlight the sidebar link matching the section in view.
+  (function(){
+    var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
+    // Resolve by id, not by CSS selector: section ids can start with a digit
+    // (version numbers in CHANGES, numbered sections in DEVELOPER), which is a
+    // valid HTML id but an invalid CSS id selector, so passing the href to
+    // querySelector would throw. getElementById has no such restriction.
+    var sections = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+    if (!('IntersectionObserver' in window) || !sections.length) return;
+    var current = null;
+    function setActive(id){
+      if (id === current) return;
+      current = id;
+      links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+    }
+    var observer = new IntersectionObserver(function(entries){
+      var visible = entries.filter(function(e){ return e.isIntersecting; });
+      if (visible.length){
+        visible.sort(function(a,b){ return a.boundingClientRect.top - b.boundingClientRect.top; });
+        setActive(visible[0].target.id);
+      }
+    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
+    sections.forEach(function(s){ observer.observe(s); });
+    setActive(sections[0].id);
+    var toggle = document.getElementById('nav-toggle');
+    links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
+  })();
+</script>
+
+</body>
+</html>

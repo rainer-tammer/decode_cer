@@ -22,6 +22,7 @@ our $ENABLE_SSH_KEY = 1;
 our $SSH_AUDIT_DB   = "$FindBin::Bin/../data/ssh_audit_db.txt";
 
 main::load_decls(
+    'sub _ssh2_blocks', 'sub _ssh2_first_body',
     'sub _ssh_gs', 'sub _ssh_hx', 'sub _ssh_gu32', 'sub _ssh_gu64', 'sub _ssh_str',
     'sub _ssh_fp', 'sub _ssh_keybits', 'sub _ssh_pub_info',
     'sub _ssh_key_rating', 'sub _ssh_rate_from_meta', 'sub _ssh_ssh2cx',

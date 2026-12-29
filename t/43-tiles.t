@@ -21,6 +21,12 @@ our ( $ProgName, $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHEC
 # SSH Key-tools tile is gated by _ssh_have(), which returns 0 unless
 # $ENABLE_SSH_KEY is set - so the tile stays hidden in these tile tests.
 our ( $ENABLE_SSH_KEY, $_SSH_HAVE );
+# The OpenPGP keys & signatures tile is gated by _pgp_have(), which returns 0
+# unless $ENABLE_OPENPGP is set - off here so the lists below stay as they are;
+# the block after them turns it on and checks the tile's position.
+our ( $ENABLE_OPENPGP, $_PGP_HAVE );
+# Likewise the JWT / JWS tile (_jwt_have needs $ENABLE_JWT, JSON::PP and CryptX).
+our ( $ENABLE_JWT, $HAVE_PK );
 $ProgName = 'decode_cer.mpl';
 
 our $CA_VIEWER_ON = 1;                 # gates the Cached CA Viewer tile in tests
@@ -46,7 +52,7 @@ use warnings 'redefine', 'once';
 main::load_decls(
     'sub _norm_tool', 'sub _tool_url', 'sub _current_tool',
     'sub _tool_defs', 'sub _tile_icon', 'sub _render_tiles', 'sub _conv_ttl_human',
-    'sub _ssh_have',
+    'sub _ssh_have', 'sub _pgp_have', 'sub _jwt_have',
     'sub _deploy_env',   # _render_tiles' probe gate uses this for the mode
     'sub _rwprobe_enabled',   # _render_tiles' ?rwprobe=1 gate calls this
     'sub _primed_data_alerts', 'sub _primed_data_status',  # reference-data warning box
@@ -63,6 +69,8 @@ main::load_decls(
 #--- _norm_tool ---------------------------------------------------------------
 is( _norm_tool('online'),  'online', 'known tool id passes' );
 is( _norm_tool('cms'),     'cms',    'cms tool id passes' );
+is( _norm_tool('pgp'),     'pgp',    'pgp (OpenPGP keys & signatures) tool id passes' );
+is( _norm_tool('jwt'),     'jwt',    'jwt (JWT / JWS decoder) tool id passes' );
 is( _norm_tool(' decode '),'decode', 'surrounding space trimmed' );
 is( _norm_tool('bogus'),   '',       'unknown id -> empty' );
 is( _norm_tool(undef),     '',       'undef -> empty' );
@@ -83,6 +91,8 @@ is( _current_tool( MockQ->new({ p_mail_csr => 'x' }) ),   'csr', 'csr e-mail flo
 is( _current_tool( MockQ->new({ p_query => 1 }) ),     'decode', 'decode inferred' );
 is( _current_tool( MockQ->new({ p_ciscobtn => 'x' }) ), 'cisco', 'cisco inferred from the extract button' );
 is( _current_tool( MockQ->new({ p_cisco => 1 }) ),      'cisco', 'cisco inferred from the hidden form flag' );
+is( _current_tool( MockQ->new({ p_pgp => 1 }) ),        'pgp',   'OpenPGP tool inferred from its hidden form flag' );
+is( _current_tool( MockQ->new({ p_jwt => 1 }) ),        'jwt',   'JWT / JWS decoder inferred from its hidden form flag' );
 is( _current_tool( MockQ->new({ tool => 'online' }) ), 'online', 'tool param used on a form page' );
 is( _current_tool( MockQ->new({}) ),                   '',       'nothing selected -> empty' );
 
@@ -101,8 +111,28 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
     local $CA_VIEWER_ON = 1;
     my $q = MockQ->new({}); $q->{https} = 1;
     my @a = grep { $_->{avail} } _tool_defs($q);
-    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks online cms cisco truststore cachedca jwk refdata glossary/],
-               'all tools when everything is available and HTTPS (cisco after cms; refdata then glossary last)' );
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks cms cisco jwk online truststore cachedca refdata glossary/],
+               'all tools when everything is available and HTTPS, by kind: files, other formats, live checks, reference (glossary last)' );
+}
+SKIP: {
+    skip 'CryptX (Crypt::Digest) not installed', 4 unless eval { require Crypt::Digest; 1 };
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
+    local $HAVE_JSON = 1;
+    local $CA_VIEWER_ON = 1;
+    local $ENABLE_OPENPGP = 1;
+    local $_PGP_HAVE;
+    my $q = MockQ->new({}); $q->{https} = 1;
+    my @a = grep { $_->{avail} } _tool_defs($q);
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks cms cisco jwk pgp online truststore cachedca refdata glossary/],
+               'ENABLE_OPENPGP on, JWT off: the OpenPGP tile sits right after the JWK tile' );
+    local ( $ENABLE_JWT, $HAVE_PK ) = ( 1, 1 );
+    @a = grep { $_->{avail} } _tool_defs($q);
+    is_deeply( [ map { $_->{id} } @a ], [qw/decode csr pfx jks cms cisco jwk jwt pgp online truststore cachedca refdata glossary/],
+               'ENABLE_JWT on as well: JWT / JWS between JWK / JWKS and OpenPGP' );
+    local $ENABLE_JWT = 0;
+    ok( !( grep { $_->{id} eq 'jwt' && $_->{avail} } _tool_defs($q) ), 'ENABLE_JWT off: no JWT tile' );
+    local $ENABLE_OPENPGP = 0;
+    ok( !( grep { $_->{id} eq 'pgp' && $_->{avail} } _tool_defs($q) ), 'ENABLE_OPENPGP off: no OpenPGP tile' );
 }
 {
     local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
@@ -211,6 +241,27 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
       is( $row->()->{status}, 'missing', 'SSH Cert-tools alone (ENABLE_SSH_KEY) also needs the table' ); }
 
     is( _ssh_audit_generated("$td/absent.txt"), undef, '_ssh_audit_generated: undef for a missing file' );
+}
+
+# The catalogue order of all seventeen tiles, whatever is available: X.509
+# files, other key and token formats, live checks, reference.
+{
+    my $q = MockQ->new({}); $q->{https} = 1;
+    is_deeply( [ map { $_->{id} } _tool_defs($q) ],
+               [qw/decode csr pfx jks cms cisco jwk jwt pgp sshkey sshcert online sshaudit truststore cachedca refdata glossary/],
+               'tile order: files, other formats (JWK, JWT, OpenPGP, SSH keys and certificates), live checks (TLS, SSH), reference' );
+}
+
+# Result and error pages get their "New query" / "Tools" buttons from the shared
+# helpers only (_result_header at the top, page_foot or chain_controls at the
+# bottom): no page prints a "New query" row of its own, which would duplicate
+# the footer row and point at the tile picker instead of the tool.
+{
+    my $src = main::tool_src();
+    my @own = $src =~ /(<p class="action-row"><a class="btn" href="\/cgi-bin\/\}\s*\.\s*esc\(\$ProgName\)\s*\.\s*qq\{">New query)/g;
+    is( scalar @own, 0, 'no page prints a stand-alone "New query" button' );
+    my @nq = $src =~ />New query<\/a>/g;
+    is( scalar @nq, 3, '"New query" comes from three places only: result top nav, page foot, chain controls' );
 }
 
 done_testing();

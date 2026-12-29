@@ -22,6 +22,7 @@ our ( $stub_validity, $stub_info ) = ( '', { msg => '', active => 0, stores => {
 *main::esc          = sub { my $s = shift; $s = '' unless defined $s; $s };
 *main::row          = sub { "<tr><th>$_[0]</th><td>$_[1]</td></tr>\n" };
 *main::chain_label  = sub { $_[0] };
+*main::_cn_of_der   = sub { $_[0] };          # markers are their own names
 *main::_fp          = sub { $_[0] };
 # The combined "Overall assessment" box has its own coverage in t/90; stub it out
 # here so this file stays focused on the per-store trust table.
@@ -303,6 +304,89 @@ my $after_sunset  = timegm( 0,0,0, 1, 5, 2027 );   # 2027-06-01
     my $h = main::trust_section( \@meta );
     unlike( $h, qr/Dual-use EKU/,
             'no dual-use note when the leaf is not publicly anchored (internal mTLS is fine)' );
+}
+
+# --- 13. a cross-certificate in the input: where each store really ends --------
+# The served chain holds a cross-certificate (R46X: name and key of the new root
+# R46, issued by the legacy root). Mozilla and Chrome have the self-signed R46 in
+# their store and end there; Microsoft (marker 'ms', no anchor in this fixture)
+# climbs input + cache up to the legacy root. The table must say where each
+# store ends, and the legacy root's distrust must not be reported as this
+# certificate's under a table that says Chrome: TRUSTED.
+our ( @PDF_TRUST_NOTES, @PDF_TRUST_ROWS );
+{
+    no warnings 'redefine';
+    my $legacy = sub {
+        my ( $chain, $sct ) = @_;
+        return { active => 1, label => 'DISTRUSTED (Chrome)', stores => { chrome => 1 }, cn => 'USERTrust RSA',
+                 msg => '"USERTrust RSA" ... is distrusted in Chrome' }
+            if grep { $_ eq 'USERTRUST' } @$chain;
+        return { active => 0, stores => {}, msg => '' };
+    };
+    local *main::chain_distrust_info    = $legacy;
+    local *main::_multipurpose_eku_note = sub { length( $_[1]{msg} // '' ) ? 'multi-purpose at a distrusted root' : '' };
+    # the store's own root is its path marker ('m', 'c'); it has the key of R46X
+    local *main::cert_is_ca = sub { ( $_[0] // '' ) ne 'LEAF' };      # every marker but the leaf is a CA
+    local *main::_cn_of_der = sub { $_[0] =~ /^(?:m|c|ms|R46X)$/ ? 'R46' : $_[0] };
+    local *main::_spki_fp   = sub { $_[0] =~ /^(?:m|c|ms|R46X)$/ ? 'KEY46' : "key-of-$_[0]" };
+    local *main::verify_trust_store = sub {
+        my ( $leaf, $others, $ders ) = @_;
+        return ( 0, [ 'LEAF', 'R46X', 'USERTRUST' ] ) if $ders->[0] eq 'ms';
+        return ( 1, [ 'LEAF', 'SUBCA', $ders->[0] ] );
+    };
+    my @bundle = ( @meta,
+        { der => 'SUBCA', cn => 'Issuing CA', idx => 2, selfsigned => 0, subject => 'CN=Issuing CA', issuer => 'CN=R46' },
+        { der => 'R46X',  cn => 'R46', issuer_cn => 'USERTrust RSA', idx => 3, selfsigned => 0,
+          subject => 'CN=R46', issuer => 'CN=USERTrust RSA' } );
+    my $h = main::trust_section( \@bundle );
+    is( _verdict_of( $h, 'Chrome Root Store' ), 'TRUSTED',   'cross-certificate in the input: Chrome TRUSTED' );
+    is( _verdict_of( $h, 'Microsoft (CCADB)' ), 'UNTRUSTED', 'the store without an anchor is UNTRUSTED' );
+    like( $h, qr{<th>Chrome Root Store</th><td><span[^>]*>TRUSTED</span><br><span class="rev-detail">chain ends at this store's own root "R46"; cross-certificate #3 in the input and the chain above it are ignored</span>}i,
+          'the Chrome row says where Chrome ends and what it ignores' )
+        or diag( ( $h =~ m{(<th>Chrome Root Store</th>.{0,300})}s )[0] );
+    unlike( $h, qr{<th>Microsoft \(CCADB\)</th><td><span[^>]*>UNTRUSTED</span><br>}, 'a store without an anchor has no such line' );
+    unlike( $h, qr/Browser distrust/,    'no red "Browser distrust" note from a store that reached no anchor' );
+    unlike( $h, qr/multi-purpose at a distrusted root/, 'no multi-purpose-at-a-distrusted-root note either' );
+    unlike( $h, qr/more than one trust path/, 'no fork advisory: the trusting stores end at one root' );
+    like( $h, qr{<div class="conv-caution conv-caution--warn"><strong>&#9888; The input contains a cross-certificate\. Browsers ignore it and the chain above it\.</strong><ul>},
+          'an amber caution with a headline that says what browsers do' );
+    like( $h, qr{<li><strong>The chain as supplied:</strong> Certificate #3 "R46" is not the self-signed root of that name\. It is a cross-certificate issued by "USERTrust RSA", so the supplied chain \(completed from the CA cache where needed\) ends at "USERTrust RSA"\.</li>}i,
+          'it names the cross-certificate and where the supplied chain ends' );
+    like( $h, qr{<li><strong>What a browser does:</strong> It has the self-signed root "R46" in its own store, ends the chain there and ignores certificate #3 and everything above it\.}i,
+          'it says that the browser ends at its own root and ignores the supplied tail' );
+    like( $h, qr{<li><strong>Who uses the supplied chain:</strong> Only a client that does not have the self-signed root "R46"\. On that path this applies: "USERTrust RSA" \.\.\. is distrusted in Chrome\.</li>}i,
+          'it gives the Chrome verdict for the supplied path' );
+    like( $h, qr{<li><strong>What to do:</strong> Nothing for current browsers\.}, 'and what to do' );
+    is( scalar( grep { $_->[1] eq 'warn' } @PDF_TRUST_NOTES ), 5, 'PDF: headline and four points, as cautions' );
+    is( $PDF_TRUST_NOTES[0][0], 'The input contains a cross-certificate. Browsers ignore it and the chain above it.', 'PDF: the headline' );
+    like( $PDF_TRUST_NOTES[2][0], qr/^- What a browser does: It has the self-signed root "R46" in its own store/, 'PDF: the points as text' );
+    is_deeply( [ grep { $_->[0] eq 'Chrome Root Store' } @PDF_TRUST_ROWS ],
+               [ [ 'Chrome Root Store', 'TRUSTED', 'R46 (own root; skips #3+)' ] ], 'PDF: the trust row says where the chain ends' );
+
+    # the same without a cross-certificate that can be named: generic wording
+    $h = main::trust_section( \@meta );
+    like( $h, qr{<strong>&#9888; The certificates in the input lead on to "USERTrust RSA"\. The stores above do not use that path\.</strong>}i,
+          'no cross-certificate identified: generic headline' );
+    like( $h, qr{chain ends at this store's own root "R46"</span>}i, 'and the row names the root without an "ignored" clause' );
+
+    # no store reaches an anchor at all: the walk that found the legacy root is
+    # all there is, so its note is shown as before
+    local *main::verify_trust_store = sub { return ( 0, [ 'LEAF', 'R46X', 'USERTRUST' ] ) };
+    $h = main::trust_section( \@bundle );
+    like(   $h, qr/Browser distrust: "USERTrust RSA"/, 'no store trusts the certificate: the distrust note stays' );
+    unlike( $h, qr/conv-caution--warn/,                'and there is no cross-certificate caution' );
+
+    # a trusting store's own path runs to the legacy root: red note, also in the PDF
+    local *main::_cn_of_der = sub { $_[0] };
+    local *main::verify_trust_store = sub { return ( 1, [ 'LEAF', 'R46X', 'USERTRUST' ] ) };
+    $h = main::trust_section( \@bundle );
+    is( _verdict_of( $h, 'Chrome Root Store' ), 'DISTRUSTED (Chrome)', 'Chrome path through the legacy root: DISTRUSTED' );
+    like( $h, qr/Browser distrust: "USERTrust RSA"/, 'the distrust note is shown' );
+    like( $h, qr{<th>Chrome Root Store</th><td><span[^>]*>DISTRUSTED \(Chrome\)</span><br><span class="rev-detail">chain ends at "USERTRUST" of the input}i,
+          'the distrusted row says where it ends too' );
+    ok( scalar( grep { $_->[1] eq 'bad' && $_->[0] =~ /^Browser distrust: "USERTrust RSA"/ } @PDF_TRUST_NOTES ),
+        'PDF: the distrust note is in the report' );
+    ok( !( grep { $_->[1] eq 'warn' } @PDF_TRUST_NOTES ), 'PDF: no cross-certificate caution then' );
 }
 
 done_testing();

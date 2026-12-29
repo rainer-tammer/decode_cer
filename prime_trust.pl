@@ -1,5 +1,30 @@
 #!/usr/bin/perl
-#
+#------------------------------------------------------------------------------#
+# Author : Rainer Tammer                                                       #
+# e-mail : tammer@tammer.net                                                   #
+# File   : prime_trust.pl                                                      #
+# Purpose: - prime the decode_cer.mpl trust stores (Mozilla, Chrome,           #
+#            Microsoft, Apple) and the chain-completion CA cache               #
+#          - refresh the CT log list, the Mozilla TLS policy and the CRL cache #
+#          - optionally e-mail a summary of the run                            #
+# See CHANGELOG.md for the release history.                                    #
+#                                                                              #
+# Copyright (C) 2026 by Rainer Tammer.                                         #
+#                                                                              #
+# This program is free software: you can redistribute it and/or modify it      #
+# under the terms of the GNU General Public License as published by the Free   #
+# Software Foundation, either version 3 of the License, or (at your option)    #
+# any later version.                                                           #
+#                                                                              #
+# This program is distributed in the hope that it will be useful, but WITHOUT  #
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or        #
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for    #
+# more details.                                                                #
+#                                                                              #
+# You should have received a copy of the GNU General Public License along with #
+# this program.  If not, see <https://www.gnu.org/licenses/>.                  #
+#------------------------------------------------------------------------------#
+
 # prime_trust.pl - one script to prime every decode_cer.mpl trust store and the
 # chain-completion CA cache. Merges the former prime_cacache.pl (Mozilla roots +
 # CA cache), prime_chrome.pl (Chrome Root Store + SCTNotAfter table) and
@@ -39,8 +64,6 @@
 # With user=, pass the password via $CERTCACHE_SMTP_PASSWORD or passwordfile=
 # (never inline on the command line, where 'ps' would expose it); STARTTLS is
 # used automatically when the server offers it.
-#
-# Copyright (C) 2026  Rainer Tammer.  GPL v3; no warranty.
 
 use strict;
 use warnings;
@@ -360,9 +383,13 @@ USAGE
     exit 0;
 }
 
-# Minimal reader for the handful of decode_cer.cfg keys the downloader shares
-# with the web app. Not the app's full loader on purpose: self-contained so
-# prime_trust stays runnable on its own (e.g. from host cron on AIX).
+#------------------------------------------------------------------------------#
+# function name: _read_cfg()                                                   #
+#                                                                              #
+# Minimal reader for the handful of decode_cer.cfg keys the downloader shares  #
+# with the web app. Not the app's full loader on purpose: self-contained so    #
+# prime_trust stays runnable on its own (e.g. from host cron on AIX).          #
+#------------------------------------------------------------------------------#
 sub _read_cfg
 {
     my ($path) = @_;
@@ -465,6 +492,15 @@ unless ( -d $dir )       { File::Path::make_path( $dir, { mode => 0700 } ) unles
 unless ( -d $trust_dir ) { File::Path::make_path( $trust_dir, { mode => 0755 } ) unless $dry; }   # trust dir stays root-owned
 
 # ---- shared helpers --------------------------------------------------------
+
+#------------------------------------------------------------------------------#
+# function name: fetch()                                                       #
+#                                                                              #
+# Return the body of $url, or of the local file $file when one is given.       #
+# Downloaded with LWP through _apply_proxy and retried up to four times on     #
+# HTTP 429 and 5xx with exponential back-off; dies on failure. A googlesource  #
+# ?format=TEXT body (the whole file base64-encoded) is decoded.                #
+#------------------------------------------------------------------------------#
 sub fetch
 {
     my ( $url, $file ) = @_;
@@ -503,7 +539,13 @@ sub fetch
     return $body;
 }
 
-# body -> ( \@der, bad_count ), de-duplicated by SHA-256
+#------------------------------------------------------------------------------#
+# function name: extract_ders()                                                #
+#                                                                              #
+# Extract the CERTIFICATE blocks of a PEM body. Returns ( \@der, bad_count ):  #
+# the DERs, de-duplicated by SHA-256, and the number of blocks that do not     #
+# decode to a DER SEQUENCE.                                                    #
+#------------------------------------------------------------------------------#
 sub extract_ders
 {
     my $body = shift;
@@ -523,6 +565,11 @@ sub extract_ders
     return ( \@der, $bad || 0 );
 }
 
+#------------------------------------------------------------------------------#
+# function name: norm_pem()                                                    #
+#                                                                              #
+# Certificate DER -> PEM.                                                      #
+#------------------------------------------------------------------------------#
 sub norm_pem
 {
     "-----BEGIN CERTIFICATE-----\n"
@@ -530,9 +577,12 @@ sub norm_pem
   . "-----END CERTIFICATE-----\n";
 }
 
-# atomic write; returns 1 if the new content differs from what's on disk
-# Random hex for an unpredictable temp-file name (collision/DoS avoidance only;
-# the real protection is O_EXCL|O_NOFOLLOW below). Prefers /dev/urandom.
+#------------------------------------------------------------------------------#
+# function name: _rand_hex()                                                   #
+#                                                                              #
+# Random hex for an unpredictable temp-file name (collision/DoS avoidance      #
+# only; the real protection is O_EXCL|O_NOFOLLOW below). Prefers /dev/urandom. #
+#------------------------------------------------------------------------------#
 sub _rand_hex
 {
     my $n = shift || 16;
@@ -542,9 +592,14 @@ sub _rand_hex
     return unpack 'H*', $b;
 }
 
-# Chown a path or open filehandle to the configured web-server owner, when the
-# prime runs as root and an owner was resolved (--owner / WEB_USER[:WEB_GROUP]).
-# No-op otherwise, so behaviour is unchanged unless an owner is configured.
+#------------------------------------------------------------------------------#
+# function name: _web_chown()                                                  #
+#                                                                              #
+# Chown a path or open filehandle to the configured web-server owner, when the #
+# prime runs as root and an owner was resolved (--owner /                      #
+# WEB_USER[:WEB_GROUP]). No-op otherwise, so behaviour is unchanged unless an  #
+# owner is configured.                                                         #
+#------------------------------------------------------------------------------#
 sub _web_chown
 {
     my ($t) = @_;
@@ -552,6 +607,16 @@ sub _web_chown
     return chown $web_uid, ( defined $web_gid ? $web_gid : -1 ), $t;
 }
 
+#------------------------------------------------------------------------------#
+# function name: write_file()                                                  #
+#                                                                              #
+# Atomic write of $content to $path. Returns 1 when the new content differs    #
+# from what is on disk. The temp file is created with O_EXCL|O_NOFOLLOW under  #
+# an unpredictable name in the target directory and renamed over $path; $mode  #
+# sets its permissions. With --dry-run nothing is written. Running as root     #
+# into a directory owned by another user, the new file is handed to that       #
+# owner.                                                                       #
+#------------------------------------------------------------------------------#
 sub write_file
 {
     my ( $path, $content, $mode ) = @_;
@@ -602,8 +667,12 @@ sub write_file
     return $changed;
 }
 
-# Chrome textproto -> rows "fp<TAB>epoch<TAB>min_version"; takes the active
-# (min_version-gated) sct_not_after_sec, latest if several.
+#------------------------------------------------------------------------------#
+# function name: chrome_distrust_rows()                                        #
+#                                                                              #
+# Chrome textproto -> rows "fp<TAB>epoch<TAB>min_version"; takes the active    #
+# (min_version-gated) sct_not_after_sec, latest if several.                    #
+#------------------------------------------------------------------------------#
 sub chrome_distrust_rows
 {
     my $proto = shift;
@@ -822,17 +891,27 @@ if ( defined $email )
 exit( $n_fail ? 1 : 0 );
 
 # ---- e-mail rendering (fetchconfig-style inline-styled HTML) ---------------
+
+#------------------------------------------------------------------------------#
+# function name: esc_html()                                                    #
+#                                                                              #
+# HTML-escape &, < and > for the summary e-mail.                               #
+#------------------------------------------------------------------------------#
 sub esc_html
 {
     my $s = shift; $s = '' unless defined $s;
     $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s;
 }
 
-# Fill missing --email fields from the shared config's SMTP_* keys (the web app's
-# CSR-mailer keys) and PRIMER_EMAIL_TO, so a scheduled run can be a bare
-# `--email`: to= <- PRIMER_EMAIL_TO, from= <- SMTP_ENVELOPE_FROM, smtp= <-
-# SMTP_SERVER[:SMTP_PORT], tls= <- SMTP_TLS, user= <- SMTP_USER. Values given on
-# --email always win.
+#------------------------------------------------------------------------------#
+# function name: _merge_smtp_cfg()                                             #
+#                                                                              #
+# Fill missing --email fields from the shared config's SMTP_* keys (the web    #
+# app's CSR-mailer keys) and PRIMER_EMAIL_TO, so a scheduled run can be a bare #
+# `--email`: to= <- PRIMER_EMAIL_TO, from= <- SMTP_ENVELOPE_FROM, smtp= <-     #
+# SMTP_SERVER[:SMTP_PORT], tls= <- SMTP_TLS, user= <- SMTP_USER. Values given  #
+# on --email always win.                                                       #
+#------------------------------------------------------------------------------#
 sub _merge_smtp_cfg
 {
     my ($cfg) = @_;
@@ -854,6 +933,13 @@ sub _merge_smtp_cfg
     return $cfg;
 }
 
+#------------------------------------------------------------------------------#
+# function name: email_html()                                                  #
+#                                                                              #
+# HTML body of the summary e-mail: a fixed-width card with the logo header and #
+# a table with one row per data set, inline-styled so that mail clients render #
+# it the same way.                                                             #
+#------------------------------------------------------------------------------#
 sub email_html
 {
     my $rows = shift;
@@ -931,6 +1017,15 @@ sub email_html
          . qq{</table></td></tr></table></body></html>};
 }
 
+#------------------------------------------------------------------------------#
+# function name: send_mail()                                                   #
+#                                                                              #
+# Send the summary e-mail through $cfg->{smtp}: STARTTLS before authentication #
+# when the server offers it (tls=require forces it, tls=off disables it), SMTP #
+# AUTH when a user is set, and a multipart/related message carrying the        #
+# plain-text fallback (email_text), the HTML body and the inline logo. Dies on #
+# an SMTP error.                                                               #
+#------------------------------------------------------------------------------#
 sub send_mail
 {
     my ( $cfg, $subject, $html ) = @_;
@@ -1031,7 +1126,11 @@ sub send_mail
     $smtp->quit;
 }
 
-# Short plain-text fallback for the multipart/alternative part.
+#------------------------------------------------------------------------------#
+# function name: email_text()                                                  #
+#                                                                              #
+# Short plain-text fallback for the multipart/alternative part.                #
+#------------------------------------------------------------------------------#
 sub email_text
 {
     my $subject = shift;
@@ -1046,13 +1145,16 @@ sub email_text
 # For the decoder's SCT signature verification: fetch the CT log list, optionally
 # verify its detached signature, and write a processed  log_id(hex) -> key  table.
 
-# Resolve the Google log-list signing key (trust anchor): CT_LOG_PUBKEY, else the
-# key bundled next to this script. '' when neither is present.
-# Resolve the Google log-list signing key (trust anchor). Order: explicit
-# CT_LOG_PUBKEY, a key bundled with the package, a key pinned by a previous
-# bootstrap, else bootstrap-fetch it ONCE from the official URL and pin it under
-# the (root-owned) trust dir. Returns ( path, note ); the note is set only on a
-# fresh bootstrap so the summary can tell the admin to verify its fingerprint.
+#------------------------------------------------------------------------------#
+# function name: _ct_resolve_pubkey()                                          #
+#                                                                              #
+# Resolve the Google log-list signing key (trust anchor). Order: explicit      #
+# CT_LOG_PUBKEY, a key bundled with the package, a key pinned by a previous    #
+# bootstrap, else bootstrap-fetch it ONCE from the official URL and pin it     #
+# under the (root-owned) trust dir. Returns ( path, note ); the note is set    #
+# only on a fresh bootstrap so the summary can tell the admin to verify its    #
+# fingerprint.                                                                 #
+#------------------------------------------------------------------------------#
 sub _ct_resolve_pubkey
 {
     return ( $CTCFG{CT_LOG_PUBKEY}, '' )
@@ -1072,10 +1174,15 @@ sub _ct_resolve_pubkey
     return ( $pinned, "key bootstrap-fetched from $url to $pinned - VERIFY its fingerprint out-of-band" );
 }
 
-# Parse a Google v3 CT log list (JSON) into TSV lines:
-#   logid_hex \t base64-SPKI-key \t state \t description \t operator
-# The 5th column (operator) is additive - a decoder reading only the first four
-# columns is unaffected; it drives the CT-policy operator-diversity check.
+#------------------------------------------------------------------------------#
+# function name: _ct_json_to_tsv()                                             #
+#                                                                              #
+# Parse a Google v3 CT log list (JSON) into TSV lines:                         #
+#   logid_hex \t base64-SPKI-key \t state \t description \t operator           #
+# The 5th column (operator) is additive - a decoder reading only the first     #
+# four columns is unaffected; it drives the CT-policy operator-diversity       #
+# check.                                                                       #
+#------------------------------------------------------------------------------#
 sub _ct_json_to_tsv
 {
     my ($json) = @_;
@@ -1105,12 +1212,15 @@ sub _ct_json_to_tsv
     return @lines;
 }
 
-# Verify the detached signature over the raw list bytes with the Google key.
-# Returns ( checked, ok, note ).
-# SHA-256 of a PEM public key's SubjectPublicKeyInfo DER - identical to
-#   openssl pkey -pubin -in KEY.pem -outform DER | openssl dgst -sha256
-# (the "PUBLIC KEY" PEM body IS the base64 of the SPKI DER). Lets the summary /
-# e-mail carry the signing-key fingerprint so the admin can spot a key change.
+#------------------------------------------------------------------------------#
+# function name: _ct_pubkey_fingerprint()                                      #
+#                                                                              #
+# SHA-256 of a PEM public key's SubjectPublicKeyInfo DER - identical to        #
+#   openssl pkey -pubin -in KEY.pem -outform DER | openssl dgst -sha256        #
+# (the "PUBLIC KEY" PEM body IS the base64 of the SPKI DER). Lets the summary  #
+# / e-mail carry the signing-key fingerprint so the admin can spot a key       #
+# change.                                                                      #
+#------------------------------------------------------------------------------#
 sub _ct_pubkey_fingerprint
 {
     my $path = shift;
@@ -1122,11 +1232,15 @@ sub _ct_pubkey_fingerprint
     return Digest::SHA::sha256_hex( MIME::Base64::decode_base64($1) );
 }
 
-# Verify a detached signature over $data with the PEM public key at $pub. The
-# algorithm follows CT_LOG_SIG_ALG: 'auto' (default) detects RSA vs ECDSA from the
-# key (Google's current key is RSA, verified with SHA-256 as `openssl dgst
-# -sha256 -verify` does); 'rsa[-sha256]' / 'ecdsa[-sha256]' pin it. Returns 1
-# (verified), 0 (loaded but signature invalid / wrong pinned type).
+#------------------------------------------------------------------------------#
+# function name: _ct_verify_sig_with_key()                                     #
+#                                                                              #
+# Verify a detached signature over $data with the PEM public key at $pub. The  #
+# algorithm follows CT_LOG_SIG_ALG: 'auto' (default) detects RSA vs ECDSA from #
+# the key (Google's current key is RSA, verified with SHA-256 as `openssl dgst #
+# -sha256 -verify` does); 'rsa[-sha256]' / 'ecdsa[-sha256]' pin it. Returns 1  #
+# (verified), 0 (loaded but signature invalid / wrong pinned type).            #
+#------------------------------------------------------------------------------#
 sub _ct_verify_sig_with_key
 {
     my ( $pub, $sig, $data ) = @_;
@@ -1154,6 +1268,16 @@ sub _ct_verify_sig_with_key
     }
 }
 
+#------------------------------------------------------------------------------#
+# function name: _ct_verify_list_sig()                                         #
+#                                                                              #
+# Verify the detached signature over the raw list bytes with the Google key.   #
+# Returns ( checked, ok, note ).                                               #
+#                                                                              #
+# The signature is fetched from CT_LOG_SIG_URL. checked is 0 when the          #
+# signature could not be checked (no URL, no CryptX, no signing key, fetch     #
+# failed); checked 1 with ok 0 means the signature is invalid.                 #
+#------------------------------------------------------------------------------#
 sub _ct_verify_list_sig
 {
     my ($jsonref) = @_;
@@ -1179,6 +1303,15 @@ sub _ct_verify_list_sig
                  . ( length $keynote ? " ($keynote)" : '' ) );
 }
 
+#------------------------------------------------------------------------------#
+# function name: prime_ct_logs()                                               #
+#                                                                              #
+# Fetch the Google v3 CT log list (CT_LOG_LIST_URL), verify its signature, and #
+# write it as ct-logs.tsv into $outdir; with CT_LOG_LIST_URL_APPLE set, the    #
+# logs of Apple's list that Google's lacks are added. A list with an invalid   #
+# signature or without logs is rejected and the existing file is kept. Returns #
+# { status => 'ok', count, changed, note } or { status => 'FAILED', error }.   #
+#------------------------------------------------------------------------------#
 sub prime_ct_logs
 {
     my ($outdir) = @_;
@@ -1225,8 +1358,12 @@ sub prime_ct_logs
     return { status => 'ok', count => scalar @lines, changed => $changed, note => $note };
 }
 
-# True when dotted version $a is strictly older than $b (per-component integer
-# compare, so 5.10 > 5.7).
+#------------------------------------------------------------------------------#
+# function name: _ver_lt()                                                     #
+#                                                                              #
+# True when dotted version $a is strictly older than $b (per-component integer #
+# compare, so 5.10 > 5.7).                                                     #
+#------------------------------------------------------------------------------#
 sub _ver_lt
 {
     my ( $a, $b ) = @_;
@@ -1243,10 +1380,14 @@ sub _ver_lt
     return 0;
 }
 
-# Fetch the Mozilla Server-Side TLS policy JSON and store it as-is (the decoder
-# parses it). Validates that it is JSON with usable profiles and refuses a
-# version older than the pinned copy. Display-only; failure never affects the
-# trust bundles.
+#------------------------------------------------------------------------------#
+# function name: prime_cipher_policy()                                         #
+#                                                                              #
+# Fetch the Mozilla Server-Side TLS policy JSON and store it as-is (the        #
+# decoder parses it). Validates that it is JSON with usable profiles and       #
+# refuses a version older than the pinned copy. Display-only; failure never    #
+# affects the trust bundles.                                                   #
+#------------------------------------------------------------------------------#
 sub prime_cipher_policy
 {
     my ($trust_dir) = @_;
@@ -1308,9 +1449,13 @@ sub prime_cipher_policy
 # CRLs the request path skips as oversized.
 # ===========================================================================
 
-# Run the configured openssl, capturing (stdout, stderr, exit-code). stderr is
-# always tiny for the sub-commands used here (verify banner / errors), so reading
-# stdout to completion first cannot deadlock.
+#------------------------------------------------------------------------------#
+# function name: _ossl()                                                       #
+#                                                                              #
+# Run the configured openssl, capturing (stdout, stderr, exit-code). stderr is #
+# always tiny for the sub-commands used here (verify banner / errors), so      #
+# reading stdout to completion first cannot deadlock.                          #
+#------------------------------------------------------------------------------#
 sub _ossl
 {
     my @args = @_;
@@ -1327,8 +1472,13 @@ sub _ossl
     return ( $out, $err, $? >> 8 );
 }
 
-# Concatenate every CA-cache cert and trust-bundle cert into one temp CAfile, so
-# openssl can find each CRL's issuer when verifying.  Returns the path or undef.
+#------------------------------------------------------------------------------#
+# function name: _crl_build_cafile()                                           #
+#                                                                              #
+# Concatenate every CA-cache cert and trust-bundle cert into one temp CAfile,  #
+# so openssl can find each CRL's issuer when verifying.  Returns the path or   #
+# undef.                                                                       #
+#------------------------------------------------------------------------------#
 sub _crl_build_cafile
 {
     require File::Temp;
@@ -1355,10 +1505,14 @@ sub _crl_build_cafile
     return $n ? $path : do { unlink $path; undef };
 }
 
-# Collect the CRL distribution-point URLs to prime, de-duplicated, from:
-#   (a) the CDPs of the cached CA certs (intermediates),
-#   (b) the CRL_URL_MANIFEST of URLs seen on submitted certs,
-#   (c) the PRIME_CRL_URLS static list.
+#------------------------------------------------------------------------------#
+# function name: _crl_harvest_urls()                                           #
+#                                                                              #
+# Collect the CRL distribution-point URLs to prime, de-duplicated, from:       #
+#   (a) the CDPs of the cached CA certs (intermediates),                       #
+#   (b) the CRL_URL_MANIFEST of URLs seen on submitted certs,                  #
+#   (c) the PRIME_CRL_URLS static list.                                        #
+#------------------------------------------------------------------------------#
 sub _crl_harvest_urls
 {
     my ( @urls, %seen );
@@ -1408,6 +1562,13 @@ sub _crl_harvest_urls
 # A compact port of decode_cer.mpl's LOCAL_NETWORK matcher, so the primer reaches
 # the SAME internal hosts directly that the web app does. Entries (comma OR
 # semicolon separated) are hostname globs (*,?), single IPs, or CIDRs (v4/v6).
+
+#------------------------------------------------------------------------------#
+# function name: _px_pack()                                                    #
+#                                                                              #
+# Pack a textual IP address: ( address family, packed bytes ), or () when it   #
+# is not an IP literal.                                                        #
+#------------------------------------------------------------------------------#
 sub _px_pack
 {
     my $ip = shift;
@@ -1419,8 +1580,21 @@ sub _px_pack
     return ();
 }
 
+#------------------------------------------------------------------------------#
+# function name: _px_looks_like_ip()                                           #
+#                                                                              #
+# True when the argument looks like an IPv4 literal (digits and dots only) or  #
+# contains a colon (IPv6).                                                     #
+#------------------------------------------------------------------------------#
 sub _px_looks_like_ip { defined $_[0] && ( $_[0] =~ /\A[0-9.]+\z/ || $_[0] =~ /:/ ) }
 
+#------------------------------------------------------------------------------#
+# function name: _px_parse()                                                   #
+#                                                                              #
+# Parse the proxy-exclude list (comma or semicolon separated) into host-name   #
+# globs (@PX_GLOBS) and CIDR networks (@PX_NETS). Re-parsed only when the      #
+# value changes.                                                               #
+#------------------------------------------------------------------------------#
 sub _px_parse
 {
     my $src = defined $_[0] ? $_[0] : '';
@@ -1456,6 +1630,11 @@ sub _px_parse
     }
 }
 
+#------------------------------------------------------------------------------#
+# function name: _px_net_match()                                               #
+#                                                                              #
+# True when the packed address $a lies inside the network $net/$plen.          #
+#------------------------------------------------------------------------------#
 sub _px_net_match
 {
     my ( $a, $net, $plen ) = @_;
@@ -1468,6 +1647,11 @@ sub _px_net_match
         == ( ord( substr( $net, $full, 1 ) ) & $mask );
 }
 
+#------------------------------------------------------------------------------#
+# function name: _px_ip_in_nets()                                              #
+#                                                                              #
+# True when a textual IP address lies inside one of the parsed CIDR networks.  #
+#------------------------------------------------------------------------------#
 sub _px_ip_in_nets
 {
     my $ip = shift;
@@ -1482,7 +1666,11 @@ sub _px_ip_in_nets
     return 0;
 }
 
-# Extract the host from an http(s) URL (strips userinfo, port, IPv6 brackets).
+#------------------------------------------------------------------------------#
+# function name: _url_host()                                                   #
+#                                                                              #
+# Extract the host from an http(s) URL (strips userinfo, port, IPv6 brackets). #
+#------------------------------------------------------------------------------#
 sub _url_host
 {
     my ($u) = @_;
@@ -1492,9 +1680,14 @@ sub _url_host
     return '';
 }
 
-# True if $host should bypass the proxy. Hostname globs match the name; CIDR/IP
-# entries match a literal-IP host, else the host is resolved and its addresses are
-# checked. DNS is consulted only when a CIDR exists and the name matched no glob.
+#------------------------------------------------------------------------------#
+# function name: _px_host_is_local()                                           #
+#                                                                              #
+# True if $host should bypass the proxy. Hostname globs match the name;        #
+# CIDR/IP entries match a literal-IP host, else the host is resolved and its   #
+# addresses are checked. DNS is consulted only when a CIDR exists and the name #
+# matched no glob.                                                             #
+#------------------------------------------------------------------------------#
 sub _px_host_is_local
 {
     my ($host) = @_;
@@ -1523,9 +1716,13 @@ sub _px_host_is_local
     return 0;
 }
 
-# Point an LWP UA at the proxy iff one is configured AND the target is not in the
-# proxy-exclude set; an excluded (internal) host is fetched directly. With no
-# proxy configured, honour the environment's proxy vars as before.
+#------------------------------------------------------------------------------#
+# function name: _apply_proxy()                                                #
+#                                                                              #
+# Point an LWP UA at the proxy iff one is configured AND the target is not in  #
+# the proxy-exclude set; an excluded (internal) host is fetched directly. With #
+# no proxy configured, honour the environment's proxy vars as before.          #
+#------------------------------------------------------------------------------#
 sub _apply_proxy
 {
     my ( $ua, $url ) = @_;
@@ -1536,9 +1733,13 @@ sub _apply_proxy
     return 'proxy';
 }
 
-# Fetch one CRL as raw bytes (proxy-aware, binary - NOT fetch(), which base64-
-# mangles binary).  Primer size cap is generous (the point is to warm the big
-# lists the request path skips).  Returns the DER/PEM body or undef.
+#------------------------------------------------------------------------------#
+# function name: _crl_fetch_der()                                              #
+#                                                                              #
+# Fetch one CRL as raw bytes (proxy-aware, binary - NOT fetch(), which base64- #
+# mangles binary).  Primer size cap is generous (the point is to warm the big  #
+# lists the request path skips).  Returns the DER/PEM body or undef.           #
+#------------------------------------------------------------------------------#
 sub _crl_fetch_der
 {
     my ($url) = @_;
@@ -1560,8 +1761,12 @@ sub _crl_fetch_der
     return $body;                                         # assume DER
 }
 
-# Verify a CRL's signature against the CA bundle (openssl crl -CAfile ... prints
-# "verify OK").  Returns 1 on success.
+#------------------------------------------------------------------------------#
+# function name: _crl_verify_der()                                             #
+#                                                                              #
+# Verify a CRL's signature against the CA bundle (openssl crl -CAfile ...      #
+# prints "verify OK").  Returns 1 on success.                                  #
+#------------------------------------------------------------------------------#
 sub _crl_verify_der
 {
     my ( $der, $bundle ) = @_;
@@ -1579,9 +1784,14 @@ sub _crl_verify_der
     return ( defined $rc && $rc == 0 && $txt =~ /verify OK/i ) ? 1 : 0;
 }
 
-# openssl text date ("MMM D HH:MM:SS YYYY GMT") -> epoch, or undef. The month map
-# is built per call on purpose: a file-scope "our %H = (...)" would be assigned
-# only when execution reaches it, which is AFTER the main passes that call this.
+#------------------------------------------------------------------------------#
+# function name: _crl_date_epoch()                                             #
+#                                                                              #
+# openssl text date ("MMM D HH:MM:SS YYYY GMT") -> epoch, or undef. The month  #
+# map is built per call on purpose: a file-scope "our %H = (...)" would be     #
+# assigned only when execution reaches it, which is AFTER the main passes that #
+# call this.                                                                   #
+#------------------------------------------------------------------------------#
 sub _crl_date_epoch
 {
     my ($s) = @_;
@@ -1594,8 +1804,13 @@ sub _crl_date_epoch
     return eval { Time::Local::timegm( $5, $4, $3, $2, $mon{$1}, $6 - 1900 ) };
 }
 
-# Parse "openssl crl -text" into decode_cer's hex-keyed index. HEXSERIAL matches
-# decode_cer _hexnorm(): uppercase, leading zeros stripped ('0' if it empties).
+#------------------------------------------------------------------------------#
+# function name: _crl_index_der()                                              #
+#                                                                              #
+# Parse "openssl crl -text" into decode_cer's hex-keyed index. HEXSERIAL       #
+# matches decode_cer _hexnorm(): uppercase, leading zeros stripped ('0' if it  #
+# empties).                                                                    #
+#------------------------------------------------------------------------------#
 sub _crl_index_der
 {
     my ($der) = @_;
@@ -1621,8 +1836,13 @@ sub _crl_index_der
     return { nu => $nu, list => \%list, fmt => 'hex' };
 }
 
-# Atomically write the Storable index (O_EXCL|O_NOFOLLOW temp -> rename), handing
-# ownership to the cache dir's owner when running as root (the web user reads it).
+#------------------------------------------------------------------------------#
+# function name: _crl_store_idx()                                              #
+#                                                                              #
+# Atomically write the Storable index (O_EXCL|O_NOFOLLOW temp -> rename),      #
+# handing ownership to the cache dir's owner when running as root (the web     #
+# user reads it).                                                              #
+#------------------------------------------------------------------------------#
 sub _crl_store_idx
 {
     my ( $path, $idx ) = @_;
@@ -1648,6 +1868,15 @@ sub _crl_store_idx
     return 1;
 }
 
+#------------------------------------------------------------------------------#
+# function name: prime_crls()                                                  #
+#                                                                              #
+# Warm the CRL cache with the lists the web app's request path skips: harvest  #
+# the distribution-point URLs (_crl_harvest_urls), fetch each CRL, verify its  #
+# signature against the CA bundle and store the parsed index. Returns a status #
+# hashref with the counts (urls, fetched, written, fresh, unverified, failed), #
+# or { status => 'FAILED', error }.                                            #
+#------------------------------------------------------------------------------#
 sub prime_crls
 {
     my %st = ( urls => 0, fetched => 0, written => 0, fresh => 0,

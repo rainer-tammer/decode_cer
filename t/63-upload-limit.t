@@ -37,6 +37,14 @@ main::load_decls( map { "sub $_" } qw/_upload_max_bytes _upload_max_label _uploa
     like( $h, qr/role="alert"/,               'the error container is an alert region' );
 }
 
+#--- a second group of file inputs in one form: hint with a note, no container --
+{
+    local $MAX_POST = 4 * 1024 * 1024;
+    my $h = main::_upload_limit_hint('key, signature & signed file together');
+    like( $h, qr/Maximum upload size: 4 MiB \(key, signature &amp; signed file together\)/, 'hint with a note, escaped' );
+    unlike( $h, qr/upload-size-error/, 'the repeated hint has no second error container' );
+}
+
 #--- the client-side guard and the per-form hints are wired in the source -------
 {
     local $/;
@@ -52,6 +60,23 @@ main::load_decls( map { "sub $_" } qw/_upload_max_bytes _upload_max_label _uploa
     # every upload form prints the hint
     my $n = () = $src =~ /_upload_limit_hint\(\)/g;
     cmp_ok( $n, '>=', 4, 'the hint is emitted on all four upload forms (decode, pfx, jks, cms)' );
+
+    # every form with a file input has the hint with the error container once;
+    # a form with a second group of file inputs repeats the hint there, with a
+    # note and directly after the first file input of that group
+    my @forms = grep { /type="file"/ } $src =~ /(start_multipart_form\(.*?end_form)/sg;
+    cmp_ok( scalar @forms, '>=', 8, 'found the upload forms (' . scalar(@forms) . ')' );
+    for my $f (@forms)
+    {
+        my ($name) = $f =~ /type="file" name="(\w+)"/;
+        my $plain = () = $f =~ /_upload_limit_hint\(\)/g;
+        is( $plain, 1, "form with $name: the size hint with the error container, once" );
+        like( $f, qr/type="file" name="$name"[^\n]*\n(?:[^\n]*\n){0,3}?\s*print _upload_limit_hint\(\);/, "form with $name: hint directly after the first file input" );
+    }
+    like( $src, qr/name="p_pgp_sigfile"[^\n]*\n\s*print _upload_limit_hint\('key, signature and signed file together'\);/,
+          'OpenPGP form: "Verify a signature" states the size limit too' );
+    like( $src, qr/name="p_sshcert_cafile"[^\n]*\n\s*print _upload_limit_hint\('certificate and CA key together'\);/,
+          'SSH certificate form: the CA key input states the size limit too' );
 }
 
 done_testing();

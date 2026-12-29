@@ -30,9 +30,29 @@ data:
     OPENSSL_MODULES   = /usr/local/openssl/lib/ossl-modules
     OPENSSL_VER       = 3
     PFX_EXPORT_LEGACY = 0
+    # --- tool gates (1 = tile shown, 0 = hidden) --------------------------------
     # Online TLS inspector ("Check a live server" tab) - change 0 -> 1 to show it
     # (makes the container open outbound TLS connections).
     ENABLE_ONLINE_CHECK = 0
+    # Offer to fetch a missing issuer from its AIA caIssuers URL (outbound HTTP).
+    ENABLE_AIA_FETCH = 0
+    # SSH Key-tools and SSH Cert-tools tabs (HTTPS only; need CryptX).
+    ENABLE_SSH_KEY = 1
+    # SSH cipher test tab (HTTPS only; makes outbound SSH connections). With 1,
+    # also set SSH_AUDIT_SCHEDULE in the env below so the ratings table is
+    # refreshed weekly (it is refreshed once at start when this is 1).
+    SSH_AUDIT_ENABLE = 0
+    SSH_AUDIT_DB = /www/certcache/ssh_rating/ssh_audit_db.txt
+    # OpenPGP keys & signatures tab (public keys, detached / cleartext signatures).
+    ENABLE_OPENPGP = 1
+    # OpenPGP keys read from one request (1 - 250).
+    PGP_MAX_KEY_COUNT = 50
+    # JWT / JWS decoder tab (HMAC secret accepted over HTTPS only; no PDF).
+    ENABLE_JWT = 1
+    # E-mail a generated CSR from the CSR tab (needs the CSR_MAIL_* keys and an
+    # SMTP relay; see decode_cer.cfg.sample).
+    ALLOW_CSR_MAIL = 0
+    # ---------------------------------------------------------------------------
     ASSET_DIR = /opt/decode_cer/htdocs
     # L1 layout: trust anchors live in a root-owned directory; only the caches
     # and temp dir below are web-writable. /www/certcache itself is root-owned.
@@ -82,6 +102,8 @@ spec:
           value: "0"
         #- name: PRIME_ARGS          # extra prime_trust.pl flags; use --email= (no space)
         #  value: "--email=from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com"
+        #- name: SSH_AUDIT_SCHEDULE  # weekly SSH ratings refresh, "DOW HH:MM" (needs SSH_AUDIT_ENABLE = 1)
+        #  value: "Mon 04:20"
       ports:
         - containerPort: 8443
           hostPort: 8443            # front with 443 at your reverse proxy / firewall

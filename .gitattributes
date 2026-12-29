@@ -9,3 +9,13 @@
 
 # Binary assets - never normalized, never diffed as text.
 *.png binary
+# DER / binary OpenPGP test data: a CR LF pair inside would be corrupted.
+*.der binary
+*.gpg binary
+*.sig binary
+# Text-mode OpenPGP signature samples: their mixed CR LF / LF line endings
+# are the point of the test, so they are stored exactly as they are.
+t/data/openpgp/sig/notes.txt -text
+test-cert/openpgp/signatures/notes.txt -text
+t/data/openpgp/sig/SHA256SUMS-v6.asc -text
+test-cert/openpgp/signatures/SHA256SUMS-v6.asc -text

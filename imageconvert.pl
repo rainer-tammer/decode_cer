@@ -1,22 +1,30 @@
 #!/usr/bin/perl
-#
+#------------------------------------------------------------------------------#
+# Author : Rainer Tammer                                                       #
+# e-mail : tammer@tammer.net                                                   #
+# File   : imageconvert.pl                                                     #
+# Purpose: - encode an image file as a base64 blob for embedding in Perl       #
+#            source                                                            #
+# See CHANGELOG.md for the release history.                                    #
+#                                                                              #
+# Copyright (C) 2026 by Rainer Tammer.                                         #
+#                                                                              #
+# This program is free software: you can redistribute it and/or modify it      #
+# under the terms of the GNU General Public License as published by the Free   #
+# Software Foundation, either version 3 of the License, or (at your option)    #
+# any later version.                                                           #
+#                                                                              #
+# This program is distributed in the hope that it will be useful, but WITHOUT  #
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or        #
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for    #
+# more details.                                                                #
+#                                                                              #
+# You should have received a copy of the GNU General Public License along with #
+# this program.  If not, see <https://www.gnu.org/licenses/>.                  #
+#------------------------------------------------------------------------------#
+
 # imageconvert.pl -- encode an image file as a base64 blob for embedding in
 # fetchconfig-web.cgi (or any Perl source).
-#
-# Copyright (C) 2026 Rainer Tammer
-#
-# This program is free software: you can redistribute it and/or modify it
-# under the terms of the GNU General Public License as published by the Free
-# Software Foundation, either version 3 of the License, or (at your option)
-# any later version.
-#
-# This program is distributed in the hope that it will be useful, but WITHOUT
-# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
-# FOR A PARTICULAR PURPOSE. See the GNU General Public License for more
-# details.
-#
-# You should have received a copy of the GNU General Public License along with
-# this program. If not, see <https://www.gnu.org/licenses/>.
 
 use strict;
 use warnings;
@@ -26,7 +34,11 @@ my $PROG = 'imageconvert.pl';
 my $VERSION = '1.0';
 my $LINE_WIDTH = 80;      # width of the base64 block
 
-# ---------------------------------------------------------------------------
+#------------------------------------------------------------------------------#
+# function name: usage()                                                       #
+#                                                                              #
+# Print the usage text to $fh (default STDOUT).                                #
+#------------------------------------------------------------------------------#
 sub usage {
     my ($fh) = @_;
     $fh ||= \*STDOUT;
@@ -72,6 +84,11 @@ USAGE
     return;
 }
 
+#------------------------------------------------------------------------------#
+# function name: fail()                                                        #
+#                                                                              #
+# Print an error and a pointer to --help on STDERR and exit 2.                 #
+#------------------------------------------------------------------------------#
 sub fail {
     my ($msg) = @_;
     print STDERR "$PROG: error: $msg\n";

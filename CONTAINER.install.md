@@ -205,6 +205,9 @@ be set here.
 | `PFX_EXPORT_LEGACY` | optional | `1` allows legacy-encrypted PFX export |
 | `ENABLE_ONLINE_CHECK` | optional | `1` shows the **"Check a live server"** tab (live TLS inspector). Off by default - it makes the container open outbound TLS connections; egress uses the proxy above |
 | `ENABLE_SSH_KEY` | optional | The **"SSH Key-tools"** tab (generate/convert SSH keys, OpenSSH + PuTTY `.ppk`) and the **"SSH Cert-tools"** tab (decode an OpenSSH `*-cert-v01@openssh.com` certificate). **On by default**; set `0` to hide both. Entirely local (no outbound), HTTPS-only. PPK v3 encryption uses `Crypt::Argon2` (installed in the image) |
+| `ENABLE_OPENPGP` | optional | The **"OpenPGP keys & signatures"** tab (inspect an OpenPGP / GnuPG public key, verify its self-signatures, rate algorithms and preferences, verify detached and cleartext signatures). **On by default**; set `0` to hide it. Public keys only, entirely local (no key-server lookups) |
+| `PGP_MAX_KEY_COUNT` | optional | Number of OpenPGP keys read from one request, `1` to `250` (**default 50**). The keys beyond it are counted in a note and not shown; a value outside the range is brought into it. `make container_configure` asks for it and refuses anything that is not a number from 1 to 250 |
+| `ENABLE_JWT` | optional | The **"JWT / JWS"** tab (decode a JSON Web Token and verify its signature with a JWK / JWKS, public key, certificate or, over HTTPS, an HMAC secret). **On by default**; set `0` to hide it. Fetches nothing, stores nothing |
 | `ENABLE_AIA_FETCH` | optional | `1` offers AIA caIssuers fetch of a missing issuer. Off by default (outbound) |
 | `AIA_MAX_URLS`, `AIA_MAX_FETCHES`, `REQ_BUDGET` | optional | bounds on AIA chasing and on one request's total outbound wall-clock time (defaults 3 / 10 / 90 s) |
 | `ENABLE_PROXY`, `PROXY` | **edit** | your egress proxy, or `ENABLE_PROXY = 0` for a direct route |
@@ -694,6 +697,14 @@ and drop `--user` from the `systemctl` commands - see the table in 8.5.)
 podman kube play container/decode_cer-kube.yaml     # edit cfg + schedule inline first
 podman kube down container/decode_cer-kube.yaml
 ```
+
+The ConfigMap in the YAML carries the config inline. Its *tool gates* block
+lists every tile switch (`ENABLE_ONLINE_CHECK`, `ENABLE_AIA_FETCH`,
+`ENABLE_SSH_KEY`, `SSH_AUDIT_ENABLE`, `ENABLE_OPENPGP`, `ENABLE_JWT`,
+`ALLOW_CSR_MAIL`) with the application default, and `PGP_MAX_KEY_COUNT`; set a
+value there and re-run `podman kube play --replace`. With `SSH_AUDIT_ENABLE = 1`, also
+uncomment the `SSH_AUDIT_SCHEDULE` env entry so the ratings table is refreshed
+weekly.
 
 ### 8.4 Control script, no systemd
 

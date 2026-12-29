@@ -120,6 +120,10 @@ COPY decode_cer.base.cfg       /opt/decode_cer/etc/decode_cer.base.cfg
 
 COPY app/decode_cer.mpl        /opt/decode_cer/cgi-bin/decode_cer.mpl
 COPY app/decode_cer.css        /opt/decode_cer/htdocs/css/decode_cer.css
+# The tool's pages and the help pages carry their icon inline. A browser still
+# asks for /favicon.ico for everything else on the host - a PDF it displays, an
+# Apache error page - and so do scanners; the file answers them (no 404 lines).
+COPY app/favicon.ico           /opt/decode_cer/htdocs/favicon.ico
 COPY app/mermaid.min.js        /opt/decode_cer/htdocs/js/mermaid.min.js
 # IBM Plex web fonts (OFL-1.1); DocumentRoot serves this dir at /fonts (= the
 # default FONTS_BASE), so the app's @font-face rules resolve with no 404s.

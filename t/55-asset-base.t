@@ -53,4 +53,36 @@ is( $help_shown->( '',           '' ),      0, 'both empty -> Help omitted' );
           'no external css/decode_cer.svg favicon request is built' );
 }
 
+# --- favicon.ico for the DocumentRoot ------------------------------------------ #
+# The pages carry their icon inline; the file answers the /favicon.ico request a
+# browser makes for a PDF or an Apache error page (else a 404 line in the log).
+{
+    my $f = "$FindBin::Bin/../favicon.ico";
+    ok( -f $f, 'favicon.ico is shipped' );
+    open my $fh, '<:raw', $f or die "$f: $!";
+    my $d = do { local $/; <$fh> }; close $fh;
+    my ( $res, $type, $n ) = unpack 'v3', $d;
+    is( "$res/$type", '0/1', 'favicon.ico: ICO header' );
+    my %sz;
+    for my $i ( 0 .. $n - 1 )
+    {
+        my ( $w, $h, undef, undef, undef, undef, $len, $off ) = unpack 'C4 v2 V2', substr( $d, 6 + 16 * $i, 16 );
+        $sz{ $w || 256 } = 1;
+        ok( $off + $len <= length $d, "favicon.ico: image $i lies inside the file" );
+    }
+    is( join( ' ', sort { $a <=> $b } keys %sz ), '16 32 48 64', 'favicon.ico: 16, 32, 48 and 64 pixel images' );
+    cmp_ok( length $d, '<', 20_000, 'favicon.ico is small' );
+    open my $mf, '<', "$FindBin::Bin/../MANIFEST" or die $!;
+    ok( scalar( grep { /^favicon\.ico$/ } <$mf> ), 'favicon.ico is in MANIFEST' );
+    close $mf;
+    for my $c ( [ 'container/Containerfile', qr{COPY app/favicon\.ico\s+/opt/decode_cer/htdocs/favicon\.ico} ],
+                [ 'container/build.sh',      qr{\bfavicon\.ico\b} ] )
+    {
+        my $p = "$FindBin::Bin/../$c->[0]";
+        next unless -f $p;
+        open my $cf, '<', $p or die $!; my $s = do { local $/; <$cf> }; close $cf;
+        like( $s, $c->[1], "$c->[0] installs favicon.ico at the DocumentRoot" );
+    }
+}
+
 done_testing();

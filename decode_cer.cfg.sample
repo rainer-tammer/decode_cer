@@ -64,7 +64,9 @@
 
 # --- limits / input -------------------------------------------------------
 #MAX_POST     = 4194304        # max request body in bytes (4 MiB)
-#MAX_BLOCKS   = 64             # max PEM blocks per request (0 = unlimited)
+#MAX_BLOCKS   = 64             # max PEM blocks per request (0 = unlimited); also
+                               # the SSH keys / SSH certificates and the x5c
+                               # certificates of a JWT decoded per request
 
 # --- HTTPS detection ------------------------------------------------------
 # 0 = trust only $query->https (this server terminates TLS).
@@ -166,6 +168,18 @@
 # additionally needs the Crypt::Argon2 module (without it, an encrypted v3
 # request degrades to a v2-encrypted .ppk).
 #ENABLE_SSH_KEY      = 1       # on by default; 0 = hide the "SSH Key-tools" form
+# OpenPGP keys & signatures: reads an OpenPGP / GnuPG public key, verifies its
+# self-signatures, rates its algorithms, hashes and preferences, and verifies
+# detached or cleartext signatures made with it. Public keys only (a secret-key
+# block is refused), entirely local, not HTTPS-gated. Needs CryptX.
+#ENABLE_OPENPGP      = 1       # on by default; 0 = hide the "OpenPGP keys & signatures" tile
+#PGP_MAX_KEY_COUNT   = 50      # OpenPGP keys read from one request (1 - 250); the
+                              # keys beyond it are counted in a note, not shown
+# JWT / JWS decoder: decodes a JSON Web Token (header, claims, times) and
+# verifies its signature with a JWK / JWKS, a public key, a certificate or -
+# over HTTPS only - an HMAC secret. Fetches nothing, stores nothing, no PDF.
+# Needs JSON::PP and CryptX.
+#ENABLE_JWT          = 1       # on by default; 0 = hide the "JWT / JWS" tile
 
 # --- SSH cipher test (server audit) ------------------------------------------
 # Connects to an SSH server and rates the algorithms it offers. HTTPS only.

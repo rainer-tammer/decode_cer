@@ -1,53 +1,74 @@
 #!/usr/bin/perl
-#===========================================================================#
-# gen_ssh_audit_db.pl - build decode_cer's SSH algorithm rating table.       #
-#                                                                            #
-# Downloads ssh-audit's algorithm database (ssh2_kexdb.py) from GitHub and   #
-# distils it into the compact, pipe-delimited table the "SSH cipher test"    #
-# tile loads at run time. SSHv1 entries are protocol constants and are added #
-# directly. The ratings and reason texts are DERIVED FROM ssh-audit, which   #
-# is MIT-licensed (Copyright (C) Joe Testa); see COPYING.md for the notice.  #
-#                                                                            #
-# Output format (one row per algorithm):                                     #
-#     category|algname|tier|since|reason                                     #
-#   category : kex | key | enc | mac | ssh1                                  #
-#   tier     : good | legacy | weak                                          #
-#   since    : earliest OpenSSH version (informational; may be empty)        #
-#                                                                            #
-# Tier mapping (ssh-audit's verdict lists):                                  #
-#   - any failure            -> weak                                         #
-#   - else any HARD warning  -> legacy                                       #
-#   - else                   -> good                                         #
-# "Soft" warnings (post-quantum only) never demote a key below good; they    #
-# ride along as the reason note instead.                                     #
-#                                                                            #
-# Safety: the downloaded source is STRUCTURE-CHECKED before anything is       #
-# written. If ssh-audit changes ssh2_kexdb.py in a way this parser no longer  #
-# understands (missing categories, far fewer algorithms than before, verdict  #
-# constants gone), the existing table is KEPT UNCHANGED, a warning is logged  #
-# and - with --email - mailed, and the script exits non-zero. --force writes  #
-# anyway. With --email a summary (counts + the diff against the prior table + #
-# the full table) is sent using the same SMTP_* config keys as prime_trust.pl.#
-#                                                                            #
-# Weekly from cron (like prime_trust.pl) - Mondays 04:20, mailing a summary; #
-# the SMTP password comes from the environment, never the command line:      #
-#                                                                            #
-#   20 4 * * 1  CERTCACHE_SMTP_PASSWORD=... \                                #
-#       /usr/bin/perl /path/gen_ssh_audit_db.pl \                            #
-#       --config /etc/decode_cer.cfg --run --email                          #
-#                                                                            #
-#   (--run is REQUIRED to do any work - a bare call just prints help, so an  #
-#    accidental cron entry never touches the network. --dry-run previews.)   #
-#                                                                            #
-#   (URL, target dir, proxy and the SMTP_* / PRIMER_EMAIL_TO mail keys come  #
-#    from the config. A bare --email needs from=/to=/smtp= there, or give    #
-#    them inline: --email=from=a@x,to=b@y,smtp=mail . Run as the user that    #
-#    owns the ratings-table dir - usually root/admin, as it is admin-owned   #
-#    reference data the web app only READS. Exit 2 = source structure        #
-#    changed, old table KEPT.)                                               #
-#===========================================================================#
+#------------------------------------------------------------------------------#
+# Author : Rainer Tammer                                                       #
+# e-mail : tammer@tammer.net                                                   #
+# File   : gen_ssh_audit_db.pl                                                 #
+# Purpose: - build the SSH algorithm rating table from ssh-audit's database    #
+#          - keep the existing table when the source structure changed         #
+#          - optionally e-mail a summary with the diff against the prior table #
+# See CHANGELOG.md for the release history.                                    #
+#                                                                              #
+# Copyright (C) 2026 by Rainer Tammer.                                         #
+#                                                                              #
+# This program is free software: you can redistribute it and/or modify it      #
+# under the terms of the GNU General Public License as published by the Free   #
+# Software Foundation, either version 3 of the License, or (at your option)    #
+# any later version.                                                           #
+#                                                                              #
+# This program is distributed in the hope that it will be useful, but WITHOUT  #
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or        #
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for    #
+# more details.                                                                #
+#                                                                              #
+# You should have received a copy of the GNU General Public License along with #
+# this program.  If not, see <https://www.gnu.org/licenses/>.                  #
+#------------------------------------------------------------------------------#
+
+# gen_ssh_audit_db.pl - build decode_cer's SSH algorithm rating table.
 #
-# Copyright (C) 2026  Rainer Tammer.  GPL v3; no warranty.
+# Downloads ssh-audit's algorithm database (ssh2_kexdb.py) from GitHub and
+# distils it into the compact, pipe-delimited table the "SSH cipher test"
+# tile loads at run time. SSHv1 entries are protocol constants and are added
+# directly. The ratings and reason texts are DERIVED FROM ssh-audit, which
+# is MIT-licensed (Copyright (C) Joe Testa); see COPYING.md for the notice.
+#
+# Output format (one row per algorithm):
+#     category|algname|tier|since|reason
+#   category : kex | key | enc | mac | ssh1
+#   tier     : good | legacy | weak
+#   since    : earliest OpenSSH version (informational; may be empty)
+#
+# Tier mapping (ssh-audit's verdict lists):
+#   - any failure            -> weak
+#   - else any HARD warning  -> legacy
+#   - else                   -> good
+# "Soft" warnings (post-quantum only) never demote a key below good; they
+# ride along as the reason note instead.
+#
+# Safety: the downloaded source is STRUCTURE-CHECKED before anything is
+# written. If ssh-audit changes ssh2_kexdb.py in a way this parser no longer
+# understands (missing categories, far fewer algorithms than before, verdict
+# constants gone), the existing table is KEPT UNCHANGED, a warning is logged
+# and - with --email - mailed, and the script exits non-zero. --force writes
+# anyway. With --email a summary (counts + the diff against the prior table +
+# the full table) is sent using the same SMTP_* config keys as prime_trust.pl.
+#
+# Weekly from cron (like prime_trust.pl) - Mondays 04:20, mailing a summary;
+# the SMTP password comes from the environment, never the command line:
+#
+#   20 4 * * 1  CERTCACHE_SMTP_PASSWORD=... \
+#       /usr/bin/perl /path/gen_ssh_audit_db.pl \
+#       --config /etc/decode_cer.cfg --run --email
+#
+#   (--run is REQUIRED to do any work - a bare call just prints help, so an
+#    accidental cron entry never touches the network. --dry-run previews.)
+#
+#   (URL, target dir, proxy and the SMTP_* / PRIMER_EMAIL_TO mail keys come
+#    from the config. A bare --email needs from=/to=/smtp= there, or give
+#    them inline: --email=from=a@x,to=b@y,smtp=mail . Run as the user that
+#    owns the ratings-table dir - usually root/admin, as it is admin-owned
+#    reference data the web app only READS. Exit 2 = source structure
+#    changed, old table KEPT.)
 
 use strict;
 use warnings;
@@ -280,6 +301,14 @@ $target_dir //= '.';
 my $out = "$target_dir/ssh_audit_db.txt";
 
 #--- download ---------------------------------------------------------------#
+
+#------------------------------------------------------------------------------#
+# function name: fetch()                                                       #
+#                                                                              #
+# Return the content at $u. A local path or file:// URL is read directly;      #
+# anything else is downloaded with LWP (through the proxy $px when set),       #
+# falling back to curl, then wget. Dies when no method works.                  #
+#------------------------------------------------------------------------------#
 sub fetch {
     my ( $u, $px ) = @_;
     # A local path or file:// URL is read directly (handy for offline builds or
@@ -316,10 +345,21 @@ sub fetch {
     }
     die "no usable download method (need LWP::UserAgent, curl or wget)\n";
 }
+
+#------------------------------------------------------------------------------#
+# function name: _have()                                                       #
+#                                                                              #
+# True when an executable named $b is found in PATH.                           #
+#------------------------------------------------------------------------------#
 sub _have { my $b = shift; for ( split /:/, ( $ENV{PATH} // '' ) ) { return 1 if -x "$_/$b" } 0 }
 
-#--- load the prior table (for the diff and the shrink check) ---------------#
-# Returns ( \%rows, \@meta_lines ) where %rows is "cat|name" => {tier,since,reason}.
+#------------------------------------------------------------------------------#
+# function name: load_prior()                                                  #
+#                                                                              #
+# Load the prior table, for the diff and the shrink check. Returns ( \%rows,   #
+# \@meta_lines ), where %rows is "cat|name" => { tier, since, reason }; (      #
+# undef, undef ) when the file cannot be read.                                 #
+#------------------------------------------------------------------------------#
 sub load_prior {
     my ($file) = @_;
     my %r;
@@ -517,11 +557,13 @@ if ( @problems && $force ) {
 send_summary( kept => 0, problems => \@problems ) if defined $email;
 exit 0;
 
-#===========================================================================#
-# Mail a summary (or, when the table was kept, a warning). Uses the same      #
-# SMTP_* config keys as prime_trust.pl, so a bare --email works off the       #
-# shared decode_cer config.                                                   #
-#===========================================================================#
+#------------------------------------------------------------------------------#
+# function name: send_summary()                                                #
+#                                                                              #
+# Mail a summary (or, when the table was kept, a warning). Uses the same       #
+# SMTP_* config keys as prime_trust.pl, so a bare --email works off the        #
+# shared decode_cer config.                                                    #
+#------------------------------------------------------------------------------#
 sub send_summary {
     my %a       = @_;
     my $kept    = $a{kept};
@@ -632,7 +674,12 @@ sub send_summary {
     }
 }
 
-#--- resolve the mail config (CLI spec over config SMTP_* keys) --------------#
+#------------------------------------------------------------------------------#
+# function name: _mail_cfg()                                                   #
+#                                                                              #
+# Resolve the mail settings: the --email spec (comma-separated key=value       #
+# pairs) over the config's SMTP_* keys.                                        #
+#------------------------------------------------------------------------------#
 sub _mail_cfg {
     my ($spec) = @_;
     my %m;
@@ -666,7 +713,14 @@ sub _mail_cfg {
     return %m;
 }
 
-#--- minimal SMTP sender (mirrors prime_trust.pl's TLS/auth handling) --------#
+#------------------------------------------------------------------------------#
+# function name: _send_mail()                                                  #
+#                                                                              #
+# Minimal SMTP sender for the summary, mirroring prime_trust.pl's TLS and      #
+# authentication handling: STARTTLS before authentication when the server      #
+# offers it (tls=require forces it, tls=off disables it), SMTP AUTH when a     #
+# user is set.                                                                 #
+#------------------------------------------------------------------------------#
 sub _send_mail {
     my ( $m, $subject, $html, $text ) = @_;
     require Net::SMTP;
@@ -739,10 +793,22 @@ sub _send_mail {
     $smtp->quit;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _esc()                                                        #
+#                                                                              #
+# HTML-escape &, < and >.                                                      #
+#------------------------------------------------------------------------------#
 sub _esc {
     my $s = shift; $s = '' unless defined $s;
     $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; return $s;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_tier()                                                   #
+#                                                                              #
+# A rating tier as a coloured, bold HTML span (inline style) for the summary   #
+# e-mail.                                                                      #
+#------------------------------------------------------------------------------#
 sub _ssh_tier {
     my $t = shift // '';
     my %col = ( good => '#2e7d32', legacy => '#9a6700', weak => '#c0272d' );
@@ -750,9 +816,13 @@ sub _ssh_tier {
         . qq{;font-weight:600">} . _esc($t) . qq{</span>};
 }
 
-# Primer-style e-mail card: logo header, subtitle, timestamp, body, footer.
-# Table-based (fixed-width centred card, bgcolor= attrs) so Outlook renders the
-# same contained card as other clients.
+#------------------------------------------------------------------------------#
+# function name: _ssh_mail_card()                                              #
+#                                                                              #
+# Primer-style e-mail card: logo header, subtitle, timestamp, body, footer.    #
+# Table-based (fixed-width centred card, bgcolor= attrs) so Outlook renders    #
+# the same contained card as other clients.                                    #
+#------------------------------------------------------------------------------#
 sub _ssh_mail_card {
     my ( $subtitle, $inner ) = @_;
     my $font = 'font-family: sans-serif; line-height: 100%;';
@@ -777,7 +847,11 @@ sub _ssh_mail_card {
         . qq{</table></td></tr></table></body></html>};
 }
 
-# Amber warning block listing the structural problems.
+#------------------------------------------------------------------------------#
+# function name: _ssh_warn_block()                                             #
+#                                                                              #
+# Amber warning block listing the structural problems.                         #
+#------------------------------------------------------------------------------#
 sub _ssh_warn_block {
     my ( $probs, $font, $lead ) = @_;
     return '' unless $probs && @$probs;
@@ -788,8 +862,12 @@ sub _ssh_warn_block {
         . qq{</td></tr></table>};
 }
 
-# Diff summary (added / removed / re-rated) as compact styled lines. Uses the
-# file-scoped @added / @removed / @changed and $prior / $changes.
+#------------------------------------------------------------------------------#
+# function name: _ssh_diff_block()                                             #
+#                                                                              #
+# Diff summary (added / removed / re-rated) as compact styled lines. Uses the  #
+# file-scoped @added / @removed / @changed and $prior / $changes.              #
+#------------------------------------------------------------------------------#
 sub _ssh_diff_block {
     my ($font) = @_;
     return '' unless $prior && $changes;
@@ -806,8 +884,12 @@ sub _ssh_diff_block {
     return $h;
 }
 
-# The full algorithm table, primer-styled (blue header, zebra rows) with a
-# change-marker column. Uses the file-scoped @rows / @added / @changed.
+#------------------------------------------------------------------------------#
+# function name: _ssh_full_table()                                             #
+#                                                                              #
+# The full algorithm table, primer-styled (blue header, zebra rows) with a     #
+# change-marker column. Uses the file-scoped @rows / @added / @changed.        #
+#------------------------------------------------------------------------------#
 sub _ssh_full_table {
     my ($font) = @_;
     my $HEAD = '#1f4e79'; my @ZEBRA = ( '#e9ebee', '#d8dce1' );

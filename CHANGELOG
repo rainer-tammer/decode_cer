@@ -1,4 +1,4 @@
-decode_cer version 1.4.8
+decode_cer version 1.4.9
 
 Changelog
 =========
@@ -9,6 +9,339 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.4.9] - 2026-12-28
+====================
+
+Two new tiles, JWT / JWS and OpenPGP keys & signatures, more block types in the
+Decode box (public keys, TRUSTED CERTIFICATE, DH / EC parameters, saved OCSP
+responses), sample files to try them with, standard function headers and top
+comments throughout the code, the right file name for the SSH cipher report PDF,
+the printable CRL-priming and Cisco diagrams no longer swapped, and a download
+countdown that no longer starts one second over its limit.
+
+Security
+--------
+
+- Requests that kept a CPU busy. Text made of BEGIN lines or of blank lines
+  could keep one request running for a very long time, because four places
+  searched the input again from every BEGIN or line start, so the time grew with
+  the square of the size (200 KB of blank lines in the Decode box ran for more
+  than two minutes; a request may be 4 MiB). All are one forward pass now, and
+  such a request of the maximum size takes about a second:
+  - the Decode box, on blank lines (the check for a pasted OpenSSH key);
+  - SSH Key-tools and SSH Cert-tools, on ---- BEGIN SSH2 PUBLIC KEY ---- lines
+    and on thousands of small SSH2 blocks;
+  - SSH Key-tools, and the PEM / PFX conversion of the Decode box, on -----BEGIN
+    ... PRIVATE KEY----- lines: text larger than 32 KiB is no longer handed to
+    the key loader (one key is far smaller);
+  - the number of SSH keys and SSH certificates decoded per request is limited
+    to MAX_BLOCKS (64), like the PEM blocks of the Decode box. Guarded by
+    t/112-input-scaling.t.
+- Same-origin check also reads Referer. The actions that make the server connect
+  out or write state run only for a same-origin POST, judged by Sec-Fetch-Site
+  or Origin. A browser from before 2020 sends neither with a form POST; such a
+  request was accepted like a script's. Its Referer is now checked too, so a
+  form on another site cannot start a live check from such a browser. A POST
+  with none of the three headers (a script) still works.
+- Chain diagram labels are plain SVG text. The diagram of "Analyze chain" is
+  drawn with Mermaid's HTML labels switched off, as a second line of defence
+  behind the label whitelist. The bundled Mermaid 12 reads that switch from a
+  different configuration key, so node labels were drawn as HTML inside the SVG.
+  Both keys are set now. No certificate name could reach that path: names are
+  reduced to letters, digits, space and . _ * @ - before they enter the diagram,
+  and Mermaid runs in strict mode.
+
+Added
+-----
+
+- JWT / JWS decoder (?tool=jwt, after the JWK tile). Decodes JSON Web Tokens and
+  JWS objects (RFC 7519 / RFC 7515): compact tokens, one per line (an
+  Authorization: Bearer prefix is dropped), and the JSON serialization
+  (flattened, or general with several signatures); a JWE shows its header only.
+  Shows:
+  - an assessment (VALID / EXPIRED / NOT YET VALID / FAILED / NOT CHECKED /
+    UNSECURED);
+  - the header: algorithm described and rated, typ, cty, kid (found or not in
+    the keys given), jku / x5u (shown, never fetched), x5c, crit;
+  - every claim with its meaning (registered, OpenID Connect, OAuth, Entra ID),
+    the times as date and relative time, checked with 60 s of clock skew;
+  - signature verification with CryptX for HS256/384/512, RS256/384/512,
+    PS256/384/512, ES256/384/512, ES256K and EdDSA (Ed25519, Ed448), using a JWK
+    / JWKS (picked by kid), a PEM public key, a certificate, or the token's own
+    x5c / jwk (flagged as proving nothing by itself). HMAC tokens are checked
+    with a secret field offered over HTTPS only; the secret is never shown or
+    stored. Private and symmetric JWKs and PEM private keys are refused in the
+    key field;
+  - security notes: alg: none (also in another spelling such as None), no exp, a
+    time claim that is not a NumericDate, a lifetime over 24 hours, expired or
+    not yet valid, an HMAC secret shorter than the hash, an RSA key below 2048
+    bits, a token alg that differs from the key's alg, jku / x5u, a crit list, a
+    key taken from the token. A token is untrusted input: header and claim
+    values are shown as escaped text whatever their JSON type, time claims are
+    read only as numbers in range, at most 20 tokens and MAX_BLOCKS x5c
+    certificates are processed per request, and the secret is limited to 256
+    characters. An x5c chain is decoded and trust-checked like a pasted
+    certificate. Nothing is fetched or stored, and there is no PDF report (a
+    valid token is a bearer credential). Pasting a JWT into the Decode box
+    points to the tile. Tests: t/110-jwt.t with tokens made by the Node jose
+    library (t/data/jwt/).
+- OpenPGP keys & signatures (?tool=pgp, after the JWT tile). Reads an OpenPGP /
+  GnuPG public key, pasted as ASCII armour or uploaded armoured or binary (.asc,
+  .gpg, .pgp, .key); several keys per input (up to 50, see PGP_MAX_KEY_COUNT).
+  Key versions 4 (RFC 4880) and 6 (RFC 9580); v3 and v5 keys are shown as well.
+  Written in Perl with CryptX: no gpg is needed, so it also works where only
+  GnuPG 1.4 is installed. Shows:
+  - an overall assessment (GOOD / LEGACY / WEAK / EXPIRED / REVOKED / NOT VALID)
+    with the ratings behind it;
+  - the primary key: algorithm and size (RSA, DSA, ElGamal, ECDSA / ECDH on the
+    NIST and brainpool curves, EdDSA, Ed25519 / Ed448, X25519 / X448), rating,
+    fingerprint (v4 SHA-1, v6 SHA-256) with copy button, long key ID, creation,
+    expiry, status and usage (inferred from the algorithm when the key has no
+    key-flags subpacket);
+  - user IDs, subkeys (with binding signature and, for signing subkeys, the
+    back-signature), preferences (ciphers, hashes, compression, AEAD, features)
+    and certifications by other keys (listed, not verified);
+  - grouped security notes with affected items, solution and references (small
+    RSA / DSA keys, SHA-1 or MD5 self-signatures, signatures that do not verify,
+    missing back-signature, cipher preferences without AES, legacy DSA /
+    ElGamal, obsolete v3 keys, no expiry / key flags / features);
+  - the packet structure, always shown. Every self-signature (direct key,
+    user-ID certification, subkey binding, back-signature, revocations) is
+    verified with the primary key (RSA, DSA, ECDSA, EdDSA, Ed25519, Ed448);
+    bindings and revocations count only when they verify, and an unknown
+    critical subpacket invalidates a signature. Secret-key blocks are refused
+    without being processed or stored. Signature verification: a detached
+    signature (.asc armoured or .sig binary, with the signed file, which is
+    hashed and never stored) or a cleartext-signed message (SHA256SUMS.asc,
+    InRelease; dash-escaping and trailing spaces handled as RFC 9580 defines) is
+    verified against the keys given: v4 and v6, binary and text mode (hashed
+    with CR LF, so line endings do not matter). The signer is found by issuer
+    fingerprint or key ID; the key must have been able to sign at that time
+    (Sign flag, subkey binding and back-signature, not expired, not revoked,
+    with a key retired or superseded later still valid for older signatures; for
+    a subkey the primary key must not have expired either). Verdicts VALID /
+    FAILED / NOT VALID / EXPIRED / WEAK (SHA-1, MD5, RIPEMD-160, or a signing
+    key below 112-bit security) / NOT CHECKED, with the signed data and security
+    notes; inline-signed and encrypted messages are named and refused. The
+    verifier rules of RFC 9580 are applied, to these signatures and to the keys'
+    self-signatures: a cleartext message with a header line other than Hash:
+    before the text is not validated (section 7.1; such a line is not covered by
+    the signature), a signature whose version does not fit the key (5.2.5), one
+    without a hashed creation time (5.2.3.11) and one with a hash shorter than
+    the key requires (5.2.3.2 to 5.2.3.5) are refused. At most 20 signatures are
+    checked per request. Optional PDF report of keys and signatures
+    (openpgp-report-<key-id>.pdf), with its Export PDF button at the end of the
+    result like the other tools. Pasting an OpenPGP key into the Decode box
+    points to the tile. Tests: t/108-openpgp.t with public-key fixtures under
+    t/data/openpgp/ and signatures made by GnuPG and OpenPGP.js under
+    t/data/openpgp/sig/.
+- Decode box: public keys. PUBLIC KEY (SPKI) and RSA PUBLIC KEY (PKCS#1) blocks,
+  pasted or uploaded as PEM or DER: RSA, RSA-PSS, EC (named, explicit or
+  implicit curve), DSA, Ed25519, Ed448, X25519, X448, DH. Shows type, size,
+  curve, public values, SPKI SHA-256 and pin, with warnings for small RSA / DSA
+  keys, an invalid RSA exponent, DSA itself, explicit or small curves, and a key
+  whose length does not fit its type.
+- Decode box: TRUSTED CERTIFICATE. OpenSSL's certificate-with-trust-settings
+  form is decoded like a certificate, plus its trusted and rejected uses, alias
+  and key ID, marked as understood by OpenSSL only.
+- Decode box: DH, X9.42 DH and EC parameters. Prime size, generator and known
+  group (RFC 7919 ffdhe, RFC 3526 / RFC 2409 MODP, RFC 5114), a safe-prime check
+  for an unknown prime, the X9.42 subgroup order, the generator, the named curve
+  or the explicit curve parameters; warnings for groups below 2048 bits (broken
+  up to 768 bits, Logjam up to 1024), primes that are not safe, the RFC 5114
+  groups and explicit curves. The arithmetic is limited to primes of up to 16384
+  bits; a larger one is shown with its size only.
+- Decode box: saved OCSP responses (OCSP RESPONSE PEM or DER, e.g. from openssl
+  ocsp -respout). Shows the response status, responder, producedAt, each
+  certificate's status (good / revoked with reason / unknown), this and next
+  update with freshness, and the nonce; matches each entry to the certificates
+  in the input and verifies the signature as RFC 6960 (section 4.2.2.2) asks:
+  against the issuing CA (the certificate whose key and name hash to the
+  CertID), or an authorised delegated responder carried in the response or given
+  in the input (OCSPSigning EKU, valid when the response was produced, issued by
+  that CA). The CA must have signed the certificate the response is about, so a
+  response from a CA of the same name with another key is NOT AUTHORISED, and a
+  CA certificate that only the response supplies is no anchor on its own. A
+  SHA-1 signature is flagged; a response for many certificates shows its first
+  100 entries.
+- Decode box: Ed25519, Ed448, X25519 and X448 private keys in PKCS#8 (over HTTPS
+  only, public values only, like the other private keys).
+- Binary DER recognition. An uploaded DER OCSP response, public key or DH / EC
+  parameter file is recognised in Perl and decoded like its PEM form.
+- Key / request matcher also compares public keys with certificates, private
+  keys and CSRs.
+- ENABLE_OPENPGP and ENABLE_JWT config keys (default 1) to hide the two new
+  tiles; in the sample config, the container config, the configure.sh prompts
+  (offered as 1 when an older config has no such line), the podman kube play
+  ConfigMap and CONTAINER.install.md.
+- Configuration viewer: request size limits. ?config has a second table with the
+  two limits on the request body that are not config keys: $CGI::POST_MAX
+  (CGI.pm's variable, which the tool sets from MAX_POST) and Apache's
+  LimitRequestBody. Apache's value is read under mod_perl and marked when it is
+  below MAX_POST; under plain CGI the web server does not pass it on and the row
+  says so.
+- PGP_MAX_KEY_COUNT config key: the number of OpenPGP keys read from one
+  request, default 50, range 1 to 250 (a value outside the range is brought into
+  it). In the same five places; configure.sh refuses an answer that is not a
+  number from 1 to 250.
+- Sample files in test-cert/: throwaway public keys, a TRUSTED CERTIFICATE, DH
+  and EC parameters and OCSP responses (CA-signed, delegated responder, revoked,
+  damaged, look-alike CA) for the Decode box, tokens and a JWKS for the JWT /
+  JWS decoder, and OpenPGP keys with detached and cleartext signatures, with the
+  expected results in test-cert/README.md (also rendered as README.html and
+  plain-text README). Tests for the Decode-box additions:
+  t/109-decode-additions.t (fixtures in t/data/decode/).
+- Printable A3 diagrams help/12-openpgp-key-decode.a3.pdf,
+  help/13-jwt-jws-decode.a3.pdf and help/14-openpgp-signature-verify.a3.pdf; the
+  input-pipeline diagram (help/01-input-pipeline.a3.pdf) shows the new block
+  types.
+- Glossary: twenty new terms (ASCII armour, back-signature, bearer token, claim,
+  cleartext signature, detached signature, DH / DHE, ElGamal, fingerprint,
+  GnuPG, JWE, JWS, key ID, MDC, OpenPGP, safe prime, self-signature, subkey,
+  TRUSTED CERTIFICATE, user ID); the JWT entry is updated.
+
+Fixed
+-----
+
+- HTML documents lost part of their intro. render-doc.pl put the title and the
+  first paragraph into the page header and left out everything else that stood
+  before the first ## heading; only the plain-text rendering had it. Missing
+  from the pages were, among others, the "These specifics are a snapshot" note
+  and the first code block of the SLES install guide, the Scope note of
+  Features, and "nothing here is wired up yet" in CONTAINER.publish. The rest of
+  the intro is now rendered at the top of the content, ahead of the numbered
+  sections. A one-line Author: paragraph (the footer has it) and a rule that
+  only closes the intro are not repeated. t/115-render-doc-intro.t covers it.
+- File does not exist: .../favicon.ico in the Apache error log. The tool's pages
+  and the help pages carry their icon inline, but a browser asks for
+  /favicon.ico for anything else on the host: a PDF it displays (the A3 diagram
+  PDFs), an Apache error page. The package now ships favicon.ico (the lock logo,
+  16 to 64 pixels) for the top of the DocumentRoot; the container image installs
+  it, and the README install step names it.
+- "Browser distrust" warning under a table that says TRUSTED. A store that
+  trusts nothing in the input (for example a customer store without the chain's
+  root) still follows the input and the CA cache as far as they go. When that
+  walk ended at a legacy root, as with a served chain that holds the
+  cross-certificate from a new Sectigo root to USERTrust RSA, the trust section
+  showed "distrusted in Chrome" and the multi-purpose advisory although every
+  browser store ended at its own self-signed root and read TRUSTED. The warnings
+  are now taken from the stores that trust the certificate. If none of their
+  paths touches the legacy root, an amber caution explains it in four points:
+  the chain as supplied, what a browser does (it ends at its own root and
+  ignores the cross-certificate and what is above it), who uses the supplied
+  chain and which verdict applies there, and what to do. A store whose own path
+  runs through the legacy root is reported as before (DISTRUSTED, with the red
+  warning).
+- mod_perl: warning in the error log. Each Apache child wrote Variable
+  "@SSH_AUDIT_BLOCK" will not stay shared when it compiled the script: the list
+  of address ranges the SSH cipher test never connects to was a file-scoped my
+  variable used by a sub. It is an our variable now. The list is constant, so
+  the block stayed in force on every request; only the warning is gone.
+  t/113-modperl-closure.t compiles the script the way ModPerl::Registry does and
+  fails on any such warning.
+- Chain diagram: filled wedge on curved edges. When two certificates had the
+  same issuer, the two edges to it are curved and each was drawn with a
+  light-green filled area. The node class of root certificates was named root, a
+  name Mermaid uses for the diagram as a whole, so its colours also applied to
+  edges and to intermediate CAs. The class has its own name now and the green of
+  CA certificates and edges is set explicitly; the diagram looks as before,
+  without the wedges.
+- PDF report file name. A report that brings its own download name (the SSH
+  cipher test report) was served as cert-report-<host>.pdf because the name was
+  not kept with the stored report; it is now ssh-cipher-report-<host>.pdf as
+  intended.
+- Download countdown could start at 10:01. A new bundle file's time stamp can be
+  one second ahead of the clock (the kernel stamps files from a finer clock than
+  time() reads), so the remaining time came out one second over the limit. It is
+  now capped at CONV_BUNDLE_TTL. This was also the cause of a rare failure of
+  t/102-csr-key-after-mail.t, which now prints the bundle's time stamp, the
+  clock and the token when that check fails.
+- Duplicate "New query" button. The error pages of the PKCS#12 / PFX and Java
+  KeyStore tools (plain HTTP, missing module, empty upload) printed a "New
+  query" button of their own above the footer row, which has one already; the
+  extra one also led to the tile picker instead of the tool. Result and error
+  pages now take both buttons from the shared helpers only: "New query" and
+  "Tools" at the top, and again at the bottom.
+- Printable diagrams 10 and 11 were swapped. help/10-crl-priming.a3.pdf held the
+  Cisco extraction diagram and help/11-cisco-extraction.a3.pdf the CRL priming
+  one, because tools/gen-help-pdf.sh listed the two out of document order. The
+  list now follows the README and the PDFs are regenerated.
+
+Changed
+-------
+
+- Key / request match shows its evidence. A match lists the SPKI pin (base64 of
+  the SHA-256 of the public key) that the two objects share. The private-key and
+  request boxes now show SPKI pin (pin-sha256) like the certificate and
+  public-key boxes, the PFX summary shows it in Key matches certificate, and the
+  section prints the openssl commands that give the pin of a certificate and of
+  a key. In the PDF report the match table has a column for the pin and each key
+  lists its pin.
+- Cross-certificates: where the browsers really end the chain. A bundle with a
+  cross-certificate (name and key of a new root, issued by an older one) leads
+  on to the older root, but a browser that has the new root ends there. Each row
+  of the trust table now says where that store ends ("chain ends at this store's
+  own root ...; cross-certificate #3 in the input and the chain above it are
+  ignored"). The chain diagram draws the stores' own root beside the
+  cross-certificate, labels the cross-certificate as such, shows the way up from
+  it dashed ("only for clients without the root"), and the text chain lists the
+  chain as supplied and the path browsers use.
+- PDF report: notes of the trust table. The report now carries the notes the
+  page shows under the trust table (chain validity, browser distrust, cross-sign
+  fork, the cross-certificate caution), so a DISTRUSTED row is explained there
+  too, and its trust table has a "Chain ends at" column.
+- Function headers. Every function of decode_cer.mpl and of the helper scripts
+  (prime_trust.pl, render-doc.pl, tools/gen_ssh_audit_db.pl, diag_cache.pl,
+  imageconvert.pl, jks_probe.pl, Makefile.PL) carries a standard header box
+  directly in front of its definition: # function name: <name>(), a blank line,
+  then what the function does, every line ending with # in column 80.
+  Descriptions that had ended up in front of the wrong function were moved to
+  the function they describe. Enforced by t/106-function-headers.t.
+  Comment-only.
+- Top comment. The helper scripts (prime_trust.pl, render-doc.pl,
+  tools/gen_ssh_audit_db.pl, diag_cache.pl, imageconvert.pl, jks_probe.pl,
+  crl_proxy_test.pl, Makefile.PL) open with the same header box as
+  decode_cer.mpl: Author, e-mail, File, Purpose, CHANGELOG pointer, copyright
+  and the full GPLv3 notice (several carried only a one-line licence remark).
+  Each script's description follows below the box unchanged. The licence text of
+  decode_cer.mpl is re-wrapped so that no line runs into the closing #. Enforced
+  by t/107-top-comment.t.
+- decode_cer-kube.yaml lists every tool gate in its ConfigMap
+  (ENABLE_ONLINE_CHECK, ENABLE_AIA_FETCH, ENABLE_SSH_KEY, SSH_AUDIT_ENABLE with
+  SSH_AUDIT_DB, ENABLE_OPENPGP, ENABLE_JWT, ALLOW_CSR_MAIL) with the application
+  defaults, so each tile can be switched there; a commented SSH_AUDIT_SCHEDULE
+  env entry goes with the SSH cipher test.
+- Tile order. The tiles are grouped by kind: X.509 files (Decode, Generate CSR,
+  PKCS#12 / PFX, Java KeyStore, CMS / PKCS#7, Cisco config), other key and token
+  formats (JWK / JWKS, JWT / JWS, OpenPGP, SSH Key-tools, SSH Cert-tools), live
+  checks (Check a live server, SSH cipher test) and reference (Trust Store
+  Viewer, Cached CA Viewer, Reference data, Glossary). Before, the live TLS
+  check sat between the file tools, the SSH cipher test between the two SSH key
+  tools, and the two viewers between the file tools and JWK.
+- One answer pattern for every tool. A submission that cannot be run shows the
+  tool's form again with a banner, "← Tools" at the top and no "New query" (the
+  form is on the page): a yellow "No input was provided" banner for an empty
+  submission, a red one naming the problem for input that was refused. The SSH
+  Key-tools, SSH Cert-tools and the SSH cipher test used an error page with a
+  "Back to ..." button instead, and the live-server check mixed a result header
+  with the form. A tool that cannot run on this server (switched off, a module
+  or HTTPS missing) shows a red banner without a form. Result pages keep "New
+  query" and "← Tools" at the top and at the bottom; the SSH cipher test and the
+  live-server check are result pages only once the input is accepted (for the
+  live check: once the server answered). Covered end to end by
+  t/111-answer-pattern.t; the tile order by t/43-tiles.t.
+- Decode form. The label, the placeholder and the tile text name the new block
+  types; the file picker also offers .pub, .ocsp, .ors and .resp. The hint for a
+  pasted OpenSSH key now points to the SSH Key-tools tile (when it is
+  available), like the hints for OpenPGP keys, JWTs and JWKs.
+- Dead code removed: the unused $why in _ssh_decode_meta and the CSS rules
+  .btn-gray and .conv-group, which no markup used.
+- Features.md has its own sections for SSH Key-tools, the SSH cipher test and
+  SSH Cert-tools; the tools table carries one-line summaries.
+- Test helper. grab('%NAME') in t/testlib.pl matches a one-line our %NAME = (
+  ... ); table before trying the multi-line form, which would run on to the next
+  table.
 
 [1.4.8] - 2026-12-26
 ====================

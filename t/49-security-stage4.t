@@ -24,7 +24,7 @@ main::load_decls('sub _same_origin_post');
 {
   # keep the ENV fallbacks from leaking into the object-driven cases
   local %ENV = %ENV;
-  delete @ENV{qw/REQUEST_METHOD HTTP_SEC_FETCH_SITE HTTP_ORIGIN HTTP_HOST/};
+  delete @ENV{qw/REQUEST_METHOD HTTP_SEC_FETCH_SITE HTTP_ORIGIN HTTP_HOST HTTP_REFERER/};
 
   is( _same_origin_post( FakeQ->new( method => 'GET' ) ), 0,
       'a GET never gets write access' );
@@ -45,6 +45,22 @@ main::load_decls('sub _same_origin_post');
       'a POST whose Origin host == Host is accepted' );
   is( _same_origin_post( FakeQ->new( method => 'POST' ) ), 1,
       'a header-less POST (e.g. a script) is still allowed' );
+  # an older browser sends no Origin with a form POST, but it does send Referer
+  is( _same_origin_post( FakeQ->new(
+        method => 'POST', Referer => 'https://evil.example/page', Host => 'tools.local' ) ), 0,
+      'a POST with only a foreign Referer is rejected' );
+  is( _same_origin_post( FakeQ->new(
+        method => 'POST', Referer => 'https://tools.local/cgi-bin/decode_cer.mpl?tool=online', Host => 'tools.local' ) ), 1,
+      'a POST with only a same-host Referer is accepted' );
+  is( _same_origin_post( FakeQ->new(
+        method => 'POST', Referer => 'https://tools.local.evil.example/', Host => 'tools.local' ) ), 0,
+      'a look-alike Referer host is rejected' );
+  is( _same_origin_post( FakeQ->new(
+        method => 'POST', Origin => 'https://tools.local', Referer => 'https://evil.example/', Host => 'tools.local' ) ), 1,
+      'Origin decides when both are present' );
+  is( _same_origin_post( FakeQ->new(
+        method => 'POST', Origin => 'null', Referer => 'https://tools.local/', Host => 'tools.local' ) ), 0,
+      'Origin "null" is rejected whatever Referer says' );
 }
 
 #--- F7: temp dir and bundle are used only when we own them, not group/world --

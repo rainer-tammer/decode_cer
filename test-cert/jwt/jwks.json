@@ -1,0 +1,29 @@
+{
+ "keys": [
+  {
+   "kty": "EC",
+   "x": "5eBg0nputmwUlK1fcZnBvn1IGmoacqNKAswiXhu53n4",
+   "y": "5GP3j4hpDuTwbF2EqWB1-imh2VY2-kh7xQTg0ID5mL8",
+   "crv": "P-256",
+   "kid": "acme-es256",
+   "alg": "ES256",
+   "use": "sig"
+  },
+  {
+   "kty": "RSA",
+   "n": "nOGXAwQlusGMHwFzX5Dj7d6fRYl1WaWRKcC3uPqn03vbQggvt70ZK_bwjUKkXpJvsjwSF7ToagoRG8v02n6QqO6XXHJNKxPpFM46WsppIhi9KJCSoz5BXPkkODvJy3OBuEIVl6oGbDLH3t0Sq7w6Or-aQtAKhfx4wNjeD7ZQcDOlZ1BdZY06NJd6rs2iRcrx5BjQ9ViUeYX6SJ6ew4BM3XrjJv-d7p2Be2xepJOMySMuONQxBjUFFbdFU74bFECeLGvW20byZde0VjuGgXaXEMenY1TgGtb7d9bxGzRjQ9yYVV3dyAvuxby_RehxS-t7koxWTDlFXslKcZhwspcfSQ",
+   "e": "AQAB",
+   "kid": "acme-rs256",
+   "alg": "RS256",
+   "use": "sig"
+  },
+  {
+   "crv": "Ed25519",
+   "x": "JoTbjYqki_fk6sPb8HV9XzUM1wj1tPNdgSN8EALw1Zk",
+   "kty": "OKP",
+   "kid": "acme-eddsa",
+   "alg": "EdDSA",
+   "use": "sig"
+  }
+ ]
+}

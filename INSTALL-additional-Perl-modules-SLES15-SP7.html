@@ -303,6 +303,8 @@
     border-bottom:1px solid var(--border);
   }
   section:last-of-type{border-bottom:none;}
+  /* the part of the intro below the hero: no kicker, no heading, less air */
+  section.doc-intro{padding:30px 0 6px;}
 
   .section-kicker{
     font-family:var(--font-mono);
@@ -572,7 +574,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.8</span>
+      <span class="pill">v1.4.9</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -589,7 +591,7 @@
 <div class="nav-group"><a href="#removing-everything-again">Removing everything again</a></div>
 <div class="nav-group"><a href="#other-sles-15-service-packs">Other SLES 15 service packs</a></div>
 <div class="nav-group"><a href="#alternative-without-the-ignored-dependency">Alternative without the ignored dependency</a></div>
-<div class="nav-group"><div class="nav-group-label">Optional: a newer CryptX (SSH Key-tools)</div><a href="#sles-15-sp7">SLES 15 SP7</a></div>
+<div class="nav-group"><div class="nav-group-label">Optional: a newer CryptX (SSH Key-tools, OpenPGP, JWT)</div><a href="#sles-15-sp7">SLES 15 SP7</a></div>
 <div class="nav-group"><div class="nav-group-label">Optional: Crypt::Argon2 (SSH Key-tools, PuTTY PPK v3)</div><a href="#sles-15-sp7">SLES 15 SP7</a><a href="#rocky--rhel-and-other-el-clones">Rocky / RHEL (and other EL clones)</a></div>
     </nav>
   </aside>
@@ -604,6 +606,16 @@
     </div>
 
     <div class="content">
+
+<section class="doc-intro">
+<span class="file-label">code</span>
+<pre><code>Warning: prerequisite Crypt::OpenSSL::X509 0 not found.
+Warning: prerequisite Crypt::X509 0 not found.</code></pre>
+<p>This document describes how to install both as RPM packages from the openSUSE Build Service (OBS) project <code>devel:languages:perl</code> instead of building them with <code>cpan</code>.</p>
+<p>One further module, <code>Crypt::Argon2</code>, is needed <strong>only</strong> for the optional SSH Key-tools (PuTTY PPK v3 encryption). It needs no repository workaround — a plain <code>cpanm Crypt::Argon2</code> builds it — and is covered in its own section at the end (<em>Optional: Crypt::Argon2</em>), with Rocky/RHEL notes.</p>
+<p>Tested on 2026-12-05 with SLES 15 SP7, x86_64, <code>decode_cer</code> 1.4.6.</p>
+<div class="callout note"><p><strong>These specifics are a snapshot.</strong> The RPM versions, the repository signing-key fingerprint and its dates, and the exact dependency version numbers quoted below were current on the test date (2026-12-05) and drift over time as the OBS project rebuilds packages and rotates its project key. They are kept for provenance and to help you recognise what you see — the procedure does not depend on the exact values.</p></div>
+</section>
 
 <section id="summary">
 <div class="section-kicker">01</div>
@@ -742,10 +754,11 @@ zypper rr devel_languages_perl</code></pre>
 cpan Crypt::OpenSSL::X509</code></pre>
 <p>On a stock SLES 15 SP7 box <code>libopenssl-devel</code> (OpenSSL 3.x headers) conflicts with the already-installed <code>libopenssl-1_1-devel</code>. Accept the removal of <code>libopenssl-1_1-devel</code> (zypper &quot;Solution 1&quot;): only the 1.1 dev headers go, the 1.1 runtime libraries stay, and the XS module then builds against the 3.x headers that match the system OpenSSL. The same prerequisite covers the optional XS module <code>Crypt::OpenSSL::PKCS12</code>; see the SLES notes in <code>README.md</code>.</p>
 </section>
-<section id="optional-a-newer-cryptx-ssh-key-tools">
+<section id="optional-a-newer-cryptx-ssh-key-tools-openpgp-jwt">
 <div class="section-kicker">13</div>
-<h2>Optional: a newer CryptX (SSH Key-tools)</h2>
+<h2>Optional: a newer CryptX (SSH Key-tools, OpenPGP, JWT)</h2>
 <p><code>CryptX</code> (the <code>Crypt::PK::*</code>, <code>Crypt::Mode::CBC</code>, ... modules) is required for the optional <strong>SSH Key-tools</strong> (<code>ENABLE_SSH_KEY = 1</code>) &ndash; decoding, generating and converting SSH keys is done entirely with CryptX. SLES 15 SP7 already ships <code>perl-CryptX</code>, but the stock build is <strong>too old</strong> for the SSH Key-tools, so <code>make test</code> skips <code>t/97-sshkey.t</code> with <em>&quot;CryptX (Crypt::PK::</em> / Crypt::Mode::CBC / ...) not installed&quot;* and the SSH tiles stay hidden. <strong>CryptX 0.093</strong> (RPM <code>perl-CryptX-0.93.0</code>) or newer fixes it.</p>
+<p>The <strong>OpenPGP keys &amp; signatures</strong> tile (<code>ENABLE_OPENPGP</code>, on by default) uses CryptX too. It needs only <code>Crypt::Digest</code> to appear, so it also runs on an older build; a signature whose algorithm that build lacks (Ed448, for example) is then shown as <em>not checked</em>. The <strong>JWT / JWS</strong> tile (<code>ENABLE_JWT</code>, on by default) needs <code>Crypt::PK::RSA</code> and <code>Crypt::PK::ECC</code> and, for EdDSA tokens, <code>Crypt::PK::Ed25519</code> / <code>Crypt::PK::Ed448</code>; an EdDSA token is shown as <em>not checked</em> when the build lacks them. CryptX 0.093 covers every algorithm both tiles verify.</p>
 <h3 id="sles-15-sp7">SLES 15 SP7</h3>
 <p>The newer build is in <strong>SUSE Package Hub</strong> / the <code>devel:languages:perl</code> OBS project (the same one used above). Ask zypper first &ndash; it reports the update candidate and its exact RPM name:</p>
 <span class="file-label">code</span>

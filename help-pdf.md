@@ -4,19 +4,22 @@ The *Validation & check flows* section of `README.md` contains the tool's flow
 diagrams as [Mermaid](https://mermaid.js.org/) blocks. For printing, each diagram
 is also shipped as a **single-page A3 PDF** under `./help/`:
 
-| File                               | Diagram                                              |
-|------------------------------------|------------------------------------------------------|
-| `01-input-pipeline.a3.pdf`         | Input pipeline                                       |
-| `02-chain-building.a3.pdf`         | Chain building & cache completion (AIA)              |
-| `03-revocation-crl.a3.pdf`         | Revocation — CRL                                     |
-| `04-revocation-ocsp.a3.pdf`        | Revocation — OCSP                                    |
-| `05-sct-verification.a3.pdf`       | SCT signature verification (CT, RFC 6962)            |
-| `06-ct-log-list-prime.a3.pdf`      | CT log list acquisition (`prime_trust.pl`)           |
-| `07-trust-verification.a3.pdf`     | Trust verification & RFC 5280 path validation        |
-| `08-jwk-jwks-decode.a3.pdf`        | JWK / JWKS decode                                    |
-| `09-cipher-rating.a3.pdf`          | Cipher-suite rating (Mozilla SST) — per-suite verdict |
-| `10-crl-priming.a3.pdf`            | CRL priming (`prime_trust.pl --crl`)                 |
-| `11-cisco-extraction.a3.pdf`       | Cisco configuration certificate extraction           |
+| File                                 | Diagram                                               |
+|--------------------------------------|-------------------------------------------------------|
+| `01-input-pipeline.a3.pdf`           | Input pipeline                                        |
+| `02-chain-building.a3.pdf`           | Chain building & cache completion (AIA)               |
+| `03-revocation-crl.a3.pdf`           | Revocation — CRL                                      |
+| `04-revocation-ocsp.a3.pdf`          | Revocation — OCSP                                     |
+| `05-sct-verification.a3.pdf`         | SCT signature verification (CT, RFC 6962)             |
+| `06-ct-log-list-prime.a3.pdf`        | CT log list acquisition (`prime_trust.pl`)            |
+| `07-trust-verification.a3.pdf`       | Trust verification & RFC 5280 path validation         |
+| `08-jwk-jwks-decode.a3.pdf`          | JWK / JWKS decode                                     |
+| `09-cipher-rating.a3.pdf`            | Cipher-suite rating (Mozilla SST) — per-suite verdict |
+| `10-crl-priming.a3.pdf`              | CRL priming (`prime_trust.pl --crl`)                  |
+| `11-cisco-extraction.a3.pdf`         | Cisco configuration certificate extraction            |
+| `12-openpgp-key-decode.a3.pdf`       | OpenPGP key decode                                    |
+| `13-jwt-jws-decode.a3.pdf`           | JWT / JWS decode                                      |
+| `14-openpgp-signature-verify.a3.pdf` | OpenPGP signature verification                        |
 
 Each PDF is one A3 page — portrait or landscape is chosen automatically from the
 diagram's aspect ratio — with a title header and a `decode_cer` version footer.
@@ -95,7 +98,10 @@ MMDC=/opt/node/bin/mmdc CHROME=/usr/bin/chromium-browser sh tools/gen-help-pdf.s
 2. Update the ordered `slug|title` list near the top of
    `tools/gen-help-pdf.sh` — one entry per Mermaid block, **in document order**.
    The slug is the PDF filename stem. The script warns if the number of entries
-   no longer matches the number of Mermaid blocks in `README.md`.
+   no longer matches the number of Mermaid blocks in `README.md`. Keep existing
+   filenames when inserting a diagram: give the new one the next free number and
+   put its entry at its document position (so `12-openpgp-key-decode` sits
+   before `11-cisco-extraction` and `10-crl-priming`).
 3. Update the download links in the *Validation & check flows* section of
    `README.md`, this table, and `MANIFEST`.
 4. Run `make help-pdf`, then `make doc` to re-render `README.html`.

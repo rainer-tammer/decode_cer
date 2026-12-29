@@ -76,6 +76,11 @@ SKIP: {
     # Load just the payload parser plus the normalize/openssl helpers it needs,
     # with small stubs for the environment bits.
     main::load_decls( map { "sub $_" } qw/_aia_parse_certs normalize_blob openssl_run openssl_exec/ );
+    # normalize_blob first asks _der_kind (pure-Perl recognition of OCSP
+    # responses, public keys and DH / EC parameters) before the openssl tries.
+    main::load_decls( qw/%EC_CURVE %EC_CURVE_INFO %SPKI_ALG/,
+                      map { "sub $_" } qw/_der_kind _der_items _curve_names _is_ocsp_resp_der _ocsp_resp_parse
+                                          _ocsp_exts _der_time _spki_info _int_hex _hex_bits/ );
     no warnings 'redefine', 'once';
     local *main::conv_tmp_dir      = sub { File::Temp::tempdir( CLEANUP => 1 ) };
     local *main::_openssl_child_env = sub { {} };

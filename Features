@@ -1,4 +1,4 @@
-decode_cer version 1.4.8
+decode_cer version 1.4.9
 
 decode_cer — Feature Overview
 =============================
@@ -21,7 +21,7 @@ on AIX and Linux, or as a Podman container.
 
     This page lists what the tool can do. For installation, configuration keys
     and security internals, see the README and CONTAINER.install docs that ship
-    with the package. Reflects v1.4.8.
+    with the package. Reflects v1.4.9.
 
 --------------------------------------------------------------------------------
 
@@ -47,11 +47,6 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
   What it does: Read/build .jks / .jceks keystores - a built-in pure-Perl engine
 		(CryptX, no Java) or a keytool bridge, selectable per request
 
-  Tile: Check a live server
-  What it does: Open a TLS connection to host:port and inspect the chain the
-		server actually serves; optionally enumerate supported protocols
-		& ciphers (opt-in)
-
   Tile: CMS / PKCS#7
   What it does: Inspect a CMS / PKCS#7 message — type, algorithms, signers,
 		recipients and embedded certificates (structural view only)
@@ -61,65 +56,55 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 		IOS-XE / ASA configuration (paste or upload) and decode them
 		like any PEM, with per-certificate PEM/DER download
 
+  Tile: JWK / JWKS
+  What it does: Inspect a JSON Web Key or key set — type, curve/RSA size,
+		exponent, use/alg/kid/key_ops, RFC 7638 thumbprint,
+		private/secret detection, and any embedded x5c chain decoded +
+		trust-checked with an exact-SPKI certificate binding and
+		x5t/x5t#S256 verification (needs JSON::PP)
+
+  Tile: JWT / JWS
+  What it does: Decode a JSON Web Token or JWS (compact or JSON): header with
+		the algorithm rated, claims with their meaning and times against
+		the clock, and signature verification (HS / RS / PS / ES /
+		EdDSA) with a JWK / JWKS, a PEM public key, a certificate, the
+		token's own x5c, or an HMAC secret (HTTPS only); security notes.
+		Nothing fetched or stored, no PDF; on by default (ENABLE_JWT),
+		needs JSON::PP and CryptX
+
+  Tile: OpenPGP keys & signatures
+  What it does: Inspect an OpenPGP (GnuPG / PGP) public key, v4 or v6: algorithm
+		and size, fingerprint and key ID, user IDs, subkeys, expiry,
+		usage and preferences; verifies every self-signature, rates the
+		key, hashes and cipher preferences, explains weaknesses in
+		security notes and shows the packet structure. Verifies detached
+		and cleartext signatures made with the key. Optional PDF report.
+		Public keys only; on by default (ENABLE_OPENPGP), needs CryptX
+
   Tile: SSH Key-tools
   What it does: Decode, generate or convert SSH keys (RSA / DSA / ECDSA /
-		Ed25519 / Ed448) in OpenSSH and PuTTY .ppk (v2/v3) format with
-		an optional passphrase — CryptX-only, no ssh-keygen/puttygen.
-		Decode inspects a public or private key — OpenSSH, RFC 4716 /
-		SSH2 public, openssh-key-v1, PEM or PuTTY .ppk — (type, size,
-		comment, cipher/KDF, PuTTY Private-MAC, SHA256+MD5 fingerprints,
-		authorized_keys line), with a Convert this key hand-off.
-		**Decode also handles FIDO / security-key sk-* keys**
-		(sk-ssh-ed25519 / sk-ecdsa-sha2-nistp256) — an sk- public line
-		or an id__sk file: labelled *-SK (FIDO), rated by the underlying
-		curve with a hardware-backed note, the FIDO application string
-		shown, and for a private file the touch / user-verification
-		flags (holds a key handle, not a private scalar). Default
-		generated type RSA 4096 with a dated key-type advisory (Dec 2026
-		EC guidance; no type tagged "recommended"). Key-type-dependent
-		options and deprecation warnings (DSA removed from OpenSSH 10;
-		Ed448 is PuTTY/RFC 8709, not OpenSSH). Progress spinner during
-		decode/keygen/convert. On by default (ENABLE_SSH_KEY; set 0 to
-		hide), HTTPS-only; PPK v3 encryption uses Crypt::Argon2
-
-  Tile: SSH cipher test
-  What it does: Connect to an SSH server and rate the algorithms it offers —
-		host-key, key-exchange, cipher and MAC for SSHv2, cipher set for
-		SSHv1 — as good / legacy / weak (an algorithm the table does not
-		know is shown as unrated, never as good), reading only the
-		cleartext handshake (banner, KEXINIT, or the SSHv1 public-key
-		packet; no key exchange, encryption or login). Dual-stack
-		SSH-1.99 hosts are split by version. SSRF-safe targeting for an
-		internal host (RFC1918/ULA allowed, special ranges blocked,
-		resolve-then-pin), a port allow-list and timeouts. Ratings
-		derived from ssh-audit (MIT); the table ships and is refreshed
-		by gen_ssh_audit_db.pl. Off by default (SSH_AUDIT_ENABLE),
-		HTTPS-only Plus grouped security notes (ssh-audit style) that
-		cluster the offered algorithms by shared weakness (NIST
-		P-curves, SHA-1, 3DES, CBC, RC4, MD5, encrypt-and-MAC, weak DH
-		group) with remediation and references. Optional PDF report of
-		the scan.
+		Ed25519 / Ed448, incl. FIDO sk-*) in OpenSSH and PuTTY .ppk
+		(v2/v3) format, with a key-strength rating. CryptX only, HTTPS
+		only; on by default (ENABLE_SSH_KEY)
 
   Tile: SSH Cert-tools
-  What it does: Decode an OpenSSH certificate (-cert-v01@openssh.com) of any key
-		family (RSA / DSA / ECDSA / Ed25519 / Ed448, incl. sk-), user or
-		host. Shows the certified subject key and the signing CA key
-		(type, size, parameters, SHA256+MD5 fingerprints,
-		authorized_keys form), serial, role, principals, validity window
-		(with a current-time valid / not-yet / expired status), critical
-		options and extensions (an unknown option/extension is shown as
-		hex and flagged). Rates the subject key, the CA key and the
-		signature algorithm (flagging the SHA-1 ssh-rsa CA signature)
-		and verifies the signature against the embedded CA key. An
-		optional trusted CA public-key box (paste/upload;
-		authorized_keys / TrustedUserCAKeys / @cert-authority / RFC
-		4716) turns the integrity check into a trust check (in your
-		trusted set / unknown CA) and shows the CA key in full (a CA key
-		decoded section like the SSH Key-tools decoder, with a
-		signs/does-not-sign note); a CA key can also be loaded on its
-		own just to inspect it. Public keys only, a private key is
-		refused. Pure wire-format parse (CryptX); nothing uploaded or
-		stored. Shares ENABLE_SSH_KEY, HTTPS-only
+  What it does: Decode an OpenSSH certificate (*-cert-v01@openssh.com, user or
+		host): subject key, signing CA key, principals, validity,
+		options and extensions; verifies the signature and optionally
+		checks the CA against your trusted CA keys. Shares
+		ENABLE_SSH_KEY, HTTPS only
+
+  Tile: Check a live server
+  What it does: Open a TLS connection to host:port and inspect the chain the
+		server actually serves; optionally enumerate supported protocols
+		& ciphers (opt-in)
+
+  Tile: SSH cipher test
+  What it does: Connect to an SSH server and rate the host-key, key-exchange,
+		cipher and MAC algorithms it offers as good / legacy / weak,
+		with grouped security notes and an optional PDF report. Reads
+		the cleartext handshake only; off by default (SSH_AUDIT_ENABLE),
+		HTTPS only
 
   Tile: Trust Store Viewer
   What it does: Browse the public root stores (incl. distrusted) and your
@@ -128,13 +113,6 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
   Tile: Cached CA Viewer
   What it does: Browse the harvested intermediates/roots used to complete
 		chains; view any cert, download PEM
-
-  Tile: JWK / JWKS
-  What it does: Inspect a JSON Web Key or key set — type, curve/RSA size,
-		exponent, use/alg/kid/key_ops, RFC 7638 thumbprint,
-		private/secret detection, and any embedded x5c chain decoded +
-		trust-checked with an exact-SPKI certificate binding and
-		x5t/x5t#S256 verification (needs JSON::PP)
 
   Tile: Reference data
   What it does: Health of the reference data the refresh scripts download (CT
@@ -159,7 +137,8 @@ Input & formats
   one or more files (.pem, .crt, .cer, .der, .key, .p7, .p7b, .p7c, .crl, …).
 - PEM, binary DER and PKCS#7 are all accepted; binary DER and PKCS#7 bundles are
   converted to PEM automatically (binary must be uploaded as a file, not
-  pasted).
+  pasted). A binary OCSP response, public key or DH / EC parameter file is
+  recognised too.
 - Cisco configurations — the Cisco config tile unpacks certificates stored as
   hex DER in a Cisco IOS / IOS-XE / ASA configuration (the blocks under crypto
   pki/ca certificate chain, ending at quit) and feeds them through the same
@@ -168,9 +147,14 @@ Input & formats
 - Many blocks at once — any number of PEM blocks pasted together; text outside
   the BEGIN/END markers is ignored.
 - Wrong-ecosystem hints — pasting an OpenSSH key (an OPENSSH PRIVATE KEY block
-  or an authorized_keys public line) or a JWK/JWKS into the main decoder returns
-  a tailored pointer ("this is an SSH key, not X.509" / "use the JWK tile")
-  instead of a bare "no PEM block" message.
+  or an authorized_keys public line), a JWK/JWKS, a JWT or an OpenPGP key into
+  the main decoder returns a tailored pointer ("this is an SSH key, not X.509" /
+  "use the JWK tile" / "use the JWT / JWS decoder" / "use OpenPGP keys &
+  signatures") instead of a bare "no PEM block" message.
+- Sample files — the package's test-cert/ directory holds throwaway public keys,
+  parameters, OCSP responses, tokens and OpenPGP keys and signatures to try the
+  tools with; test-cert/README.md (also as HTML and plain text) lists the
+  expected results.
 - Upload size shown and enforced — every upload form states the maximum size
   (MAX_POST) and a client-side guard blocks an oversize file before it is sent,
   with an inline message instead of the web server's bare 413 page.
@@ -206,8 +190,29 @@ What it decodes
   AIA pill for an issuer retrieved from its caIssuers URL to complete a chain.
 - CSRs (PKCS#10) — subject, key algorithm/size, signature algorithm, requested
   extensions, and a self-signature check.
-- Private keys — type, size/curve and public parameters only (the private scalar
-  is never shown); processed over HTTPS only.
+- Private keys — RSA, EC, DSA and, in PKCS#8, Ed25519 / Ed448 / X25519 / X448:
+  type, size/curve and public parameters only (the private scalar is never
+  shown); processed over HTTPS only.
+- Public keys — PUBLIC KEY (SPKI) and RSA PUBLIC KEY (PKCS#1) blocks or DER
+  files: RSA, RSA-PSS, EC (named or explicit curve), DSA, Ed25519, Ed448,
+  X25519, X448 — type, size, public values, SPKI SHA-256 and pin, with warnings
+  for weak sizes, DSA, explicit or small curves and a key of the wrong length.
+- TRUSTED CERTIFICATE — OpenSSL's certificate-plus-trust-settings form is
+  decoded like any certificate, with its trusted / rejected uses, alias and key
+  ID shown (and marked as OpenSSL-only).
+- DH / X9.42 DH / EC parameters — prime size and generator, the known group (RFC
+  7919 ffdhe, RFC 3526 / 2409 MODP, RFC 5114), a safe-prime check for an unknown
+  prime, the X9.42 subgroup order, the generator, the named curve or explicit
+  parameters; warnings for groups below 2048 bits (broken up to 768, Logjam up
+  to 1024), unsafe primes, RFC 5114 groups and explicit curves.
+- OCSP responses — a saved response (PEM OCSP RESPONSE or DER): status,
+  responder, producedAt, each certificate's status (good / revoked with reason /
+  unknown), this / next update with freshness, nonce; matched to the
+  certificates in the input and signature-verified against the issuing CA or an
+  authorised delegated responder (OCSP Signing EKU, valid at producedAt, issued
+  by that CA; carried in the response or given in the input). A response from a
+  CA of the same name with another key is NOT AUTHORISED, and a CA certificate
+  supplied only by the response is no anchor.
 - CRLs — issuer, this/next-update, current-or-superseded status, revoked count,
   a sample of revoked serials and their reason codes. Binary DER and PEM CRLs
   are both accepted (upload a .crl/.der file; the picker lists .crl). The
@@ -341,8 +346,11 @@ Validation & checks
 - Validity-period warning by issue date — the max leaf lifetime cap (825 → 398 →
   200 → 100 → 47 days) is applied as a schedule keyed on the certificate's
   notBefore; internal (non-public) certs are exempt with a note.
-- Key / request matcher — when a cert, key and/or CSR are pasted together,
-  reports whether they share a public key (cert↔key, cert↔CSR, key↔CSR).
+- Key / request matcher — when a cert, private key, public key and/or CSR are
+  pasted together, reports whether they share a public key (cert↔key, cert↔CSR,
+  key↔CSR, and each public key against the others). A match shows the SPKI pin
+  both have; every box shows its own pin, and the section prints the openssl
+  commands to check it outside the tool.
 - Intercepting-proxy detection — flags certificates minted by a configured
   TLS-inspection proxy with a prominent banner, in every flow.
 
@@ -423,6 +431,93 @@ JWK / JWKS viewer
   characters where standard base64 is required, a non-base64 character, or a
   truncated DER structure) rather than a generic error. x5u is shown but not
   fetched.
+
+--------------------------------------------------------------------------------
+
+JWT / JWS decoder
+=================
+
+(On by default — ENABLE_JWT, set 0 to hide. Needs JSON::PP and CryptX. Nothing
+is fetched or stored; no PDF report, since a valid token is a credential.)
+
+- Paste one or more tokens: compact JWS / JWT (one per line, an Authorization:
+  Bearer prefix is dropped) or the JSON serialization (flattened, or general
+  with several signatures). A JWE shows its header only.
+- Header — algorithm described and rated, typ, cty, kid (found or not in your
+  keys), jku / x5u (shown, never fetched), x5c, crit, raw JSON.
+- Claims — every claim with its meaning (registered, OpenID Connect, OAuth,
+  Entra ID); exp / nbf / iat and other times as date and relative time, checked
+  against the clock with 60 s of skew; a time claim that is not a NumericDate is
+  marked.
+- Signature verification — HS256/384/512, RS256/384/512, PS256/384/512,
+  ES256/384/512, ES256K, EdDSA (Ed25519, Ed448) with a JWK / JWKS (picked by
+  kid), a PEM public key, a certificate, or the token's own x5c / jwk (flagged:
+  it proves nothing by itself). HMAC tokens with a secret entered over HTTPS
+  only, never shown or stored. Private and symmetric JWKs are refused in the key
+  field.
+- Assessment — VALID, EXPIRED, NOT YET VALID, FAILED, NOT CHECKED, UNSECURED,
+  with the signature, algorithm, time and lifetime.
+- Security notes — alg: none (also as None / NONE), no exp, a time claim that is
+  not a NumericDate, lifetime over 24 h, expired or not yet valid, HMAC secret
+  shorter than the hash, RSA below 2048 bits, token alg differing from the key's
+  alg, jku / x5u present, a crit list, key taken from the token.
+- Untrusted input — header and claim values are shown as text whatever their
+  JSON type; at most 20 tokens per request.
+- An x5c chain is decoded and trust-checked like a pasted certificate.
+
+--------------------------------------------------------------------------------
+
+OpenPGP keys & signatures
+=========================
+
+(On by default — ENABLE_OPENPGP, set 0 to hide. Needs CryptX; no gpg on the
+server. Not HTTPS-gated: public keys only, no key-server lookups. Up to 50 keys
+per request — PGP_MAX_KEY_COUNT, 1 to 250.)
+
+- Paste or upload one or more OpenPGP public keys - ASCII armour or binary
+  (.asc, .gpg, .pgp, .key), as exported by GnuPG, Sequoia, OpenPGP.js or PGP.
+  Key versions 4 (RFC 4880) and 6 (RFC 9580); v3 and v5 keys are shown too.
+- Primary key — algorithm and size (RSA, DSA, ElGamal, ECDSA / ECDH on NIST and
+  brainpool curves, EdDSA, Ed25519 / Ed448, X25519 / X448), fingerprint (v4
+  SHA-1, v6 SHA-256) with copy button, long key ID, creation, expiry, status and
+  usage.
+- User IDs, subkeys and preferences — each user ID with its self-signature and
+  status (valid / revoked / invalid); each subkey with fingerprint, usage,
+  expiry, binding signature and, for signing subkeys, the back-signature;
+  preferred ciphers, hashes, compression, AEAD modes and features.
+- Self-signature verification — every direct-key signature, user-ID
+  certification, subkey binding, back-signature and revocation is verified with
+  the primary key (RSA, DSA, ECDSA, EdDSA, Ed25519, Ed448). Unverified bindings
+  do not count; revocations count only when they verify.
+- Certifications by other keys are listed (signer, type, date, algorithm) but
+  not verified, as the signers' keys are not in the input.
+- Rating and security notes — an overall assessment (GOOD, LEGACY, WEAK,
+  EXPIRED, REVOKED, NOT VALID) and grouped notes with affected items, solution
+  and references: small RSA / DSA keys, SHA-1 or MD5 self-signatures, signatures
+  that do not verify, a missing back-signature, cipher preferences without AES,
+  legacy DSA / ElGamal, obsolete v3 keys, a key with no expiry, key flags or
+  features.
+- Packet structure of the key, always shown: offset, tag, length and content of
+  every packet.
+- Signature verification — optionally verify a detached signature (.asc / .sig,
+  with the signed file, which is hashed and never stored) or a cleartext-signed
+  message (SHA256SUMS.asc, InRelease): v4 and v6, binary and text mode (line
+  endings do not matter). The signer is found by issuer fingerprint or key ID
+  among the keys given; the key must have been able to sign at that time (Sign
+  flag, subkey binding and back-signature, not expired, not revoked). Verdicts
+  VALID, FAILED, NOT VALID, EXPIRED, WEAK (SHA-1 / MD5 / RIPEMD-160, or a key
+  below 112-bit security) or NOT CHECKED, with the signed data (name, size,
+  SHA-256, or the signed text) and security notes. Inline-signed or encrypted
+  messages are named and refused.
+- RFC 9580 verifier rules — refused even when the signature value is correct: a
+  cleartext message with a header line other than Hash: before the text (not
+  covered by the signature), a signature version that does not fit the key
+  version, a missing creation time, an unknown critical subpacket, and a hash
+  shorter than the key requires. At most 20 signatures per request.
+- PDF report of the whole decode, signatures included
+  (openpgp-report-<key-id>.pdf).
+- Secret keys refused - a PRIVATE KEY BLOCK or binary secret-key packet is not
+  processed or stored; the page says how to export the public key.
 
 --------------------------------------------------------------------------------
 
@@ -525,6 +620,121 @@ CMS / PKCS#7 decoder
   the live-server, PFX/JKS, cached-CA and AIA views) carries an Open in decoder
   button that re-posts it into the main decoder with trust validation on, for a
   full decode + trust/revocation check in one click.
+
+--------------------------------------------------------------------------------
+
+SSH Key-tools
+=============
+
+(On by default — ENABLE_SSH_KEY, set 0 to hide. HTTPS only. Needs CryptX; no
+ssh-keygen or puttygen is called.)
+
+Three boxes: Decode key, Generate a new key, Convert an existing key.
+
+- Key types — RSA (2048 / 3072 / 4096), DSA (ssh-dss, 1024 bit), ECDSA (nistp256
+  / nistp384 / nistp521), Ed25519 and Ed448.
+- Formats — OpenSSH public lines, RFC 4716 / SSH2 public keys, openssh-key-v1,
+  PEM (PKCS#8 / PKCS#1 / SEC1) and PuTTY .ppk version 2 and 3.
+- Decode — inspects a public or private key, uploaded or pasted: format, key
+  type, size, comment, whether the private half is present, encryption cipher
+  and key derivation, the PuTTY Private-MAC verdict, SHA256 and MD5 fingerprints
+  and the authorized_keys line (one click to copy). The public parameters come
+  from the cleartext public part, so an encrypted key is inspected without its
+  passphrase. Several pasted public keys are each decoded into their own box.
+- Key-strength rating — good / legacy / weak with the symmetric-equivalent
+  security bits (NIST SP 800-57); an RSA key carries a note about the deprecated
+  SHA-1 ssh-rsa signature algorithm.
+- FIDO / security keys — sk-ssh-ed25519@openssh.com and
+  sk-ecdsa-sha2-nistp256@openssh.com keys are labelled -SK (FIDO), rated by the
+  underlying curve, and show the FIDO application string; an unencrypted id_*_sk
+  file also shows the touch / user-verification flags (it holds a key handle,
+  not a private scalar).
+- Generate — default type RSA 4096, with a dated key-type advisory and the
+  options that depend on the type (RSA size, ECDSA curve, Ed25519 / Ed448).
+  Output: OpenSSH private and public key and a PuTTY .ppk (v3 by default, v2
+  selectable), with an optional passphrase. Legacy or OpenSSH-unsupported types
+  (DSA, Ed448) carry a warning.
+- Convert — a .ppk (v2 / v3) or an OpenSSH / PEM private key into the other
+  format. The output passphrase may differ from the input, so the same flow
+  sets, changes or removes a passphrase. A decoded private key can be handed
+  straight to the converter (Convert this key).
+- Key handling — generated and converted keys are held server-side only as
+  ciphertext in a token bundle, streamed with Cache-Control: no-store and
+  discarded after CONV_BUNDLE_TTL; the page shows the remaining time.
+- PPK v3 encryption uses Crypt::Argon2; without that module an encrypted v3
+  request is written as an encrypted v2 file.
+
+--------------------------------------------------------------------------------
+
+SSH cipher test (server audit)
+==============================
+
+(Opt-in — SSH_AUDIT_ENABLE, off by default. HTTPS only. Pure Perl; no ssh-audit
+or Python at run time.)
+
+- Connects to an SSH server and rates the algorithms it offers: host-key,
+  key-exchange, cipher and MAC for SSHv2, the cipher set for SSHv1, each as good
+  / legacy / weak with the reason. An algorithm the table does not know is shown
+  as unrated, never as good.
+- Handshake only — reads the banner and KEXINIT (or the SSHv1 public-key
+  packet). No key exchange is completed, nothing is encrypted and no login is
+  attempted.
+- SSH versions and host keys — a Supported SSH versions line names each version
+  with its host-key type and size; a dual-stack SSH-1.99 host is shown as
+  separate SSHv2 and SSHv1 sections. SSHv1 is always rated weak.
+- Grouped security notes — the offered algorithms grouped by the weakness they
+  share (NIST P-curves, SHA-1, Triple-DES, CBC mode, RC4, MD5 MACs,
+  encrypt-and-MAC, the 1024-bit Diffie-Hellman group), each with a description,
+  the affected algorithms, a fix and references. Advisory; the result stays
+  driven by the per-algorithm ratings.
+- PDF report (with PDF::API2) — target, banner, versions, host key, the rated
+  algorithm tables and the security notes.
+- Rating list — the complete ratings table, grouped by category, on its own
+  page.
+- Targeting for internal hosts — RFC 1918 and IPv6 ULA addresses are allowed;
+  loopback, link-local (incl. cloud metadata), multicast, broadcast and reserved
+  ranges are always blocked. A host name is resolved first and the connection is
+  pinned to the validated address. Optional allow-list (SSH_AUDIT_TARGET_CIDRS)
+  and extra block list (SSH_AUDIT_BLOCK_EXTRA).
+- Port allow-list SSH_AUDIT_PORTS (ports and N-M ranges, default 22) and connect
+  / read timeouts.
+- Ratings data — derived from ssh-audit (MIT). The table ships with the tool and
+  is refreshed by gen_ssh_audit_db.pl; the Reference data page shows the age of
+  the last refresh.
+
+--------------------------------------------------------------------------------
+
+SSH Cert-tools
+==============
+
+(Shares ENABLE_SSH_KEY. HTTPS only. Pure wire-format parse with CryptX; nothing
+is stored.)
+
+- Decodes an OpenSSH certificate (-cert-v01@openssh.com, e.g. an id_-cert.pub)
+  from a pasted line, an RFC 4716 block or a bare base64 blob. Every key family:
+  RSA, DSA, ECDSA nistp256 / 384 / 521, Ed25519, Ed448 and the sk-* variants;
+  user and host certificates.
+- Fields — certificate type and role, serial (exact 64 bit), key id, principals,
+  validity window with a current valid / not yet valid / expired status,
+  critical options (with the force-command / source-address payload) and
+  extensions. A name OpenSSH does not define is flagged unknown and shown as
+  hex.
+- Subject key and CA key — type and size, the key parameters, SHA256 and MD5
+  fingerprints and the authorized_keys form (one click to copy, incl. the CA's
+  @cert-authority line).
+- Rating — the subject key, the CA key and the certificate's signature algorithm
+  are rated good / legacy / weak; a SHA-1 ssh-rsa CA signature is flagged. An
+  overall assessment combines the ratings with the validity state.
+- Signature verification against the embedded CA key (Ed25519, Ed448, RSA with
+  ssh-rsa / rsa-sha2-256 / rsa-sha2-512, ECDSA). The result states that this
+  proves only that the CA key signed the certificate, not that the CA is
+  trusted.
+- Optional trusted-CA check — paste or upload trusted CA public keys
+  (authorized_keys, TrustedUserCAKeys, a known_hosts @cert-authority line or an
+  RFC 4716 block). The signing CA is matched on the exact key blob and reported
+  as in your trusted set or unknown CA; the CA key is shown in a CA key decoded
+  section. A CA key can be loaded on its own to inspect it. A private key is
+  refused.
 
 --------------------------------------------------------------------------------
 
@@ -632,7 +842,9 @@ Security highlights
 ===================
 
 - Private keys handled over HTTPS only; the private scalar is never displayed,
-  and PEM and PFX inputs are never mixed.
+  and PEM and PFX inputs are never mixed. The OpenPGP tool refuses secret keys
+  outright; the JWT decoder refuses private and symmetric keys in its key field
+  and takes an HMAC secret over HTTPS only, never echoing it.
 - Trust is decided only by the configured trust stores and your enterprise
   anchors — the completion cache is never a trust anchor.
 - Pure-Perl trust validation (no shelling out to openssl verify).
@@ -657,5 +869,7 @@ Helper scripts
 
 - prime_trust.pl — download/refresh the vendor trust bundles, seed the CA cache,
   optionally e-mail a summary.
+- gen_ssh_audit_db.pl — build/refresh the SSH algorithm ratings table from
+  ssh-audit's database, optionally e-mail a summary.
 - imageconvert.pl — embed a logo/image into the UI.
 - render-doc.pl — render the Markdown docs to HTML + plain text.

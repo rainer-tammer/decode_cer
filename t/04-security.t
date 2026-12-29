@@ -2,6 +2,7 @@
 # t/04-security.t - unit tests for the hardening added for the security audit:
 #   F-02  SSRF guard  (_ip_is_blocked / _looks_like_ip / url_is_safe)
 #   F-01  server-side conversion bundle (conv_rand_token / store / load)
+#   F-03  chain diagram: label whitelist (chain_label) and the Mermaid switches
 #
 use strict;
 use warnings;
@@ -129,6 +130,44 @@ SKIP: {
         'conv_bundle_load: malformed token -> undef' );
     is( conv_bundle_load( 'f' x 32 ), undef,
         'conv_bundle_load: unknown token -> undef' );
+}
+
+#--- F-03: what a certificate name can put into the chain diagram ------------
+# The diagram source is built from certificate names. chain_label reduces a
+# name to letters, digits, space and . _ * @ - so that no Mermaid syntax and
+# no markup survives; the bootstrap also turns Mermaid's HTML labels off.
+main::load_decls('sub chain_label');
+{
+  for my $n ( '<svg/onload=x>', '"]); click c1 call alert(1)',
+              '%%{init:{"securityLevel":"loose"}}%%', "a\nc1-->c2", 'x|y|', 'a`b#quot;c',
+              '[[x]] {{y}} ((z))', "\x{fc}ml\x{e4}ut &amp; <b>", "tab\there;semi" )
+  {
+    my $l = chain_label($n);
+    like( $l, qr/\A[A-Za-z0-9 ._*\@\-]+\z/, 'chain_label keeps only harmless characters: ' . $l );
+  }
+  is( chain_label('www.acme.com'),   'www.acme.com',  'chain_label: host name unchanged' );
+  is( chain_label('*.acme.com'),     '*.acme.com',    'chain_label: wildcard name unchanged' );
+  is( chain_label('Acme Root CA - G2'), 'Acme Root CA - G2', 'chain_label: CA name unchanged' );
+  is( chain_label(undef),            '(no CN)',       'chain_label: undef' );
+  is( chain_label('<>"'),            '(no CN)',       'chain_label: nothing left' );
+
+  my $src  = main::tool_src();
+  my ($init) = $src =~ /(mermaid\.initialize\(\{.*?\}\);)/s;
+  ok( defined $init, 'chain diagram bootstrap found' );
+  like( $init, qr/securityLevel:'strict'/, 'Mermaid runs in strict mode' );
+  # mermaid 11+ reads the global key; with only flowchart.htmlLabels set it
+  # draws node labels as HTML inside a <foreignObject>.
+  like( $init, qr/securityLevel:'strict',\s*htmlLabels:false/, 'HTML labels off (global key, mermaid 11+)' );
+  like( $init, qr/flowchart:\{\s*htmlLabels:false/,            'HTML labels off (flowchart key, older releases)' );
+  like( $init, qr/startOnLoad:false/, 'diagram is drawn on request only' );
+
+  # Mermaid gives the outermost <g> of a flowchart the class "root". A node
+  # class of that name styles the whole diagram (a curved edge gets filled).
+  unlike( $src, qr/classDef root\b/,          'no node class named "root"' );
+  unlike( $src, qr/'root'\s+for \@roots/,     'root certificates do not get the class "root"' );
+  like(   $src, qr/classDef rootca fill:/,    'root certificates have the class "rootca"' );
+  like(   $src, qr/classDef default fill:/,   'intermediate CAs are styled explicitly' );
+  like(   $src, qr/linkStyle default stroke:#1a7f37,fill:none;/, 'edges are styled explicitly and not filled' );
 }
 
 done_testing();

@@ -1,22 +1,34 @@
 #!/usr/bin/perl
-#-------------------------------------------------------------------------#
-# crl_proxy_test.pl - fetch a CRL through an HTTP proxy and                #
-#                     (optionally) parse it / check one serial.            #
-#                                                                         #
-# Usage:  perl crl_proxy_test.pl <crl-url> [serial-decimal-or-0xHEX]      #
-# Proxy:  edit $PROXY below, or set the http_proxy / https_proxy env vars #
-#                                                                         #
-# Author : Rainer Tammer                                                  #
-# Copyright (C) 2026 by Rainer Tammer.                                    #
-#                                                                         #
-# This program is free software: you can redistribute it and/or modify    #
-# it under the terms of the GNU General Public License as published by    #
-# the Free Software Foundation, either version 3 of the License, or       #
-# (at your option) any later version.  This program is distributed        #
-# WITHOUT ANY WARRANTY; see the GNU General Public License for details.   #
-# You should have received a copy of the GNU General Public License       #
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.  #
-#-------------------------------------------------------------------------#
+#------------------------------------------------------------------------------#
+# Author : Rainer Tammer                                                       #
+# e-mail : tammer@tammer.net                                                   #
+# File   : crl_proxy_test.pl                                                   #
+# Purpose: - fetch a CRL through an HTTP proxy                                 #
+#          - optionally parse it and check one serial                          #
+# See CHANGELOG.md for the release history.                                    #
+#                                                                              #
+# Copyright (C) 2026 by Rainer Tammer.                                         #
+#                                                                              #
+# This program is free software: you can redistribute it and/or modify it      #
+# under the terms of the GNU General Public License as published by the Free   #
+# Software Foundation, either version 3 of the License, or (at your option)    #
+# any later version.                                                           #
+#                                                                              #
+# This program is distributed in the hope that it will be useful, but WITHOUT  #
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or        #
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for    #
+# more details.                                                                #
+#                                                                              #
+# You should have received a copy of the GNU General Public License along with #
+# this program.  If not, see <https://www.gnu.org/licenses/>.                  #
+#------------------------------------------------------------------------------#
+
+# crl_proxy_test.pl - fetch a CRL through an HTTP proxy and
+#                     (optionally) parse it / check one serial.
+#
+# Usage:  perl crl_proxy_test.pl <crl-url> [serial-decimal-or-0xHEX]
+# Proxy:  edit $PROXY below, or set the http_proxy / https_proxy env vars
+
 use strict;
 use warnings;
 use LWP::UserAgent ();

@@ -1,4 +1,4 @@
-decode_cer version 1.4.8
+decode_cer version 1.4.9
 
 decode_cer internals (DEVELOPER.md)
 ===================================
@@ -17,10 +17,11 @@ for people changing decode_cer.mpl.
 
 decode_cer is a self-hosted certificate inspection toolbox. One Perl script,
 decode_cer.mpl, serves every screen: a certificate/CSR/CRL/key decoder, a CMS
-inspector, a CSR generator, PFX and JKS handling, a JWK viewer, a live-server
-TLS check, trust-store and cached-CA browsers, and a glossary. A companion
-script, prime_trust.pl, runs offline (cron) to download and verify the reference
-data the web tool reads (root stores, CT log list, Mozilla TLS policy).
+inspector, a CSR generator, PFX and JKS handling, a JWK viewer, a JWT / JWS
+decoder, an OpenPGP key and signature tool, a live-server TLS check, trust-store
+and cached-CA browsers, and a glossary. A companion script, prime_trust.pl, runs
+offline (cron) to download and verify the reference data the web tool reads
+(root stores, CT log list, Mozilla TLS policy).
 
 Design constraints that shape everything below:
 
@@ -58,9 +59,12 @@ Design constraints that shape everything below:
     *.md / *.html / *    docs: Markdown source, rendered HTML, plain-text fallback
 
 The .md file is the source of truth for each document. make doc renders it to
-<name>.html (for the in-app Help page) and a plain-text <name> fallback.
-README.md is additionally the single source for the flow diagrams; the A3 PDFs
-under help/ are generated from its mermaid blocks by make help-pdf and
+<name>.html (for the in-app Help page) and a plain-text <name> fallback. In the
+HTML the title and the first paragraph form the page header; whatever else
+stands before the first ## heading is rendered at the top of the content, ahead
+of the numbered sections (a one-line Author: paragraph is left to the page
+footer). README.md is additionally the single source for the flow diagrams; the
+A3 PDFs under help/ are generated from its mermaid blocks by make help-pdf and
 committed. The CLI syntax (railroad) diagrams come from railroad fences (naming
 a pre-built SVG): tools/gen-syntax-diagrams.py builds them into
 tools/syntax-cache/*.svg (committed, so make doc needs no extra dependency), and
@@ -78,7 +82,10 @@ Two facts about that runtime drive the structure of the file:
    named outer sub that closed over file-scoped lexicals would trigger the
    "variable will not stay shared" warning and leak state between requests. So
    the request logic lives at file scope, and the helper functions it calls are
-   the subs.
+   the subs. For the same reason a variable that a sub uses is declared with
+   our, never with a file-scoped my: ModPerl::Registry wraps the whole script in
+   a sub, so each of its named subs would keep the my variable of the first
+   request (t/113-modperl-closure.t).
 
 1. The interpreter persists between requests. Any state left in a package global
    outlives the request under mod_perl. The code treats that as a hazard:
@@ -111,10 +118,10 @@ function lives and what it returns.
   dispatch calls directly: decode_one, decode_csr, decode_crl, cms_summary,
   rfc5280_validate, resolve_chain, render_chain, crl_status, ocsp_check.
 - _page / *_section / _form_: output producers. cms_decode_page,
-  jwk_decode_page, csr_form_page render a whole page and exit. trust_section,
-  ocsp_section, tls_enum_section, decode_chain_section render one block within a
-  page. _form_decode, _form_cms, _form_cisco, _form_online, _form_truststore
-  render the input form for a tool.
+  jwk_decode_page, jwt_decode_page, pgp_decode_page, csr_form_page render a
+  whole page and exit. trust_section, ocsp_section, tls_enum_section,
+  decode_chain_section render one block within a page. _form_decode, _form_cms,
+  _form_cisco, _form_online, _form_truststore render the input form for a tool.
 - Subsystem prefixes group related helpers:
   - _cert_* read a field out of a certificate DER (_cert_san, _cert_eku_set,
     _cert_ku_bits, _cert_policies, _cert_self_issued, _cert_sig_algid).
@@ -130,10 +137,76 @@ function lives and what it returns.
     _cms_recipient, _cms_signing_time).
   - _csr_* are CSR build/validate/mail (_csr_write_cnf, _csr_newkey,
     _csr_san_ok, _csr_mail_issue_token).
+  - _pgp_* are the OpenPGP keys & signatures tool (_pgp_packets, _pgp_parse_key,
+    _pgp_parse_sig, _pgp_verify, _pgp_evaluate, _pgp_issues, and for signatures
+    pgp_parse_sigs, _pgp_sig_evaluate). _pgp_verify is the one place that
+    decides whether a signature is acceptable (version pairing, creation time,
+    hash size, the signature value), for self-signatures and document signatures
+    alike.
+  - _jwt_ / _jws_ are the JWT / JWS decoder (_jwt_tokens, _jwt_keys,
+    _jwt_evaluate, _jws_verify, _jwt_render).
+  - _spki_, _pubkey_, _ocsp_ (response side), _cert_aux_ and decode_pubkey /
+    decode_dhparams / decode_ecparams / decode_ocsp_resp are the newer
+    Decode-box block types; _der_items lists the TLVs of a DER structure on top
+    of _tlv.
   - _jwk_, _tls_/tls_, _cipher_, _jks_, _pfx_/make_pfx, _ocsp_/ocsp_, _crl_/crl_
     follow the same idea for their areas.
   - _ip_, _ln_ (local-network packing), _dn_ (distinguished names), _der_ (raw
     DER primitives) are low-level utilities.
+
+4.1.1 Function header
+---------------------
+
+Every function of decode_cer.mpl and of the helper scripts (prime_trust.pl,
+render-doc.pl, tools/gen_ssh_audit_db.pl, diag_cache.pl, imageconvert.pl,
+jks_probe.pl, Makefile.PL) carries a header box directly in front of its
+definition:
+
+    #------------------------------------------------------------------------------#
+    # function name: _parse_menu()                                                 #
+    #                                                                              #
+    # Parse the one-line MENU value into a list of [ label, url ] (max 5), the     #
+    # same shape as the hard-coded @menu default.                                  #
+    #------------------------------------------------------------------------------#
+    sub _parse_menu
+
+- The first line is always # function name: <name>().
+- One boxed blank line separates the name from the prose.
+- The prose says what the function does (inputs and return value where they are
+  not obvious). It is hard-wrapped so that every line ends with the trailing #
+  in column 80.
+- A comment that describes a whole group of functions stays a plain comment
+  above the first box; it is not a substitute for the box.
+
+t/106-function-headers.t enforces the form for all of these files and that the
+name in the box is the name of the sub that follows (a sub inside a package
+block may carry its package, e.g. MY::test in Makefile.PL). That is what stops a
+description from ending up in front of the wrong function when a helper is
+inserted between a comment and its sub.
+
+4.1.2 Top comment
+-----------------
+
+Every Perl script (decode_cer.mpl, the helper scripts above and
+crl_proxy_test.pl) opens, right after the shebang, with the same 80-column box:
+
+    #------------------------------------------------------------------------------#
+    # Author : Rainer Tammer                                                       #
+    # e-mail : tammer@tammer.net                                                   #
+    # File   : prime_trust.pl                                                      #
+    # Purpose: - prime the decode_cer.mpl trust stores (Mozilla, Chrome,           #
+    #            Microsoft, Apple) and the chain-completion CA cache               #
+    #          - optionally e-mail a summary of the run                            #
+    # See CHANGELOG.md for the release history.                                    #
+    #                                                                              #
+    # Copyright (C) 2026 by Rainer Tammer.                                         #
+    #                                                                              #
+    # This program is free software: ... (the full GPLv3 notice, three paragraphs) #
+    #------------------------------------------------------------------------------#
+
+A longer description of the script (usage, cron examples) follows below the box
+as a plain comment. t/107-top-comment.t checks the box, the file name and the
+complete licence text.
 
 4.2 Variables
 -------------
@@ -152,7 +225,10 @@ function lives and what it returns.
     Crypt::Mode::CBC/Crypt::Mac::HMAC/Crypt::PRNG) and _ssh_have_argon2()
     (Crypt::Argon2, required for PuTTY PPK v3 encryption; without it an
     encrypted v3 request degrades to v2). Both are memoised ($_SSH_HAVE,
-    $_SSH_ARGON2).
+    $_SSH_ARGON2). The OpenPGP keys & signatures tool has its own lazy probe,
+    _pgp_have() (needs $ENABLE_OPENPGP and the Crypt::Digest hashes), memoised
+    in $_PGP_HAVE; the JWT / JWS decoder's _jwt_have() needs $ENABLE_JWT,
+    $HAVE_JSON and $HAVE_PK.
   - Request-scoped globals, marked with a comment "request-scoped" at their
     declaration: $CHECK_HOST, $IDENTITY_STRICT, $CHECK_PURPOSE, $VALIDATE_TRUST,
     $REQ_TOOL, $REQ_WRITE_OK, %OCSP_MEM, @REQ_CERT_DERS, $AIA_WANTED,
@@ -456,6 +532,40 @@ silently change existing verdicts).
   Entry point(s): jwk_decode_page, _render_jwk_key, _jwk_spki, _jwk_matches_cert
   Notes: x5c re-enters decode_one
 
+  Area: Decode box: public keys, parameters, OCSP
+  Entry point(s): extract_pubkey_blocks / decode_pubkey (_spki_info,
+		  _pkcs1_pub_to_spki), extract_param_blocks / decode_dhparams /
+		  decode_ecparams (%DH_KNOWN_GROUP keyed on SHA-256 of p),
+		  extract_ocsp_blocks / decode_ocsp_resp (_ocsp_resp_parse,
+		  _ocsp_match_cert, _ocsp_signer_check), _cert_aux_parse /
+		  _cert_aux_rows, _der_kind
+  Notes: extract_blocks turns a TRUSTED CERTIFICATE into a plain CERTIFICATE and
+	 keeps its trust settings in the request-scoped %REQ_CERT_AUX for
+	 decode_one; _der_kind recognises uploaded binary OCSP / SPKI / PKCS#1 /
+	 DH / EC files in Perl before normalize_blob's openssl tries; OCSP
+	 signatures reuse %SIGALG and cert_pubkey
+
+  Area: JWT / JWS decoder
+  Entry point(s): jwt_decode_page, _jwt_tokens, _jwt_keys, _jwt_evaluate,
+		  _jws_key_fits, _jws_verify, _jwt_render
+  Notes: %JWS_ALG maps each alg to family, hash and description; keys become
+	 SPKI DER (_jwk_spki, _pubkey_block_spki, _spki_from_cert_der) and are
+	 checked with CryptX; the HMAC secret is read only over HTTPS; an x5c
+	 chain re-enters decode_one + chain_controls like the JWK tool; no PDF
+	 by design
+
+  Area: OpenPGP keys & signatures
+  Entry point(s): pgp_decode_page, pgp_parse_input, pgp_parse_sigs,
+		  _pgp_sig_evaluate, _pgp_render_sig, _pgp_dearmor,
+		  _pgp_packets, _pgp_group, _pgp_verify / _pgp_pk_verify,
+		  _pgp_evaluate, _pgp_assessment, _pgp_issues, _pgp_render_key,
+		  pgp_report_pdf
+  Notes: pure Perl + CryptX, no gpg; public keys only (_pgp_group refuses tag 5
+	 / 7); _pgp_evaluate decides which user IDs, subkeys and revocations
+	 count from the verified self-signatures; the security notes reuse
+	 _issue_notes_section; the PDF is served through the shared ?pdf= token
+	 with its own pdf_name
+
   Area: Download
   Entry point(s): handle_download, stream_download, conv_bundle_*
   Notes: token-bundled file downloads
@@ -558,6 +668,15 @@ Output is assembled as HTML strings, not through a template engine.
   <h1>; every result or error page prints _result_header($query, $title), which
   is the <h1> followed by _result_topnav (New query + ← Tools). The launcher is
   the only other page with an <h1>.
+- _tool_form_again, _tool_unavailable: the two answers that are not a result. A
+  submission that cannot be run (empty, or input that was refused) gets
+  _tool_form_again($query, $tool, $level, $html): _tool_topnav, a warn or error
+  banner, the tool's form and page_foot(new_query => 0). A tool that cannot run
+  on this server gets _tool_unavailable($query, $tool, $msg): _tool_topnav, an
+  error banner and the page foot, no form. Only the shared helpers print New
+  query (_result_topnav, page_foot, chain_controls); t/43-tiles.t checks that no
+  page adds its own. The order of _tool_defs is the tile order (files, other
+  formats, live checks, reference) and is fixed by the same test.
 - _form_action: every start_form / start_multipart_form passes -action =>
   _form_action(). Without it CGI.pm falls back to self_url when REQUEST_URI is
   unset and writes all posted fields into the form's action URL.
@@ -578,7 +697,19 @@ Output is assembled as HTML strings, not through a template engine.
   explicitly in $LOCAL_NETWORK. Do not add a raw LWP call; route through these.
 - Same-origin write gate. State-changing actions (downloads that write temp
   files, mail) check $REQ_WRITE_OK, set by _same_origin_post, so a cross-origin
-  POST cannot trigger them.
+  POST cannot trigger them. The verdict comes from Sec-Fetch-Site (only
+  same-origin passes), else from the Origin host, else from the Referer host; a
+  POST with none of the three (a script) passes.
+- Splitting text is one forward pass. A request may carry megabytes of text, so
+  never restart a BEGIN.?END pattern at every BEGIN (m//g with a lazy
+  quantifier, or a s/BEGIN.?END// loop) and never write ^\s under /m: on a flood
+  of BEGIN lines whose END never matches, or of blank lines, both take time that
+  grows with the square of the input. Find the BEGIN with a pattern and its END
+  with index() or a second m//g from the same position (extract_blocks,
+  split_pem, _pgp_dearmor, _ssh2_blocks), use [ \t] for indentation, bound what
+  goes into the CryptX key classes (load_pk, _ssh_load_any: one key is under 32
+  KiB), and cap the number of items a page decodes. t/112-input-scaling.t runs
+  each splitter on 300 KB of such text.
 - HTTPS-only tools. Key decode, PFX, JKS and key conversion are gated on
   is_https, because they handle private keys. The tiles for them disappear on
   plain HTTP.
@@ -714,6 +845,15 @@ Fixtures that need certificates generate them with find_openssl, using a
 portable path (CSR + x509 -req -extfile) rather than -addext, because the AIX
 system openssl 1.0.2 lacks -addext.
 
+Fixtures that cannot be made at test time are checked in under t/data/: the
+OpenPGP keys and signatures (made with GnuPG 2.4 and OpenPGP.js 6), the JWT
+tokens (Node jose), and the public keys, parameters and OCSP responses of t/109.
+Tests that read the time out of such fixtures pass a fixed clock ($NOW) instead
+of time(), so they keep passing after the fixtures expire. test-cert/ is
+separate: sample files for trying the tools by hand, not read by any test, with
+the expected results in test-cert/README.md (make doc renders it to
+test-cert/README.html and test-cert/README like the other documents).
+
 14.3 Index of test files
 ------------------------
 
@@ -800,7 +940,10 @@ SPKI & key identity
   Covers: SPKI as CA key-identity; a cross-signed twin shares a fingerprint
 
   File: 19-spki-match
-  Covers: cert / key / CSR match: the same key yields one SPKI SHA-256
+  Covers: cert / key / CSR match: the same key yields one SPKI SHA-256; a match
+	  row shows the shared SPKI pin, equal to what openssl prints for the
+	  certificate and for the key; the PDF match rows carry it in a column
+	  of its own
 
 Trust, chains, hygiene & RFC 5280
 
@@ -815,7 +958,12 @@ Trust, chains, hygiene & RFC 5280
   Covers: primed chrome_distrust.tsv overrides the curated distrust date
 
   File: 14-trust-table
-  Covers: trust_section() per-leaf TRUSTED/UNTRUSTED table across stores
+  Covers: trust_section() per-leaf TRUSTED/UNTRUSTED table across stores; each
+	  row says where its store ends the chain and which cross-certificate it
+	  ignores; the distrust notes come from the stores that trust the
+	  certificate, a supplied chain that only a non-trusting store walked
+	  gets the cross-certificate caution, and the notes and "Chain ends at"
+	  texts reach the PDF report
 
   File: 15-ca-detect
   Covers: _bc_is_ca() CA detection from the basicConstraints DER
@@ -925,7 +1073,7 @@ Online check, TLS & network
   File: 94-proxy-exclude
   Covers: prime_trust.pl --proxy-exclude / LOCAL_NETWORK direct routing
 
-Import / convert tools (JKS, PFX, CMS, CSR, JWK)
+Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 
   File: 05-jks
   Covers: JKS generation helpers (alias sanitise, availability/password guards)
@@ -960,6 +1108,70 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK)
   File: 79-jwk
   Covers: JWK / JWKS viewer (base64url, RFC 7638 thumbprint, sniff, render)
 
+  File: 109-decode-additions
+  Covers: Decode box: public keys (SPKI, PKCS#1; RSA, EC, DSA, Ed25519, X25519)
+	  with SPKI hashes checked against OpenSSL, Ed25519 / Ed448 private
+	  keys, TRUSTED CERTIFICATE trust settings, DH / X9.42 / EC parameters
+	  (known groups, RFC 5114, explicit curves, generator, oversized
+	  primes), OCSP responses (parse, match, freshness, signature valid /
+	  failed / unchecked, delegated responder with and without EKU, expired
+	  responder, look-alike CA, embedded CA as non-anchor), _der_kind (DSA
+	  parameters are not X9.42) and the parser bounds; fixtures in
+	  t/data/decode/
+
+  File: 110-jwt
+  Covers: JWT / JWS decoder against tokens made by the Node jose library
+	  (t/data/jwt/): splitting, key input and refusals, RS / PS / ES / EdDSA
+	  / HS verification, kid selection, x5c, times, alg: none and its other
+	  spellings, JWE, untrusted header and claim values (markup in alg,
+	  wrong JSON types, time claims out of range), HTML (the HMAC secret is
+	  never echoed)
+
+  File: 111-answer-pattern
+  Covers: End-to-end through the CGI: every tool answers an empty submission
+	  with its form and the "No input" banner, refused input with its form
+	  and a red banner (no "New query", no heading, no button of its own), a
+	  result with the heading and "New query" + "Tools" at the top and the
+	  bottom, and a tool that cannot run with a banner and no form; the
+	  PKCS#12 error page has no third "New query"
+
+  File: 112-input-scaling
+  Covers: The text splitters on 300 KB of hostile input (BEGIN lines whose END
+	  never matches, blank lines, thousands of small blocks): the OpenSSH
+	  hint, split_pem, _pgp_dearmor, _ssh2_blocks, each within a time a
+	  linear scan needs; the key loaders refuse text too large to be one key
+
+  File: 113-modperl-closure
+  Covers: Compiles decode_cer.mpl as the body of a sub, the way
+	  ModPerl::Registry does, and expects no "will not stay shared" warning:
+	  no named sub uses a file-scoped my variable
+
+  File: 114-cross-certificate
+  Covers: A generated PKI with a cross-signed root, decoded through the CGI:
+	  each trust row says where its store ends, the cross-certificate
+	  caution, the stores' root beside the cross-certificate in the chain
+	  diagram, both paths in the text chain; a store without the new root is
+	  DISTRUSTED with the red warning
+
+  File: 115-render-doc-intro
+  Covers: render-doc.pl: the first paragraph is the lede of the page header, the
+	  rest of the intro (paragraphs, blockquote, list, code block) is
+	  rendered at the top of the content, the Author: line and a closing
+	  rule are not; the text rendering has everything
+
+  File: 108-openpgp
+  Covers: OpenPGP keys & signatures against the public-key fixtures in
+	  t/data/openpgp/ (signature samples from GnuPG and OpenPGP.js in
+	  t/data/openpgp/sig/: detached, binary, text mode, cleartext, v6,
+	  SHA-1, a weak signing key; and the RFC 9580 verifier rules: cleartext
+	  headers, version pairing, creation time, hash size, signature cap): v4
+	  and v6 fingerprints and key IDs (expected values from GnuPG and
+	  OpenPGP.js), self-signature verification for RSA, DSA, ECDSA (NIST and
+	  brainpool), EdDSA, Ed25519 and Ed448, back-signatures, expiry, key and
+	  user-ID revocation, ratings and security notes, a tampered user ID, a
+	  bad armour checksum, a truncated file, secret-key refusal, the decoder
+	  hint, the HTML renderer and the PDF report
+
 UI, page structure & tiles
 
   File: 17-page-nav
@@ -992,7 +1204,10 @@ UI, page structure & tiles
   Covers: 1.0.1 UI refinements (reveal-eye, info-icon, autofill) (source)
 
   File: 63-upload-limit
-  Covers: upload-size label/hint + client-guard plumbing
+  Covers: upload-size label/hint + client-guard plumbing; every upload form has
+	  the hint (with the one error container) after its first file input,
+	  and a second group of file inputs (OpenPGP signature, SSH CA key)
+	  repeats it with a note
 
   File: 77-glossary
   Covers: Glossary tile: known, last in the catalogue, grouped render
@@ -1000,7 +1215,9 @@ UI, page structure & tiles
 Security hardening & DoS
 
   File: 04-security
-  Covers: SSRF guard + server-side conversion bundle (audit F-01 / F-02)
+  Covers: SSRF guard + server-side conversion bundle (audit F-01 / F-02); chain
+	  diagram: label whitelist chain_label, Mermaid strict mode and HTML
+	  labels off, no node class named root (F-03)
 
   File: 45-security-stage1
   Covers: stage 1 (alias injection, OCSP auth, trust cache, temp reaper)
@@ -1103,6 +1320,18 @@ Validity, email & end-to-end
 	  mail HTML, every stylesheet var(--x) defined, the single btn button
 	  class, and the PDF security notes placed before the cipher list
 
+  File: 106-function-headers
+  Covers: every function of decode_cer.mpl and of the shipped helper scripts has
+	  the header box of section 4.1.1 directly in front of it: # function
+	  name: <name>() with the name of the sub that follows, a boxed blank
+	  line, prose, every line 80 columns wide
+
+  File: 107-top-comment
+  Covers: every shipped Perl script opens with the standard top comment box of
+	  section 4.1.2: Author, e-mail, File (the script's own name), Purpose,
+	  CHANGELOG pointer, copyright and the full GPLv3 notice, 80 columns
+	  wide
+
 15. How to add things
 =====================
 
@@ -1166,4 +1395,6 @@ Before you commit, confirm:
   flag and a no-change regression.
 - Placeholder identities in code and fixtures use ACME / example domains, not
   real customer names.
+- Every new function has the header box of section 4.1.1 (t/106); a new Perl
+  script opens with the top comment of section 4.1.2 (t/107).
 - $VERSION is bumped only when the maintainer asks for a release.

@@ -1,12 +1,34 @@
 #!/usr/bin/perl
-#
+#------------------------------------------------------------------------------#
+# Author : Rainer Tammer                                                       #
+# e-mail : tammer@tammer.net                                                   #
+# File   : jks_probe.pl                                                        #
+# Purpose: - diagnose keytool's JKS listing on this host                       #
+# See CHANGELOG.md for the release history.                                    #
+#                                                                              #
+# Copyright (C) 2026 by Rainer Tammer.                                         #
+#                                                                              #
+# This program is free software: you can redistribute it and/or modify it      #
+# under the terms of the GNU General Public License as published by the Free   #
+# Software Foundation, either version 3 of the License, or (at your option)    #
+# any later version.                                                           #
+#                                                                              #
+# This program is distributed in the hope that it will be useful, but WITHOUT  #
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or        #
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for    #
+# more details.                                                                #
+#                                                                              #
+# You should have received a copy of the GNU General Public License along with #
+# this program.  If not, see <https://www.gnu.org/licenses/>.                  #
+#------------------------------------------------------------------------------#
+
 # jks_probe.pl - diagnose JKS listing on THIS host, using the exact IPC::Open3
 # capture that decode_cer.mpl's keytool_capture() uses. Shows, per stream,
 # how many certificates keytool emits and where, then dumps the raw output so
 # the format is visible.
 #
 #   perl jks_probe.pl /usr/java8_64/jre/bin/keytool  /path/your.jks  'storepass'
-#
+
 use strict;
 use warnings;
 use IPC::Open3;
@@ -17,7 +39,14 @@ die "usage: $0 <keytool> <keystore.jks> <storepass>\n" unless @ARGV == 3;
 die "keytool not executable: $kt\n" unless -x $kt;
 die "keystore not readable: $ks\n"  unless -r $ks;
 
-# identical to decode_cer.mpl keytool_capture(): no stdin, read stdout then stderr
+#------------------------------------------------------------------------------#
+# function name: cap()                                                         #
+#                                                                              #
+# identical to decode_cer.mpl keytool_capture(): no stdin, read stdout then    #
+# stderr                                                                       #
+#                                                                              #
+# Returns ( stdout, stderr, exit code ) of keytool run with @args.             #
+#------------------------------------------------------------------------------#
 sub cap {
     my @args = @_;
     my ( $wtr, $rdr, $err ) = ( undef, undef, gensym() );
@@ -29,6 +58,12 @@ sub cap {
     waitpid( $pid, 0 );
     return ( $out, $e, $? >> 8 );
 }
+
+#------------------------------------------------------------------------------#
+# function name: ncert()                                                       #
+#                                                                              #
+# Number of CERTIFICATE blocks in a text.                                      #
+#------------------------------------------------------------------------------#
 sub ncert { my $t = shift; my $n = () = $t =~ /BEGIN CERTIFICATE/g; return $n; }
 
 my @base = ( '-list', '-rfc', '-keystore', $ks, '-storetype', 'JKS', '-storepass', $pw );

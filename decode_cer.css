@@ -92,7 +92,6 @@ code,.mono{font-family:var(--font-mono);}
 .conv-block{border:1px solid #cdeede;border-radius:5px;background:#f3fbf7;padding:0.4em 0.8em 0.7em;margin:0.7em 0;}
 .conv-label{display:inline-block;font-size:0.72em;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;
      color:var(--color-muted);background:#dff3e8;border:1px solid #c0e4d1;border-radius:999px;padding:1px 10px;margin:0.2em 0 0.1em;}
-.conv-group{display:flex;flex-wrap:wrap;gap:0.5em;margin:0.6em 0;}
 .conv-row{display:flex;flex-wrap:wrap;align-items:center;gap:0.5em;margin:0.5em 0;}
 .conv-row .pw-input{width:16em;min-width:0;max-width:100%;box-sizing:border-box;}
 .conv-row .conv-alias{width:24em;}   /* alias field 50% wider than the password */
@@ -220,8 +219,6 @@ textarea.cer-input::placeholder{color:#7d7d7d;opacity:1;}
      padding:0.5em 1.1em;font-size:0.95em;cursor:pointer;text-decoration:none;font-family:inherit;
      line-height:1.2;box-sizing:border-box;}
 .btn:hover{background:var(--color-accent-dark);}
-.btn-gray{background:#8a9199;}
-.btn-gray:hover{background:#737b83;}
 .btn:disabled,.btn[disabled]{background:#c3cad2;color:#eef1f4;cursor:not-allowed;}
 .btn:disabled:hover,.btn[disabled]:hover{background:#c3cad2;}
 .btn-small{padding:0.2em 0.6em;font-size:0.85em;vertical-align:middle;line-height:1.15;}
@@ -330,6 +327,10 @@ footer.app-footer a:focus-visible,
 .tool-section.conv-section>.tool-section-title{background:#edc4c4;border-bottom-color:#e0aeae;}
 .conv-caution{color:#8a2525;background:#fbe3e3;border:1px solid #eeb9b9;
      border-radius:4px;padding:0.5em 0.75em;font-size:0.9em;margin:0.2em 0 0.8em;}
+/* the same box for a caution that changes no verdict (e.g. a path in the input that no trust store uses) */
+.conv-caution.conv-caution--warn{color:var(--color-warn);background:var(--color-warn-bg);border-color:var(--color-warn-border);}
+.conv-caution ul{margin:0.35em 0 0 1.3em;padding:0;}
+.conv-caution li{margin:0.15em 0;}
 /* inline, non-navigating validation message for the download password fields */
 .conv-invalid{color:var(--color-danger-text);background:var(--color-danger-bg);border:1px solid var(--color-danger-border);
      border-radius:4px;padding:0.4em 0.7em;font-size:0.88em;margin:0.4em 0;display:none;}
@@ -417,6 +418,7 @@ table.list tbody tr:hover td{background:#f0f6ff;}
 table.list .cn{font-weight:600;color:var(--color-heading);}
 table.list .org{color:var(--color-muted);font-size:0.9em;}
 table.list .fp{font-family:var(--font-mono);font-size:0.82em;color:var(--color-muted);white-space:nowrap;}
+table.list td.dt{white-space:nowrap;}
 table.list .exp-soon{color:var(--color-danger);font-weight:600;}
 .ts-stats{display:flex;flex-wrap:wrap;gap:0.5em;margin:0 0 1em;}
 .ts-stat{background:#fff;border:1px solid #cdeede;border-radius:6px;padding:0.45em 0.75em;font-size:0.86em;}

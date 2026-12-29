@@ -112,6 +112,8 @@ like( $src, qr/also hide the Common-Name reference note \(matching is always SAN
 {
     unlike( $src, qr/btn-primary/, 'no btn-primary in the markup: every button uses "btn"' );
     unlike( $css, qr/btn-primary/, 'the stylesheet no longer defines .btn-primary' );
+    unlike( "$src$css", qr/btn-gray|conv-group/, 'the unused .btn-gray / .conv-group rules are gone' );
+    unlike( $src, qr/chomp\( my \$why = \$\@/, '_ssh_decode_meta no longer keeps an unused $why' );
 }
 
 #--- t/50 stays skipped on native-only platforms ---------------------------------

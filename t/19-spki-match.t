@@ -70,7 +70,7 @@ my $ossl = `$OPENSSL x509 -in $d/a.crt -noout -pubkey | $OPENSSL pkey -pubin -ou
 is( $acrt, uc($ossl), 'cert SPKI matches openssl-computed SPKI digest' );
 
 # --- match_check_section rendering (heavy CN/key deps stubbed) -----------------
-main::load_decls( 'sub match_check_section', 'sub row' );
+main::load_decls( 'sub match_check_section', 'sub row', 'sub _spki_hex_pin' );
 no warnings 'redefine', 'once';
 *main::esc = sub { my $s = shift; $s = '' unless defined $s;
                    $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s =~ s/"/&quot;/g; $s };
@@ -92,5 +92,43 @@ like(   $nomatch, qr/st-failed">no/, 'different-key cert+CSR -> no' );
 
 is( match_check_section( [ $cert_a ], [], 0 ), '',
     'nothing to compare (cert alone) -> no section' );
+
+# --- the evidence a reader can check for himself --------------------------------
+# A match shows the SPKI pin the two objects share: the value openssl prints for
+# either of them, and the value each box shows as "SPKI pin (pin-sha256)".
+our @PDF_MATCH_ROWS;
+{
+    my $want = `$OPENSSL x509 -in $d/a.crt -noout -pubkey | $OPENSSL pkey -pubin -outform DER | $OPENSSL dgst -sha256 -binary | $OPENSSL base64`;
+    $want =~ s/\s+//g;
+    like( $want, qr{\A[A-Za-z0-9+/]{43}=\z}, 'openssl gives the SPKI pin of the certificate' );
+    my $fromkey = `$OPENSSL pkey -in $d/a.key -pubout -outform DER | $OPENSSL dgst -sha256 -binary | $OPENSSL base64`;
+    $fromkey =~ s/\s+//g;
+    is( $fromkey, $want, 'the private key gives the same pin (the commands the page prints)' );
+
+    is( _spki_hex_pin( cert_spki_sha256( slurp("$d/a.crt") ) ), $want, '_spki_hex_pin: hex SPKI hash -> the pin openssl prints' );
+    is( _spki_hex_pin(undef), undef, '_spki_hex_pin: undef' );
+    is( _spki_hex_pin('ABC'), undef, '_spki_hex_pin: not a SHA-256 value' );
+
+    my $m = match_check_section( [ $cert_a, $csr_a ], [], 0 );
+    like( $m, qr{same public key &ndash; SPKI pin \(pin-sha256\) <span class="v-mono">\Q$want\E</span>}, 'match row shows the shared pin' );
+    like( $m, qr/Two objects match when they hold the same public key/, 'the section says how it is compared' );
+    like( $m, qr/openssl x509 -in cert\.pem -noout -pubkey \| openssl pkey -pubin -outform DER \| openssl dgst -sha256 -binary \| openssl base64/,
+          'and prints the command for the certificate' );
+    like( $m, qr/openssl pkey -in key\.pem -pubout -outform DER \| openssl dgst -sha256 -binary \| openssl base64/,
+          'and the command for the key' );
+    is_deeply( $PDF_MATCH_ROWS[0], [ 'Signing request matches certificate', 'yes', $want ], 'PDF: the match row carries the pin in a column of its own' );
+
+    my $n = match_check_section( [ $cert_a, $csr_b ], [], 0 );
+    unlike( $n, qr/same public key &ndash; SPKI pin/, 'no pin on a row that does not match' );
+    is_deeply( $PDF_MATCH_ROWS[0], [ 'Signing request matches certificate', 'no', '' ], 'PDF: a mismatch has no pin' );
+
+    # private key and certificate (the key's SPKI hash comes from the key loader)
+    local *main::key_pem_spki_sha256 = sub { cert_spki_sha256( slurp("$d/a.crt") ) };
+    my $k = match_check_section( [ $cert_a ], [ [ 'PRIVATE KEY', 'x' ] ], 1 );
+    like( $k, qr{Private key matches certificate.*st-success">yes.*SPKI pin \(pin-sha256\) <span class="v-mono">\Q$want\E</span>}s,
+          'private key matches certificate: yes, with the pin' );
+    my $k0 = match_check_section( [ $cert_a ], [ [ 'PRIVATE KEY', 'x' ] ], 0 );
+    is( $k0, '', 'without HTTPS the key is not read, so there is nothing to compare' );
+}
 
 done_testing();

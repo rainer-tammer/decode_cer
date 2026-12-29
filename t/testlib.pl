@@ -49,6 +49,9 @@ sub grab
     if ( $name =~ /^%(\S+)$/ )
     {
         my $h = $1;
+        # A one-line "our %H = ( ... );" first: the multi-line pattern would run on
+        # to the next ");" in column 0 and swallow the declarations after it.
+        return "$&\n" if $src =~ /^our %\Q$h\E\s*=\s*\([^\n]*\);[ \t]*(?:#[^\n]*)?$/m;
         return "$&\n" if $src =~ /^our %\Q$h\E\s*=\s*\(.*?^\);/sm;   # multi-line
         return "$&\n" if $src =~ /^our %\Q$h\E\s*=.*?;$/m;           # one-liner
         die "testlib: hash %$h not found in decode_cer.mpl";

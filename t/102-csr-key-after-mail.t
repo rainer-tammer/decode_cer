@@ -126,13 +126,40 @@ unlike( $src, qr/name="p_mail_body"[^>]*\$key_pem/, 'the private key is never in
   main::load_decls( 'sub conv_bundle_remaining' );
   require Digest::SHA;
 
+  my $t0   = time;
   my $ktok = main::conv_bundle_store( { key => "-----BEGIN PRIVATE KEY-----\nQQ==\n-----END PRIVATE KEY-----\n",
                                         cn => 'h' } );
-  my $path = $CONV_TMP . '/cvb_' . Digest::SHA::sha256_hex($ktok) . '.dat';
+  my $store_err = "$!";
+  my $path = $CONV_TMP . '/cvb_' . Digest::SHA::sha256_hex( $ktok // '' ) . '.dat';
 
   my $fresh = main::conv_bundle_remaining($ktok);
+  my $t1    = time;
   ok( defined $fresh && $fresh > $CONV_BUNDLE_TTL - 5 && $fresh <= $CONV_BUNDLE_TTL,
-      'a fresh bundle reports ~full TTL remaining' );
+      'a fresh bundle reports ~full TTL remaining' )
+    or do {
+      # Everything needed to tell the two ways this can fail apart: no bundle
+      # was written (token or file missing), or the check came too late / the
+      # file time is off (compare mtime with the clock and the elapsed time).
+      my @st  = defined $ktok ? stat $path : ();
+      my $dir = $CONV_TMP;
+      diag( "remaining      : " . ( defined $fresh ? $fresh : 'undef' ) . " (expected "
+            . ( $CONV_BUNDLE_TTL - 4 ) . " .. $CONV_BUNDLE_TTL)" );
+      diag( "token          : " . ( defined $ktok ? $ktok : "undef - conv_bundle_store failed (\$! = $store_err)" ) );
+      diag( "bundle file    : $path" );
+      diag( "file exists    : " . ( @st ? "yes, size $st[7], mode " . sprintf( '%04o', $st[2] & 07777 ) : 'no' ) );
+      diag( "file mtime     : " . ( @st ? "$st[9] (" . scalar( gmtime $st[9] ) . " UTC)" : '-' ) );
+      diag( "clock (time)   : before store $t0, after check $t1, elapsed " . ( $t1 - $t0 ) . ' s' );
+      diag( "mtime vs clock : " . ( @st ? ( $t1 - $st[9] ) . ' s old at the check' : '-' ) );
+      diag( "CONV_TMP       : $dir (" . ( -d $dir ? 'exists' : 'MISSING' ) . ', '
+            . ( -w $dir ? 'writable' : 'NOT writable' ) . ')' );
+      diag( "TTL            : $CONV_BUNDLE_TTL" );
+    };
+
+  # The kernel can stamp a new file a second ahead of time(); that counts as
+  # age 0, so the remaining time never exceeds the TTL.
+  utime( time + 1, time + 1, $path ) or die "utime: $!";
+  is( main::conv_bundle_remaining($ktok), $CONV_BUNDLE_TTL,
+      'a bundle whose mtime leads the clock reports the TTL, not TTL + 1' );
 
   # Age the bundle by backdating its mtime: the remaining time must drop, NOT
   # reset - this is exactly what re-rendering the panel on another screen hits.
@@ -158,7 +185,8 @@ unlike( $src, qr/name="p_mail_body"[^>]*\$key_pem/, 'the private key is never in
   # Every download panel feeds the widget the bundle's real remaining life.
   my $n = () = $src =~ /ttl_countdown_html\(\s*conv_bundle_remaining\(/g;
   is( $n, 3, 'all three download panels seed the countdown from conv_bundle_remaining' );
-  unlike( $src, qr/ttl_countdown_html\(\s*\)/,               'no panel seeds a bare (fresh-10:00) countdown' );
+  # (the function header box names the sub as "ttl_countdown_html()" - not a call)
+  unlike( $src, qr/(?<!function name: )ttl_countdown_html\(\s*\)/, 'no panel seeds a bare (fresh-10:00) countdown' );
 }
 
 done_testing();

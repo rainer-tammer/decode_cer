@@ -72,6 +72,21 @@ unlike( $on, qr/bob:s3cr3t/,  'proxy userinfo never appears' );
 unlike( $on, qr/ARRAY\(0x/,   'list values are never rendered as ARRAY(0x..)' );
 like  ( $on, qr/New query/,   'the MENU list value is dumped (label visible)' );
 
+#--- 3b. request size limits: CGI.pm's variable and Apache's directive ---------
+like( $on, qr/<h3[^>]*>Request size limits<\/h3>/, 'request size limits table present' );
+like( $on, qr/\$CGI::POST_MAX<\/span><\/td><td><span class="v-mono">4194304 bytes \(4\.0 MiB\)/,
+      '$CGI::POST_MAX shown with the value set from MAX_POST' );
+like( $on, qr/A variable of the Perl module CGI\.pm, not an Apache directive/, '$CGI::POST_MAX: said to be CGI.pm\'s' );
+like( $on, qr/LimitRequestBody<\/span><\/td><td><span class="v-mono"><span class="cfg-empty">not readable under plain CGI/,
+      'LimitRequestBody: not readable under plain CGI' );
+like( $on, qr/An Apache directive, set in the web server configuration/, 'LimitRequestBody: said to be Apache\'s' );
+unlike( $probe, qr/Request size limits/, 'no limits table when the viewer is disabled' );
+{
+    my $big = run_config("ALLOW_CONFIG_DISPLAY = 1\nMAX_POST = 6_000_000\n");
+    like( $big, qr/\$CGI::POST_MAX<\/span><\/td><td><span class="v-mono">6000000 bytes \(5\.7 MiB\)/,
+          '$CGI::POST_MAX follows a MAX_POST from the config file' );
+}
+
 #--- 4. the About dialog links to ?config only when the viewer is enabled ------
 my $home_on  = run_q( "ALLOW_CONFIG_DISPLAY = 1\n", '' );
 my $home_off = run_q( "ALLOW_CONFIG_DISPLAY = 0\n", '' );

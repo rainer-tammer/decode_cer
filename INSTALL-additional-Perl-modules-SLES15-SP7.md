@@ -252,7 +252,7 @@ with the already-installed `libopenssl-1_1-devel`. Accept the removal of
 headers that match the system OpenSSL. The same prerequisite covers the
 optional XS module `Crypt::OpenSSL::PKCS12`; see the SLES notes in `README.md`.
 
-## Optional: a newer CryptX (SSH Key-tools)
+## Optional: a newer CryptX (SSH Key-tools, OpenPGP, JWT)
 
 `CryptX` (the `Crypt::PK::*`, `Crypt::Mode::CBC`, ... modules) is required for the
 optional **SSH Key-tools** (`ENABLE_SSH_KEY = 1`) &ndash; decoding, generating and
@@ -261,6 +261,15 @@ converting SSH keys is done entirely with CryptX. SLES 15 SP7 already ships
 `make test` skips `t/97-sshkey.t` with *"CryptX (Crypt::PK::* / Crypt::Mode::CBC /
 ...) not installed"* and the SSH tiles stay hidden. **CryptX 0.093** (RPM
 `perl-CryptX-0.93.0`) or newer fixes it.
+
+The **OpenPGP keys & signatures** tile (`ENABLE_OPENPGP`, on by default) uses
+CryptX too. It needs only `Crypt::Digest` to appear, so it also runs on an older
+build; a signature whose algorithm that build lacks (Ed448, for example) is then
+shown as *not checked*. The **JWT / JWS** tile (`ENABLE_JWT`, on by default)
+needs `Crypt::PK::RSA` and `Crypt::PK::ECC` and, for EdDSA tokens,
+`Crypt::PK::Ed25519` / `Crypt::PK::Ed448`; an EdDSA token is shown as *not
+checked* when the build lacks them. CryptX 0.093 covers every algorithm both
+tiles verify.
 
 ### SLES 15 SP7
 

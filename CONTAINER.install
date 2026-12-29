@@ -1,4 +1,4 @@
-decode_cer version 1.4.8
+decode_cer version 1.4.9
 
 decode_cer in a container
 =========================
@@ -224,6 +224,27 @@ set here.
 	 *-cert-v01@openssh.com certificate). On by default; set 0 to hide both.
 	 Entirely local (no outbound), HTTPS-only. PPK v3 encryption uses
 	 Crypt::Argon2 (installed in the image)
+
+  Key: ENABLE_OPENPGP
+  Edit?: optional
+  Notes: The "OpenPGP keys & signatures" tab (inspect an OpenPGP / GnuPG public
+	 key, verify its self-signatures, rate algorithms and preferences,
+	 verify detached and cleartext signatures). On by default; set 0 to hide
+	 it. Public keys only, entirely local (no key-server lookups)
+
+  Key: PGP_MAX_KEY_COUNT
+  Edit?: optional
+  Notes: Number of OpenPGP keys read from one request, 1 to 250 (default 50).
+	 The keys beyond it are counted in a note and not shown; a value outside
+	 the range is brought into it. make container_configure asks for it and
+	 refuses anything that is not a number from 1 to 250
+
+  Key: ENABLE_JWT
+  Edit?: optional
+  Notes: The "JWT / JWS" tab (decode a JSON Web Token and verify its signature
+	 with a JWK / JWKS, public key, certificate or, over HTTPS, an HMAC
+	 secret). On by default; set 0 to hide it. Fetches nothing, stores
+	 nothing
 
   Key: ENABLE_AIA_FETCH
   Edit?: optional
@@ -832,6 +853,13 @@ and drop --user from the systemctl commands - see the table in 8.5.)
 
     podman kube play container/decode_cer-kube.yaml     # edit cfg + schedule inline first
     podman kube down container/decode_cer-kube.yaml
+
+The ConfigMap in the YAML carries the config inline. Its tool gates block lists
+every tile switch (ENABLE_ONLINE_CHECK, ENABLE_AIA_FETCH, ENABLE_SSH_KEY,
+SSH_AUDIT_ENABLE, ENABLE_OPENPGP, ENABLE_JWT, ALLOW_CSR_MAIL) with the
+application default, and PGP_MAX_KEY_COUNT; set a value there and re-run podman
+kube play --replace. With SSH_AUDIT_ENABLE = 1, also uncomment the
+SSH_AUDIT_SCHEDULE env entry so the ratings table is refreshed weekly.
 
 8.4 Control script, no systemd
 ------------------------------

@@ -103,7 +103,7 @@ done
 cp -f "$PKG/openssl-tls-enum.cnf" "$BUILD/openssl-tls-enum.cnf"
 
 echo ">> staging application files"
-for f in decode_cer.mpl decode_cer.css README.html CHANGELOG.html \
+for f in decode_cer.mpl decode_cer.css favicon.ico README.html CHANGELOG.html \
          CONTAINER.install.html help-pdf.html prime_trust.pl diag_cache.pl jks_probe.pl; do
     cp -f "$PKG/$f" "$BUILD/app/$f"
 done

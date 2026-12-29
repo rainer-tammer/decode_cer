@@ -9,18 +9,18 @@
 #                                                                              #
 # Copyright (C) 2021-2026 by Rainer Tammer.                                    #
 #                                                                              #
-# This program is free software: you can redistribute it and/or modify it under#
-# the terms of the GNU General Public License as published by the Free Software#
-# Foundation, either version 3 of the License, or (at your option) any later   #
-# version.                                                                     #
+# This program is free software: you can redistribute it and/or modify it      #
+# under the terms of the GNU General Public License as published by the Free   #
+# Software Foundation, either version 3 of the License, or (at your option)    #
+# any later version.                                                           #
 #                                                                              #
-# This program is distributed in the hope that it will be useful,              #
-# but WITHOUT ANY WARRANTY; without even the implied warranty of               #
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the                #
-# GNU General Public License for more details.                                 #
+# This program is distributed in the hope that it will be useful, but WITHOUT  #
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or        #
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for    #
+# more details.                                                                #
 #                                                                              #
-# You should have received a copy of the GNU General Public License            #
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.       #
+# You should have received a copy of the GNU General Public License along with #
+# this program.  If not, see <https://www.gnu.org/licenses/>.                  #
 #------------------------------------------------------------------------------#
 
 #------------------------------------------------------------------------------#
@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.8';
+our $VERSION = '1.4.9';
 
 # Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
 # is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer
@@ -268,6 +268,20 @@ our $ONLINE_TIMEOUT      = 15;         # seconds for the handshake/fetch
 # feature degrades to v2-encrypted .ppk without it). HTTPS-gated, like the other
 # tools that handle private-key material.
 our $ENABLE_SSH_KEY = 1;
+# OpenPGP keys & signatures (read OpenPGP / GnuPG public keys, verify their
+# self-signatures, rate algorithms, hashes and preferences, and verify detached
+# or cleartext signatures made with them). On by default: it reads public keys
+# only, offline, and refuses secret-key blocks, so it is not HTTPS-gated. Needs
+# CryptX. Set 0 to hide the tile and refuse the handler.
+our $ENABLE_OPENPGP = 1;
+# Number of OpenPGP keys read from one request (1 - 250); the keys beyond it are
+# counted in a note and not shown. A value outside the range is brought into it.
+our $PGP_MAX_KEY_COUNT = 50;
+# JWT / JWS decoder (decode a JSON Web Token: header, claims, algorithm rating,
+# signature verification with a JWK / JWKS, public key, certificate or - over
+# HTTPS - an HMAC secret). On by default: it works locally, fetches nothing and
+# stores nothing. Needs JSON::PP and CryptX. Set 0 to hide the tile.
+our $ENABLE_JWT = 1;
 # --- SSH cipher test (server audit) -------------------------------------------
 our $SSH_AUDIT_ENABLE         = 0;        # master toggle (off by default; HTTPS only)
 our $SSH_AUDIT_PORTS          = '22';     # allow list: exact ports + N-M ranges, e.g. "22,2200-2299"
@@ -585,6 +599,8 @@ our %OCSP_MEM = ();                    # request-scoped OCSP memo, keyed by cert
                                        # OCSP section without a second query.
 our $OCSP_PRIME_WANTED = 0;            # request-scoped: run OCSP before CRL this request
 our $OCSP_PRIMED       = 0;            # request-scoped: OCSP priming already done
+our %REQ_CERT_AUX;                     # request-scoped: OpenSSL trust settings of TRUSTED CERTIFICATE
+                                       # input (X509_CERT_AUX), keyed by certificate fingerprint.
 our @REQ_CERT_DERS;                    # request-scoped: all certificate DERs in THIS submission.
                                        # Lets per-cert checks that run with an empty $known (the
                                        # SCT and CRL issuer lookups) resolve an issuer supplied in
@@ -646,9 +662,13 @@ our $ASSET_VER = do { my $m = eval { ( stat(__FILE__) )[9] }; $m ? $m : time };
 # script itself is unchanged. Leave '' to use the script mtime for every asset.
 our $ASSET_DIR = '';
 
-# Per-asset cache-busting token: the asset file's own mtime when $ASSET_DIR is
-# set and the file is statable, otherwise the script-wide $ASSET_VER. $sub is the
-# URL sub-path ($CSS_BASE / $JS_BASE), $file the bare filename.
+#------------------------------------------------------------------------------#
+# function name: asset_ver()                                                   #
+#                                                                              #
+# Per-asset cache-busting token: the asset file's own mtime when $ASSET_DIR is #
+# set and the file is statable, otherwise the script-wide $ASSET_VER. $sub is  #
+# the URL sub-path ($CSS_BASE / $JS_BASE), $file the bare filename.            #
+#------------------------------------------------------------------------------#
 sub asset_ver
 {
   my ( $sub, $file ) = @_;
@@ -660,9 +680,13 @@ sub asset_ver
   return $ASSET_VER;
 }
 
-# Join URL path segments with single slashes (empty segments dropped, leading
-# slash guaranteed): url_join('/decode_cer','/css','decode_cer.css')
-#   -> '/decode_cer/css/decode_cer.css'
+#------------------------------------------------------------------------------#
+# function name: url_join()                                                    #
+#                                                                              #
+# Join URL path segments with single slashes (empty segments dropped, leading  #
+# slash guaranteed): url_join('/decode_cer','/css','decode_cer.css')           #
+#   -> '/decode_cer/css/decode_cer.css'                                        #
+#------------------------------------------------------------------------------#
 sub url_join
 {
   my @p;
@@ -676,16 +700,21 @@ sub url_join
   return '/' . join( '/', @p );
 }
 
-# Inline <style> with the local IBM Plex @font-face rules, built from the
-# configured $FONTS_BASE. The static decode_cer.css carries NO active @font-face
-# (its block is commented out), so this is the single, deployment-aware source
-# of the web-font rules. Returns '' when $FONTS_BASE is empty, so FONTS_BASE=''
-# turns local web fonts off entirely: no @font-face is emitted, the browser
-# requests no /fonts/* files, and the UI renders from the system stack in
-# --font-ui / --font-mono. Served same-origin, so it satisfies the page CSP
-# (style-src 'self' 'unsafe-inline'; font-src inherits default-src 'self').
-# The .woff2/.woff files are not shipped; deploy them under $FONTS_BASE to use
-# them (font-display:swap shows the system fallback until they load).
+#------------------------------------------------------------------------------#
+# function name: font_face_html()                                              #
+#                                                                              #
+# Inline <style> with the local IBM Plex @font-face rules, built from the      #
+# configured $FONTS_BASE. The static decode_cer.css carries NO active          #
+# @font-face (its block is commented out), so this is the single,              #
+# deployment-aware source of the web-font rules. Returns '' when $FONTS_BASE   #
+# is empty, so FONTS_BASE='' turns local web fonts off entirely: no @font-face #
+# is emitted, the browser requests no /fonts/* files, and the UI renders from  #
+# the system stack in --font-ui / --font-mono. Served same-origin, so it       #
+# satisfies the page CSP (style-src 'self' 'unsafe-inline'; font-src inherits  #
+# default-src 'self'). The .woff2/.woff files are not shipped; deploy them     #
+# under $FONTS_BASE to use them (font-display:swap shows the system fallback   #
+# until they load).                                                            #
+#------------------------------------------------------------------------------#
 sub font_face_html
 {
   my $b = defined $FONTS_BASE ? $FONTS_BASE : '';
@@ -737,11 +766,22 @@ our ( $ONLINE_FETCH_TIME, $TLS_ENUM_TIME ) = ( 0, 0 );
 # the standalone call that follows does not print it a second time.
 our $REV_TIMING_SHOWN = 0;
 our $HAVE_HIRES = eval { require Time::HiRes; 1 } ? 1 : 0;
+
+#------------------------------------------------------------------------------#
+# function name: _now()                                                        #
+#                                                                              #
+# Current time in seconds: Time::HiRes::time() when the module is available    #
+# (sub-second timing), else time().                                            #
+#------------------------------------------------------------------------------#
 sub _now { return $HAVE_HIRES ? Time::HiRes::time() : time(); }
 
-# S4: true once this request has spent its outbound wall-clock budget. Every
-# fetch/probe loop checks it and stops rather than starting another slow target.
-# No budget configured (or not yet armed) -> never over budget.
+#------------------------------------------------------------------------------#
+# function name: _req_over_budget()                                            #
+#                                                                              #
+# S4: true once this request has spent its outbound wall-clock budget. Every   #
+# fetch/probe loop checks it and stops rather than starting another slow       #
+# target. No budget configured (or not yet armed) -> never over budget.        #
+#------------------------------------------------------------------------------#
 sub _req_over_budget { return ( $REQ_DEADLINE && _now() >= $REQ_DEADLINE ) ? 1 : 0; }
 our $HAVE_CRL = eval {
     require LWP::UserAgent;
@@ -765,6 +805,7 @@ our $HAVE_PDF = eval { require PDF::API2; 1 } ? 1 : 0;
 # enumeration. Cleared at the start of each result page (mod_perl safety) via
 # _pdf_rows_reset().
 our @PDF_TRUST_ROWS;
+our @PDF_TRUST_NOTES;     # the notes under the trust table: [ text, 'bad' | 'info' ]
 our @PDF_MATCH_ROWS;
 our @PDF_KEY_ROWS;
 our @PDF_SERVER_ROWS;     # online check: [label, value, state, mono] rows
@@ -784,9 +825,16 @@ our %REQ_LEAF_VERDICTS;
 # PDF. Each value is a _combined_verdict_model() hashref. Reset per request.
 our %PDF_COMBINED_FP;
 
+#------------------------------------------------------------------------------#
+# function name: _pdf_rows_reset()                                             #
+#                                                                              #
+# Reset the per-request stores the PDF report reads (trust, match, key, server #
+# and cipher rows, the TLS security notes and the leaf verdicts), so nothing   #
+# carries over from one mod_perl request to the next.                          #
+#------------------------------------------------------------------------------#
 sub _pdf_rows_reset
 {
-  @PDF_TRUST_ROWS = @PDF_MATCH_ROWS = @PDF_KEY_ROWS
+  @PDF_TRUST_ROWS = @PDF_TRUST_NOTES = @PDF_MATCH_ROWS = @PDF_KEY_ROWS
       = @PDF_SERVER_ROWS = @PDF_CIPHER_ROWS = @PDF_TLS_ISSUES = ();
   $PDF_CIPHER_RATED = 0;
   %REQ_LEAF_VERDICTS = ();
@@ -907,6 +955,9 @@ our %CFG_TYPE = (
   INTERCEPT_CA            => 's',
   ENABLE_ONLINE_CHECK     => 'b',
   ENABLE_SSH_KEY          => 'b',
+  ENABLE_OPENPGP          => 'b',
+  PGP_MAX_KEY_COUNT       => 'i',
+  ENABLE_JWT              => 'b',
   SSH_AUDIT_ENABLE        => 'b',
   SSH_AUDIT_PORTS         => 's',
   SSH_AUDIT_TARGET_CIDRS  => 's',
@@ -988,7 +1039,11 @@ our %CFG_TYPE = (
 our %CFG_CANON    = map { uc($_) => $_             } keys %CFG_TYPE;
 our %CFG_ALIAS_UC = map { uc($_) => $CFG_ALIAS{$_} } keys %CFG_ALIAS;
 
-# Is $p an executable - an absolute/relative path, or a bare name on $PATH?
+#------------------------------------------------------------------------------#
+# function name: _have_exe()                                                   #
+#                                                                              #
+# Is $p an executable - an absolute/relative path, or a bare name on $PATH?    #
+#------------------------------------------------------------------------------#
 sub _have_exe
 {
   my $p = shift;
@@ -1002,12 +1057,17 @@ sub _have_exe
   return ( -x $p ) ? 1 : 0;
 }
 
-# Locate a keytool binary when $KEYTOOL is not set in the config. Returns an
-# absolute path, or '' if none is found. An explicit config value always wins
-# (this is only consulted when $KEYTOOL is empty). Order: $PATH first (respects
-# the admin's chosen JDK / alternatives), then the usual JDK layouts on Linux
-# (OpenJDK, Oracle) and AIX (IBM SDK). Paths are returned absolute so exec() 
-# does not re-resolve a bare name against a possibly narrower mod_perl $PATH.
+#------------------------------------------------------------------------------#
+# function name: _find_keytool()                                               #
+#                                                                              #
+# Locate a keytool binary when $KEYTOOL is not set in the config. Returns an   #
+# absolute path, or '' if none is found. An explicit config value always wins  #
+# (this is only consulted when $KEYTOOL is empty). Order: $PATH first          #
+# (respects the admin's chosen JDK / alternatives), then the usual JDK layouts #
+# on Linux (OpenJDK, Oracle) and AIX (IBM SDK). Paths are returned absolute so #
+# exec() does not re-resolve a bare name against a possibly narrower mod_perl  #
+# $PATH.                                                                       #
+#------------------------------------------------------------------------------#
 sub _find_keytool
 {
   # 1. $PATH, resolved to an absolute path
@@ -1032,14 +1092,16 @@ sub _find_keytool
   return '';
 }
 
-# Load KEY = VALUE overrides from $file into the whitelisted package vars.
-# Values may be bare or wrapped in matching single/double quotes. Lines that
-# are blank or start with '#' are ignored, as are keys not in %CFG_TYPE.
-# Parse the one-line MENU value into a list of [ label, url ] (max 5), the same
-# shape as the hard-coded @menu default. Entries are separated by ';'; within an
-# entry the label and url are separated by '=>' or '->'. Surrounding quotes on
-# either field are optional. The token '@self' (or '{self}') expands to this
-# script's own "New query" URL. An empty value yields an empty list (no menu).
+#------------------------------------------------------------------------------#
+# function name: _parse_menu()                                                 #
+#                                                                              #
+# Parse the one-line MENU value into a list of [ label, url ] (max 5), the     #
+# same shape as the hard-coded @menu default. Entries are separated by ';';    #
+# within an entry the label and url are separated by '=>' or '->'. Surrounding #
+# quotes on either field are optional. The token '@self' (or '{self}') expands #
+# to this script's own "New query" URL. An empty value yields an empty list    #
+# (no menu).                                                                   #
+#------------------------------------------------------------------------------#
 sub _parse_menu
 {
   my $raw = shift;
@@ -1062,6 +1124,13 @@ sub _parse_menu
   return @out;
 }
 
+#------------------------------------------------------------------------------#
+# function name: load_config()                                                 #
+#                                                                              #
+# Load KEY = VALUE overrides from $file into the whitelisted package vars.     #
+# Values may be bare or wrapped in matching single/double quotes. Lines that   #
+# are blank or start with '#' are ignored, as are keys not in %CFG_TYPE.       #
+#------------------------------------------------------------------------------#
 sub load_config
 {
   my $file = shift;
@@ -1209,15 +1278,20 @@ our %_OSSL_PROBE_MEMO;                             # per-process memo: name => {
 our %_TLS_PROTO_COMPILED;                          # id => 0/1 (which TLS methods the binary has)
 our $_TLS_PROTO_FOR;                               # binary path that cache was built for
 
-# Persisted capability probe. Under plain CGI each request is a fresh process, so
-# the in-memory caches here do not survive and every request would re-exec
-# openssl just to learn its version or whether -trace exists. This caches one
-# probe's string result in $CA_CACHE, keyed on the binary's path + mtime + size,
-# so the exec runs again only when the binary actually changes (size is part of
-# the key because a rebuild can preserve mtime). Falls back to simply running the
-# probe - no persistence - when $CA_CACHE is unset/not writable or the binary
-# cannot be stat'd. Best-effort: any I/O hiccup re-probes rather than failing,
-# and the result is a single tab-free line so a torn read can only miss.
+#------------------------------------------------------------------------------#
+# function name: _openssl_probe_cached()                                       #
+#                                                                              #
+# Persisted capability probe. Under plain CGI each request is a fresh process, #
+# so the in-memory caches here do not survive and every request would re-exec  #
+# openssl just to learn its version or whether -trace exists. This caches one  #
+# probe's string result in $CA_CACHE, keyed on the binary's path + mtime +     #
+# size, so the exec runs again only when the binary actually changes (size is  #
+# part of the key because a rebuild can preserve mtime). Falls back to simply  #
+# running the probe - no persistence - when $CA_CACHE is unset/not writable or #
+# the binary cannot be stat'd. Best-effort: any I/O hiccup re-probes rather    #
+# than failing, and the result is a single tab-free line so a torn read can    #
+# only miss.                                                                   #
+#------------------------------------------------------------------------------#
 sub _openssl_probe_cached
 {
   my ( $name, $probe ) = @_;                       # $probe->() returns a string
@@ -1266,10 +1340,15 @@ sub _openssl_probe_cached
   return $v;
 }
 
-# Whether this openssl was built with the SSL message tracer (enable-ssl-trace).
-# s_client -trace exists only then; without it, passing -trace aborts the whole
-# command, so the online check must gate on this. Probed from `s_client -help`
-# (lists -trace iff the feature is compiled in) and cached per binary.
+#------------------------------------------------------------------------------#
+# function name: openssl_has_trace()                                           #
+#                                                                              #
+# Whether this openssl was built with the SSL message tracer                   #
+# (enable-ssl-trace). s_client -trace exists only then; without it, passing    #
+# -trace aborts the whole command, so the online check must gate on this.      #
+# Probed from `s_client -help` (lists -trace iff the feature is compiled in)   #
+# and cached per binary.                                                       #
+#------------------------------------------------------------------------------#
 sub openssl_has_trace
 {
   return 0 unless $HAVE_OPENSSL;
@@ -1285,9 +1364,13 @@ sub openssl_has_trace
   return $_OPENSSL_TRACE;
 }
 
-# Parse `openssl version` -> "MAJOR.MINOR.PATCH" (or '' when unavailable). Uses
-# raw_env so it never depends on the capability table (avoids a detect cycle);
-# cached per binary on disk so a fresh CGI process skips the exec.
+#------------------------------------------------------------------------------#
+# function name: openssl_version_string()                                      #
+#                                                                              #
+# Parse `openssl version` -> "MAJOR.MINOR.PATCH" (or '' when unavailable).     #
+# Uses raw_env so it never depends on the capability table (avoids a detect    #
+# cycle); cached per binary on disk so a fresh CGI process skips the exec.     #
+#------------------------------------------------------------------------------#
 sub openssl_version_string
 {
   return '' unless $HAVE_OPENSSL;
@@ -1298,7 +1381,12 @@ sub openssl_version_string
   } );
 }
 
-# Build (once, cached) and return the capability hashref for the current binary.
+#------------------------------------------------------------------------------#
+# function name: openssl_capabilities()                                        #
+#                                                                              #
+# Build (once, cached) and return the capability hashref for the current       #
+# binary.                                                                      #
+#------------------------------------------------------------------------------#
 sub openssl_capabilities
 {
   return \%OPENSSL_CAP
@@ -1340,14 +1428,25 @@ sub openssl_capabilities
   return \%OPENSSL_CAP;
 }
 
+#------------------------------------------------------------------------------#
+# function name: openssl_cap()                                                 #
+#                                                                              #
+# One capability flag of the configured openssl binary, by name (see           #
+# openssl_capabilities).                                                       #
+#------------------------------------------------------------------------------#
 sub openssl_cap
 {
   return openssl_capabilities()->{ $_[0] };
 }
 
-# Environment to add to the forked openssl CHILD (computed in the parent). Only
-# a 3.x binary understands provider config, so a 1.0.2 CLI is never handed a 3.x
-# openssl.cnf. Empty values are left unset (binary uses its burned-in dirs).
+#------------------------------------------------------------------------------#
+# function name: _openssl_child_env()                                          #
+#                                                                              #
+# Environment to add to the forked openssl CHILD (computed in the parent).     #
+# Only a 3.x binary understands provider config, so a 1.0.2 CLI is never       #
+# handed a 3.x openssl.cnf. Empty values are left unset (binary uses its       #
+# burned-in dirs).                                                             #
+#------------------------------------------------------------------------------#
 sub _openssl_child_env
 {
   my %e;
@@ -1366,6 +1465,7 @@ $REQ_WRITE_OK = _same_origin_post($query);   # F6: gate state-writing actions
 @REQ_CERT_DERS = ();                  # reset the per-submission certificate set
 %OCSP_MEM = ();                       # reset the per-request OCSP memo
 %REQ_LEAF_VERDICTS = ();              # per-leaf verdict stash: never carried into another request
+%REQ_CERT_AUX      = ();              # TRUSTED CERTIFICATE trust settings of this request only
 %PDF_COMBINED_FP   = ();              # (every page, not only the handlers that build a PDF)
 $OCSP_PRIMED = 0;
 # Run OCSP before CRL when both are wanted, so the small OCSP requests get the
@@ -1373,6 +1473,8 @@ $OCSP_PRIMED = 0;
 $OCSP_PRIME_WANTED = _net_ocsp_wanted($query) ? 1 : 0;
 
 #------------------------------------------------------------------------------#
+# function name: esc()                                                         #
+#                                                                              #
 # helper: HTML escape (never emit raw certificate-derived text)                #
 #------------------------------------------------------------------------------#
 sub esc
@@ -1391,9 +1493,13 @@ sub esc
   return $e;
 }
 
-# Render one ExtKeyUsage entry. Known OIDs show the readable text (standard
-# name + purpose) with the raw OID in a hover tooltip; unknown OIDs show the
-# raw OID itself.
+#------------------------------------------------------------------------------#
+# function name: eku_label()                                                   #
+#                                                                              #
+# Render one ExtKeyUsage entry. Known OIDs show the readable text (standard    #
+# name + purpose) with the raw OID in a hover tooltip; unknown OIDs show the   #
+# raw OID itself.                                                              #
+#------------------------------------------------------------------------------#
 sub eku_label
 {
   my $v = shift;
@@ -1411,8 +1517,12 @@ sub eku_label
   return esc($v);
 }
 
-# Render one KeyUsage bit: readable name + purpose, with the bit position and
-# the KeyUsage extension OID in a hover tooltip. Unknown values pass through.
+#------------------------------------------------------------------------------#
+# function name: ku_label()                                                    #
+#                                                                              #
+# Render one KeyUsage bit: readable name + purpose, with the bit position and  #
+# the KeyUsage extension OID in a hover tooltip. Unknown values pass through.  #
+#------------------------------------------------------------------------------#
 sub ku_label
 {
   my $v = shift;
@@ -1429,6 +1539,8 @@ sub ku_label
 }
 
 #------------------------------------------------------------------------------#
+# function name: hex_id()                                                      #
+#                                                                              #
 # helper: format a binary key identifier as colon separated upper hex          #
 #------------------------------------------------------------------------------#
 sub hex_id
@@ -1439,6 +1551,8 @@ sub hex_id
 }
 
 #------------------------------------------------------------------------------#
+# function name: flat()                                                        #
+#                                                                              #
 # helper: stringify a value that may be a scalar or an array reference         #
 #------------------------------------------------------------------------------#
 sub flat
@@ -1450,6 +1564,8 @@ sub flat
 }
 
 #------------------------------------------------------------------------------#
+# function name: is_https()                                                    #
+#                                                                              #
 # helper: is this request served over HTTPS? (private keys require it)         #
 #------------------------------------------------------------------------------#
 sub is_https
@@ -1471,12 +1587,17 @@ sub is_https
   return 0;
 }
 
-# F6: true only for a same-origin POST. Actions that write state (the CA cache)
-# or make outbound connections are gated on this, so a cross-origin page cannot
-# drive an intranet user's browser into poisoning the cache or triggering
-# fetches (CSRF). Sec-Fetch-Site is honoured when the browser sends it;
-# otherwise the Origin host must match the request Host. A request without
-# either header (non-browser client, older browser) is allowed only for POST.
+#------------------------------------------------------------------------------#
+# function name: _same_origin_post()                                           #
+#                                                                              #
+# F6: true only for a same-origin POST. Actions that write state (the CA       #
+# cache) or make outbound connections are gated on this, so a cross-origin     #
+# page cannot drive an intranet user's browser into poisoning the cache or     #
+# triggering fetches (CSRF). Sec-Fetch-Site is honoured when the browser sends #
+# it; otherwise the Origin host must match the request Host, and without an    #
+# Origin the Referer host (older browsers). A request with none of the three   #
+# headers (a non-browser client) is allowed only for POST.                     #
+#------------------------------------------------------------------------------#
 sub _same_origin_post
 {
   my $query = shift;
@@ -1497,19 +1618,41 @@ sub _same_origin_post
     my ($ohost) = $origin =~ m{^https?://([^/]+)}i;
     return ( defined $ohost && lc $ohost eq lc $host ) ? 1 : 0;
   }
-  return 1;           # no Origin/Sec-Fetch-Site: a plain POST (e.g. a script)
+  # Neither header: a browser from before 2020 (which sent no Origin with a
+  # form POST) still names the page in Referer. When it is there it must be
+  # this host too; a foreign one is a cross-site request.
+  my $ref = eval { $query->http('Referer') } // $ENV{HTTP_REFERER};
+  if ( defined $ref && length $ref )
+  {
+    my $host = eval { $query->http('Host') } // $ENV{HTTP_HOST} // '';
+    my ($rhost) = $ref =~ m{^https?://([^/]+)}i;
+    return ( defined $rhost && lc $rhost eq lc $host ) ? 1 : 0;
+  }
+  return 1;           # no Origin / Sec-Fetch-Site / Referer: a plain POST (e.g. a script)
 }
 
-# S4: CRL, OCSP and AIA all make the server fetch a URL derived from the
-# submitted certificate, so each is gated on a same-origin POST, exactly like
-# the state-writing actions and the online check. A cross-site POST can still
-# decode a certificate; it just cannot drive the server into fetching
-# attacker-chosen URLs. $REQ_WRITE_OK carries this request's same-origin verdict.
+#------------------------------------------------------------------------------#
+# function name: _net_crl_wanted()                                             #
+#                                                                              #
+# S4: CRL, OCSP and AIA all make the server fetch a URL derived from the       #
+# submitted certificate, so each is gated on a same-origin POST, exactly like  #
+# the state-writing actions and the online check. A cross-site POST can still  #
+# decode a certificate; it just cannot drive the server into fetching          #
+# attacker-chosen URLs. $REQ_WRITE_OK carries this request's same-origin       #
+# verdict.                                                                     #
+#------------------------------------------------------------------------------#
 sub _net_crl_wanted
 {
   my $q = shift;
   return ( $REQ_WRITE_OK && $q && $q->param('p_crl') && $HAVE_CRL ) ? 1 : 0;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _net_ocsp_wanted()                                            #
+#                                                                              #
+# True when this request asked for the OCSP check (p_ocsp) and may make        #
+# outbound connections (same-origin POST).                                     #
+#------------------------------------------------------------------------------#
 sub _net_ocsp_wanted
 {
   my $q = shift;
@@ -1517,6 +1660,8 @@ sub _net_ocsp_wanted
 }
 
 #------------------------------------------------------------------------------#
+# function name: _der_len()                                                    #
+#                                                                              #
 # helper: DER length octets (hex) - short form < 128, else long form           #
 #------------------------------------------------------------------------------#
 sub _der_len
@@ -1529,6 +1674,8 @@ sub _der_len
 }
 
 #------------------------------------------------------------------------------#
+# function name: ec_spki_sha256()                                              #
+#                                                                              #
 # helper: standard SubjectPublicKeyInfo SHA-256 for an EC named-curve key      #
 #         (matches `openssl pkey -pubout -outform DER | sha256`)               #
 #------------------------------------------------------------------------------#
@@ -1557,6 +1704,8 @@ sub ec_spki_sha256
 }
 
 #------------------------------------------------------------------------------#
+# function name: pk_spki_sha256()                                              #
+#                                                                              #
 # helper: standard SPKI SHA-256 of a CryptX key object (public part)           #
 #------------------------------------------------------------------------------#
 sub pk_spki_sha256
@@ -1572,13 +1721,27 @@ sub pk_spki_sha256
 }
 
 #------------------------------------------------------------------------------#
+# function name: _pk_edx_classes()                                             #
+#                                                                              #
+# The CryptX classes for Ed25519, Ed448, X25519 and X448 keys that this CryptX #
+# provides, loaded on demand (an older CryptX may lack some of them).          #
+#------------------------------------------------------------------------------#
+sub _pk_edx_classes
+{
+  return grep { eval "require $_; 1" } qw(Crypt::PK::Ed25519 Crypt::PK::Ed448 Crypt::PK::X25519 Crypt::PK::X448);
+}
+
+#------------------------------------------------------------------------------#
+# function name: key_pem_spki_sha256()                                         #
+#                                                                              #
 # helper: SPKI SHA-256 of a private key PEM, via CryptX                        #
 #------------------------------------------------------------------------------#
 sub key_pem_spki_sha256
 {
   my $key_pem = shift;
   return undef unless $HAVE_PK;
-  for my $c ( 'Crypt::PK::RSA', 'Crypt::PK::ECC', 'Crypt::PK::DSA' )
+  return undef if !defined $key_pem || length($key_pem) > 32768;      # as in load_pk
+  for my $c ( 'Crypt::PK::RSA', 'Crypt::PK::ECC', 'Crypt::PK::DSA', _pk_edx_classes() )
   {
     my $pk = eval { $c->new( \$key_pem ) };
     return pk_spki_sha256($pk) if $pk;
@@ -1587,8 +1750,12 @@ sub key_pem_spki_sha256
 }
 
 #------------------------------------------------------------------------------#
-# helpers: standard SPKI SHA-256 taken straight from a certificate DER         #
-#          (no CryptX cert-import, no X509->pubkey which gives PKCS#1)         #
+# function name: _tlv()                                                        #
+#                                                                              #
+# Bounded DER reader: decode the tag and length header at offset $o of $d.     #
+# Returns ( tag, header length, content length, total length ). A malformed or #
+# out-of-bounds length returns the sentinel ( 0, 2, 0, 2 ), which no decoder   #
+# matches and which still advances, so every parsing loop ends.                #
 #------------------------------------------------------------------------------#
 sub _tlv       # ( tag, header_len, content_len, total_len ) at offset $o
 {
@@ -1623,6 +1790,14 @@ sub _tlv       # ( tag, header_len, content_len, total_len ) at offset $o
   return @bad if $o + $hl + $len > $buflen;                    # content runs past the end
   return ( $tag, $hl, $len, $hl + $len );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _spki_from_cert_der()                                         #
+#                                                                              #
+# The SubjectPublicKeyInfo of a certificate, taken straight from the DER (no   #
+# CryptX cert import, no X509->pubkey, which gives PKCS#1). Returns the SPKI   #
+# DER bytes, or undef. Basis of the standard SPKI SHA-256 helpers.             #
+#------------------------------------------------------------------------------#
 sub _spki_from_cert_der
 {
   my $d = shift;
@@ -1654,11 +1829,16 @@ our %EC_CURVE_INFO = (
     brainpoolP384r1 => [ 'brainpoolP384r1', 384 ],
     brainpoolP512r1 => [ 'brainpoolP512r1', 512 ],
 );
-# True RSA modulus size in bits from a Crypt::OpenSSL::X509 object (the hex
-# modulus, leading zeros stripped). This is the key strength admins read off -
-# NOT Crypt::X509::pubkey_size, which is the ~112-bit-larger SPKI bit-string
-# length. Used by both the weak-key warning and the key-size row so a 2000-bit
-# modulus is correctly flagged below 2048 (S-decoder). undef when unavailable.
+
+#------------------------------------------------------------------------------#
+# function name: _rsa_modulus_bits()                                           #
+#                                                                              #
+# True RSA modulus size in bits from a Crypt::OpenSSL::X509 object (the hex    #
+# modulus, leading zeros stripped). This is the key strength admins read off - #
+# NOT Crypt::X509::pubkey_size, which is the ~112-bit-larger SPKI bit-string   #
+# length. Used by both the weak-key warning and the key-size row so a 2000-bit #
+# modulus is correctly flagged below 2048 (S-decoder). undef when unavailable. #
+#------------------------------------------------------------------------------#
 sub _rsa_modulus_bits
 {
   my $x509 = shift;
@@ -1670,6 +1850,13 @@ sub _rsa_modulus_bits
   return length($m) ? length($m) * 4 : undef;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _ec_curve_info()                                              #
+#                                                                              #
+# Details of the named curve of an EC certificate key, looked up from the      #
+# namedCurve OID in the SPKI: the %EC_CURVE_INFO entry of that curve, or ()    #
+# when the key is not EC or the curve is unknown.                              #
+#------------------------------------------------------------------------------#
 sub _ec_curve_info
 {
   my $der  = shift;
@@ -1692,9 +1879,13 @@ sub _ec_curve_info
   return ();
 }
 
-# DSA key size in bits = the bit length of the domain prime P, taken from the
-# SPKI parameters (Dss-Parms ::= SEQUENCE { p INTEGER, q, g }). Crypt::X509
-# reports the SPKI public-value bit string instead, which is ~40 bits larger.
+#------------------------------------------------------------------------------#
+# function name: _dsa_key_bits()                                               #
+#                                                                              #
+# DSA key size in bits = the bit length of the domain prime P, taken from the  #
+# SPKI parameters (Dss-Parms ::= SEQUENCE { p INTEGER, q, g }). Crypt::X509    #
+# reports the SPKI public-value bit string instead, which is ~40 bits larger.  #
+#------------------------------------------------------------------------------#
 sub _dsa_key_bits
 {
   my $der  = shift;
@@ -1714,9 +1905,14 @@ sub _dsa_key_bits
   return length($pbytes) * 8;
 }
 
-# SHA-256 over a cert's SubjectPublicKeyInfo (DER). Two certificates that share
-# the same key - e.g. a self-signed root and its cross-signed intermediate
-# variant - have the same value, which lets us treat them as one trust anchor.
+#------------------------------------------------------------------------------#
+# function name: _spki_fp()                                                    #
+#                                                                              #
+# SHA-256 over a cert's SubjectPublicKeyInfo (DER). Two certificates that      #
+# share the same key - e.g. a self-signed root and its cross-signed            #
+# intermediate variant - have the same value, which lets us treat them as one  #
+# trust anchor.                                                                #
+#------------------------------------------------------------------------------#
 sub _spki_fp
 {
   my $der  = shift;
@@ -1735,9 +1931,14 @@ sub _spki_fp
 # SCTNotAfter distrust compares against. These helpers parse it in pure Perl.  #
 #------------------------------------------------------------------------------#
 
-# ( raw SignedCertificateTimestampList bytes ) -> list of epoch-seconds.
-# Wire format: uint16 total-length, then repeated { uint16 len, SCT } where each
-# SCT is version(1) logID(32) timestamp(8, ms since epoch) extensions signature.
+#------------------------------------------------------------------------------#
+# function name: _parse_sct_list()                                             #
+#                                                                              #
+# ( raw SignedCertificateTimestampList bytes ) -> list of epoch-seconds. Wire  #
+# format: uint16 total-length, then repeated { uint16 len, SCT } where each    #
+# SCT is version(1) logID(32) timestamp(8, ms since epoch) extensions          #
+# signature.                                                                   #
+#------------------------------------------------------------------------------#
 sub _parse_sct_list
 {
   my $s = shift;
@@ -1760,7 +1961,12 @@ sub _parse_sct_list
   return @ts;
 }
 
-# Raw bytes of the extensions SEQUENCE content ([3] ... SEQUENCE OF Extension).
+#------------------------------------------------------------------------------#
+# function name: _extensions_der()                                             #
+#                                                                              #
+# Raw bytes of the extensions SEQUENCE content ([3] ... SEQUENCE OF            #
+# Extension).                                                                  #
+#------------------------------------------------------------------------------#
 sub _extensions_der
 {
   my $d = shift;
@@ -1788,7 +1994,11 @@ sub _extensions_der
   return undef;
 }
 
-# Epoch-seconds of every embedded SCT in a certificate DER (empty if none).
+#------------------------------------------------------------------------------#
+# function name: _sct_timestamps()                                             #
+#                                                                              #
+# Epoch-seconds of every embedded SCT in a certificate DER (empty if none).    #
+#------------------------------------------------------------------------------#
 sub _sct_timestamps
 {
   my $der  = shift;
@@ -1817,10 +2027,14 @@ sub _sct_timestamps
   return _parse_sct_list( substr( $extn, $ih, $il ) );
 }
 
-# True if the certificate carries the RFC 7633 TLS Feature extension
-# (1.3.6.1.5.5.7.1.24) asserting status_request (feature value 5) - i.e. OCSP
-# must-staple: the server must deliver a stapled OCSP response or enforcing
-# clients hard-fail the connection.
+#------------------------------------------------------------------------------#
+# function name: _must_staple()                                                #
+#                                                                              #
+# True if the certificate carries the RFC 7633 TLS Feature extension           #
+# (1.3.6.1.5.5.7.1.24) asserting status_request (feature value 5) - i.e. OCSP  #
+# must-staple: the server must deliver a stapled OCSP response or enforcing    #
+# clients hard-fail the connection.                                            #
+#------------------------------------------------------------------------------#
 sub _must_staple
 {
   my $der  = shift;
@@ -1867,7 +2081,11 @@ sub _must_staple
 # the log's public key from the primed CT log list.                            #
 #------------------------------------------------------------------------------#
 
-# Raw SignedCertificateTimestampList bytes from a cert DER, or undef.
+#------------------------------------------------------------------------------#
+# function name: _sct_list_bytes()                                             #
+#                                                                              #
+# Raw SignedCertificateTimestampList bytes from a cert DER, or undef.          #
+#------------------------------------------------------------------------------#
 sub _sct_list_bytes
 {
   my $der  = shift;
@@ -1898,9 +2116,13 @@ sub _sct_list_bytes
   return undef;
 }
 
-# Parse a SignedCertificateTimestampList into full SCT structs:
-# { version, log_id(32 raw), log_id_hex, timestamp(ms), ext(raw),
-#   hash_alg, sig_alg, signature(raw DER) }.
+#------------------------------------------------------------------------------#
+# function name: _sct_entries()                                                #
+#                                                                              #
+# Parse a SignedCertificateTimestampList into full SCT structs:                #
+# { version, log_id(32 raw), log_id_hex, timestamp(ms), ext(raw),              #
+#   hash_alg, sig_alg, signature(raw DER) }.                                   #
+#------------------------------------------------------------------------------#
 sub _sct_entries
 {
   my $s = shift;
@@ -1935,6 +2157,12 @@ sub _sct_entries
   return @out;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _sct_entries_of()                                             #
+#                                                                              #
+# The parsed SCT structs (see _sct_entries) of a certificate DER; empty when   #
+# the certificate embeds no SCT list.                                          #
+#------------------------------------------------------------------------------#
 sub _sct_entries_of
 {
   my $b = _sct_list_bytes(shift);
@@ -1945,7 +2173,22 @@ sub _sct_entries_of
 # prime_trust.pl writes it as TSV:  logid_hex \t base64key \t state \t description.
 our %CT_LOGS_MEM;
 our $CT_LOGS_LOADED = 0;
+
+#------------------------------------------------------------------------------#
+# function name: _ct_log_file()                                                #
+#                                                                              #
+# Path of the primed CT log list: $CT_LOG_LIST, else ct-logs.tsv in            #
+# $TRUSTED_CA_DIR, else ''.                                                    #
+#------------------------------------------------------------------------------#
 sub _ct_log_file { length $CT_LOG_LIST ? $CT_LOG_LIST : ( length $TRUSTED_CA_DIR ? "$TRUSTED_CA_DIR/ct-logs.tsv" : '' ) }
+
+#------------------------------------------------------------------------------#
+# function name: _ct_logs()                                                    #
+#                                                                              #
+# Load the primed CT log list once per process. Returns a hashref keyed by the #
+# lower-case hex log id; each value is { key, state, desc, operator }. Empty   #
+# when the list is not primed.                                                 #
+#------------------------------------------------------------------------------#
 sub _ct_logs
 {
   return \%CT_LOGS_MEM if $CT_LOGS_LOADED;
@@ -1966,9 +2209,13 @@ sub _ct_logs
   return \%CT_LOGS_MEM;
 }
 
-# The leaf TBSCertificate with the SCT-list extension (1.3.6.1.4.1.11129.2.4.2)
-# removed - the precert TBSCertificate the log signed (RFC 6962 3.2). undef when
-# the structure cannot be parsed.
+#------------------------------------------------------------------------------#
+# function name: _tbs_without_sct()                                            #
+#                                                                              #
+# The leaf TBSCertificate with the SCT-list extension                          #
+# (1.3.6.1.4.1.11129.2.4.2) removed - the precert TBSCertificate the log       #
+# signed (RFC 6962 3.2). undef when the structure cannot be parsed.            #
+#------------------------------------------------------------------------------#
 sub _tbs_without_sct
 {
   my $d = shift;
@@ -2010,7 +2257,11 @@ sub _tbs_without_sct
   return pack( 'H*', '30' . _der_len( length $tbsc ) ) . $tbsc;
 }
 
-# RFC 6962 3.2 digitally-signed CertificateTimestamp blob for an embedded SCT.
+#------------------------------------------------------------------------------#
+# function name: _sct_signed_blob()                                            #
+#                                                                              #
+# RFC 6962 3.2 digitally-signed CertificateTimestamp blob for an embedded SCT. #
+#------------------------------------------------------------------------------#
 sub _sct_signed_blob
 {
   my ( $leaf_der, $issuer_der, $e ) = @_;
@@ -2029,8 +2280,12 @@ sub _sct_signed_blob
        . pack( 'n', length $ext ) . $ext;   # CtExtensions
 }
 
-# Verify one embedded SCT. Returns: valid | invalid | nolog | noissuer | error |
-# off. DISPLAY ONLY - callers never change the trust verdict on this.
+#------------------------------------------------------------------------------#
+# function name: _sct_verify()                                                 #
+#                                                                              #
+# Verify one embedded SCT. Returns: valid | invalid | nolog | noissuer | error #
+# | off. DISPLAY ONLY - callers never change the trust verdict on this.        #
+#------------------------------------------------------------------------------#
 sub _sct_verify
 {
   my ( $e, $leaf_der, $issuer_der ) = @_;
@@ -2056,7 +2311,11 @@ sub _sct_verify
   return $ok ? 'valid' : 'invalid';
 }
 
-# ( css-class, label ) for an SCT verification state.
+#------------------------------------------------------------------------------#
+# function name: _sct_badge()                                                  #
+#                                                                              #
+# ( css-class, label ) for an SCT verification state.                          #
+#------------------------------------------------------------------------------#
 sub _sct_badge
 {
   my $st = shift;
@@ -2080,6 +2339,16 @@ sub _sct_badge
 # INDETERMINATE when the log list is not primed, or lacks operator data (so
 # diversity cannot be judged) - it degrades, it never falsely fails.
 our $CT_POLICY_MIN_OPERATORS = 2;
+
+#------------------------------------------------------------------------------#
+# function name: ct_policy_verdict()                                           #
+#                                                                              #
+# CT policy verdict for a leaf from its verified SCTs and its lifetime in      #
+# days: enough valid SCTs from at least $CT_POLICY_MIN_OPERATORS distinct log  #
+# operators. Returns { verdict => compliant | noncompliant | indeterminate,    #
+# detail, ... }. Display only; it degrades to indeterminate and never fails    #
+# falsely.                                                                     #
+#------------------------------------------------------------------------------#
 sub ct_policy_verdict
 {
   my ( $results, $lifetime_days ) = @_;
@@ -2158,7 +2427,11 @@ sub ct_policy_verdict
   return { %base, verdict => 'noncompliant', detail => join( '; ', @why ) . $retnote };
 }
 
-# ( css-class, label ) for a CT-policy verdict.
+#------------------------------------------------------------------------------#
+# function name: _ct_policy_badge()                                            #
+#                                                                              #
+# ( css-class, label ) for a CT-policy verdict.                                #
+#------------------------------------------------------------------------------#
 sub _ct_policy_badge
 {
   my $v = shift;
@@ -2174,8 +2447,13 @@ sub _ct_policy_badge
 # built on the _tlv() TLV reader, the same way the SCT list is parsed above.     #
 #==============================================================================#
 
-# Content ($critical, $value_bytes) for the extension whose OID DER is $oid_hex,
-# or () if absent. $value_bytes is what sits *inside* the extnValue OCTET STRING.
+#------------------------------------------------------------------------------#
+# function name: _ext_by_oid()                                                 #
+#                                                                              #
+# Content ($critical, $value_bytes) for the extension whose OID DER is         #
+# $oid_hex, or () if absent. $value_bytes is what sits *inside* the extnValue  #
+# OCTET STRING.                                                                #
+#------------------------------------------------------------------------------#
 sub _ext_by_oid
 {
   my ( $der, $oid_hex ) = @_;
@@ -2204,8 +2482,12 @@ sub _ext_by_oid
   return ();
 }
 
-# Every extension in a cert as { oid => dotted, crit => 0|1 }, in DER order.
-# Built on the same extensions walk as _ext_by_oid.
+#------------------------------------------------------------------------------#
+# function name: _ext_list()                                                   #
+#                                                                              #
+# Every extension in a cert as { oid => dotted, crit => 0|1 }, in DER order.   #
+# Built on the same extensions walk as _ext_by_oid.                            #
+#------------------------------------------------------------------------------#
 sub _ext_list
 {
   my $der  = shift;
@@ -2238,7 +2520,11 @@ sub _ext_list
 # (RFC 5280 6.1.3(f)). Everything else, when critical, is flagged.
 our %KNOWN_CRIT_EXT = map { $_ => 1 } qw( 2.5.29.14 2.5.29.15 2.5.29.17 2.5.29.18 2.5.29.19 2.5.29.30 2.5.29.31 2.5.29.32 2.5.29.33 2.5.29.35 2.5.29.36 2.5.29.37 2.5.29.54 1.3.6.1.5.5.7.1.1 1.3.6.1.5.5.7.1.3 );
 
-# Readable label for an EKU OID (standard name when known, else the OID).
+#------------------------------------------------------------------------------#
+# function name: _eku_label()                                                  #
+#                                                                              #
+# Readable label for an EKU OID (standard name when known, else the OID).      #
+#------------------------------------------------------------------------------#
 sub _eku_label
 {
   my $oid = shift;
@@ -2247,10 +2533,15 @@ sub _eku_label
   return $oid;
 }
 
-# The set of EKU purposes a cert asserts, as { OID => 1 }, or undef when the cert
-# carries no ExtKeyUsage extension (i.e. unrestricted). Crypt::X509 returns the
-# well-known purposes by name and the rest as dotted OIDs (plus a stray 'critical'
-# token for a critical extension); both are normalised to OIDs here.
+#------------------------------------------------------------------------------#
+# function name: _cert_eku_set()                                               #
+#                                                                              #
+# The set of EKU purposes a cert asserts, as { OID => 1 }, or undef when the   #
+# cert carries no ExtKeyUsage extension (i.e. unrestricted). Crypt::X509       #
+# returns the well-known purposes by name and the rest as dotted OIDs (plus a  #
+# stray 'critical' token for a critical extension); both are normalised to     #
+# OIDs here.                                                                   #
+#------------------------------------------------------------------------------#
 sub _cert_eku_set
 {
   my $der = shift;
@@ -2312,8 +2603,13 @@ our %PURPOSE_KU = (
   OCSPSigning     => [qw(digitalsignature nonrepudiation contentcommitment)],
 );
 
-# KeyUsage bit names asserted by a cert DER, as a lowercased-name set, or undef
-# when the certificate has no KeyUsage extension (KU then imposes no limit).
+#------------------------------------------------------------------------------#
+# function name: _cert_ku_bits()                                               #
+#                                                                              #
+# KeyUsage bit names asserted by a cert DER, as a lowercased-name set, or      #
+# undef when the certificate has no KeyUsage extension (KU then imposes no     #
+# limit).                                                                      #
+#------------------------------------------------------------------------------#
 sub _cert_ku_bits
 {
   my $der = shift;
@@ -2326,8 +2622,13 @@ sub _cert_ku_bits
   return keys %set ? \%set : undef;
 }
 
-# Reserved / non-public class of a raw SAN iPAddress (4 or 16 bytes): '' when it
-# is an ordinary routable address, else a short label (loopback, private, ...).
+#------------------------------------------------------------------------------#
+# function name: _ip_reserved_class()                                          #
+#                                                                              #
+# Reserved / non-public class of a raw SAN iPAddress (4 or 16 bytes): '' when  #
+# it is an ordinary routable address, else a short label (loopback, private,   #
+# ...).                                                                        #
+#------------------------------------------------------------------------------#
 sub _ip_reserved_class
 {
   my ($r) = @_;
@@ -2355,10 +2656,15 @@ sub _ip_reserved_class
   return '';
 }
 
-# TLS-server leaf hygiene (display only; never a trust verdict). Flags a
-# KeyUsage that cannot serve TLS, the dataEncipherment-without-keyEncipherment
-# misconfiguration, nonRepudiation on a server cert, and internal / reserved
-# identifiers in the SAN that a public CA would reject. Returns a list of notes.
+#------------------------------------------------------------------------------#
+# function name: _tls_leaf_hygiene()                                           #
+#                                                                              #
+# TLS-server leaf hygiene (display only; never a trust verdict). Flags a       #
+# KeyUsage that cannot serve TLS, the dataEncipherment-without-keyEncipherment #
+# misconfiguration, nonRepudiation on a server cert, and internal / reserved   #
+# identifiers in the SAN that a public CA would reject. Returns a list of      #
+# notes.                                                                       #
+#------------------------------------------------------------------------------#
 sub _tls_leaf_hygiene
 {
   my ($der) = @_;
@@ -2416,12 +2722,16 @@ sub _tls_leaf_hygiene
   return @notes;
 }
 
-# L8: the leftmost-label wildcard SANs in $der that sit directly on a registry
-# suffix (see _wildcard_suffix_risk), as "DNS:*.suffix" display strings. Reserved
-# internal names are left out (they are covered by the hygiene notes). This is
-# advisory and deliberately NOT part of the Security-warnings list, so it never
-# changes the Overall assessment - we cannot know offline whether the suffix is
-# an official public suffix.
+#------------------------------------------------------------------------------#
+# function name: _wildcard_suffix_notes()                                      #
+#                                                                              #
+# L8: the leftmost-label wildcard SANs in $der that sit directly on a registry #
+# suffix (see _wildcard_suffix_risk), as "DNS:*.suffix" display strings.       #
+# Reserved internal names are left out (they are covered by the hygiene        #
+# notes). This is advisory and deliberately NOT part of the Security-warnings  #
+# list, so it never changes the Overall assessment - we cannot know offline    #
+# whether the suffix is an official public suffix.                             #
+#------------------------------------------------------------------------------#
 sub _wildcard_suffix_notes
 {
   my $der = shift;
@@ -2442,6 +2752,13 @@ sub _wildcard_suffix_notes
 # caller presents the result as advisory.
 our %WILD_PUBLIC_SUFFIX2 = map { $_ => 1 } qw(
     co.uk org.uk ac.uk com.au net.au co.jp ne.jp com.br com.cn com.tr co.za co.nz co.at );
+
+#------------------------------------------------------------------------------#
+# function name: _wildcard_suffix_risk()                                       #
+#                                                                              #
+# The registry suffix a leftmost-label wildcard name sits directly on (*.com,  #
+# *.co.uk), or undef when the name is not such a wildcard.                     #
+#------------------------------------------------------------------------------#
 sub _wildcard_suffix_risk
 {
   my $d = lc( shift // '' );
@@ -2452,10 +2769,15 @@ sub _wildcard_suffix_risk
   return undef;
 }
 
-# CA-certificate hygiene (display only; never a trust verdict). Flags a CA that
-# cannot sign certificates (no keyCertSign), a root that carries application
-# EKUs (a multi-purpose root that single-purpose-root policies reject), and a
-# SAN on a CA (SANs identify end-entities). Returns a list of notes.
+#------------------------------------------------------------------------------#
+# function name: _ca_hygiene()                                                 #
+#                                                                              #
+# CA-certificate hygiene (display only; never a trust verdict). Flags a CA     #
+# that cannot sign certificates (no keyCertSign), a root that carries          #
+# application EKUs (a multi-purpose root that single-purpose-root policies     #
+# reject), and a SAN on a CA (SANs identify end-entities). Returns a list of   #
+# notes.                                                                       #
+#------------------------------------------------------------------------------#
 sub _ca_hygiene
 {
   my ( $der, $selfsigned ) = @_;
@@ -2487,10 +2809,15 @@ sub _ca_hygiene
   return @notes;
 }
 
-# Decide whether a leaf is suitable for a requested EKU purpose. Inputs: the leaf
-# EKU set (undef = no EKU extension), the PKIX purposes surviving the chain after
-# nesting (hashref), the leaf KeyUsage bit set (undef = no KU extension), and the
-# purpose name. Returns ( ok, detail_html ). Unknown purpose -> ( 1, '' ) (skip).
+#------------------------------------------------------------------------------#
+# function name: _purpose_verdict()                                            #
+#                                                                              #
+# Decide whether a leaf is suitable for a requested EKU purpose. Inputs: the   #
+# leaf EKU set (undef = no EKU extension), the PKIX purposes surviving the     #
+# chain after nesting (hashref), the leaf KeyUsage bit set (undef = no KU      #
+# extension), and the purpose name. Returns ( ok, detail_html ). Unknown       #
+# purpose -> ( 1, '' ) (skip).                                                 #
+#------------------------------------------------------------------------------#
 sub _purpose_verdict
 {
   my ( $leaf_eku, $survive, $ku, $purpose ) = @_;
@@ -2528,13 +2855,18 @@ sub _purpose_verdict
             . ( @note ? ' (' . join( '; ', @note ) . ')' : '' ) );
 }
 
-# The PKIX (id-kp) EKU purposes the leaf asserts that SURVIVE chain nesting: a
-# purpose is dropped when any CA above the leaf carries an EKU extension that does
-# not list it (the Microsoft / CA-Browser-Forum rule). $chain is leaf-first
-# (leaf, issuer, ...). Returns a hashref of surviving OIDs, or undef when there is
-# no restriction to compute (leaf has no EKU, or asserts anyExtendedKeyUsage).
-# This is the set _purpose_verdict needs as its $survive argument so the
-# "Suitable for X" verdict reflects an intermediate that excludes the purpose.
+#------------------------------------------------------------------------------#
+# function name: _chain_surviving_eku()                                        #
+#                                                                              #
+# The PKIX (id-kp) EKU purposes the leaf asserts that SURVIVE chain nesting: a #
+# purpose is dropped when any CA above the leaf carries an EKU extension that  #
+# does not list it (the Microsoft / CA-Browser-Forum rule). $chain is          #
+# leaf-first (leaf, issuer, ...). Returns a hashref of surviving OIDs, or      #
+# undef when there is no restriction to compute (leaf has no EKU, or asserts   #
+# anyExtendedKeyUsage). This is the set _purpose_verdict needs as its $survive #
+# argument so the "Suitable for X" verdict reflects an intermediate that       #
+# excludes the purpose.                                                        #
+#------------------------------------------------------------------------------#
 sub _chain_surviving_eku
 {
   my ($chain) = @_;
@@ -2553,11 +2885,15 @@ sub _chain_surviving_eku
   return \%survive;
 }
 
-# The issuer chain above $leaf_der (issuer first), resolved from the certificates
-# of THIS submission and - when one is configured - the CA cache. Unlike
-# resolve_chain() it does not require the cache to be enabled: the purpose check
-# must see an intermediate that was pasted along with the leaf even on an
-# installation that runs without a cache.
+#------------------------------------------------------------------------------#
+# function name: _submitted_issuer_chain()                                     #
+#                                                                              #
+# The issuer chain above $leaf_der (issuer first), resolved from the           #
+# certificates of THIS submission and - when one is configured - the CA cache. #
+# Unlike resolve_chain() it does not require the cache to be enabled: the      #
+# purpose check must see an intermediate that was pasted along with the leaf   #
+# even on an installation that runs without a cache.                           #
+#------------------------------------------------------------------------------#
 sub _submitted_issuer_chain
 {
   my ($leaf_der) = @_;
@@ -2577,7 +2913,11 @@ sub _submitted_issuer_chain
   return \@chain;
 }
 
-# Readable purpose label for the advisory (prefer the long description).
+#------------------------------------------------------------------------------#
+# function name: _eku_desc()                                                   #
+#                                                                              #
+# Readable purpose label for the advisory (prefer the long description).       #
+#------------------------------------------------------------------------------#
 sub _eku_desc
 {
   my $oid = shift;
@@ -2585,13 +2925,19 @@ sub _eku_desc
   return _eku_label($oid);
 }
 
-# Advisory when a publicly-trusted TLS server leaf is MULTI-PURPOSE: it asserts
-# serverAuth plus clientAuth and/or a vendor/application EKU (e.g. Intel AMT).
-# Chrome's single-purpose-root policy makes publicly-trusted TLS roots
-# serverAuth-only, so such a leaf cannot be issued from a modern single-purpose
-# root and comes from a legacy multi-purpose hierarchy that is being distrusted.
-#   $dinfo : the chain_distrust_info() hashref for this leaf's built chain.
-# Returns the note text, or '' when the cert is serverAuth-only / not a TLS leaf.
+#------------------------------------------------------------------------------#
+# function name: _multipurpose_eku_note()                                      #
+#                                                                              #
+# Advisory when a publicly-trusted TLS server leaf is MULTI-PURPOSE: it        #
+# asserts serverAuth plus clientAuth and/or a vendor/application EKU (e.g.     #
+# Intel AMT). Chrome's single-purpose-root policy makes publicly-trusted TLS   #
+# roots serverAuth-only, so such a leaf cannot be issued from a modern         #
+# single-purpose root and comes from a legacy multi-purpose hierarchy that is  #
+# being distrusted.                                                            #
+#   $dinfo : the chain_distrust_info() hashref for this leaf's built chain.    #
+# Returns the note text, or '' when the cert is serverAuth-only / not a TLS    #
+# leaf.                                                                        #
+#------------------------------------------------------------------------------#
 sub _multipurpose_eku_note
 {
   my ( $leaf_der, $dinfo ) = @_;
@@ -2631,14 +2977,25 @@ our %POLICY_NAME = (
   '2.23.140.1.2.2'   => 'OV',
   '2.23.140.1.2.3'   => 'IV',
 );
+
+#------------------------------------------------------------------------------#
+# function name: _policy_label()                                               #
+#                                                                              #
+# A certificate-policy OID with its short name in brackets (DV, OV, IV, EV)    #
+# when it is a known CA/Browser Forum policy.                                  #
+#------------------------------------------------------------------------------#
 sub _policy_label
 {
   my $oid = shift;
   return exists $POLICY_NAME{$oid} ? "$oid ($POLICY_NAME{$oid})" : $oid;
 }
 
-# The certificatePolicies OIDs a cert asserts, as { OID => 1 }, or undef when the
-# cert carries no certificatePolicies extension.
+#------------------------------------------------------------------------------#
+# function name: _cert_policies()                                              #
+#                                                                              #
+# The certificatePolicies OIDs a cert asserts, as { OID => 1 }, or undef when  #
+# the cert carries no certificatePolicies extension.                           #
+#------------------------------------------------------------------------------#
 sub _cert_policies
 {
   my $der = shift;
@@ -2660,7 +3017,12 @@ sub _cert_policies
   return \%set;
 }
 
-# INTEGER content bytes -> number (small, non-negative values: SkipCerts etc.).
+#------------------------------------------------------------------------------#
+# function name: _der_int()                                                    #
+#                                                                              #
+# INTEGER content bytes -> number (small, non-negative values: SkipCerts       #
+# etc.).                                                                       #
+#------------------------------------------------------------------------------#
 sub _der_int
 {
   my $d = shift;
@@ -2669,7 +3031,11 @@ sub _der_int
   return $n;
 }
 
-# OBJECT IDENTIFIER content bytes -> dotted-decimal string.
+#------------------------------------------------------------------------------#
+# function name: _der_oid()                                                    #
+#                                                                              #
+# OBJECT IDENTIFIER content bytes -> dotted-decimal string.                    #
+#------------------------------------------------------------------------------#
 sub _der_oid
 {
   my @b = map { ord } split //, shift;
@@ -2686,7 +3052,11 @@ sub _der_oid
   return join '.', @o;
 }
 
-# A GeneralName's iPAddress in a name constraint is address+mask -> CIDR.
+#------------------------------------------------------------------------------#
+# function name: _nc_ip()                                                      #
+#                                                                              #
+# A GeneralName's iPAddress in a name constraint is address+mask -> CIDR.      #
+#------------------------------------------------------------------------------#
 sub _nc_ip
 {
   my $d = shift;
@@ -2711,9 +3081,20 @@ our %DN_ATTR = (
   '1.2.840.113549.1.9.1' => 'emailAddress',
   '0.9.2342.19200300.100.1.25' => 'DC',
 );
+
+#------------------------------------------------------------------------------#
+# function name: _attr_short()                                                 #
+#                                                                              #
+# Short attribute name (CN, O, DC, ...) for a DN attribute OID; an unknown OID #
+# is returned as it is.                                                        #
+#------------------------------------------------------------------------------#
 sub _attr_short { my $o = shift; return $DN_ATTR{$o} || $o; }
 
-# A directoryName Name (RDNSequence SEQUENCE bytes) -> "CN=a, O=b" string.
+#------------------------------------------------------------------------------#
+# function name: _dn_string()                                                  #
+#                                                                              #
+# A directoryName Name (RDNSequence SEQUENCE bytes) -> "CN=a, O=b" string.     #
+#------------------------------------------------------------------------------#
 sub _dn_string
 {
   my $d = shift;
@@ -2743,7 +3124,11 @@ sub _dn_string
   return join( ', ', @rdns );
 }
 
-# One GeneralName at offset $o -> a "type:value" label.
+#------------------------------------------------------------------------------#
+# function name: _general_name()                                               #
+#                                                                              #
+# One GeneralName at offset $o -> a "type:value" label.                        #
+#------------------------------------------------------------------------------#
 sub _general_name
 {
   my ( $d, $o ) = @_;
@@ -2759,7 +3144,11 @@ sub _general_name
   return sprintf( 'name[tag 0x%02x]', $t );
 }
 
-# NameConstraints value -> (\@permitted, \@excluded) of GeneralName labels.
+#------------------------------------------------------------------------------#
+# function name: _decode_name_constraints()                                    #
+#                                                                              #
+# NameConstraints value -> (\@permitted, \@excluded) of GeneralName labels.    #
+#------------------------------------------------------------------------------#
 sub _decode_name_constraints
 {
   my $v = shift;
@@ -2787,7 +3176,11 @@ sub _decode_name_constraints
   return ( \@perm, \@excl );
 }
 
-# PolicyConstraints value -> (requireExplicitPolicy, inhibitPolicyMapping).
+#------------------------------------------------------------------------------#
+# function name: _decode_policy_constraints()                                  #
+#                                                                              #
+# PolicyConstraints value -> (requireExplicitPolicy, inhibitPolicyMapping).    #
+#------------------------------------------------------------------------------#
 sub _decode_policy_constraints
 {
   my $v = shift;
@@ -2806,7 +3199,11 @@ sub _decode_policy_constraints
   return ( $req, $inh );
 }
 
-# inhibitAnyPolicy value -> SkipCerts integer (or undef).
+#------------------------------------------------------------------------------#
+# function name: _decode_inhibit_anypolicy()                                   #
+#                                                                              #
+# inhibitAnyPolicy value -> SkipCerts integer (or undef).                      #
+#------------------------------------------------------------------------------#
 sub _decode_inhibit_anypolicy
 {
   my $v = shift;
@@ -2814,7 +3211,11 @@ sub _decode_inhibit_anypolicy
   return $t == 0x02 ? _der_int( substr( $v, $hl, $len ) ) : undef;
 }
 
-# PolicyMappings value -> list of [issuerPolicyOID, subjectPolicyOID].
+#------------------------------------------------------------------------------#
+# function name: _decode_policy_mappings()                                     #
+#                                                                              #
+# PolicyMappings value -> list of [issuerPolicyOID, subjectPolicyOID].         #
+#------------------------------------------------------------------------------#
 sub _decode_policy_mappings
 {
   my $v = shift;
@@ -2836,7 +3237,11 @@ sub _decode_policy_mappings
   return @pairs;
 }
 
-# QCStatements value -> list of statement OIDs.
+#------------------------------------------------------------------------------#
+# function name: _decode_qc_statements()                                       #
+#                                                                              #
+# QCStatements value -> list of statement OIDs.                                #
+#------------------------------------------------------------------------------#
 sub _decode_qc_statements
 {
   my $v = shift;
@@ -2857,9 +3262,19 @@ sub _decode_qc_statements
 our %POLICY_OID = (
   '2.5.29.32.0' => 'anyPolicy',
 );
+
+#------------------------------------------------------------------------------#
+# function name: _policy_name()                                                #
+#                                                                              #
+# A policy OID with its registered name in brackets when known.                #
+#------------------------------------------------------------------------------#
 sub _policy_name { my $o = shift; return $POLICY_OID{$o} ? "$o ($POLICY_OID{$o})" : $o; }
 
-# UserNotice -> explicitText (a DisplayText), decoded from DER at offset $p.
+#------------------------------------------------------------------------------#
+# function name: _unotice_text()                                               #
+#                                                                              #
+# UserNotice -> explicitText (a DisplayText), decoded from DER at offset $p.   #
+#------------------------------------------------------------------------------#
 sub _unotice_text
 {
   my ( $v, $p ) = @_;
@@ -2877,9 +3292,13 @@ sub _unotice_text
   return undef;
 }
 
-# certificatePolicies (2.5.29.32), decoded straight from the extension value DER
-# into readable lines - Crypt::X509's CertificatePolicies returns unusable
-# stringified structures ("policyQualifiers=ARRAY(0x..)").
+#------------------------------------------------------------------------------#
+# function name: _decode_cert_policies()                                       #
+#                                                                              #
+# certificatePolicies (2.5.29.32), decoded straight from the extension value   #
+# DER into readable lines - Crypt::X509's CertificatePolicies returns unusable #
+# stringified structures ("policyQualifiers=ARRAY(0x..)").                     #
+#------------------------------------------------------------------------------#
 sub _decode_cert_policies
 {
   my $v = shift;
@@ -2944,15 +3363,27 @@ our %QC_OID = (
   '0.4.0.1862.1.6.1' => 'QcType-esign', '0.4.0.1862.1.6.2' => 'QcType-eseal',
   '0.4.0.1862.1.6.3' => 'QcType-web',
 );
+
+#------------------------------------------------------------------------------#
+# function name: _qc_name()                                                    #
+#                                                                              #
+# A QCStatement OID with its name in brackets when known.                      #
+#------------------------------------------------------------------------------#
 sub _qc_name { my $o = shift; return $QC_OID{$o} ? "$o ($QC_OID{$o})" : $o; }
 
-# Authority Information Access (1.3.6.1.5.5.7.1.1):
-#   AuthorityInfoAccessSyntax ::= SEQUENCE OF AccessDescription
-#   AccessDescription ::= SEQUENCE { accessMethod OID, accessLocation GeneralName }
-# Returns ( \@ocsp, \@caissuers ): the accessLocation of each id-ad-ocsp
-# (...48.1) and id-ad-caIssuers (...48.2) entry. A URI GeneralName (the common
-# case) is returned as the bare URL; any other name type keeps its _general_name
-# label. Order is preserved. $val is the extension value (the SEQUENCE DER).
+#------------------------------------------------------------------------------#
+# function name: _decode_aia()                                                 #
+#                                                                              #
+# Authority Information Access (1.3.6.1.5.5.7.1.1):                            #
+#   AuthorityInfoAccessSyntax ::= SEQUENCE OF AccessDescription                #
+#   AccessDescription ::= SEQUENCE { accessMethod   OID,                       #
+#                                    accessLocation GeneralName }              #
+# Returns ( \@ocsp, \@caissuers ): the accessLocation of each id-ad-ocsp       #
+# (...48.1) and id-ad-caIssuers (...48.2) entry. A URI GeneralName (the common #
+# case) is returned as the bare URL; any other name type keeps its             #
+# _general_name label. Order is preserved. $val is the extension value (the    #
+# SEQUENCE DER).                                                               #
+#------------------------------------------------------------------------------#
 sub _decode_aia
 {
   my $v = shift;
@@ -2982,9 +3413,13 @@ sub _decode_aia
   return ( \@ocsp, \@ca );
 }
 
-# Convenience: the AIA URL lists straight from a certificate DER, or ( [], [] )
-# when the extension is absent. Used by both the decode display and the OCSP /
-# caIssuers fetch paths so the AIA is parsed in exactly one place.
+#------------------------------------------------------------------------------#
+# function name: _aia_urls()                                                   #
+#                                                                              #
+# Convenience: the AIA URL lists straight from a certificate DER, or ( [], []  #
+# ) when the extension is absent. Used by both the decode display and the OCSP #
+# / caIssuers fetch paths so the AIA is parsed in exactly one place.           #
+#------------------------------------------------------------------------------#
 sub _aia_urls
 {
   my $der = shift;
@@ -3072,10 +3507,14 @@ our %HASH_OID = (
   '2.16.840.1.101.3.4.2.10' => 'SHA3-512',
 );
 
-# Normalise a SHA-2 hash name to the hyphenated FIPS 180-4 / RFC 6234 form
-# (SHA384 -> SHA-384), so the hash reads consistently whatever the source
-# (Crypt::X509 returns "SHA384"; the OID map already uses "SHA-384"). SHA-3 and
-# SHAKE names (SHA3-256, SHAKE256) are left untouched.
+#------------------------------------------------------------------------------#
+# function name: _norm_hash()                                                  #
+#                                                                              #
+# Normalise a SHA-2 hash name to the hyphenated FIPS 180-4 / RFC 6234 form     #
+# (SHA384 -> SHA-384), so the hash reads consistently whatever the source      #
+# (Crypt::X509 returns "SHA384"; the OID map already uses "SHA-384"). SHA-3    #
+# and SHAKE names (SHA3-256, SHAKE256) are left untouched.                     #
+#------------------------------------------------------------------------------#
 sub _norm_hash
 {
   my $h = shift;
@@ -3083,10 +3522,28 @@ sub _norm_hash
   $h =~ s/\bSHA-?(1|224|256|384|512)\b/SHA-$1/gi;
   return $h;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _alg_name()                                                   #
+#                                                                              #
+# Algorithm name followed by the OID in brackets for a known algorithm OID; an #
+# unknown OID is returned as it is.                                            #
+#------------------------------------------------------------------------------#
 sub _alg_name { my $o = shift; return $ALG_OID{$o} ? "$ALG_OID{$o} ($o)" : $o; }
+
+#------------------------------------------------------------------------------#
+# function name: _cms_ct_name()                                                #
+#                                                                              #
+# CMS content-type name followed by the OID in brackets; an unknown OID is     #
+# returned as it is.                                                           #
+#------------------------------------------------------------------------------#
 sub _cms_ct_name { my $o = shift; return $CMS_TYPE{$o} ? "$CMS_TYPE{$o} ($o)" : $o; }
 
-# The algorithm OID of an AlgorithmIdentifier SEQUENCE at offset $o.
+#------------------------------------------------------------------------------#
+# function name: _alg_oid()                                                    #
+#                                                                              #
+# The algorithm OID of an AlgorithmIdentifier SEQUENCE at offset $o.           #
+#------------------------------------------------------------------------------#
 sub _alg_oid
 {
   my ( $d, $o ) = @_;
@@ -3095,8 +3552,13 @@ sub _alg_oid
   return _der_oid( substr( $d, $o + $hl + $oh, $ol ) );
 }
 
-# The outer signatureAlgorithm AlgorithmIdentifier (SEQUENCE) of a Certificate:
-# Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue }.
+#------------------------------------------------------------------------------#
+# function name: _cert_sig_algid()                                             #
+#                                                                              #
+# The outer signatureAlgorithm AlgorithmIdentifier (SEQUENCE) of a             #
+# Certificate: Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm,  #
+# signatureValue }.                                                            #
+#------------------------------------------------------------------------------#
 sub _cert_sig_algid
 {
   my $der = shift;
@@ -3110,9 +3572,13 @@ sub _cert_sig_algid
   return substr( $der, $p, $stot );
 }
 
-# RSASSA-PSS: the message-digest hash lives in the algorithm PARAMETERS, not the
-# signature OID. Pull it from the AlgorithmIdentifier; RFC 4055 defaults the
-# hashAlgorithm to SHA-1 when the [0] field is absent.
+#------------------------------------------------------------------------------#
+# function name: _pss_hash()                                                   #
+#                                                                              #
+# RSASSA-PSS: the message-digest hash lives in the algorithm PARAMETERS, not   #
+# the signature OID. Pull it from the AlgorithmIdentifier; RFC 4055 defaults   #
+# the hashAlgorithm to SHA-1 when the [0] field is absent.                     #
+#------------------------------------------------------------------------------#
 sub _pss_hash
 {
   my $algid = shift;
@@ -3139,7 +3605,11 @@ sub _pss_hash
   return 'SHA-1';                                           # [0] absent -> default
 }
 
-# signingTime attribute value from a signedAttrs SET at offset $o (or undef).
+#------------------------------------------------------------------------------#
+# function name: _cms_signing_time()                                           #
+#                                                                              #
+# signingTime attribute value from a signedAttrs SET at offset $o (or undef).  #
+#------------------------------------------------------------------------------#
 sub _cms_signing_time
 {
   my ( $d, $o ) = @_;
@@ -3162,7 +3632,11 @@ sub _cms_signing_time
   return undef;
 }
 
-# issuerAndSerialNumber / subjectKeyIdentifier at offset $o -> \%id.
+#------------------------------------------------------------------------------#
+# function name: _cms_sid()                                                    #
+#                                                                              #
+# issuerAndSerialNumber / subjectKeyIdentifier at offset $o -> \%id.           #
+#------------------------------------------------------------------------------#
 sub _cms_sid
 {
   my ( $d, $o ) = @_;
@@ -3181,6 +3655,12 @@ sub _cms_sid
   return ( \%s, $dtot );
 }
 
+#------------------------------------------------------------------------------#
+# function name: _cms_signer()                                                 #
+#                                                                              #
+# Parse one SignerInfo at offset $o: signer id, digest algorithm, signing time #
+# (when signedAttrs are present) and signature algorithm. Returns a hashref.   #
+#------------------------------------------------------------------------------#
 sub _cms_signer
 {
   my ( $d, $o ) = @_;
@@ -3196,6 +3676,12 @@ sub _cms_signer
   return $s;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _cms_recipient()                                              #
+#                                                                              #
+# Parse one KeyTransRecipientInfo at offset $o: recipient id and               #
+# key-encryption algorithm. Returns a hashref.                                 #
+#------------------------------------------------------------------------------#
 sub _cms_recipient
 {
   my ( $d, $o ) = @_;
@@ -3207,6 +3693,13 @@ sub _cms_recipient
   return $s;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _cms_signed()                                                 #
+#                                                                              #
+# Parse a SignedData at offset $o into the summary hashref $r: digest          #
+# algorithms, encapsulated content type, whether the content is attached, and  #
+# the signers.                                                                 #
+#------------------------------------------------------------------------------#
 sub _cms_signed
 {
   my ( $d, $o, $r ) = @_;
@@ -3243,6 +3736,12 @@ sub _cms_signed
   }
 }
 
+#------------------------------------------------------------------------------#
+# function name: _cms_enveloped()                                              #
+#                                                                              #
+# Parse an EnvelopedData at offset $o into the summary hashref $r: recipients  #
+# and content-encryption algorithm.                                            #
+#------------------------------------------------------------------------------#
 sub _cms_enveloped
 {
   my ( $d, $o, $r ) = @_;
@@ -3268,7 +3767,12 @@ sub _cms_enveloped
   }
 }
 
-# Decode a CMS/PKCS#7 DER into a summary hashref, or undef if not a ContentInfo.
+#------------------------------------------------------------------------------#
+# function name: cms_summary()                                                 #
+#                                                                              #
+# Decode a CMS/PKCS#7 DER into a summary hashref, or undef if not a            #
+# ContentInfo.                                                                 #
+#------------------------------------------------------------------------------#
 sub cms_summary
 {
   my $der = shift;
@@ -3289,7 +3793,11 @@ sub cms_summary
   return \%r;
 }
 
-# format epoch MILLISECONDS as 'YYYY-MM-DD HH:MM:SS.mmm UTC'
+#------------------------------------------------------------------------------#
+# function name: _fmt_utc_ms()                                                 #
+#                                                                              #
+# format epoch MILLISECONDS as 'YYYY-MM-DD HH:MM:SS.mmm UTC'                   #
+#------------------------------------------------------------------------------#
 sub _fmt_utc_ms
 {
   my $ms  = $_[0];
@@ -3300,6 +3808,12 @@ sub _fmt_utc_ms
       $t[5] + 1900, $t[4] + 1, $t[3], $t[2], $t[1], $t[0], $rem );
 }
 
+#------------------------------------------------------------------------------#
+# function name: cert_spki_sha256()                                            #
+#                                                                              #
+# Upper-case hex SHA-256 over the SubjectPublicKeyInfo of a certificate PEM,   #
+# or undef when the PEM cannot be read.                                        #
+#------------------------------------------------------------------------------#
 sub cert_spki_sha256
 {
   my $cert_pem = shift;
@@ -3312,11 +3826,17 @@ sub cert_spki_sha256
   return uc Digest::SHA::sha256_hex($spki);
 }
 
-# SubjectPublicKeyInfo bytes out of a PKCS#10 CertificationRequest DER:
-#   CertificationRequest SEQ { certificationRequestInfo SEQ { version INTEGER,
-#     subject Name SEQ, subjectPKInfo SPKI SEQ, [0] attributes }, sigAlg, sig }
-# The SPKI is byte-identical to the one in a certificate for the same key, so its
-# SHA-256 can be compared directly against cert_spki_sha256().
+#------------------------------------------------------------------------------#
+# function name: _spki_from_csr_der()                                          #
+#                                                                              #
+# SubjectPublicKeyInfo bytes out of a PKCS#10 CertificationRequest DER:        #
+#   CertificationRequest SEQ {                                                 #
+#     certificationRequestInfo SEQ { version INTEGER, subject Name SEQ,        #
+#                                    subjectPKInfo SPKI SEQ, [0] attributes }, #
+#     sigAlg, sig }                                                            #
+# The SPKI is byte-identical to the one in a certificate for the same key, so  #
+# its SHA-256 can be compared directly against cert_spki_sha256().             #
+#------------------------------------------------------------------------------#
 sub _spki_from_csr_der
 {
   my $d = shift;
@@ -3331,16 +3851,20 @@ sub _spki_from_csr_der
   return substr( $d, $p, $tv );
 }
 
-# "Key / request match" section for the paste path: given the certificate, CSR
-# and private-key blocks found in one submission, report whether they share a
-# public key (SPKI). This answers "is this the right key/CSR for this cert?".
-# Keys are only read over HTTPS (their SPKI is public, but the key material is
-# processed), so key rows are shown only on a secure connection.
+#------------------------------------------------------------------------------#
+# function name: match_check_section()                                         #
+#                                                                              #
+# "Key / request match" section for the paste path: given the certificate, CSR #
+# and private-key blocks found in one submission, report whether they share a  #
+# public key (SPKI). This answers "is this the right key/CSR for this cert?".  #
+# Keys are only read over HTTPS (their SPKI is public, but the key material is #
+# processed), so key rows are shown only on a secure connection.               #
+#------------------------------------------------------------------------------#
 sub match_check_section
 {
-  my ( $blocks, $key_blocks, $https ) = @_;
+  my ( $blocks, $key_blocks, $https, $pub_blocks ) = @_;
   require Digest::SHA;
-  my ( @certs, @csrs, @keys );
+  my ( @certs, @csrs, @keys, @pubs );
   for my $b ( @$blocks )
   {
     my ( $label, $body ) = @$b;
@@ -3363,9 +3887,15 @@ sub match_check_section
   {
     push @keys, { spki => key_pem_spki_sha256( $_->[1] ) } for @$key_blocks;
   }
+  for my $pb ( @{ $pub_blocks || [] } )
+  {
+    my $spki = _pubkey_block_spki( @$pb );
+    push @pubs, { spki => ( _spki_info($spki) ? uc Digest::SHA::sha256_hex($spki) : undef ) };
+  }
 
   # need at least two different kinds present to have something to compare
-  return '' unless ( @certs && @keys ) || ( @certs && @csrs ) || ( @keys && @csrs );
+  my $kinds = ( @certs ? 1 : 0 ) + ( @keys ? 1 : 0 ) + ( @csrs ? 1 : 0 ) + ( @pubs ? 1 : 0 );
+  return '' unless $kinds >= 2;
 
   my $cert_cn = sub {                            # matched cert CN, or undef
     my $spki = shift;
@@ -3393,7 +3923,7 @@ sub match_check_section
       if ( !defined $k->{spki} ) { push @rows, [ $lbl, 'unknown', "could not read the key's public parameters" ]; next; }
       my $cn = $cert_cn->( $k->{spki} );
       push @rows, defined $cn
-        ? [ $lbl, 'yes', $cn ]
+        ? [ $lbl, 'yes', $cn, $k->{spki} ]
         : [ $lbl, 'no', ( @certs > 1 ? 'no certificate in the input matches this key' : 'the certificate does not match this key' ) ];
     }
   }
@@ -3405,36 +3935,89 @@ sub match_check_section
       $i++;
       my $lbl = ( @csrs > 1 ) ? "Request #$i matches certificate" : 'Signing request matches certificate';
       my $cn = $cert_cn->( $r->{spki} );
-      push @rows, defined $cn ? [ $lbl, 'yes', $cn ] : [ $lbl, 'no', '' ];
+      push @rows, defined $cn ? [ $lbl, 'yes', $cn, $r->{spki} ] : [ $lbl, 'no', '' ];
     }
   }
   if ( @keys && @csrs )
   {
-    my $m = 0;
-    for my $k (@keys) { $m = 1 if $in->( $k->{spki}, \@csrs ); }
-    push @rows, [ 'Private key matches signing request', ( $m ? 'yes' : 'no' ), '' ];
+    my $m;
+    for my $k (@keys) { $m //= $k->{spki} if $in->( $k->{spki}, \@csrs ); }
+    push @rows, [ 'Private key matches signing request', ( defined $m ? 'yes' : 'no' ), '', $m ];
+  }
+  my $i = 0;
+  for my $pk (@pubs)
+  {
+    $i++;
+    my $pl = ( @pubs > 1 ) ? "Public key #$i" : 'Public key';
+    if ( !defined $pk->{spki} ) { push @rows, [ "$pl matches", 'unknown', 'the public key could not be read' ]; next; }
+    if (@certs)
+    {
+      my $cn = $cert_cn->( $pk->{spki} );
+      push @rows, defined $cn
+        ? [ "$pl matches certificate", 'yes', $cn, $pk->{spki} ]
+        : [ "$pl matches certificate", 'no', ( @certs > 1 ? 'no certificate in the input matches this key' : 'the certificate does not match this key' ) ];
+    }
+    push @rows, ( $in->( $pk->{spki}, \@keys ) ? [ "$pl matches private key", 'yes', '', $pk->{spki} ]
+                                               : [ "$pl matches private key", 'no', '' ] ) if @keys;
+    push @rows, ( $in->( $pk->{spki}, \@csrs ) ? [ "$pl matches signing request", 'yes', '', $pk->{spki} ]
+                                               : [ "$pl matches signing request", 'no', '' ] ) if @csrs;
   }
   return '' unless @rows;
-  # plain-text model for the PDF report (report_pdf): [ check, yes|no|unknown ]
-  @PDF_MATCH_ROWS = map { [ $_->[0], $_->[1] ] } @rows;
+  # plain-text model for the PDF report (report_pdf): [ check, yes|no|unknown,
+  # the SPKI pin the two objects share ('' unless they match) ]. The pin has a
+  # column of its own: the report colours the result column by its wording.
+  @PDF_MATCH_ROWS = map { my $p = $_->[1] eq 'yes' ? _spki_hex_pin( $_->[3] ) : undef;
+                          [ $_->[0], $_->[1], $p // '' ] } @rows;
 
   my $html = qq{<div class="tool-section">\n}
            . qq{<h2 class="tool-section-title">Key / request match</h2>\n}
            . qq{<table class="kv">\n};
   for my $r (@rows)
   {
-    my ( $lbl, $verdict, $note ) = @$r;
+    my ( $lbl, $verdict, $note, $spki ) = @$r;
     my $v = $verdict eq 'yes' ? qq{<span class="st-success">yes</span>}
           : $verdict eq 'no'  ? qq{<span class="st-failed">no</span>}
           :                     qq{<span class="rev-unknown">unknown</span>};
     $v .= ' &ndash; ' . esc($note) if defined $note && length $note;
+    # the evidence: the hash of the public key that both objects have
+    my $pin = $verdict eq 'yes' ? _spki_hex_pin($spki) : undef;
+    $v .= qq{<br><span class="rev-detail">same public key &ndash; SPKI pin (pin-sha256) }
+        . qq{<span class="v-mono">} . esc($pin) . qq{</span></span>} if defined $pin;
     $html .= row( $lbl, $v );
   }
-  $html .= "</table>\n</div>\n";
+  $html .= "</table>\n";
+  $html .= qq{<p class="file-hint">Two objects match when they hold the same public key. It is compared by }
+         . qq{the SHA-256 hash of the public key (SubjectPublicKeyInfo), which each box above shows as }
+         . qq{<strong>SPKI pin (pin-sha256)</strong>: equal values mean the same key. To check it without }
+         . qq{this tool, both of these commands must print that value:<br>}
+         . qq{<code>openssl x509 -in cert.pem -noout -pubkey | openssl pkey -pubin -outform DER | }
+         . qq{openssl dgst -sha256 -binary | openssl base64</code><br>}
+         . qq{<code>openssl pkey -in key.pem -pubout -outform DER | openssl dgst -sha256 -binary | }
+         . qq{openssl base64</code></p>\n};
+  $html .= "</div>\n";
   return $html;
 }
 
-# HPKP pin value: base64( SHA-256( SubjectPublicKeyInfo ) ), from a cert DER
+#------------------------------------------------------------------------------#
+# function name: _spki_hex_pin()                                               #
+#                                                                              #
+# The SPKI pin (base64 of the SHA-256 hash of a SubjectPublicKeyInfo) from the #
+# same hash in hex, as the SPKI helpers return it; undef when $hex is not a    #
+# SHA-256 value. A certificate box shows the pin, so a key or request box that #
+# shows it too can be compared with it at a glance.                            #
+#------------------------------------------------------------------------------#
+sub _spki_hex_pin
+{
+  my $hex = shift;
+  return undef unless defined $hex && $hex =~ /\A[0-9A-Fa-f]{64}\z/;
+  return MIME::Base64::encode_base64( pack( 'H*', $hex ), '' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: cert_spki_pin()                                               #
+#                                                                              #
+# HPKP pin value: base64( SHA-256( SubjectPublicKeyInfo ) ), from a cert DER   #
+#------------------------------------------------------------------------------#
 sub cert_spki_pin
 {
   my $der = shift;
@@ -3444,7 +4027,11 @@ sub cert_spki_pin
   return MIME::Base64::encode_base64( Digest::SHA::sha256($spki), '' );
 }
 
-# hostname match against a list of DNS names (RFC 6125 single-label wildcard)
+#------------------------------------------------------------------------------#
+# function name: host_matches()                                                #
+#                                                                              #
+# hostname match against a list of DNS names (RFC 6125 single-label wildcard)  #
+#------------------------------------------------------------------------------#
 sub host_matches
 {
   my ( $host, $names ) = @_;
@@ -3466,9 +4053,13 @@ sub host_matches
   return 0;
 }
 
-# Compare two textual IP addresses by their packed form, so different spellings
-# of the same address match (e.g. ::1 == 0:0:0:0:0:0:0:1, 127.0.0.1 forms). An
-# IPv4 address never equals an IPv6 one. Returns 1 on match.
+#------------------------------------------------------------------------------#
+# function name: _ip_eq()                                                      #
+#                                                                              #
+# Compare two textual IP addresses by their packed form, so different          #
+# spellings of the same address match (e.g. ::1 == 0:0:0:0:0:0:0:1, 127.0.0.1  #
+# forms). An IPv4 address never equals an IPv6 one. Returns 1 on match.        #
+#------------------------------------------------------------------------------#
 sub _ip_eq
 {
   my ( $a, $b ) = @_;
@@ -3483,8 +4074,13 @@ sub _ip_eq
   return 0;
 }
 
-# Raw iPAddress-SAN bytes (4 = IPv4, 16 = IPv6) to canonical text, or undef.
-# Crypt::X509 returns the raw bytes; _cert_san keeps them raw, so convert here.
+#------------------------------------------------------------------------------#
+# function name: _ip_ntop()                                                    #
+#                                                                              #
+# Raw iPAddress-SAN bytes (4 = IPv4, 16 = IPv6) to canonical text, or undef.   #
+# Crypt::X509 returns the raw bytes; _cert_san keeps them raw, so convert      #
+# here.                                                                        #
+#------------------------------------------------------------------------------#
 sub _ip_ntop
 {
   my $raw = shift;
@@ -3521,9 +4117,14 @@ our $SSH_MAX_LIST_SHOWN = 200;      # algorithm names listed per category (displ
 our $HOSTLIST_MAX_BYTES = 4096;     # the comma-separated "check hostname(s)" field
 our $HOSTLIST_MAX_NAMES = 32;
 
-# '' when $name is within the DNS length limits, else a short reason. Operates
-# on the ASCII (A-label) form; a trailing root dot is not counted. Length only -
-# the character set is deliberately not policed here (underscore labels exist).
+#------------------------------------------------------------------------------#
+# function name: _dns_name_problem()                                           #
+#                                                                              #
+# '' when $name is within the DNS length limits, else a short reason. Operates #
+# on the ASCII (A-label) form; a trailing root dot is not counted. Length only #
+# - the character set is deliberately not policed here (underscore labels      #
+# exist).                                                                      #
+#------------------------------------------------------------------------------#
 sub _dns_name_problem
 {
   my ($name) = @_;
@@ -3539,7 +4140,11 @@ sub _dns_name_problem
   return '';
 }
 
-# 1 when $addr fits the RFC 5321 size limits (and has the local@domain shape).
+#------------------------------------------------------------------------------#
+# function name: _mail_addr_len_ok()                                           #
+#                                                                              #
+# 1 when $addr fits the RFC 5321 size limits (and has the local@domain shape). #
+#------------------------------------------------------------------------------#
 sub _mail_addr_len_ok
 {
   my ($addr) = @_;
@@ -3549,11 +4154,16 @@ sub _mail_addr_len_ok
   return _dns_name_problem($domain) eq '' ? 1 : 0;
 }
 
-# Conformance notes for values in a certificate that exceed the standard length
-# limits: the serial number (RFC 5280 s4.1.2.2: at most 20 octets), the subject
-# commonName (RFC 5280 App. A: 64 characters) and dNSName SANs (RFC 1035: 253
-# characters, 63 per label). The certificate is still decoded and shown - these
-# are warnings, returned as plain-text strings for the security-warnings row.
+#------------------------------------------------------------------------------#
+# function name: _cert_length_lints()                                          #
+#                                                                              #
+# Conformance notes for values in a certificate that exceed the standard       #
+# length limits: the serial number (RFC 5280 s4.1.2.2: at most 20 octets), the #
+# subject commonName (RFC 5280 App. A: 64 characters) and dNSName SANs (RFC    #
+# 1035: 253 characters, 63 per label). The certificate is still decoded and    #
+# shown - these are warnings, returned as plain-text strings for the           #
+# security-warnings row.                                                       #
+#------------------------------------------------------------------------------#
 sub _cert_length_lints
 {
   my ( $der, $decoded ) = @_;
@@ -3594,7 +4204,19 @@ sub _cert_length_lints
 # SANs that RFC 5280 requires certificates to carry. Pure-Perl RFC 3492 encoder
 # (no Net::IDN::Encode dependency); case-folds and NFC-normalises each non-ASCII
 # label. Not a full UTS-46 mapping, but it covers ordinary IDN host matching.
+
+#------------------------------------------------------------------------------#
+# function name: _puny_digit()                                                 #
+#                                                                              #
+# Punycode digit for a value 0..35: a-z, then 0-9 (RFC 3492).                  #
+#------------------------------------------------------------------------------#
 sub _puny_digit { my $d = shift; $d < 26 ? chr( ord('a') + $d ) : chr( ord('0') + $d - 26 ) }
+
+#------------------------------------------------------------------------------#
+# function name: _puny_adapt()                                                 #
+#                                                                              #
+# RFC 3492 bias adaptation for the punycode encoder.                           #
+#------------------------------------------------------------------------------#
 sub _puny_adapt
 {
   my ( $delta, $np, $first ) = @_;
@@ -3604,6 +4226,13 @@ sub _puny_adapt
   while ( $delta > int( ( ( 36 - 1 ) * 26 ) / 2 ) ) { $delta = int( $delta / ( 36 - 1 ) ); $k += 36; }
   return $k + int( ( ( 36 - 1 + 1 ) * $delta ) / ( $delta + 38 ) );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _punycode_encode()                                            #
+#                                                                              #
+# RFC 3492 punycode encoding of one Unicode label. Returns the encoded ASCII   #
+# string; _idna_to_ascii adds the "xn--" prefix.                               #
+#------------------------------------------------------------------------------#
 sub _punycode_encode
 {
   my ($input) = @_;
@@ -3641,11 +4270,16 @@ sub _punycode_encode
   }
   return $out;
 }
-# Returns the A-label form, or undef when the name cannot be a DNS name (a label
-# over 63 or the whole name over 253 characters). The length checks run BEFORE
-# the punycode encoder, whose cost grows with the square of the label length:
-# a U-label longer than 63 characters always encodes to more than 63, so it can
-# be rejected without encoding it.
+
+#------------------------------------------------------------------------------#
+# function name: _idna_to_ascii()                                              #
+#                                                                              #
+# Returns the A-label form, or undef when the name cannot be a DNS name (a     #
+# label over 63 or the whole name over 253 characters). The length checks run  #
+# BEFORE the punycode encoder, whose cost grows with the square of the label   #
+# length: a U-label longer than 63 characters always encodes to more than 63,  #
+# so it can be rejected without encoding it.                                   #
+#------------------------------------------------------------------------------#
 sub _idna_to_ascii
 {
   my ($host) = @_;
@@ -3670,19 +4304,25 @@ sub _idna_to_ascii
   return $joined;
 }
 
-# Service-identity check, following current browser behaviour (RFC 9525): a
-# host matches ONLY a dNSName or iPAddress SAN. The subject Common Name is never
-# a positive match - browsers have ignored it for host verification since ~2017.
-# When there is no SAN match we still report whether the CN *would* have matched,
-# purely as a reference, so a legacy (SAN-less) certificate is explained rather
-# than failing silently. Returns ( matched_bool, basis ):
-#   ( 1, 'san-ip' ) | ( 1, 'san-dns' )  - a real match
-#   ( 0, 'invalid' )                     - the reference identity is not a host name
-#   ( 0, 'cn-ref' )                      - no SAN match, but the CN would have
-#                                          matched (shown for reference only -
-#                                          NOT a match, exactly as a browser)
-#   ( 0, 'none' )                        - no match
-# $strict ($IDENTITY_STRICT) suppresses even the CN reference note.
+#------------------------------------------------------------------------------#
+# function name: identity_match()                                              #
+#                                                                              #
+# Service-identity check, following current browser behaviour (RFC 9525): a    #
+# host matches ONLY a dNSName or iPAddress SAN. The subject Common Name is     #
+# never a positive match - browsers have ignored it for host verification      #
+# since ~2017. When there is no SAN match we still report whether the CN       #
+# *would* have matched, purely as a reference, so a legacy (SAN-less)          #
+# certificate is explained rather than failing silently.                       #
+# Returns ( matched_bool, basis ):                                             #
+#   ( 1, 'san-ip' ) | ( 1, 'san-dns' )  - a real match                         #
+#   ( 0, 'invalid' )                    - the reference identity is not a      #
+#                                         host name                            #
+#   ( 0, 'cn-ref' )                     - no SAN match, but the CN would have  #
+#                                         matched (shown for reference only -  #
+#                                         NOT a match, exactly as a browser)   #
+#   ( 0, 'none' )                       - no match                             #
+# $strict ($IDENTITY_STRICT) suppresses even the CN reference note.            #
+#------------------------------------------------------------------------------#
 sub identity_match
 {
   my ( $host, $dns, $ip, $cn, $strict ) = @_;
@@ -3722,7 +4362,11 @@ sub identity_match
   return ( 0, 'none' );
 }
 
-# pull out PEM X.509 CRL blocks from a text blob
+#------------------------------------------------------------------------------#
+# function name: extract_crl_blocks()                                          #
+#                                                                              #
+# pull out PEM X.509 CRL blocks from a text blob                               #
+#------------------------------------------------------------------------------#
 sub extract_crl_blocks
 {
   my $text = shift;
@@ -3742,10 +4386,13 @@ sub extract_crl_blocks
   return @b;
 }
 
-# decode and display a CRL (issuer, update times, revoked count + a sample)
-# Strip the Perl "die" location (" at FILE line N.") that Convert::ASN1 / the
-# Crypt::X509* modules append to their error strings, so a parse failure reads
-# as a message, not a stack trace leaking an internal module path.
+#------------------------------------------------------------------------------#
+# function name: _clean_err()                                                  #
+#                                                                              #
+# Strip the Perl "die" location (" at FILE line N.") that Convert::ASN1 / the  #
+# Crypt::X509* modules append to their error strings, so a parse failure reads #
+# as a message, not a stack trace leaking an internal module path.             #
+#------------------------------------------------------------------------------#
 sub _clean_err
 {
   my $m = shift;
@@ -3755,7 +4402,11 @@ sub _clean_err
   return $m;
 }
 
-# decode a crl
+#------------------------------------------------------------------------------#
+# function name: decode_crl()                                                  #
+#                                                                              #
+# decode and display a CRL (issuer, update times, revoked count + a sample)    #
+#------------------------------------------------------------------------------#
 sub decode_crl
 {
   my ( $pem, $n ) = @_;
@@ -3836,8 +4487,12 @@ sub decode_crl
   return $out;
 }
 
-# Minimal RFC 4180 CSV field: quote only when the value contains a comma, quote,
-# CR or LF, doubling any embedded quote.
+#------------------------------------------------------------------------------#
+# function name: _csv_field()                                                  #
+#                                                                              #
+# Minimal RFC 4180 CSV field: quote only when the value contains a comma,      #
+# quote, CR or LF, doubling any embedded quote.                                #
+#------------------------------------------------------------------------------#
 sub _csv_field
 {
   my $v = shift;
@@ -3846,9 +4501,14 @@ sub _csv_field
   return $v;
 }
 
-# Persist a decoded CRL's DER to the spool, content-addressed by SHA-256, so the
-# full revoked list can be streamed as CSV on demand without re-uploading the
-# CRL. Returns the hex key, or undef when no spool dir is configured/writable.
+#------------------------------------------------------------------------------#
+# function name: _crl_spool_der()                                              #
+#                                                                              #
+# Persist a decoded CRL's DER to the spool, content-addressed by SHA-256, so   #
+# the full revoked list can be streamed as CSV on demand without re-uploading  #
+# the CRL. Returns the hex key, or undef when no spool dir is                  #
+# configured/writable.                                                         #
+#------------------------------------------------------------------------------#
 sub _crl_spool_der
 {
   my ($der) = @_;
@@ -3881,10 +4541,14 @@ sub _crl_spool_der
   return $fp;
 }
 
-# Stream the full revoked list of a spooled CRL as CSV. Returns 1 when it handled
-# the request (param 'crlcsv' = SHA-256 of a spooled CRL DER), else 0. The list
-# is public data, so there is no HTTPS / "Allow conversion" gate; the key is a
-# content hash of an already-decoded CRL, not a user-supplied path.
+#------------------------------------------------------------------------------#
+# function name: crl_csv_download()                                            #
+#                                                                              #
+# Stream the full revoked list of a spooled CRL as CSV. Returns 1 when it      #
+# handled the request (param 'crlcsv' = SHA-256 of a spooled CRL DER), else 0. #
+# The list is public data, so there is no HTTPS / "Allow conversion" gate; the #
+# key is a content hash of an already-decoded CRL, not a user-supplied path.   #
+#------------------------------------------------------------------------------#
 sub crl_csv_download
 {
   my $query = shift;
@@ -3917,18 +4581,32 @@ sub crl_csv_download
   return 1;
 }
 
-# A config KEY whose VALUE is a secret that must never be shown (passwords, proxy
-# auth). A *_FILE key names a path to a secret, not the secret itself, so it is
-# shown.
+#------------------------------------------------------------------------------#
+# function name: _cfg_is_secret()                                              #
+#                                                                              #
+# A config KEY whose VALUE is a secret that must never be shown (passwords,    #
+# proxy auth). A *_FILE key names a path to a secret, not the secret itself,   #
+# so it is shown.                                                              #
+#------------------------------------------------------------------------------#
 sub _cfg_is_secret
 {
   my $k = shift;
   return 0 if $k =~ /_FILE$/;
   return ( $k =~ /(?:PASSWD|PASSWORD|SECRET)/i ) ? 1 : 0;
 }
-# Redact a secret value to a presence flag.
+
+#------------------------------------------------------------------------------#
+# function name: _cfg_redact()                                                 #
+#                                                                              #
+# Redact a secret value to a presence flag.                                    #
+#------------------------------------------------------------------------------#
 sub _cfg_redact { my $v = shift; return ( defined $v && length $v ) ? '***' : ''; }
-# Strip any user:pass@ userinfo from a proxy URL before display.
+
+#------------------------------------------------------------------------------#
+# function name: _cfg_mask_proxy()                                             #
+#                                                                              #
+# Strip any user:pass@ userinfo from a proxy URL before display.               #
+#------------------------------------------------------------------------------#
 sub _cfg_mask_proxy
 {
   my ( $k, $v ) = @_;
@@ -3937,11 +4615,16 @@ sub _cfg_mask_proxy
   return $v;
 }
 
-# Format a list-type (%CFG_TYPE 'm') value for the viewer and the default
-# snapshot. Most such lists are flat scalars, but @menu holds [label, url] pairs,
-# so an element may itself be a reference. A bare join( ', ', @list ) would then
-# print ARRAY(0x..); render a nested arrayref as "[label | url]" (and a hashref
-# as "[k=v | ..]") so the structure is readable instead of a ref address.
+#------------------------------------------------------------------------------#
+# function name: _cfg_fmt_m()                                                  #
+#                                                                              #
+# Format a list-type (%CFG_TYPE 'm') value for the viewer and the default      #
+# snapshot. Most such lists are flat scalars, but @menu holds [label, url]     #
+# pairs, so an element may itself be a reference. A bare join( ', ', @list )   #
+# would then print ARRAY(0x..); render a nested arrayref as "[label | url]"    #
+# (and a hashref as "[k=v | ..]") so the structure is readable instead of a    #
+# ref address.                                                                 #
+#------------------------------------------------------------------------------#
 sub _cfg_fmt_m
 {
   my @list = @_;
@@ -3955,10 +4638,72 @@ sub _cfg_fmt_m
   } @list );
 }
 
-# Read-only configuration viewer (?config), gated by $ALLOW_CONFIG_DISPLAY. Lists
-# every whitelisted config variable with its current value, compiled-in default,
-# type / allowed values and source (config vs default). Secrets are redacted and
-# proxy userinfo stripped; nothing here changes any setting.
+#------------------------------------------------------------------------------#
+# function name: _apache_limit_req_body()                                      #
+#                                                                              #
+# Apache's LimitRequestBody for the current request, in bytes (0 = no limit),  #
+# or undef when it cannot be read. Only mod_perl exposes it (the request       #
+# object's get_limit_req_body); under plain CGI the web server tells the       #
+# script nothing about this directive.                                         #
+#------------------------------------------------------------------------------#
+sub _apache_limit_req_body
+{
+  return undef unless exists $ENV{MOD_PERL};
+  my $n = eval
+  {
+    require Apache2::RequestUtil;
+    my $r = Apache2::RequestUtil->request;
+    $r ? $r->get_limit_req_body : undef;
+  };
+  return ( defined $n && $n =~ /^\d+$/ ) ? $n + 0 : undef;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _cfg_request_limits()                                         #
+#                                                                              #
+# The "Request size limits" table of the configuration viewer: the limits on   #
+# the request body that are in force but are not config keys - CGI.pm's        #
+# $CGI::POST_MAX, which this script sets from MAX_POST, and Apache's           #
+# LimitRequestBody, which belongs to the web server's own configuration. A     #
+# LimitRequestBody below MAX_POST is marked, because Apache then refuses a     #
+# request before the script and its messages are reached.                      #
+#------------------------------------------------------------------------------#
+sub _cfg_request_limits
+{
+  my $bytes = sub { my $n = shift; return esc( $n . ' bytes (' . sprintf( '%.1f', $n / 1048576 ) . ' MiB)' ); };
+  my $pm    = do { no warnings 'once'; $CGI::POST_MAX };
+  my $pm_v  = ( defined $pm && $pm =~ /^\d+$/ && $pm > 0 ) ? $bytes->($pm) : 'no limit';
+  my $lrb   = _apache_limit_req_body();
+  my $lrb_v = !defined $lrb ? '<span class="cfg-empty">not readable under ' . esc( _run_mode() ) . '</span>'
+            : $lrb == 0     ? '0 (no limit)'
+            :                 $bytes->($lrb);
+  my $low   = ( defined $lrb && $lrb > 0 && $lrb < $MAX_POST )
+            ? '<br><span class="st-failed">&#9888; lower than MAX_POST: Apache refuses a larger request with '
+              . 'its own error page before the tool sees it.</span>'
+            : '';
+  return qq{<h3 class="result-subhead">Request size limits</h3>\n}
+       . qq{<p>The limits on the request body that are in force. They are not config keys: the first is set by }
+       . qq{this tool from <code>MAX_POST</code>, the second belongs to the web server.</p>\n}
+       . qq{<table class="kv cfg-table">\n}
+       . qq{<tr><th>Limit</th><th>Current value</th><th>Where it is set</th></tr>\n}
+       . qq{<tr><td><span class="v-mono">\$CGI::POST_MAX</span></td><td><span class="v-mono">$pm_v</span></td>}
+       . qq{<td>A variable of the Perl module CGI.pm, not an Apache directive. The tool sets it from }
+       . qq{<code>MAX_POST</code>; CGI.pm refuses a larger request body.</td></tr>\n}
+       . qq{<tr><td><span class="v-mono">LimitRequestBody</span></td><td><span class="v-mono">$lrb_v</span>$low</td>}
+       . qq{<td>An Apache directive, set in the web server configuration (httpd.conf, the virtual host or }
+       . qq{the tool&rsquo;s Location / Directory block) and not in the tool&rsquo;s config file. Keep it at }
+       . qq{<code>MAX_POST</code> or above. Apache tells the tool its value under mod_perl only.</td></tr>\n}
+       . qq{</table>\n};
+}
+
+#------------------------------------------------------------------------------#
+# function name: config_page()                                                 #
+#                                                                              #
+# Read-only configuration viewer (?config), gated by $ALLOW_CONFIG_DISPLAY.    #
+# Lists every whitelisted config variable with its current value, compiled-in  #
+# default, type / allowed values and source (config vs default). Secrets are   #
+# redacted and proxy userinfo stripped; nothing here changes any setting.      #
+#------------------------------------------------------------------------------#
 sub config_page
 {
   my $query = shift;
@@ -4012,7 +4757,9 @@ sub config_page
   print qq{<table class="kv cfg-table">\n}
        . qq{<tr><th>Variable</th><th>Current value</th><th>Default</th><th>Allowed</th></tr>\n}
        . $rows
-       . qq{</table>\n</div>\n};
+       . qq{</table>\n};
+  print _cfg_request_limits();
+  print qq{</div>\n};
   page_foot($query);
   return;
 }
@@ -4022,6 +4769,13 @@ sub config_page
 # css/decode_cer.svg request, and nothing to deploy or 404. decode_cer.svg stays
 # in the package only as the logo master for the e-mail PNGs. Built once.
 our $_FAVICON_LINK;
+
+#------------------------------------------------------------------------------#
+# function name: _favicon_link()                                               #
+#                                                                              #
+# The <link rel="icon"> element carrying the logo as an inline SVG data URI.   #
+# Built once per process.                                                      #
+#------------------------------------------------------------------------------#
 sub _favicon_link
 {
   return $_FAVICON_LINK if defined $_FAVICON_LINK;
@@ -4040,7 +4794,12 @@ sub _favicon_link
 }
 
 #------------------------------------------------------------------------------#
-# page head                                                                    #
+# function name: page_head()                                                   #
+#                                                                              #
+# Print the HTTP header and the top of the page: document head with the        #
+# versioned stylesheet and script links, the Content-Security-Policy, the      #
+# title bar and the menu. no_store => 1 sends Cache-Control: no-store (pages   #
+# that show or lead to key material).                                          #
 #------------------------------------------------------------------------------#
 sub page_head
 {
@@ -4185,16 +4944,13 @@ $about$spinner<main>
 HDR
 }
 
-# Reveal and run the centered "Download TTL: hh:mm:ss" countdown in the title
-# bar. Emitted only by the panels that hold a server-side conversion bundle (a
-# cached private key that the reaper really deletes after $CONV_BUNDLE_TTL), so
-# the clock reflects how long the download links stay valid. The page is
-# rendered in the same request that stored the bundle, so the remaining time is
-# the full TTL. At zero it switches to "expired" (the links then land on the
-# styled "Download session expired" page).
-# Human-readable form of $CONV_BUNDLE_TTL for a notice ("10 minutes",
-# "1 minute", "90 seconds"). Whole minutes collapse to minutes; otherwise
-# seconds, so a non-default TTL still reads naturally.
+#------------------------------------------------------------------------------#
+# function name: _conv_ttl_human()                                             #
+#                                                                              #
+# Human-readable form of $CONV_BUNDLE_TTL for a notice ("10 minutes",          #
+# "1 minute", "90 seconds"). Whole minutes collapse to minutes; otherwise      #
+# seconds, so a non-default TTL still reads naturally.                         #
+#------------------------------------------------------------------------------#
 sub _conv_ttl_human
 {
   my $s = int($CONV_BUNDLE_TTL);
@@ -4206,6 +4962,16 @@ sub _conv_ttl_human
   return $s == 1 ? "1 second" : "$s seconds";
 }
 
+#------------------------------------------------------------------------------#
+# function name: ttl_countdown_html()                                          #
+#                                                                              #
+# Reveal and run the centred "Download TTL: hh:mm:ss" countdown in the title   #
+# bar. Emitted only by the panels that hold a server-side conversion bundle,   #
+# so the clock shows how long the download links stay valid. $rem is the       #
+# bundle's real remaining life in seconds (conv_bundle_remaining); without it  #
+# the full $CONV_BUNDLE_TTL is used. At zero the display switches to           #
+# "expired".                                                                   #
+#------------------------------------------------------------------------------#
 sub ttl_countdown_html
 {
   # Seed the countdown with the bundle's REAL remaining life when the caller
@@ -4239,12 +5005,16 @@ sub ttl_countdown_html
 TTLJS
 }
 
-# The page footer:
-#   "decode_cer vX.Y.Z | openssl vX.Y.Z".
-# The tool version ($VERSION) comes first and is always shown. The openssl
-# segment follows only when the openssl binary is present and its version was
-# detected; otherwise it is omitted. (Contact details and the licence now live in
-# the About dialog, reached from the title-bar logo.)
+#------------------------------------------------------------------------------#
+# function name: footer_html()                                                 #
+#                                                                              #
+# The page footer:                                                             #
+#   "decode_cer vX.Y.Z | openssl vX.Y.Z".                                      #
+# The tool version ($VERSION) comes first and is always shown. The openssl     #
+# segment follows only when the openssl binary is present and its version was  #
+# detected; otherwise it is omitted. (Contact details and the licence now live #
+# in the About dialog, reached from the title-bar logo.)                       #
+#------------------------------------------------------------------------------#
 sub footer_html
 {
   my $sep   = qq{<span class="foot-sep">&#124;</span>};
@@ -4259,10 +5029,14 @@ sub footer_html
        . qq{</footer>\n};
 }
 
-# Server runtime mode, for the About dialog. Only two modes are supported:
-# mod_perl (with its version when the server exposes it) and plain CGI. Detected
-# from the environment the web server sets - MOD_PERL or a "...-Perl"
-# GATEWAY_INTERFACE marks mod_perl; anything else is reported as plain CGI.
+#------------------------------------------------------------------------------#
+# function name: _run_mode()                                                   #
+#                                                                              #
+# Server runtime mode, for the About dialog. Only two modes are supported:     #
+# mod_perl (with its version when the server exposes it) and plain CGI.        #
+# Detected from the environment the web server sets - MOD_PERL or a "...-Perl" #
+# GATEWAY_INTERFACE marks mod_perl; anything else is reported as plain CGI.    #
+#------------------------------------------------------------------------------#
 sub _run_mode
 {
   if ( exists $ENV{MOD_PERL} || ( $ENV{GATEWAY_INTERFACE} // '' ) =~ /perl/i )
@@ -4273,11 +5047,15 @@ sub _run_mode
   return 'plain CGI';
 }
 
-# Deployment environment, for the About dialog: whether the tool runs inside a
-# container or directly on the host. Podman drops /run/.containerenv and Docker
-# drops /.dockerenv inside every container; neither exists on a native (e.g. AIX)
-# install. $DECODE_CER_IN_CONTAINER, if set, overrides the probe (the container
-# image can export it for certainty).
+#------------------------------------------------------------------------------#
+# function name: _deploy_env()                                                 #
+#                                                                              #
+# Deployment environment, for the About dialog: whether the tool runs inside a #
+# container or directly on the host. Podman drops /run/.containerenv and       #
+# Docker drops /.dockerenv inside every container; neither exists on a native  #
+# (e.g. AIX) install. $DECODE_CER_IN_CONTAINER, if set, overrides the probe    #
+# (the container image can export it for certainty).                           #
+#------------------------------------------------------------------------------#
 sub _deploy_env
 {
   my $f = $ENV{DECODE_CER_IN_CONTAINER};
@@ -4288,11 +5066,15 @@ sub _deploy_env
   return 'Native';
 }
 
-# True when the read-only / permission probe (?rwprobe=1) is enabled: the
-# ALLOW_RWPROBE config var (works natively and in a container) OR the legacy
-# DECODE_CER_RWPROBE env the container image sets. The request still needs the
-# ?rwprobe=1 parameter to actually render it. Used by the dispatch gate and by the
-# About-dialog link.
+#------------------------------------------------------------------------------#
+# function name: _rwprobe_enabled()                                            #
+#                                                                              #
+# True when the read-only / permission probe (?rwprobe=1) is enabled: the      #
+# ALLOW_RWPROBE config var (works natively and in a container) OR the legacy   #
+# DECODE_CER_RWPROBE env the container image sets. The request still needs the #
+# ?rwprobe=1 parameter to actually render it. Used by the dispatch gate and by #
+# the About-dialog link.                                                       #
+#------------------------------------------------------------------------------#
 sub _rwprobe_enabled
 {
   return 1 if $ALLOW_RWPROBE;
@@ -4300,12 +5082,17 @@ sub _rwprobe_enabled
   return 0;
 }
 
-# The About dialog: reached by clicking the title-bar logo (or pressing
-# Enter/Space on it). Shows the tool version, the OpenSSL version, the server run
-# mode and the copyright, plus the GPLv3 licence note. Styled like the page's
-# other cards; closes on OK, the x, Esc, or a backdrop click (Enter activates the
-# focused control, so the optional config link stays keyboard-followable). The
-# inline script carries the per-request CSP nonce so it passes the strict policy.
+#------------------------------------------------------------------------------#
+# function name: about_modal_html()                                            #
+#                                                                              #
+# The About dialog: reached by clicking the title-bar logo (or pressing        #
+# Enter/Space on it). Shows the tool version, the OpenSSL version, the server  #
+# run mode and the copyright, plus the GPLv3 licence note. Styled like the     #
+# page's other cards; closes on OK, the x, Esc, or a backdrop click (Enter     #
+# activates the focused control, so the optional config link stays             #
+# keyboard-followable). The inline script carries the per-request CSP nonce so #
+# it passes the strict policy.                                                 #
+#------------------------------------------------------------------------------#
 sub about_modal_html
 {
   my $ver    = esc($VERSION);
@@ -4419,6 +5206,12 @@ $cfgrow$rwrow      <tr><th>Copyright</th><td>$cr</td></tr>
 ABOUT
 }
 
+#------------------------------------------------------------------------------#
+# function name: page_foot()                                                   #
+#                                                                              #
+# Close the page: an optional "New query" button at the bottom (new_query =>   #
+# 1), the footer line, the About dialog and the closing markup.                #
+#------------------------------------------------------------------------------#
 sub page_foot
 {
   my ( $query, %opt ) = @_;
@@ -4826,6 +5619,13 @@ PWJS
 # used to wrap the single stacked page, so only the tools a deployment actually#
 # has get a tile / are reachable.                                              #
 #------------------------------------------------------------------------------#
+
+#------------------------------------------------------------------------------#
+# function name: _form_decode()                                                #
+#                                                                              #
+# Entry form of the Decode PEM / DER tool: paste box, file upload and the      #
+# check options.                                                               #
+#------------------------------------------------------------------------------#
 sub _form_decode { my $query = shift;
   print qq{<div class="tool-section">\n};
   print qq{<h2 class="tool-section-title">PEM/DER</h2>\n};
@@ -4838,7 +5638,7 @@ sub _form_decode { my $query = shift;
       . qq{only their public parameters are shown.</p>\n};
   print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
   print qq{<div class="cer-form">\n};
-  print qq{<label for="p_cert">PEM input &ndash; certificates, CSRs, CRLs or private keys:</label>\n};
+  print qq{<label for="p_cert">PEM input &ndash; certificates, CSRs, CRLs, keys, DH / EC parameters or OCSP responses:</label>\n};
   print $query->textarea(
       -name    => 'p_cert',
       -id      => 'p_cert',
@@ -4850,13 +5650,14 @@ sub _form_decode { my $query = shift;
           "-----BEGIN CERTIFICATE-----\n"
         . "MIIE...paste one or more PEM blocks here...\n"
         . "-----END CERTIFICATE-----\n\n"
-        . "Certificates, PKCS#10 CSRs, CRLs and RSA/EC/DSA private keys are all accepted.\n"
+        . "Certificates, PKCS#10 CSRs, CRLs, private and public keys, DH / EC parameters\n"
+        . "and OCSP responses are all accepted.\n"
         . "Text outside the BEGIN/END markers is ignored.",
   );
   print qq{<div class="file-row"><label for="p_pemfiles">&hellip; or select file(s) }
       . qq{&ndash; PEM, binary DER or PKCS#7: </label>\n}
       . qq{<input type="file" name="p_pemfiles" id="p_pemfiles" multiple }
-      . qq{accept=".pem,.crt,.cer,.der,.key,.txt,.p7,.p7b,.p7c,.pkcs7,.chain,.tpmdevcrt,.crl"></div>\n};
+      . qq{accept=".pem,.crt,.cer,.der,.key,.pub,.txt,.p7,.p7b,.p7c,.pkcs7,.chain,.tpmdevcrt,.crl,.ocsp,.ors,.resp"></div>\n};
   print _upload_limit_hint();
   my $hn_val = esc( scalar $query->param('p_hostname') // '' );
   print qq{<div class="file-row"><label for="p_hostname">Check hostname(s) / IP(s) against SAN (optional, comma-separated): </label>\n}
@@ -4911,6 +5712,11 @@ sub _form_decode { my $query = shift;
   print qq{</div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: _form_csr()                                                   #
+#                                                                              #
+# Entry form of the Generate CSR tool.                                         #
+#------------------------------------------------------------------------------#
 sub _form_csr { my $query = shift;
     print qq{<div class="tool-section">\n};
     print qq{<h2 class="tool-section-title">Generate CSR</h2>\n};
@@ -4926,6 +5732,11 @@ sub _form_csr { my $query = shift;
     print qq{</div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: _form_pfx()                                                   #
+#                                                                              #
+# Entry form of the PKCS#12 / PFX tool.                                        #
+#------------------------------------------------------------------------------#
 sub _form_pfx { my $query = shift;
     print qq{<div class="tool-section">\n};
     print qq{<h2 class="tool-section-title">PKCS#12 / PFX file</h2>\n};
@@ -4951,6 +5762,11 @@ sub _form_pfx { my $query = shift;
     print qq{</div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: _form_jks()                                                   #
+#                                                                              #
+# Entry form of the Java KeyStore tool.                                        #
+#------------------------------------------------------------------------------#
 sub _form_jks { my $query = shift;
     print qq{<div class="tool-section">\n};
     print qq{<h2 class="tool-section-title">Java KeyStore (JKS / JCEKS)</h2>\n};
@@ -4989,6 +5805,11 @@ sub _form_jks { my $query = shift;
     print qq{</div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: _form_online()                                                #
+#                                                                              #
+# Entry form of the "Check a live server" tool.                                #
+#------------------------------------------------------------------------------#
 sub _form_online { my $query = shift;
     print qq{<div class="tool-section">\n};
     print qq{<h2 class="tool-section-title">Check a live server</h2>\n};
@@ -5122,9 +5943,13 @@ sub _form_online { my $query = shift;
 # verified and no content is decrypted - it is a read-only inspector.          #
 #------------------------------------------------------------------------------#
 
-# Format a CMS signingTime (UTCTime 'YYMMDDHHMMSSZ' or GeneralizedTime
-# 'YYYYMMDDHHMMSSZ') as 'YYYY-MM-DD HH:MM:SS UTC'; the raw string is returned
-# unchanged if it matches neither shape.
+#------------------------------------------------------------------------------#
+# function name: _cms_fmt_time()                                               #
+#                                                                              #
+# Format a CMS signingTime (UTCTime 'YYMMDDHHMMSSZ' or GeneralizedTime         #
+# 'YYYYMMDDHHMMSSZ') as 'YYYY-MM-DD HH:MM:SS UTC'; the raw string is returned  #
+# unchanged if it matches neither shape.                                       #
+#------------------------------------------------------------------------------#
 sub _cms_fmt_time
 {
   my $raw = shift;
@@ -5142,13 +5967,23 @@ sub _cms_fmt_time
   return $raw;
 }
 
-# The input form fragment (hidden p_cms flag, a file upload and a PEM paste).
-# The effective per-request upload limit (bytes) and a human label for it. The
-# binding server limit is $MAX_POST (CGI aborts above it); Apache's
-# LimitRequestBody is set a little higher, so $MAX_POST is what the forms show
-# and the client-side guard enforces, keeping an oversize upload from ever being
-# sent (and from hitting the bare Apache "413 Request Entity Too Large" page).
+#------------------------------------------------------------------------------#
+# function name: _upload_max_bytes()                                           #
+#                                                                              #
+# The effective per-request upload limit (bytes) and a human label for it. The #
+# binding server limit is $MAX_POST (CGI aborts above it); Apache's            #
+# LimitRequestBody is set a little higher, so $MAX_POST is what the forms show #
+# and the client-side guard enforces, keeping an oversize upload from ever     #
+# being sent (and from hitting the bare Apache "413 Request Entity Too Large"  #
+# page).                                                                       #
+#------------------------------------------------------------------------------#
 sub _upload_max_bytes { return $MAX_POST; }
+
+#------------------------------------------------------------------------------#
+# function name: _upload_max_label()                                           #
+#                                                                              #
+# Human label for the per-request upload limit ($MAX_POST), e.g. "10 MiB".     #
+#------------------------------------------------------------------------------#
 sub _upload_max_label
 {
   my $mib = $MAX_POST / ( 1024 * 1024 );
@@ -5156,17 +5991,31 @@ sub _upload_max_label
                               : sprintf( '%.1f MiB', $mib );
 }
 
-# A "Maximum upload size: N MiB" hint plus the (initially empty) container the
-# client-side size guard fills in when a too-large file is selected. Drop it in
-# after any file <input>; the guard (emitted in page_foot) wires every upload
-# form on the page by itself.
+#------------------------------------------------------------------------------#
+# function name: _upload_limit_hint()                                          #
+#                                                                              #
+# A "Maximum upload size: N MiB" hint plus the (initially empty) container the #
+# client-side size guard fills in when a too-large file is selected. Drop it   #
+# in after any file <input>; the guard (emitted in page_foot) wires every      #
+# upload form on the page by itself. A form with a second group of file inputs #
+# repeats the hint there with a note ($note, plain text, shown in brackets)    #
+# and without a second container: the limit is one per request, and the guard  #
+# reports into the first container of the form.                                #
+#------------------------------------------------------------------------------#
 sub _upload_limit_hint
 {
-  my $lab = esc( _upload_max_label() );
+  my $note = shift;
+  my $lab  = esc( _upload_max_label() );
+  return qq{<div class="file-hint">Maximum upload size: $lab (} . esc($note) . qq{)</div>\n} if defined $note && length $note;
   return qq{<div class="file-hint">Maximum upload size: $lab</div>\n}
        . qq{<div class="upload-size-error" role="alert" aria-live="polite" hidden></div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: _form_cisco()                                                 #
+#                                                                              #
+# Entry form of the Cisco config tool.                                         #
+#------------------------------------------------------------------------------#
 sub _form_cisco { my $query = shift;
     print qq{<div class="tool-section">\n};
     print qq{<h2 class="tool-section-title">Cisco configuration &ndash; certificate extractor</h2>\n};
@@ -5198,6 +6047,12 @@ sub _form_cisco { my $query = shift;
     print qq{</div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: _form_cms()                                                   #
+#                                                                              #
+# Entry form of the CMS / PKCS#7 tool: the hidden p_cms flag, a file upload    #
+# and a PEM paste box.                                                         #
+#------------------------------------------------------------------------------#
 sub _form_cms { my $query = shift;
     print qq{<div class="tool-section">\n};
     print qq{<h2 class="tool-section-title">CMS / PKCS#7 message</h2>\n};
@@ -5224,9 +6079,13 @@ sub _form_cms { my $query = shift;
     print qq{</div>\n};
 }
 
-# Read the submitted message as DER. Returns ( $der, undef ) on success,
-# ( undef, '' ) when there is no input yet (just render the form), or
-# ( undef, $msg ) on an error worth reporting.
+#------------------------------------------------------------------------------#
+# function name: _cms_input_der()                                              #
+#                                                                              #
+# Read the submitted message as DER. Returns ( $der, undef ) on success,       #
+# ( undef, '' ) when there is no input yet (just render the form), or          #
+# ( undef, $msg ) on an error worth reporting.                                 #
+#------------------------------------------------------------------------------#
 sub _cms_input_der
 {
   my $query = shift;
@@ -5259,9 +6118,13 @@ sub _cms_input_der
 # line - is treated as the text it is, never as a certificate that was sent.
 our $PEM_CERT_RE = qr{^(-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END CERTIFICATE-----)\r?$}m;
 
-# Split the certificates carried inside a SignedData out with the openssl
-# binary and render each through decode_one(). Empty string when there are
-# none (or the binary cannot read the structure, e.g. EnvelopedData).
+#------------------------------------------------------------------------------#
+# function name: _cms_embedded_certs()                                         #
+#                                                                              #
+# Split the certificates carried inside a SignedData out with the openssl      #
+# binary and render each through decode_one(). Empty string when there are     #
+# none (or the binary cannot read the structure, e.g. EnvelopedData).          #
+#------------------------------------------------------------------------------#
 sub _cms_embedded_certs
 {
   my $der = shift;
@@ -5286,13 +6149,16 @@ sub _cms_embedded_certs
   return $html;
 }
 
-# Render the cms_summary() hashref as the message / signer / recipient tables,
-# followed by any embedded certificates.
-# Extract the encapsulated content (eContent) of a SignedData straight from the
-# DER, or undef when the content is detached/absent. Walking the DER works even
-# when the message carries no signer certificate (where `openssl cms -verify`
-# fails with "signer certificate not found"). Handles a primitive OCTET STRING
-# and concatenates a constructed one; indefinite-length BER falls back to openssl.
+#------------------------------------------------------------------------------#
+# function name: _cms_econtent_der()                                           #
+#                                                                              #
+# Extract the encapsulated content (eContent) of a SignedData straight from    #
+# the DER, or undef when the content is detached/absent. Walking the DER works #
+# even when the message carries no signer certificate (where `openssl cms      #
+# -verify` fails with "signer certificate not found"). Handles a primitive     #
+# OCTET STRING and concatenates a constructed one; indefinite-length BER falls #
+# back to openssl.                                                             #
+#------------------------------------------------------------------------------#
 sub _cms_econtent_der
 {
   my $d = shift;
@@ -5338,7 +6204,11 @@ sub _cms_econtent_der
   return undef;
 }
 
-# Format a byte count for display.
+#------------------------------------------------------------------------------#
+# function name: _fmt_bytes()                                                  #
+#                                                                              #
+# Format a byte count for display.                                             #
+#------------------------------------------------------------------------------#
 sub _fmt_bytes
 {
   my $n = shift || 0;
@@ -5347,12 +6217,22 @@ sub _fmt_bytes
   return sprintf( '%.1f MiB', $n / ( 1024 * 1024 ) );
 }
 
+#------------------------------------------------------------------------------#
+# function name: _looks_json()                                                 #
+#                                                                              #
+# True when a payload starts like a JSON object or array.                      #
+#------------------------------------------------------------------------------#
 sub _looks_json
 {
   my $b = shift;
   return ( $b =~ /^\s*\{\s*"/ || $b =~ /^\s*\[\s*[\["{0-9tfn\-]/ ) ? 1 : 0;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _looks_eml()                                                  #
+#                                                                              #
+# True when the first 2 KiB of a payload look like RFC 822 mail headers.       #
+#------------------------------------------------------------------------------#
 sub _looks_eml
 {
   my $head = substr( shift, 0, 2048 );
@@ -5361,9 +6241,13 @@ sub _looks_eml
   return 0;
 }
 
-# Classify an extracted payload with no external tools. Returns a hashref:
-# { size, kind (html|xml|json|eml|pem|text|binary), label, textual (0/1),
-#   charset (textual only) }.
+#------------------------------------------------------------------------------#
+# function name: _payload_sniff()                                              #
+#                                                                              #
+# Classify an extracted payload with no external tools. Returns a hashref:     #
+# { size, kind (html|xml|json|eml|pem|text|binary), label, textual (0/1),      #
+#   charset (textual only) }.                                                  #
+#------------------------------------------------------------------------------#
 sub _payload_sniff
 {
   my $b = shift;
@@ -5429,7 +6313,11 @@ sub _payload_sniff
   return \%r;
 }
 
-# A labelled, escaped <pre> preview of textual content, capped at $cap bytes.
+#------------------------------------------------------------------------------#
+# function name: _payload_pre_block()                                          #
+#                                                                              #
+# A labelled, escaped <pre> preview of textual content, capped at $cap bytes.  #
+#------------------------------------------------------------------------------#
 sub _payload_pre_block
 {
   my ( $text, $cap, $label ) = @_;
@@ -5442,7 +6330,11 @@ sub _payload_pre_block
        . qq{<pre class="block payload-text">} . esc($shown) . qq{</pre>\n};
 }
 
-# A short hex+ASCII dump (offset  hex  ascii).
+#------------------------------------------------------------------------------#
+# function name: _hexdump()                                                    #
+#                                                                              #
+# A short hex+ASCII dump (offset  hex  ascii).                                 #
+#------------------------------------------------------------------------------#
 sub _hexdump
 {
   my $b = shift;
@@ -5462,7 +6354,11 @@ our %EML_LABEL = (
   date => 'Date', 'message-id' => 'Message-ID', 'mime-version' => 'MIME-Version',
 );
 
-# Parse RFC 822 header lines (unfolding continuations) into a lowercased hash.
+#------------------------------------------------------------------------------#
+# function name: _eml_headers()                                                #
+#                                                                              #
+# Parse RFC 822 header lines (unfolding continuations) into a lowercased hash. #
+#------------------------------------------------------------------------------#
 sub _eml_headers
 {
   my $b = shift;
@@ -5478,7 +6374,11 @@ sub _eml_headers
   return \%h;
 }
 
-# Render the "Signed content" section for an attached SignedData payload.
+#------------------------------------------------------------------------------#
+# function name: _cms_content_section()                                        #
+#                                                                              #
+# Render the "Signed content" section for an attached SignedData payload.      #
+#------------------------------------------------------------------------------#
 sub _cms_content_section
 {
   my ( $query, $bytes, $r ) = @_;
@@ -5532,6 +6432,12 @@ sub _cms_content_section
   return $out;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _render_cms_summary()                                         #
+#                                                                              #
+# Render the cms_summary() hashref as the message / signer / recipient tables, #
+# followed by any embedded certificates.                                       #
+#------------------------------------------------------------------------------#
 sub _render_cms_summary
 {
   my ( $query, $r, $der ) = @_;
@@ -5618,8 +6524,12 @@ sub _render_cms_summary
   return $out;
 }
 
-# Full page for the CMS / PKCS#7 tile: the form on its own, or the decoded
-# summary when a message was submitted.
+#------------------------------------------------------------------------------#
+# function name: cms_decode_page()                                             #
+#                                                                              #
+# Full page for the CMS / PKCS#7 tile: the form on its own, or the decoded     #
+# summary when a message was submitted.                                        #
+#------------------------------------------------------------------------------#
 sub cms_decode_page
 {
   my $query = shift;
@@ -5683,15 +6593,21 @@ sub cms_decode_page
   page_foot( $query, new_query => 1 );
 }
 
-# Catalogue of tools in display order: id (the ?tool= value), tile title, a
-# one-line description, an icon id, an availability flag (computed per request -
-# HTTPS gates PFX), and the coderef that prints the form.
+#------------------------------------------------------------------------------#
+# function name: _tool_defs()                                                  #
+#                                                                              #
+# Catalogue of tools in display order: id (the ?tool= value), tile title, a    #
+# one-line description, an icon id, an availability flag (computed per request #
+# - HTTPS gates PFX), and the coderef that prints the form. The order is by    #
+# kind: X.509 files, other key and token formats, live checks, reference.      #
+#------------------------------------------------------------------------------#
 sub _tool_defs
 {
   my ($query) = @_;
   return (
+    # --- X.509 files: certificates, requests, keys and containers ---
     { id => 'decode', title => 'Decode PEM / DER', icon => 'decode',
-      desc  => 'Paste or upload certificates, PKCS#10 CSRs, CRLs or private keys. Chains are built and verified.',
+      desc  => 'Paste or upload certificates, PKCS#10 CSRs, CRLs, private or public keys, DH / EC parameters or OCSP responses. Chains are built and verified.',
       avail => 1, render => \&_form_decode },
     { id => 'csr', title => 'Generate CSR', icon => 'csr',
       desc  => 'Build a new certificate signing request from scratch - subject, SANs and a fresh or existing key.',
@@ -5702,33 +6618,42 @@ sub _tool_defs
     { id => 'jks', title => 'Java KeyStore', icon => 'jks',
       desc  => 'List every certificate in a .jks/.jceks keystore, or extract a private key to PEM/PFX.',
       avail => ( is_https($query) && ( $HAVE_KEYTOOL || $HAVE_JKS_PERL ) ), render => \&_form_jks },   # HTTPS only; keytool or pure-Perl engine
-    { id => 'online', title => 'Check a live server', icon => 'online',
-      desc  => 'Connect to a host:port and inspect the live TLS chain, cipher and key exchange.',
-      avail => ( $ENABLE_ONLINE_CHECK && $HAVE_OPENSSL ), render => \&_form_online },
     { id => 'cms', title => 'CMS / PKCS#7', icon => 'cms',
       desc  => 'Inspect a CMS / PKCS#7 message (SignedData / EnvelopedData): type, algorithms, signers, recipients and embedded certificates.',
       avail => $HAVE_OPENSSL, render => \&_form_cms },
     { id => 'cisco', title => 'Cisco config', icon => 'cisco',
       desc  => 'Extract the certificates embedded in a Cisco IOS / IOS-XE / ASA configuration (hex DER) and decode them, with PEM/DER download.',
       avail => 1, render => \&_form_cisco },
+    # --- other key and token formats ---
+    { id => 'jwk', title => 'JWK / JWKS', icon => 'jwk',
+      desc  => 'Inspect a JSON Web Key or key set: type, curve/size, use, kid, RFC 7638 thumbprint, and any embedded x5c certificate chain.',
+      avail => $HAVE_JSON, render => \&_form_jwk },
+    { id => 'jwt', title => 'JWT / JWS', icon => 'jwt',
+      desc  => 'Decode a JSON Web Token or JWS: header, claims and their times, the algorithm rating, and signature verification with a JWK / JWKS, a public key, a certificate or an HMAC secret.',
+      avail => _jwt_have(), render => \&_form_jwt },
+    { id => 'pgp', title => 'OpenPGP keys & signatures', icon => 'pgp',
+      desc  => 'Inspect an OpenPGP (GnuPG / PGP) public key - algorithm and size, fingerprint, user IDs, subkeys, expiry and preferences, with verified self-signatures and a security rating - and verify detached or cleartext signatures made with it.',
+      avail => _pgp_have(), render => \&_form_pgp },
     { id => 'sshkey', title => 'SSH Key-tools', icon => 'sshkey',
       desc  => 'Decode, generate or convert SSH keys (RSA / ECDSA / Ed25519 / Ed448, and FIDO/security-key sk-* keys) in OpenSSH and PuTTY (.ppk) format, with an optional passphrase. HTTPS only.',
       avail => ( is_https($query) && _ssh_have() ), render => \&_form_sshkey },
-    { id => 'sshaudit', title => 'SSH cipher test', icon => 'sshkey',
-      desc  => 'Connect to an SSH server and rate the host-key, key-exchange, cipher and MAC algorithms it offers (SSHv2 and SSHv1). HTTPS only.',
-      avail => ( is_https($query) && $SSH_AUDIT_ENABLE ), render => \&_form_ssh_audit },
     { id => 'sshcert', title => 'SSH Cert-tools', icon => 'sshcert',
       desc  => 'Decode an OpenSSH certificate (*-cert-v01): subject key, serial, principals, validity, critical options and extensions, the signing CA, and a security rating with CA-signature verification. HTTPS only.',
       avail => ( is_https($query) && _ssh_have() ), render => \&_form_sshcert },
+    # --- live checks: these connect to a server ---
+    { id => 'online', title => 'Check a live server', icon => 'online',
+      desc  => 'Connect to a host:port and inspect the live TLS chain, cipher and key exchange.',
+      avail => ( $ENABLE_ONLINE_CHECK && $HAVE_OPENSSL ), render => \&_form_online },
+    { id => 'sshaudit', title => 'SSH cipher test', icon => 'sshkey',
+      desc  => 'Connect to an SSH server and rate the host-key, key-exchange, cipher and MAC algorithms it offers (SSHv2 and SSHv1). HTTPS only.',
+      avail => ( is_https($query) && $SSH_AUDIT_ENABLE ), render => \&_form_ssh_audit },
+    # --- reference: trust stores, cache, downloaded data, glossary ---
     { id => 'truststore', title => 'Trust Store Viewer', icon => 'truststore',
       desc  => 'Browse the public root stores (Mozilla / Chrome / Microsoft / Apple, incl. distrusted) and your enterprise CAs.',
       avail => 1, render => \&_form_truststore },
     { id => 'cachedca', title => 'Cached CA Viewer', icon => 'cachedca',
       desc  => 'Browse the harvested intermediates and roots used to complete chains.',
       avail => ca_enabled(), render => \&_form_cachedca },
-    { id => 'jwk', title => 'JWK / JWKS', icon => 'jwk',
-      desc  => 'Inspect a JSON Web Key or key set: type, curve/size, use, kid, RFC 7638 thumbprint, and any embedded x5c certificate chain.',
-      avail => $HAVE_JSON, render => \&_form_jwk },
     # Reference-data health: what the prime script has downloaded. Sits just
     # before the glossary.
     { id => 'refdata', title => 'Reference data', icon => 'refdata',
@@ -5741,23 +6666,33 @@ sub _tool_defs
   );
 }
 
-# Normalise a raw ?tool= value to a known id, or '' when empty/unknown.
+#------------------------------------------------------------------------------#
+# function name: _norm_tool()                                                  #
+#                                                                              #
+# Normalise a raw ?tool= value to a known id, or '' when empty/unknown.        #
+#------------------------------------------------------------------------------#
 sub _norm_tool
 {
   my $raw = shift;
   return '' unless defined $raw;
   $raw =~ s/^\s+|\s+$//g;
-  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|cisco|sshkey|sshaudit|sshcert|jwk|refdata|glossary)$/ ? $raw : '';
+  return $raw =~ /^(?:decode|csr|pfx|jks|online|cms|truststore|cachedca|cisco|sshkey|sshaudit|sshcert|jwk|jwt|pgp|refdata|glossary)$/ ? $raw : '';
 }
 
-# The tool a results/error page belongs to, inferred from the action parameter
-# that produced it, so its "New query" button reopens the right form.
+#------------------------------------------------------------------------------#
+# function name: _current_tool()                                               #
+#                                                                              #
+# The tool a results/error page belongs to, inferred from the action parameter #
+# that produced it, so its "New query" button reopens the right form.          #
+#------------------------------------------------------------------------------#
 sub _current_tool
 {
   my $query = shift;
   return 'online' if defined $query->param('p_onlinebtn') || defined $query->param('p_host');
   return 'cms'    if defined $query->param('p_cms');
   return 'jwk'    if defined $query->param('p_jwk');
+  return 'jwt'    if defined $query->param('p_jwt');
+  return 'pgp'    if defined $query->param('p_pgp');
   return 'pfx'    if defined $query->param('p_pfxbtn');
   return 'jks'    if defined $query->param('p_jksbtn');
   return 'csr'    if defined $query->param('p_csr_go')
@@ -5778,14 +6713,22 @@ sub _current_tool
   return _norm_tool( scalar $query->param('tool') );
 }
 
-# URL back to this script, optionally selecting a tool.
-# The explicit POST target of every form. Without an -action, CGI.pm's
-# start_form falls back to self_url() when REQUEST_URI is not set, and self_url
-# carries EVERY current field (download tokens, pasted input) into the action
-# URL - and so into access logs. Apache always sets REQUEST_URI, but naming the
-# script here makes the forms independent of the environment.
+#------------------------------------------------------------------------------#
+# function name: _form_action()                                                #
+#                                                                              #
+# The explicit POST target of every form. Without an -action, CGI.pm's         #
+# start_form falls back to self_url() when REQUEST_URI is not set, and         #
+# self_url carries EVERY current field (download tokens, pasted input) into    #
+# the action URL - and so into access logs. Apache always sets REQUEST_URI,    #
+# but naming the script here makes the forms independent of the environment.   #
+#------------------------------------------------------------------------------#
 sub _form_action { return '/cgi-bin/' . $ProgName; }
 
+#------------------------------------------------------------------------------#
+# function name: _tool_url()                                                   #
+#                                                                              #
+# URL back to this script, optionally selecting a tool.                        #
+#------------------------------------------------------------------------------#
 sub _tool_url
 {
   my $id = shift; $id = '' unless defined $id;
@@ -5793,7 +6736,11 @@ sub _tool_url
   return length $id ? "$base?tool=" . esc($id) : $base;
 }
 
-# A small inline SVG glyph per tool (currentColor; no icon-font dependency).
+#------------------------------------------------------------------------------#
+# function name: _tile_icon()                                                  #
+#                                                                              #
+# A small inline SVG glyph per tool (currentColor; no icon-font dependency).   #
+#------------------------------------------------------------------------------#
 sub _tile_icon
 {
   my $id = shift; $id = '' unless defined $id;
@@ -5812,16 +6759,20 @@ sub _tile_icon
     glossary   => '<path d="M12 7v13"/><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v15h5.5a2.5 2.5 0 0 1 2.5 2.5z"/>',
     refdata    => '<ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v6c0 1.7 3.1 3 7 3s7-1.3 7-3V5"/><path d="M5 11v6c0 1.7 3.1 3 7 3 1 0 2-.1 3-.3"/><path d="M16 19l2 2 4-4"/>',
     jwk        => '<path d="M15 7a4 4 0 1 0-4 4"/><path d="M11 11l-6 6"/><path d="M8 14l2 2M5 17l2 2"/><circle cx="12" cy="7" r="0.5" fill="currentColor"/>',
+    jwt        => '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h.01M12 12h.01M17 12h.01"/>',
+    pgp        => '<rect x="3" y="11" width="11" height="9" rx="2"/><path d="M5.5 11V8a3 3 0 0 1 6 0v3"/><circle cx="18" cy="7" r="3"/><path d="M18 10v10M18 14h2.5M18 17.5h2"/>',
   );
   my $d = $p{$id} || $p{decode};
   return qq{<svg class="tile-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">$d</svg>};
 }
 
-# The landing screen: a responsive grid of tool tiles. Each tile links to its
-# tool via ?tool=<id>; only available tools are passed in.
-# Glossary content, in display order (already alphabetical). Each entry is
-# [ term_html, definition_html ]; the term may carry <code>. Keep this in step
-# with the "Glossary" section of README.md - both are maintained by hand.
+#------------------------------------------------------------------------------#
+# function name: _glossary_entries()                                           #
+#                                                                              #
+# Glossary content, in display order (already alphabetical). Each entry is     #
+# [ term_html, definition_html ]; the term may carry <code>. Keep this in step #
+# with the "Glossary" section of README.md - both are maintained by hand.      #
+#------------------------------------------------------------------------------#
 sub _glossary_entries
 {
   return (
@@ -5829,19 +6780,26 @@ sub _glossary_entries
     [ 'AES', q{Advanced Encryption Standard. The symmetric block cipher behind most TLS and SSH record encryption; seen in suite names as <code>AES-GCM</code> (AEAD) or the older <code>AES-CBC</code> / <code>AES-CTR</code> modes.} ],
     [ 'AIA', q{Authority Information Access. A certificate extension (RFC 5280) that tells a verifier where to find online information about the issuing CA - chiefly the <em>CA Issuers</em> URL (used to fetch a missing intermediate) and the <em>OCSP</em> responder URL.} ],
     [ 'AKI', q{Authority Key Identifier. Identifies the public key of the CA that signed this certificate; pairs with the SKI to link a certificate to its issuer.} ],
+    [ 'ASCII armour', q{The text form of OpenPGP data: the binary packets in base64 between <code>-----BEGIN PGP ...-----</code> and <code>-----END PGP ...-----</code> lines, optionally with header lines and a CRC-24 checksum line (RFC 9580).} ],
     [ 'ASN.1', q{Abstract Syntax Notation One. The structure-definition language X.509 is written in; DER is one way to encode it.} ],
+    [ 'Back-signature', q{In OpenPGP, the primary-key binding signature (type 0x19) that a signing subkey makes over its primary key. It proves that the holder of the subkey agreed to the binding, so nobody can attach another person's signing key to their own key.} ],
     [ 'BasicConstraints (<code>cA</code>)', q{The extension that marks whether a certificate may act as a CA (<code>cA:TRUE</code>) and, via <code>pathLenConstraint</code>, how many CAs may sit below it in a path.} ],
+    [ 'Bearer token', q{A token that grants access to whoever presents it, such as a JWT sent in an <code>Authorization: Bearer</code> header. A leaked one can be used by anyone until it expires.} ],
     [ 'BER', q{Basic Encoding Rules. The looser superset of DER; the CMS decoder normalises BER input to DER before it parses the message.} ],
     [ 'CA', q{Certificate Authority. An entity that issues and signs certificates; a trust anchor is a self-signed root CA.} ],
     [ 'CAA', q{Certification Authority Authorization. A DNS record naming which CAs may issue certificates for a domain.} ],
     [ 'CA/B Forum', q{CA/Browser Forum. The body whose Baseline Requirements govern publicly trusted certificates.} ],
     [ 'CCADB', q{Common CA Database. The shared root-program database behind the Mozilla and Microsoft trust lists.} ],
+    [ 'Claim', q{A name / value pair in the payload of a JWT, such as <code>iss</code> (issuer), <code>sub</code> (subject), <code>aud</code> (audience) or <code>exp</code> (expiry time). RFC 7519 registers the common ones; the JWT / JWS tile explains them and reads the times against the clock.} ],
+    [ 'Cleartext signature', q{An OpenPGP signed message that keeps its text readable (<code>-----BEGIN PGP SIGNED MESSAGE-----</code>), as in <code>SHA256SUMS.asc</code> files. The signature covers the text with trailing spaces removed and CR LF line endings.} ],
     [ 'CMS', q{Cryptographic Message Syntax. The IETF successor to PKCS#7 for signed and enveloped data.} ],
     [ 'CN', q{Common Name. The subject's primary name field (for TLS historically the hostname, now carried in the SAN).} ],
     [ 'CRL', q{Certificate Revocation List. A CA-signed, periodically published list of revoked certificate serial numbers. Its location is the <em>CRL distribution point</em> (CRL DP).} ],
     [ 'CSR', q{Certificate Signing Request (PKCS#10). A signed request carrying a public key and subject, submitted to a CA to obtain a certificate.} ],
     [ 'CT', q{Certificate Transparency. Public append-only logs of issued certificates; see SCT.} ],
     [ 'DER', q{Distinguished Encoding Rules. The binary encoding of an X.509 structure; PEM is its base64 wrapping.} ],
+    [ 'Detached signature', q{A signature kept in a file of its own (<code>file.asc</code> / <code>file.sig</code>), apart from the file it signs. Verifying it needs the signature, the file and the signer's public key.} ],
+    [ 'DH / DHE', q{Diffie-Hellman key agreement over a prime-number group, described by DH parameters (prime p and generator g); DHE is its ephemeral use in TLS. The named groups of RFC 7919 (ffdhe2048 and larger) are the safe choice; groups below 2048 bits are within reach of precomputation (Logjam).} ],
     [ 'DN', q{Distinguished Name. The ordered set of RDNs naming a subject or issuer (e.g. <code>CN=..., O=..., C=...</code>).} ],
     [ 'DSA', q{Digital Signature Algorithm. The legacy DSS signature algorithm; retired for TLS but still met in old SSH host keys.} ],
     [ 'DV / OV / EV', q{Domain-, Organization- and Extended-Validation: the three assurance levels, by how thoroughly the CA verifies the subject.} ],
@@ -5849,9 +6807,12 @@ sub _glossary_entries
     [ 'ECDSA / EdDSA', q{Elliptic Curve, and Edwards-curve, Digital Signature Algorithms - the two elliptic-curve signature families (alongside RSA).} ],
     [ 'Ed25519 / Ed448', q{The two Edwards curves used by EdDSA (see <em>ECDSA / EdDSA</em>); common modern SSH and TLS key types.} ],
     [ 'EKU', q{Extended Key Usage. Restricts the purposes a certificate may serve (e.g. TLS server or client authentication).} ],
+    [ 'ElGamal', q{A public-key algorithm based on discrete logarithms, used in OpenPGP for encryption subkeys, typically paired with a DSA primary key in older GnuPG keys. RFC 9580 deprecates it for new keys.} ],
     [ 'FIDO', q{The authentication standards (FIDO U2F / WebAuthn / CTAP) behind hardware security keys. In SSH they appear as the OpenSSH <code>sk-*</code> key types (<code>sk-ssh-ed25519@openssh.com</code>, <code>sk-ecdsa-sha2-nistp256@openssh.com</code>) whose private half never leaves the authenticator.} ],
+    [ 'Fingerprint', q{A hash that identifies a key or certificate. This tool shows SHA-256 over the DER for X.509, SHA-256 over the public key blob for SSH keys, and for OpenPGP SHA-1 (v4 keys) or SHA-256 (v6 keys) over the key packet.} ],
     [ 'FQDN', q{Fully Qualified Domain Name. A complete hostname including every domain label (e.g. <code>host.example.com</code>).} ],
     [ 'GCM', q{Galois/Counter Mode. An AEAD cipher mode (e.g. <code>AES-GCM</code>) that provides confidentiality and integrity together; preferred in modern TLS suites.} ],
+    [ 'GnuPG / GPG', q{GNU Privacy Guard, the most widely used OpenPGP implementation. <code>gpg --armor --export &lt;key-id&gt;</code> prints a public key in ASCII armour.} ],
     [ 'HMAC', q{Hash-based Message Authentication Code. A keyed integrity tag built from a hash (e.g. <code>hmac-sha2-256</code>); the usual MAC construction in TLS and SSH.} ],
     [ 'HSM', q{Hardware Security Module. Tamper-resistant hardware that stores CA private keys and performs the signing.} ],
     [ 'HSTS', q{HTTP Strict Transport Security. A response header (RFC 6797) that tells browsers to reach a site over HTTPS only.} ],
@@ -5859,18 +6820,23 @@ sub _glossary_entries
     [ 'IDNA', q{Internationalized Domain Names in Applications. Converting a Unicode hostname (a <em>U-label</em>) to its ASCII <code>xn--</code> <em>A-label</em> form (punycode, RFC 3492/5890); the identity check does this before matching <code>dNSName</code> SANs.} ],
     [ 'IETF', q{Internet Engineering Task Force. The body that publishes the RFC standards, including RFC 5280.} ],
     [ 'ITU-T', q{The telecommunication standards body that defines X.509.} ],
+    [ 'JWE', q{JSON Web Encryption (RFC 7516). An encrypted token with five base64url parts; only its header can be read without the recipient's key.} ],
     [ 'JWK', q{JSON Web Key (RFC 7517). A key represented as JSON (<code>kty</code>, <code>crv</code>/<code>n</code>, <code>kid</code>, ...), optionally carrying an X.509 chain in <code>x5c</code>.} ],
     [ 'JWKS', q{JSON Web Key Set. A JSON object with a <code>keys</code> array of JWKs, as served at an OIDC/OAuth <code>jwks_uri</code>.} ],
-    [ 'JWT', q{JSON Web Token. A signed or encrypted JSON credential (RFC 7519); related to X.509 only in that both carry signed claims.} ],
+    [ 'JWS', q{JSON Web Signature (RFC 7515). A signed payload in compact form (<code>header.payload.signature</code>) or as JSON. A JWT is usually a JWS whose payload is a set of claims.} ],
+    [ 'JWT', q{JSON Web Token (RFC 7519). A signed (or encrypted) JSON credential carrying claims, used by OAuth 2.0 and OpenID Connect; usually a JWS. The JWT / JWS tile decodes one and verifies its signature.} ],
     [ 'KDF', q{Key Derivation Function. Stretches a passphrase into an encryption key to protect a private key on disk (OpenSSH <code>bcrypt</code>-pbkdf, PuTTY-v3 <code>Argon2</code>).} ],
     [ 'KEX', q{Key Exchange. The SSH negotiation that agrees a shared secret (e.g. <code>curve25519-sha256</code>, ECDH, Diffie-Hellman); the SSH cipher test rates the algorithms a server offers.} ],
+    [ 'Key ID', q{A short OpenPGP key identifier: the last 8 octets of a v4 fingerprint or the first 8 octets of a v6 fingerprint. Key IDs can be made to collide; compare the full fingerprint to identify a key.} ],
     [ 'KU', q{Key Usage. The low-level operations a key is permitted (e.g. <code>keyCertSign</code>, <code>digitalSignature</code>, <code>keyEncipherment</code>).} ],
     [ 'MAC', q{Message Authentication Code. A keyed integrity tag on each record (usually HMAC-based, or an AEAD cipher's built-in tag); the SSH cipher test rates the MAC algorithms a server offers.} ],
+    [ 'MDC', q{Modification Detection Code. The integrity check of OpenPGP's SEIPD version 1 encryption; a key advertises support for it in its features subpacket. SEIPD version 2 (RFC 9580) uses AEAD instead.} ],
     [ 'MITM', q{Man-in-the-Middle. An attacker who intercepts a connection; trust validation exists to detect exactly this.} ],
     [ 'mTLS', q{Mutual TLS. TLS in which both client and server present certificates.} ],
     [ 'OCSP', q{Online Certificate Status Protocol. A request/response protocol for checking a single certificate's revocation status in real time.} ],
     [ 'OCSP stapling', q{The server delivering a signed OCSP response inside the TLS handshake (RFC 6066), so the client need not contact the responder. <em>Must-staple</em> (RFC 7633) is a certificate flag that requires it. The live-server check shows and consistency-checks a stapled response, but does not treat it as a verified <q>not revoked</q>.} ],
     [ 'OID', q{Object Identifier. The dotted-number namespace (e.g. <code>2.5.29.19</code>) that names X.509 extensions and algorithms.} ],
+    [ 'OpenPGP', q{The open standard for signed and encrypted messages and the keys behind them (RFC 4880, replaced by RFC 9580 in 2024), implemented by GnuPG, Sequoia, OpenPGP.js and PGP. A key is a sequence of packets: the primary key, user IDs, subkeys and the signatures that bind them.} ],
     [ 'OpenSSH', q{The dominant SSH implementation; it defines the key and certificate formats this tool decodes - <code>ssh-ed25519</code> and friends, the <code>*-cert-v01@openssh.com</code> certificate, and the <code>sk-*</code> security-key types.} ],
     [ 'PEM', q{Privacy-Enhanced Mail. The base64 <code>-----BEGIN...-----</code> text encoding of DER.} ],
     [ 'PFX / PKCS#12', q{A password-protected container bundling a certificate (and its chain) with the matching private key.} ],
@@ -5884,8 +6850,10 @@ sub _glossary_entries
     [ 'RDN', q{Relative Distinguished Name. One component of a DN (e.g. <code>CN=example</code>).} ],
     [ 'RFC', q{Request for Comments. The IETF standards series; X.509 for the Internet is profiled by RFC 5280.} ],
     [ 'RSA / RSASSA-PSS', q{The Rivest-Shamir-Adleman public-key algorithm; PSS is its modern probabilistic signature scheme.} ],
+    [ 'Safe prime', q{A prime p for which (p-1)/2 is also prime. DH parameters built on a safe prime resist small-subgroup attacks.} ],
     [ 'SAN', q{Subject Alternative Name. The extension listing the names (DNS, IP, email, URI) a certificate is valid for.} ],
     [ 'SCT', q{Signed Certificate Timestamp. A CT log's signed proof that a certificate was logged; Chrome's <em>SCTNotAfter</em> distrust keys off it.} ],
+    [ 'Self-signature', q{An OpenPGP signature made by a key's own primary key. It binds a user ID or subkey to the key and carries the key's properties: expiry, key flags and preferences. A user ID or subkey without a valid self-signature is not part of the key.} ],
     [ 'SHA', q{Secure Hash Algorithm (e.g. SHA-256), the digest family used in fingerprints and signatures.} ],
     [ 'SKI', q{Subject Key Identifier. A hash of this certificate's public key; pairs with the AKI.} ],
     [ 'SNI', q{Server Name Indication. The TLS handshake field naming the host, so a server can present the right certificate.} ],
@@ -5895,15 +6863,23 @@ sub _glossary_entries
     [ 'SSL', q{Secure Sockets Layer. The deprecated predecessor of TLS; the name persists colloquially.} ],
     [ 'SSRF', q{Server-Side Request Forgery. The attack class the online and revocation fetchers are hardened against.} ],
     [ 'STARTTLS', q{An in-band upgrade from a plaintext protocol (SMTP, IMAP, ...) to TLS on the same port; the live-server check can drive it.} ],
+    [ 'Subkey', q{An additional key pair bound to an OpenPGP primary key, usually for encryption (sometimes for signing or authentication), so that the primary key can stay offline and only certify.} ],
     [ 'TLS', q{Transport Layer Security. The protocol behind HTTPS that the live-server check speaks.} ],
+    [ 'TRUSTED CERTIFICATE', q{OpenSSL's PEM form (<code>-----BEGIN TRUSTED CERTIFICATE-----</code>) of a certificate followed by trust settings: the purposes it is trusted or rejected for and an alias. Only OpenSSL reads them; they are not part of the signed certificate.} ],
     [ 'URI / URL', q{Uniform Resource Identifier / Locator. The address forms that appear in SAN, AIA and CRL-distribution-point entries.} ],
+    [ 'User ID', q{The name and e-mail address in an OpenPGP key, for example <code>Alice Example &lt;alice@example.com&gt;</code>. It counts only when the primary key has certified it with a self-signature.} ],
     [ 'X.509', q{The ITU-T standard for public-key certificates, profiled for the Internet by RFC 5280.} ],
     [ 'x5c', q{X.509 Certificate Chain. An optional JWK parameter (RFC 7517 &sect;4.7) carrying a chain of one or more X.509 certificates that validate the public key the JWK represents; the JWK tile decodes and trust-checks it.} ],
   );
 }
 
-# The Glossary tile (?tool=glossary): the abbreviations, grouped by first letter,
-# rendered straight onto the page - no form, no submit. Reference content only.
+#------------------------------------------------------------------------------#
+# function name: _form_glossary()                                              #
+#                                                                              #
+# The Glossary tile (?tool=glossary): the abbreviations, grouped by first      #
+# letter, rendered straight onto the page - no form, no submit. Reference      #
+# content only.                                                                #
+#------------------------------------------------------------------------------#
 sub _form_glossary
 {
   my ($query) = @_;
@@ -5930,6 +6906,12 @@ sub _form_glossary
   print qq{</div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: _render_tiles()                                               #
+#                                                                              #
+# The landing screen: a responsive grid of tool tiles. Each tile links to its  #
+# tool via ?tool=<id>; only available tools are passed in.                     #
+#------------------------------------------------------------------------------#
 sub _render_tiles
 {
   my ( $query, $tools ) = @_;
@@ -6123,7 +7105,11 @@ sub _render_tiles
   # <<< RWPROBE <<<
 }
 
-# Top nav above a selected tool's form: a "Tools" button back to the picker.
+#------------------------------------------------------------------------------#
+# function name: _tool_topnav()                                                #
+#                                                                              #
+# Top nav above a selected tool's form: a "Tools" button back to the picker.   #
+#------------------------------------------------------------------------------#
 sub _tool_topnav
 {
   my ( $query, $tool ) = @_;
@@ -6133,19 +7119,64 @@ sub _tool_topnav
        . qq{</div>\n};
 }
 
-# The one header every RESULT (and tool error) page uses: the page title as
-# <h1>, then the result top nav. Entry forms and viewers carry no <h1> - they
-# start with _tool_topnav and the green section. $title is trusted HTML.
+#------------------------------------------------------------------------------#
+# function name: _tool_form_again()                                            #
+#                                                                              #
+# Show a tool's entry form again after a submission that could not be run: the #
+# "Tools" top nav, a banner ($level "warn" for an empty submission, "error"    #
+# for input that was refused; $html is trusted HTML), the form, and the page   #
+# foot without "New query" (the form is on the page). Every tool answers an    #
+# empty or unusable submission this way; page_head has been printed.           #
+#------------------------------------------------------------------------------#
+sub _tool_form_again
+{
+  my ( $query, $tool, $level, $html ) = @_;
+  print _tool_topnav( $query, $tool );
+  print page_banner( $level, $html ) if defined $html && length $html;
+  my ($def) = grep { $_->{id} eq $tool } _tool_defs($query);
+  $def->{render}->($query) if $def && $def->{render};
+  page_foot( $query, new_query => 0 );
+  return;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _tool_unavailable()                                           #
+#                                                                              #
+# Page for a tool that cannot run here (switched off, a module or HTTPS        #
+# missing): the "Tools" top nav, an error banner with $msg (plain text) and    #
+# the page foot. No form: there is nothing to submit. page_head has been       #
+# printed.                                                                     #
+#------------------------------------------------------------------------------#
+sub _tool_unavailable
+{
+  my ( $query, $tool, $msg ) = @_;
+  print _tool_topnav( $query, $tool );
+  print page_banner( 'error', '&#9888; ' . esc($msg) );
+  page_foot( $query, new_query => 1 );
+  return;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _result_header()                                              #
+#                                                                              #
+# The one header every RESULT (and tool error) page uses: the page title as    #
+# <h1>, then the result top nav. Entry forms and viewers carry no <h1> - they  #
+# start with _tool_topnav and the green section. $title is trusted HTML.       #
+#------------------------------------------------------------------------------#
 sub _result_header
 {
   my ( $query, $title ) = @_;
   return "<h1>$title</h1>\n" . _result_topnav($query);
 }
 
-# Top nav for a RESULT page: a blue "New query" (back to the same tool's input
-# form) next to "<- Tools" (back to the picker), so both are one click from the
-# top of a result as well as the bottom. $cur is the tool that produced this
-# result (inferred from the request); it falls back to the picker.
+#------------------------------------------------------------------------------#
+# function name: _result_topnav()                                              #
+#                                                                              #
+# Top nav for a RESULT page: a blue "New query" (back to the same tool's input #
+# form) next to "<- Tools" (back to the picker), so both are one click from    #
+# the top of a result as well as the bottom. $cur is the tool that produced    #
+# this result (inferred from the request); it falls back to the picker.        #
+#------------------------------------------------------------------------------#
 sub _result_topnav
 {
   my ($query) = @_;
@@ -6167,7 +7198,11 @@ sub _result_topnav
 # download (?vpem=), located across the trust stores and the CA cache.         #
 #------------------------------------------------------------------------------#
 
-# "RSA 2048" / "EC P-384" / "DSA 1024" from a cert DER (public params only).
+#------------------------------------------------------------------------------#
+# function name: _viewer_keystr()                                              #
+#                                                                              #
+# "RSA 2048" / "EC P-384" / "DSA 1024" from a cert DER (public params only).   #
+#------------------------------------------------------------------------------#
 sub _viewer_keystr
 {
   my $der = shift;
@@ -6190,8 +7225,19 @@ sub _viewer_keystr
   return $t;
 }
 
-# colon-grouped lower-case SHA-256, and a head.tail abbreviation for the table.
+#------------------------------------------------------------------------------#
+# function name: _fp_colon()                                                   #
+#                                                                              #
+# A SHA-256 fingerprint as colon-grouped lower-case hex.                       #
+#------------------------------------------------------------------------------#
 sub _fp_colon { my $x = lc shift; $x =~ s/(..)(?=.)/$1:/g; return $x; }
+
+#------------------------------------------------------------------------------#
+# function name: _fp_short()                                                   #
+#                                                                              #
+# Abbreviated head...tail form of a colon-grouped fingerprint, for the viewer  #
+# table.                                                                       #
+#------------------------------------------------------------------------------#
 sub _fp_short
 {
   my @p = split /:/, _fp_colon(shift);
@@ -6199,7 +7245,12 @@ sub _fp_short
   return join( ':', @p[ 0 .. 4 ] ) . '&hellip;' . join( ':', @p[ -3 .. -1 ] );
 }
 
-# Compact per-certificate summary for a viewer list row (undef on parse error).
+#------------------------------------------------------------------------------#
+# function name: _viewer_summary()                                             #
+#                                                                              #
+# Compact per-certificate summary for a viewer list row (undef on parse        #
+# error).                                                                      #
+#------------------------------------------------------------------------------#
 sub _viewer_summary
 {
   my $der = shift;
@@ -6228,7 +7279,12 @@ sub _viewer_summary
   };
 }
 
-# URL to this script selecting $tool with one extra key=value (fp is hex-safe).
+#------------------------------------------------------------------------------#
+# function name: _vurl()                                                       #
+#                                                                              #
+# URL to this script selecting $tool with one extra key=value (fp is           #
+# hex-safe).                                                                   #
+#------------------------------------------------------------------------------#
 sub _vurl { my ( $tool, $k, $v ) = @_; return _tool_url($tool) . '&' . $k . '=' . $v; }
 
 # --- summary index -----------------------------------------------------------#
@@ -6244,13 +7300,31 @@ sub _vurl { my ( $tool, $k, $v ) = @_; return _tool_url($tool) . '&' . $k . '=' 
 our %VIEWER_MEMO;                                  # per-process: "name\0sig" -> rows
 our @VIDX_COLS = qw(fp cn org issuer_cn expires expired selfsigned role key stores);
 
+#------------------------------------------------------------------------------#
+# function name: _vidx_clean()                                                 #
+#                                                                              #
+# Flatten a value for the tab-separated viewer index: undef becomes '', tabs   #
+# and line breaks become spaces.                                               #
+#------------------------------------------------------------------------------#
 sub _vidx_clean { my $s = shift; $s = '' unless defined $s; $s =~ s/[\t\r\n]+/ /g; return $s; }
+
+#------------------------------------------------------------------------------#
+# function name: _vidx_enc()                                                   #
+#                                                                              #
+# One viewer row as a tab-separated index line (columns @VIDX_COLS).           #
+#------------------------------------------------------------------------------#
 sub _vidx_enc
 {
   my $r = shift;
   my $stores = join( ',', sort keys %{ $r->{stores} || {} } );
   return join( "\t", map { _vidx_clean( $_ eq 'stores' ? $stores : $r->{$_} ) } @VIDX_COLS );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _vidx_dec()                                                   #
+#                                                                              #
+# One index line back into a viewer row hashref.                               #
+#------------------------------------------------------------------------------#
 sub _vidx_dec
 {
   my %r;
@@ -6260,13 +7334,25 @@ sub _vidx_dec
   $r{stores}     = { map { $_ => 1 } grep { length } split /,/, ( defined $r{stores} ? $r{stores} : '' ) };
   return \%r;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _vidx_file()                                                  #
+#                                                                              #
+# Path of the on-disk viewer index $name inside the CA cache, or '' when the   #
+# cache directory is not writable.                                             #
+#------------------------------------------------------------------------------#
 sub _vidx_file
 {
   my $name = shift;
   return '' unless defined $CA_CACHE && length $CA_CACHE && -d $CA_CACHE && -w $CA_CACHE;
   return "$CA_CACHE/.viewer_$name.idx";
 }
-# memo -> on-disk index (if its signature still matches) -> build + persist.
+
+#------------------------------------------------------------------------------#
+# function name: _vidx()                                                       #
+#                                                                              #
+# memo -> on-disk index (if its signature still matches) -> build + persist.   #
+#------------------------------------------------------------------------------#
 sub _vidx
 {
   my ( $name, $sig, $build ) = @_;
@@ -6294,7 +7380,13 @@ sub _vidx
   }
   return $VIEWER_MEMO{$mk} = $rows;
 }
-# signatures (stat only - no certificate parsing)
+
+#------------------------------------------------------------------------------#
+# function name: _vidx_sig_public()                                            #
+#                                                                              #
+# Change signature of the public trust stores for the viewer index: mtime and  #
+# size of each store file (stat only, no certificate parsing).                 #
+#------------------------------------------------------------------------------#
 sub _vidx_sig_public
 {
   my @p;
@@ -6306,6 +7398,13 @@ sub _vidx_sig_public
   }
   return join( ';', @p ) || 'none';
 }
+
+#------------------------------------------------------------------------------#
+# function name: _vidx_sig_cache()                                             #
+#                                                                              #
+# Change signature of the CA cache: number of cached certificates and their    #
+# newest mtime (stat only).                                                    #
+#------------------------------------------------------------------------------#
 sub _vidx_sig_cache
 {
   return 'none' unless defined $CA_CACHE && length $CA_CACHE && -d $CA_CACHE;
@@ -6322,6 +7421,13 @@ sub _vidx_sig_cache
   }
   return "$n:$max";
 }
+
+#------------------------------------------------------------------------------#
+# function name: _vidx_sig_customer()                                          #
+#                                                                              #
+# Change signature of the customer trust directory: number of certificate      #
+# files and their newest mtime (stat only).                                    #
+#------------------------------------------------------------------------------#
 sub _vidx_sig_customer
 {
   my $dir = $CUSTOMER_TRUSTED_CA_DIR;
@@ -6340,8 +7446,13 @@ sub _vidx_sig_customer
   return "$n:$max";
 }
 
-# All public trust-store anchors, deduped by fingerprint, tagged with the stores
-# that carry them (via the index) and their live browser-distrust state.
+#------------------------------------------------------------------------------#
+# function name: _public_trust_rows()                                          #
+#                                                                              #
+# All public trust-store anchors, deduped by fingerprint, tagged with the      #
+# stores that carry them (via the index) and their live browser-distrust       #
+# state.                                                                       #
+#------------------------------------------------------------------------------#
 sub _public_trust_rows
 {
   my $rows = _vidx( 'public', _vidx_sig_public(), \&_build_public_rows );
@@ -6349,12 +7460,17 @@ sub _public_trust_rows
   return $rows;
 }
 
-# Browser distrust for the viewer. _distrust_info() only flags roots whose CN is
-# in the curated %CT_DISTRUST list (to keep the decode flow quiet). The viewer is
-# a dedicated trust inspector, so it additionally surfaces EVERY Chrome
-# SCTNotAfter distrust from the primed chrome_distrust.tsv (keyed by fingerprint),
-# not only the curated ones. A past SCTNotAfter date means Chrome distrusts newly
-# issued certs under that root. load_chrome_distrust() must have run first.
+#------------------------------------------------------------------------------#
+# function name: _viewer_distrust()                                            #
+#                                                                              #
+# Browser distrust for the viewer. _distrust_info() only flags roots whose CN  #
+# is in the curated %CT_DISTRUST list (to keep the decode flow quiet). The     #
+# viewer is a dedicated trust inspector, so it additionally surfaces EVERY     #
+# Chrome SCTNotAfter distrust from the primed chrome_distrust.tsv (keyed by    #
+# fingerprint), not only the curated ones. A past SCTNotAfter date means       #
+# Chrome distrusts newly issued certs under that root. load_chrome_distrust()  #
+# must have run first.                                                         #
+#------------------------------------------------------------------------------#
 sub _viewer_distrust
 {
   my ( $cn, $fp ) = @_;
@@ -6375,6 +7491,13 @@ sub _viewer_distrust
   }
   return $di;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _build_public_rows()                                          #
+#                                                                              #
+# Build the viewer rows for all public trust-store anchors, de-duplicated by   #
+# fingerprint and tagged with the stores that carry each; sorted by CN.        #
+#------------------------------------------------------------------------------#
 sub _build_public_rows
 {
   my %seen;
@@ -6397,6 +7520,12 @@ sub _build_public_rows
   return [ sort { lc $a->{cn} cmp lc $b->{cn} } values %seen ];
 }
 
+#------------------------------------------------------------------------------#
+# function name: _custom_trust_rows()                                          #
+#                                                                              #
+# Viewer rows for the customer (enterprise) trust anchors, through the index   #
+# cache.                                                                       #
+#------------------------------------------------------------------------------#
 sub _custom_trust_rows
 {
   return _vidx( 'custom', _vidx_sig_customer(), sub {
@@ -6411,6 +7540,11 @@ sub _custom_trust_rows
   } );
 }
 
+#------------------------------------------------------------------------------#
+# function name: _cached_rows()                                                #
+#                                                                              #
+# Viewer rows for the cached CA certificates, through the index cache.         #
+#------------------------------------------------------------------------------#
 sub _cached_rows
 {
   return _vidx( 'cache', _vidx_sig_cache(), sub {
@@ -6425,8 +7559,12 @@ sub _cached_rows
   } );
 }
 
-# Locate a cert DER by fingerprint across stores + customer + cache.
-# Returns ( $der, $cached_flag ) or () .
+#------------------------------------------------------------------------------#
+# function name: _viewer_find_der()                                            #
+#                                                                              #
+# Locate a cert DER by fingerprint across stores + customer + cache.           #
+# Returns ( $der, $cached_flag ) or () .                                       #
+#------------------------------------------------------------------------------#
 sub _viewer_find_der
 {
   my $want = lc shift;
@@ -6445,7 +7583,11 @@ sub _viewer_find_der
   return ();
 }
 
-# ?vpem=<sha256hex> : stream one anchor/cache cert as PEM. 1 if handled.
+#------------------------------------------------------------------------------#
+# function name: viewer_pem_download()                                         #
+#                                                                              #
+# ?vpem=<sha256hex> : stream one anchor/cache cert as PEM. 1 if handled.       #
+#------------------------------------------------------------------------------#
 sub viewer_pem_download
 {
   my $query = shift;
@@ -6461,9 +7603,13 @@ sub viewer_pem_download
   return 1;
 }
 
-# Per-certificate detail: reuse the full decoder, with back-nav and PEM link.
-# $tab (optional) carries the Trust Store Viewer tab the cert was opened from, so
-# "Back to list" returns to that tab rather than always the default.
+#------------------------------------------------------------------------------#
+# function name: _viewer_detail()                                              #
+#                                                                              #
+# Per-certificate detail: reuse the full decoder, with back-nav and PEM link.  #
+# $tab (optional) carries the Trust Store Viewer tab the cert was opened from, #
+# so "Back to list" returns to that tab rather than always the default.        #
+#------------------------------------------------------------------------------#
 sub _viewer_detail
 {
   my ( $query, $tool, $der, $cached, $tab ) = @_;
@@ -6477,14 +7623,23 @@ sub _viewer_detail
   print $html;
 }
 
-# "Clear filter" button beside a filter box; $for is the tbody id it filters.
+#------------------------------------------------------------------------------#
+# function name: _ts_clear()                                                   #
+#                                                                              #
+# "Clear filter" button beside a filter box; $for is the tbody id it filters.  #
+#------------------------------------------------------------------------------#
 sub _ts_clear
 {
   my $for = shift;
   return qq{<button type="button" class="btn btn-tools ts-clear" data-for="$for">Clear filter</button>};
 }
 
-# Legend under the Public CA roots table: the store letters and the badge colours.
+#------------------------------------------------------------------------------#
+# function name: _ts_legend()                                                  #
+#                                                                              #
+# Legend under the Public CA roots table: the store letters and the badge      #
+# colours.                                                                     #
+#------------------------------------------------------------------------------#
 sub _ts_legend
 {
   return qq{<div class="ts-legend">}
@@ -6500,7 +7655,11 @@ sub _ts_legend
        . qq{</div>\n};
 }
 
-# A viewer list row (shared columns differ slightly per tool; built inline).
+#------------------------------------------------------------------------------#
+# function name: _trust_row_html()                                             #
+#                                                                              #
+# A viewer list row (shared columns differ slightly per tool; built inline).   #
+#------------------------------------------------------------------------------#
 sub _trust_row_html
 {
   my $r  = shift;
@@ -6532,7 +7691,11 @@ sub _trust_row_html
        . qq{<a class="btn" href="} . _vurl( 'truststore', 'vpem', $fp ) . qq{">&#10515; PEM</a></td></tr>\n};
 }
 
-# Trust Store Viewer tool page.
+#------------------------------------------------------------------------------#
+# function name: _form_truststore()                                            #
+#                                                                              #
+# Trust Store Viewer tool page.                                                #
+#------------------------------------------------------------------------------#
 sub _form_truststore
 {
   my $query = shift;
@@ -6642,7 +7805,11 @@ sub _form_truststore
   print _viewer_js();
 }
 
-# Cached CA Viewer tool page.
+#------------------------------------------------------------------------------#
+# function name: _form_cachedca()                                              #
+#                                                                              #
+# Cached CA Viewer tool page.                                                  #
+#------------------------------------------------------------------------------#
 sub _form_cachedca
 {
   my $query = shift;
@@ -6692,9 +7859,13 @@ sub _form_cachedca
   print _viewer_js();
 }
 
-# Small progressive-enhancement JS shared by both viewers: tab switch, the
-# distrusted toggle, and a client-side filter box over the rows already in the
-# page. Everything works without it (all rows render; the first tab shows).
+#------------------------------------------------------------------------------#
+# function name: _viewer_js()                                                  #
+#                                                                              #
+# Small progressive-enhancement JS shared by both viewers: tab switch, the     #
+# distrusted toggle, and a client-side filter box over the rows already in the #
+# page. Everything works without it (all rows render; the first tab shows).    #
+#------------------------------------------------------------------------------#
 sub _viewer_js
 {
   # Nonce'd so it passes the page's strict CSP; events are wired with
@@ -6745,6 +7916,12 @@ sub _viewer_js
 VJS
 }
 
+#------------------------------------------------------------------------------#
+# function name: validate_trust_checkbox()                                     #
+#                                                                              #
+# The "Validate trust" checkbox; '' when CryptX or the trust stores are        #
+# missing.                                                                     #
+#------------------------------------------------------------------------------#
 sub validate_trust_checkbox
 {
   return '' unless $HAVE_PK;                     # no trust verification without CryptX
@@ -6759,9 +7936,13 @@ sub validate_trust_checkbox
        . qq{Validate trust (against all available root stores)</label>\n};
 }
 
-# "Generate PDF report" checkbox - shown only when PDF::API2 is installed. The
-# p_* name is persisted client-side like the other option checkboxes, so no
-# server-side checked state is needed.
+#------------------------------------------------------------------------------#
+# function name: pdf_report_checkbox()                                         #
+#                                                                              #
+# "Generate PDF report" checkbox - shown only when PDF::API2 is installed. The #
+# p_* name is persisted client-side like the other option checkboxes, so no    #
+# server-side checked state is needed.                                         #
+#------------------------------------------------------------------------------#
 sub pdf_report_checkbox
 {
   return '' unless $HAVE_PDF;
@@ -6770,14 +7951,20 @@ sub pdf_report_checkbox
        . qq{Generate PDF report</label>\n};
 }
 
-# Render the optional PDF report and print its "Export PDF" button. Shared by the
-# decode, PFX and JKS result pages so all three produce the same report from the
-# same request-scoped rows (@PDF_TRUST_ROWS / @PDF_KEY_ROWS / @PDF_MATCH_ROWS,
-# populated while the HTML page was assembled). $metas must be a chain of decoded
-# certificates whose entries each carry the cert_fields() model in ->{fields}.
-#   host   - online-check host, shown in the report header (decode page)
-#   source - one-line provenance note (e.g. "Source: PKCS#12 / PFX container.")
-#   detail - caption shown beside the button
+#------------------------------------------------------------------------------#
+# function name: emit_pdf_report_button()                                      #
+#                                                                              #
+# Render the optional PDF report and print its "Export PDF" button. Shared by  #
+# the decode, PFX and JKS result pages so all three produce the same report    #
+# from the same request-scoped rows (@PDF_TRUST_ROWS / @PDF_KEY_ROWS /         #
+# @PDF_MATCH_ROWS, populated while the HTML page was assembled). $metas must   #
+# be a chain of decoded certificates whose entries each carry the              #
+# cert_fields() model in ->{fields}.                                           #
+#   host   - online-check host, shown in the report header (decode page)       #
+#   source - one-line provenance note (e.g. "Source: PKCS#12 / PFX             #
+#            container.")                                                      #
+#   detail - caption shown beside the button                                   #
+#------------------------------------------------------------------------------#
 sub emit_pdf_report_button
 {
   my ( $query, $metas, %o ) = @_;
@@ -6792,6 +7979,7 @@ sub emit_pdf_report_button
             cipher_rated => ( $PDF_CIPHER_RATED ? 1 : 0 ),
             tls_issues   => ( @PDF_TLS_ISSUES ? [ @PDF_TLS_ISSUES ] : undef ),
             trust        => ( @PDF_TRUST_ROWS ? [ @PDF_TRUST_ROWS ] : undef ),
+            trust_notes  => ( @PDF_TRUST_NOTES ? [ @PDF_TRUST_NOTES ] : undef ),
             combined     => $PDF_COMBINED_FP{ eval { _fp( $metas->[0]{der} ) } // '' },
             keys         => ( @PDF_KEY_ROWS   ? [ @PDF_KEY_ROWS ]   : undef ),
             match        => ( @PDF_MATCH_ROWS ? [ @PDF_MATCH_ROWS ] : undef ) } );
@@ -6806,6 +7994,13 @@ sub emit_pdf_report_button
       . qq{<span class="rev-detail">} . esc($detail) . qq{</span></div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: crl_options_html()                                            #
+#                                                                              #
+# The revocation options of an entry form: the CRL, OCSP and AIA checkboxes    #
+# that are available, or a note naming what is missing when no revocation      #
+# check can run.                                                               #
+#------------------------------------------------------------------------------#
 sub crl_options_html
 {
   my %opt = @_;
@@ -6850,6 +8045,8 @@ sub crl_options_html
 }
 
 #------------------------------------------------------------------------------#
+# function name: allowconv_checkbox()                                          #
+#                                                                              #
 # helper: the "Allow conversion" checkbox (default OFF, HTTPS only).           #
 #         When set, the decoded page offers key/cert/PFX conversions.          #
 #------------------------------------------------------------------------------#
@@ -6861,9 +8058,13 @@ sub allowconv_checkbox
        . qq{Allow conversion (download certificate / private key, build PFX)</label>\n};
 }
 
-# "Do not use Java keytool" - tick to parse/build keystores with the built-in
-# pure-Perl engine instead of shelling out to keytool. Pre-ticked and sticky
-# when keytool is not installed (the Perl engine is then the only option).
+#------------------------------------------------------------------------------#
+# function name: _jks_engine_checkbox()                                        #
+#                                                                              #
+# "Do not use Java keytool" - tick to parse/build keystores with the built-in  #
+# pure-Perl engine instead of shelling out to keytool. Pre-ticked and sticky   #
+# when keytool is not installed (the Perl engine is then the only option).     #
+#------------------------------------------------------------------------------#
 sub _jks_engine_checkbox
 {
   my $query = shift;
@@ -6877,6 +8078,8 @@ sub _jks_engine_checkbox
 }
 
 #------------------------------------------------------------------------------#
+# function name: row()                                                         #
+#                                                                              #
 # helper: build one key/value row (label is static, value may be HTML)         #
 #------------------------------------------------------------------------------#
 sub row       # row($label, $escaped_or_html_value)  -> <tr>...</tr>
@@ -6884,11 +8087,24 @@ sub row       # row($label, $escaped_or_html_value)  -> <tr>...</tr>
   my ( $label, $value ) = @_;
   return "<tr><th>" . esc($label) . "</th><td>$value</td></tr>\n";
 }
+
+#------------------------------------------------------------------------------#
+# function name: row_text()                                                    #
+#                                                                              #
+# row() with a plain-text value: the value is HTML-escaped and set in the      #
+# monospace style.                                                             #
+#------------------------------------------------------------------------------#
 sub row_text  # row_text($label, $plain_text) - escapes the value
 {
   my ( $label, $text ) = @_;
   return row( $label, '<span class="v-mono">' . esc($text) . '</span>' );
 }
+
+#------------------------------------------------------------------------------#
+# function name: row_copy()                                                    #
+#                                                                              #
+# Like row_text, plus a copy-to-clipboard button for the value.                #
+#------------------------------------------------------------------------------#
 sub row_copy  # like row_text, plus a copy-to-clipboard button for the value
 {
   my ( $label, $text ) = @_;
@@ -6901,6 +8117,8 @@ sub row_copy  # like row_text, plus a copy-to-clipboard button for the value
 }
 
 #------------------------------------------------------------------------------#
+# function name: extract_blocks()                                              #
+#                                                                              #
 # helper: split the posted text into every PEM CERTIFICATE or                  #
 #         CERTIFICATE REQUEST block, ignoring anything outside the             #
 #         markers. Returns a list of [ $label, $base64body ] pairs.            #
@@ -6916,20 +8134,37 @@ sub extract_blocks
   # The old lazy /.*?/ backtracked across the whole remaining text for every
   # unmatched BEGIN (O(n^2): a BEGIN-flood with no END took minutes). index() is
   # a forward search; a missing END means none follows, so we stop.
-  while ( $text =~ /-----BEGIN ((?:NEW )?CERTIFICATE(?: REQUEST)?)-----/g )
+  while ( $text =~ /-----BEGIN ((?:NEW )?CERTIFICATE(?: REQUEST)?|TRUSTED CERTIFICATE)-----/g )
   {
     my $label = $1;
     my $body_start = pos($text);
     my $end = "-----END $label-----";
     my $ei = index( $text, $end, $body_start );
     last if $ei < 0;
-    push @blocks, [ $label, substr( $text, $body_start, $ei - $body_start ) ];
+    my $body = substr( $text, $body_start, $ei - $body_start );
     pos($text) = $ei + length($end);
+    if ( $label eq 'TRUSTED CERTIFICATE' )
+    {
+      # OpenSSL's certificate + X509_CERT_AUX trust settings: pass the
+      # certificate on as a plain CERTIFICATE and keep the trust settings for
+      # decode_one (request-scoped, by certificate fingerprint).
+      my $raw = eval { MIME::Base64::decode_base64($body) } // '';
+      my ( $t, undef, undef, $tot ) = _tlv( $raw, 0 );
+      next unless $t == 0x30 && $tot <= length $raw;
+      my $cert = substr( $raw, 0, $tot );
+      my $aux  = _cert_aux_parse( substr( $raw, $tot ) );
+      $REQ_CERT_AUX{ _fp($cert) } = $aux if $aux;
+      push @blocks, [ 'CERTIFICATE', MIME::Base64::encode_base64($cert) ];
+      next;
+    }
+    push @blocks, [ $label, $body ];
   }
   return @blocks;
 }
 
 #------------------------------------------------------------------------------#
+# function name: extract_key_blocks()                                          #
+#                                                                              #
 # helper: extract every PEM PRIVATE KEY block, VERBATIM (headers kept, so      #
 #         legacy Proc-Type/DEK-Info encrypted keys still parse).               #
 #         Returns a list of [ $label, $full_pem_block ] pairs.                 #
@@ -6955,20 +8190,32 @@ sub extract_key_blocks
   return @blocks;
 }
 
-# True when the pasted text is an SSH key - an OpenSSH PEM block or a classic
-# authorized_keys public line - rather than an X.509 / PKI object. Used only to
-# give a tailored "wrong ecosystem" hint; this tool does not decode SSH keys.
+#------------------------------------------------------------------------------#
+# function name: _looks_like_ssh_key()                                         #
+#                                                                              #
+# True when the pasted text is an SSH key - an OpenSSH PEM block or a classic  #
+# authorized_keys public line - rather than an X.509 / PKI object. Used only   #
+# to give a tailored "wrong ecosystem" hint: the Decode box reads X.509 / PKI  #
+# objects, SSH keys belong to the SSH Key-tools tile.                          #
+#------------------------------------------------------------------------------#
 sub _looks_like_ssh_key
 {
   my $t = shift;
   return 0 unless defined $t;
   return 1 if $t =~ /-----BEGIN OPENSSH (?:PRIVATE|PUBLIC) KEY-----/;
-  return 1 if $t =~ /^\s*(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-|sk-ecdsa-)/m;
+  # [ \t]*, not \s*: under /m, \s* would run across every following empty line
+  # from each line start, which is quadratic on a paste of blank lines.
+  return 1 if $t =~ /^[ \t]*(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-|sk-ecdsa-)/m;
   return 0;
 }
 
-# True when the pasted text looks like a JWK or JWKS (JSON with a "kty" member
-# or a "keys" array). Only a hint trigger - the JWK tile does the real parsing.
+#------------------------------------------------------------------------------#
+# function name: _looks_like_jwk()                                             #
+#                                                                              #
+# True when the pasted text looks like a JWK or JWKS (JSON with a "kty" member #
+# or a "keys" array). Only a hint trigger - the JWK tile does the real         #
+# parsing.                                                                     #
+#------------------------------------------------------------------------------#
 sub _looks_like_jwk
 {
   my $t = shift;
@@ -6986,7 +8233,11 @@ sub _looks_like_jwk
 # with x5t / x5t#S256 verified against it.                                      #
 #------------------------------------------------------------------------------#
 
-# base64url <-> bytes (JWK uses base64url without padding).
+#------------------------------------------------------------------------------#
+# function name: _b64url_decode()                                              #
+#                                                                              #
+# base64url <-> bytes (JWK uses base64url without padding).                    #
+#------------------------------------------------------------------------------#
 sub _b64url_decode
 {
   my $s = shift;
@@ -6998,6 +8249,11 @@ sub _b64url_decode
   return MIME::Base64::decode_base64($s);
 }
 
+#------------------------------------------------------------------------------#
+# function name: _b64url_encode()                                              #
+#                                                                              #
+# Bytes -> base64url without padding.                                          #
+#------------------------------------------------------------------------------#
 sub _b64url_encode
 {
   my $b = MIME::Base64::encode_base64( defined $_[0] ? $_[0] : '', '' );
@@ -7006,7 +8262,11 @@ sub _b64url_encode
   return $b;
 }
 
-# Exact bit length of a big-endian byte string (leading zero bytes ignored).
+#------------------------------------------------------------------------------#
+# function name: _int_bits()                                                   #
+#                                                                              #
+# Exact bit length of a big-endian byte string (leading zero bytes ignored).   #
+#------------------------------------------------------------------------------#
 sub _int_bits
 {
   my $b = shift;
@@ -7019,7 +8279,11 @@ sub _int_bits
   return 8 * ( length($b) - 1 ) + $hbit + 1;
 }
 
-# A minimal JSON string literal, for the RFC 7638 canonical form only.
+#------------------------------------------------------------------------------#
+# function name: _json_qstr()                                                  #
+#                                                                              #
+# A minimal JSON string literal, for the RFC 7638 canonical form only.         #
+#------------------------------------------------------------------------------#
 sub _json_qstr
 {
   my $s = shift;
@@ -7031,8 +8295,12 @@ sub _json_qstr
   return '"' . $s . '"';
 }
 
-# RFC 7638 JWK thumbprint (SHA-256, base64url). undef for an unknown key type or
-# a key missing a required member.
+#------------------------------------------------------------------------------#
+# function name: _jwk_thumbprint()                                             #
+#                                                                              #
+# RFC 7638 JWK thumbprint (SHA-256, base64url). undef for an unknown key type  #
+# or a key missing a required member.                                          #
+#------------------------------------------------------------------------------#
 sub _jwk_thumbprint
 {
   my $k   = shift;
@@ -7049,7 +8317,11 @@ sub _jwk_thumbprint
   return _b64url_encode( Digest::SHA::sha256($json) );
 }
 
-# Human description of the key type and its size / curve.
+#------------------------------------------------------------------------------#
+# function name: _jwk_keysize()                                                #
+#                                                                              #
+# Human description of the key type and its size / curve.                      #
+#------------------------------------------------------------------------------#
 sub _jwk_keysize
 {
   my $k   = shift;
@@ -7069,9 +8341,13 @@ sub _jwk_keysize
   return length $kty ? $kty : 'unknown';
 }
 
-# True when a DER blob is a self-contained ASN.1 SEQUENCE: the outer tag is
-# SEQUENCE and its declared length matches the bytes present exactly (so a
-# truncated certificate is caught without needing an X.509 parser).
+#------------------------------------------------------------------------------#
+# function name: _der_complete()                                               #
+#                                                                              #
+# True when a DER blob is a self-contained ASN.1 SEQUENCE: the outer tag is    #
+# SEQUENCE and its declared length matches the bytes present exactly (so a     #
+# truncated certificate is caught without needing an X.509 parser).            #
+#------------------------------------------------------------------------------#
 sub _der_complete
 {
   my $der = shift;
@@ -7091,9 +8367,14 @@ sub _der_complete
   return ( $hdr + $len == length($der) ) ? 1 : 0;
 }
 
-# Diagnose an x5c entry (whitespace already stripped). Returns a precise HTML
-# message naming the defect, or undef when it is well-formed standard-base64 DER
-# of a complete certificate structure (decode_one then does the X.509 parse).
+#------------------------------------------------------------------------------#
+# function name: _x5c_problem()                                                #
+#                                                                              #
+# Diagnose an x5c entry (whitespace already stripped). Returns a precise HTML  #
+# message naming the defect, or undef when it is well-formed standard-base64   #
+# DER of a complete certificate structure (decode_one then does the X.509      #
+# parse).                                                                      #
+#------------------------------------------------------------------------------#
 sub _x5c_problem
 {
   my $s = shift;
@@ -7122,8 +8403,12 @@ sub _x5c_problem
   return undef;
 }
 
-# DER INTEGER (TLV, hex) from an unsigned big-endian hex string: drop leading
-# zero octets, then prepend 00 when the top bit is set so it stays positive.
+#------------------------------------------------------------------------------#
+# function name: _der_int_hex()                                                #
+#                                                                              #
+# DER INTEGER (TLV, hex) from an unsigned big-endian hex string: drop leading  #
+# zero octets, then prepend 00 when the top bit is set so it stays positive.   #
+#------------------------------------------------------------------------------#
 sub _der_int_hex
 {
   my $h = shift;
@@ -7134,9 +8419,13 @@ sub _der_int_hex
   return '02' . _der_len( length($h) / 2 ) . $h;
 }
 
-# Build the canonical SubjectPublicKeyInfo (DER bytes) for a JWK's PUBLIC key,
-# the same encoding a certificate carries, so it can be compared byte-for-byte
-# with _spki_from_cert_der. Returns undef for an unknown/unsupported key type.
+#------------------------------------------------------------------------------#
+# function name: _jwk_spki()                                                   #
+#                                                                              #
+# Build the canonical SubjectPublicKeyInfo (DER bytes) for a JWK's PUBLIC key, #
+# the same encoding a certificate carries, so it can be compared byte-for-byte #
+# with _spki_from_cert_der. Returns undef for an unknown/unsupported key type. #
+#------------------------------------------------------------------------------#
 sub _jwk_spki
 {
   my $k   = shift;
@@ -7187,13 +8476,18 @@ sub _jwk_spki
   return undef;
 }
 
-# Does the JWK's PUBLIC key match the certificate in x5c[0]? A JWK that carries an
-# x5c must describe the same key the certificate does (RFC 7517 §4.7); a mismatch
-# means the key and certificate were paired wrongly. Compares the JWK's canonical
-# SubjectPublicKeyInfo to the certificate's, exactly (so the exponent and curve
-# must match too); on a non-exact result it falls back to a raw key-material
-# containment test, which still catches a genuinely different key. Returns
-# 'exact', 'material', 'mismatch', or undef (cannot tell).
+#------------------------------------------------------------------------------#
+# function name: _jwk_matches_cert()                                           #
+#                                                                              #
+# Does the JWK's PUBLIC key match the certificate in x5c[0]? A JWK that        #
+# carries an x5c must describe the same key the certificate does (RFC 7517     #
+# §4.7); a mismatch means the key and certificate were paired wrongly.         #
+# Compares the JWK's canonical SubjectPublicKeyInfo to the certificate's,      #
+# exactly (so the exponent and curve must match too); on a non-exact result it #
+# falls back to a raw key-material containment test, which still catches a     #
+# genuinely different key. Returns 'exact', 'material', 'mismatch', or undef   #
+# (cannot tell).                                                               #
+#------------------------------------------------------------------------------#
 sub _jwk_matches_cert
 {
   my ( $k, $der ) = @_;
@@ -7217,8 +8511,12 @@ sub _jwk_matches_cert
   return ( index( $cert_spki, $needle ) >= 0 ) ? 'material' : 'mismatch';
 }
 
-# Read the submitted JWK/JWKS text. ( $raw, undef ) on success, ( undef, '' )
-# when there is nothing yet (render the form), ( undef, $msg ) on an error.
+#------------------------------------------------------------------------------#
+# function name: _jwk_input_text()                                             #
+#                                                                              #
+# Read the submitted JWK/JWKS text. ( $raw, undef ) on success, ( undef, '' )  #
+# when there is nothing yet (render the form), ( undef, $msg ) on an error.    #
+#------------------------------------------------------------------------------#
 sub _jwk_input_text
 {
   my $query = shift;
@@ -7236,6 +8534,11 @@ sub _jwk_input_text
   return ( $raw, undef );
 }
 
+#------------------------------------------------------------------------------#
+# function name: _form_jwk()                                                   #
+#                                                                              #
+# Entry form of the JWK / JWKS tool.                                           #
+#------------------------------------------------------------------------------#
 sub _form_jwk
 {
   my $query = shift;
@@ -7264,7 +8567,11 @@ sub _form_jwk
   print qq{</div>\n};
 }
 
-# Render one key's summary table (no private/secret material).
+#------------------------------------------------------------------------------#
+# function name: _render_jwk_key()                                             #
+#                                                                              #
+# Render one key's summary table (no private/secret material).                 #
+#------------------------------------------------------------------------------#
 sub _render_jwk_key
 {
   my ( $k, $idx ) = @_;
@@ -7381,6 +8688,12 @@ sub _render_jwk_key
        . qq{</div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: jwk_decode_page()                                             #
+#                                                                              #
+# Full page for the JWK / JWKS tile: the form on its own, or the decoded       #
+# key(s) when input was submitted.                                             #
+#------------------------------------------------------------------------------#
 sub jwk_decode_page
 {
   my $query = shift;
@@ -7494,14 +8807,3608 @@ sub jwk_decode_page
 }
 
 #------------------------------------------------------------------------------#
+# JWT / JWS decoder (?tool=jwt): header, claims, algorithm rating, signature   #
+# verification with a JWK / JWKS, a PEM public key, a certificate, the         #
+# token's own x5c / jwk, or (HTTPS only) an HMAC secret. Nothing is fetched,   #
+# nothing is stored, and there is no PDF report: a valid token is a credential.#
+#------------------------------------------------------------------------------#
+# JWS "alg" -> [ family, hash, description ]; family RSA / PSS / EC / OKP / HMAC / none.
+our %JWS_ALG = (
+  HS256 => [ 'HMAC', 'SHA256', 'HMAC with SHA-256' ],  HS384 => [ 'HMAC', 'SHA384', 'HMAC with SHA-384' ],
+  HS512 => [ 'HMAC', 'SHA512', 'HMAC with SHA-512' ],
+  RS256 => [ 'RSA', 'SHA256', 'RSASSA-PKCS1-v1_5 with SHA-256' ], RS384 => [ 'RSA', 'SHA384', 'RSASSA-PKCS1-v1_5 with SHA-384' ],
+  RS512 => [ 'RSA', 'SHA512', 'RSASSA-PKCS1-v1_5 with SHA-512' ],
+  PS256 => [ 'PSS', 'SHA256', 'RSASSA-PSS with SHA-256' ], PS384 => [ 'PSS', 'SHA384', 'RSASSA-PSS with SHA-384' ],
+  PS512 => [ 'PSS', 'SHA512', 'RSASSA-PSS with SHA-512' ],
+  ES256 => [ 'EC', 'SHA256', 'ECDSA P-256 with SHA-256' ], ES384 => [ 'EC', 'SHA384', 'ECDSA P-384 with SHA-384' ],
+  ES512 => [ 'EC', 'SHA512', 'ECDSA P-521 with SHA-512' ], ES256K => [ 'EC', 'SHA256', 'ECDSA secp256k1 with SHA-256' ],
+  EdDSA => [ 'OKP', '', 'EdDSA (Ed25519 or Ed448)' ], Ed25519 => [ 'OKP', '', 'EdDSA with Ed25519' ],
+  Ed448 => [ 'OKP', '', 'EdDSA with Ed448' ],
+  none  => [ 'none', '', 'unsecured - no signature' ],
+);
+# ES* "alg" -> the curve its key must be on (CryptX curve name).
+our %JWS_ES_CURVE = ( ES256 => 'secp256r1', ES384 => 'secp384r1', ES512 => 'secp521r1', ES256K => 'secp256k1' );
+# Registered and common claims -> meaning shown in the claims table.
+our %JWT_CLAIM = (
+  iss => 'issuer', sub => 'subject', aud => 'audience', exp => 'expires', nbf => 'not before',
+  iat => 'issued at', jti => 'token ID', azp => 'authorised party', nonce => 'nonce (OpenID Connect)',
+  auth_time => 'time of authentication', acr => 'authentication context class', amr => 'authentication methods',
+  sid => 'session ID', scope => 'scope (RFC 8693)', scp => 'scopes (Entra ID)', client_id => 'client ID (RFC 9068)',
+  roles => 'roles', groups => 'groups', email => 'e-mail address (OpenID Connect)',
+  email_verified => 'e-mail verified (OpenID Connect)', name => 'name (OpenID Connect)',
+  given_name => 'given name (OpenID Connect)', family_name => 'family name (OpenID Connect)',
+  preferred_username => 'preferred user name (OpenID Connect)', upn => 'user principal name (Entra ID)',
+  tid => 'tenant ID (Entra ID)', oid => 'object ID (Entra ID)', cnf => 'confirmation key (RFC 7800)',
+  act => 'actor (RFC 8693)', updated_at => 'profile updated (OpenID Connect)', at_hash => 'access-token hash (OpenID Connect)',
+  c_hash => 'code hash (OpenID Connect)',
+);
+our %JWT_TIME_CLAIM = map { $_ => 1 } qw(exp nbf iat auth_time updated_at);
+our $JWT_MAX_TOKENS = 20;
+our $JWT_SKEW       = 60;        # seconds of clock skew allowed for exp / nbf
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_have()                                                   #
+#                                                                              #
+# True when the JWT / JWS decoder may run: ENABLE_JWT, JSON::PP and CryptX     #
+# present.                                                                     #
+#------------------------------------------------------------------------------#
+sub _jwt_have { return ( $ENABLE_JWT && $HAVE_JSON && $HAVE_PK ) ? 1 : 0; }
+
+#------------------------------------------------------------------------------#
+# function name: _form_jwt()                                                   #
+#                                                                              #
+# Entry form of the JWT / JWS decoder: the token, an optional verification key #
+# (file or paste) and, over HTTPS, the HMAC secret.                            #
+#------------------------------------------------------------------------------#
+sub _form_jwt
+{
+  my $query = shift;
+  print qq{<div class="tool-section">\n<h2 class="tool-section-title">JWT / JWS decoder</h2>\n};
+  print qq{<p class="rev-detail">Inspect a JSON Web Token or JWS (RFC 7519 / RFC 7515): the header, the claims with }
+      . qq{their times read against the clock, and the signature algorithm, rated. Give a key to verify the signature }
+      . qq{&ndash; a JWK or JWKS, a PEM public key or a certificate, or, over HTTPS, the shared secret of an HMAC }
+      . qq{token. Nothing is fetched (<code>jku</code> / <code>x5u</code> are shown, never followed) and nothing is }
+      . qq{stored. A token that has not expired is a credential: prefer an expired one.</p>\n};
+  print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
+  print qq{<input type="hidden" name="p_jwt" value="1">\n};
+  print qq{<div class="file-row"><label for="p_jwt_text">Token: </label>}
+      . qq{<textarea name="p_jwt_text" id="p_jwt_text" class="cer-input" rows="6" placeholder="eyJhbGciOi..." }
+      . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+  print qq{<p class="file-hint">Compact form (<code>header.payload.signature</code>) or the JSON serialization. }
+      . qq{Several tokens, one per line. An encrypted token (JWE, five parts) shows its header only.</p>\n};
+  print qq{<div class="file-row"><label for="p_jwt_keyfile">Verification key (optional): </label>}
+      . qq{<input type="file" name="p_jwt_keyfile" id="p_jwt_keyfile" accept=".json,.jwk,.jwks,.pem,.crt,.cer,.txt"></div>\n};
+  print _upload_limit_hint();
+  print qq{<div class="file-row"><label for="p_jwt_keytext">or paste the key: </label>}
+      . qq{<textarea name="p_jwt_keytext" id="p_jwt_keytext" class="cer-input" rows="5" }
+      . qq{placeholder='{ "keys": [ ... ] }  or  -----BEGIN PUBLIC KEY-----' }
+      . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+  print qq{<p class="file-hint"><strong>Optional.</strong> A JWK / JWKS (the key is picked by <code>kid</code>), a }
+      . qq{PEM public key or a certificate. Public keys only &ndash; a private JWK or key is refused. Without a key }
+      . qq{the token is decoded but its signature is <em>not checked</em>; an embedded <code>x5c</code> chain is used }
+      . qq{when present.</p>\n};
+  if ( is_https($query) )
+  {
+    print qq{<div class="file-row"><label for="p_jwt_secret">HMAC secret (optional): </label>}
+        . qq{<input type="password" name="p_jwt_secret" id="p_jwt_secret" class="pw-input" maxlength="256" }
+        . qq{autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" }
+        . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></div>\n};
+    print qq{<p class="file-hint">Only for HS256 / HS384 / HS512 tokens. Used to check the signature, never shown or stored.</p>\n};
+  }
+  else
+  {
+    print qq{<p class="file-hint">The HMAC secret field for HS256 / HS384 / HS512 tokens is offered over HTTPS only.</p>\n};
+  }
+  print qq{<div class="action-row">};
+  print $query->submit( -name => 'p_jwtbtn', -value => 'Decode token', -class => 'btn' );
+  print qq{</div>\n};
+  print $query->end_form;
+  print qq{</div>\n};
+}
+
+#------------------------------------------------------------------------------#
+# function name: _looks_like_jwt()                                             #
+#                                                                              #
+# True when the pasted text looks like a compact JWT / JWS / JWE (base64url    #
+# parts, the first one starting with the base64url of '{"'). Only a hint       #
+# trigger for the certificate decoder.                                         #
+#------------------------------------------------------------------------------#
+sub _looks_like_jwt
+{
+  my $t = shift;
+  return 0 unless defined $t;
+  return $t =~ /(?:^|[\s:])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/ ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_json()                                                   #
+#                                                                              #
+# Decode base64url JSON to a Perl structure; undef when it is not JSON.        #
+#------------------------------------------------------------------------------#
+sub _jwt_json
+{
+  my $b = shift;
+  my $d = eval { JSON::PP->new->utf8->allow_nonref->decode( _b64url_decode($b) ) };
+  return $@ ? undef : $d;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_tokens()                                                 #
+#                                                                              #
+# Split the token input into tokens: compact JWS (3 parts) and JWE (5 parts),  #
+# one per line or separated by spaces (an "Authorization: Bearer" prefix is    #
+# dropped), or one JSON serialization (flattened or general; each signature of #
+# a general JWS becomes one entry). Returns ( \@tokens, $error ).              #
+#------------------------------------------------------------------------------#
+sub _jwt_tokens
+{
+  my $raw = shift;
+  my @t;
+  ( my $s = $raw ) =~ s/^\s+|\s+$//g;
+  if ( $s =~ /^\{/ )
+  {
+    my $j = eval { JSON::PP->new->utf8->decode($s) };
+    return ( [], 'This is JSON, but not a JWS or JWE in JSON serialization.' ) unless ref $j eq 'HASH';
+    if ( defined $j->{ciphertext} )
+    {
+      return ( [ { kind => 'jwe', ser => 'JWE JSON serialization', unprot => $j->{unprotected},
+                   prot => ( defined $j->{protected} && !ref $j->{protected} ? $j->{protected} : '' ) } ], undef );
+    }
+    return ( [], 'This is JSON, but not a JWS (no "payload" member).' ) unless defined $j->{payload};
+    my @sigs = ref $j->{signatures} eq 'ARRAY' ? @{ $j->{signatures} } : ( { protected => $j->{protected}, header => $j->{header}, signature => $j->{signature} } );
+    return ( [], 'This is JSON, but not a JWS: the "payload" member must be a base64url string.' ) if ref $j->{payload};
+    my $n = 0;
+    for my $sg (@sigs)
+    {
+      next unless ref $sg eq 'HASH';
+      # "protected" and "signature" are base64url strings (RFC 7515, section
+      # 7.2.1); anything else is treated as absent, never stringified.
+      my ( $pr, $sv ) = map { defined $_ && !ref $_ ? $_ : '' } @$sg{qw(protected signature)};
+      push @t, { kind => 'jws', ser => ( ref $j->{signatures} eq 'ARRAY' ? 'JWS JSON serialization (general), signature ' . ++$n . ' of ' . scalar(@sigs)
+                                                                         : 'JWS JSON serialization (flattened)' ),
+                 prot => $pr, unprot => $sg->{header}, payload => $j->{payload}, sig => $sv };
+    }
+    return ( \@t, @t ? undef : 'The JWS JSON serialization holds no signature.' );
+  }
+  $s =~ s/\b(?:Authorization:\s*)?Bearer\s+//gi;
+  for my $w ( split /[\s,;]+/, $s )
+  {
+    next unless length $w;
+    my @p = split /\./, $w, -1;
+    next unless ( @p == 3 || @p == 5 ) && !grep { /[^A-Za-z0-9_-]/ } @p;
+    push @t, @p == 3
+      ? { kind => 'jws', ser => 'JWS compact serialization', prot => $p[0], payload => $p[1], sig => $p[2] }
+      : { kind => 'jwe', ser => 'JWE compact serialization', prot => $p[0] };
+  }
+  return ( [], 'No token found. Paste a JWT in compact form (three base64url parts separated by dots) or a JWS / JWE in JSON serialization.' )
+      unless @t;
+  return ( \@t, undef );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_keys()                                                   #
+#                                                                              #
+# Read the verification keys: a JWK / JWKS, or PEM PUBLIC KEY / RSA PUBLIC KEY #
+# / CERTIFICATE blocks. Returns ( \@keys, $error ); each key is { spki, label, #
+# kid, jwk_alg, type }. Private or symmetric key material is refused.          #
+#------------------------------------------------------------------------------#
+sub _jwt_keys
+{
+  my $txt = shift;
+  my @k;
+  return ( [], undef ) unless defined $txt && $txt =~ /\S/;
+  return ( [], 'The key field holds a private key. Give the public key (or certificate) instead; the private key was not processed.' )
+      if $txt =~ /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/;
+  if ( $txt =~ /^\s*\{/ )
+  {
+    my $j = eval { JSON::PP->new->utf8->decode($txt) };
+    return ( [], 'The key field is not valid JSON (expected a JWK or JWKS).' ) unless ref $j eq 'HASH';
+    my @jw = ref $j->{keys} eq 'ARRAY' ? @{ $j->{keys} } : ($j);
+    my $i = 0;
+    for my $w (@jw)
+    {
+      $i++;
+      next unless ref $w eq 'HASH';
+      my $kty = $w->{kty} // '';
+      return ( [], 'The key field holds a symmetric JWK (kty "oct"). Enter an HMAC secret in the secret field (HTTPS only) instead; the key was not processed.' )
+          if $kty eq 'oct';
+      return ( [], 'The key field holds a private JWK (private members such as "d"). Give the public key instead; the key was not processed.' )
+          if grep { defined $w->{$_} } qw(d p q dp dq qi);
+      my $spki = _jwk_spki($w) or next;
+      push @k, { spki => $spki, kid => $w->{kid}, jwk_alg => $w->{alg},
+                 label => 'JWKS key ' . ( defined $w->{kid} ? '<code>' . esc( $w->{kid} ) . '</code>' : "#$i" ),
+                 thumb => _jwk_thumbprint($w) };
+    }
+    return ( \@k, @k ? undef : 'The JWK / JWKS holds no usable public key.' );
+  }
+  my $n = 0;
+  for my $b ( extract_pubkey_blocks($txt) )
+  {
+    my $spki = _pubkey_block_spki(@$b) or next;
+    push @k, { spki => $spki, label => 'public key #' . ++$n . ' you provided' };
+  }
+  my $c = 0;
+  for my $b ( extract_blocks($txt) )
+  {
+    next if $b->[0] =~ /REQUEST/;
+    my $der = eval { MIME::Base64::decode_base64( $b->[1] ) } or next;
+    my $spki = _spki_from_cert_der($der) or next;
+    my ($cn) = cert_cn_selfsigned( cert_pem_from_der($der) );
+    push @k, { spki => $spki, label => 'certificate ' . ( defined $cn ? '<code>' . esc($cn) . '</code>' : '#' . ++$c ) . ' you provided' };
+  }
+  return ( \@k, @k ? undef : 'No public key found in the key field (expected a JWK / JWKS, a PEM public key or a certificate).' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jws_key_fits()                                               #
+#                                                                              #
+# Does key $k (SPKI) fit the JWS algorithm? Returns ( 1, '' ) or ( 0, reason   #
+# ). RS / PS need RSA, ES* the matching curve, EdDSA an Ed25519 / Ed448 key.   #
+#------------------------------------------------------------------------------#
+sub _jws_key_fits
+{
+  my ( $alg, $k ) = @_;
+  my $a = $JWS_ALG{$alg} or return ( 0, 'unknown algorithm' );
+  my $info = _spki_info( $k->{spki} ) or return ( 0, 'unreadable key' );
+  my $t = $info->{type};
+  return ( $t eq 'RSA' || $t eq 'RSA-PSS' ? 1 : 0, "an $alg token needs an RSA key" ) if $a->[0] eq 'RSA' || $a->[0] eq 'PSS';
+  if ( $a->[0] eq 'EC' )
+  {
+    return ( 0, "an $alg token needs an EC key" ) unless $t eq 'EC';
+    my %want = ( secp256r1 => 'NIST P-256', secp384r1 => 'NIST P-384', secp521r1 => 'NIST P-521', secp256k1 => 'secp256k1' );
+    my $need = $want{ $JWS_ES_CURVE{$alg} };
+    return ( ( $info->{curve} // '' ) eq $need ? 1 : 0, "an $alg token needs a $need key" );
+  }
+  if ( $a->[0] eq 'OKP' )
+  {
+    return ( $t eq 'Ed25519' || $t eq 'Ed448' ? 1 : 0, 'an EdDSA token needs an Ed25519 or Ed448 key' ) if $alg eq 'EdDSA';
+    return ( $t eq $alg ? 1 : 0, "an $alg token needs an $alg key" );
+  }
+  return ( 0, 'no public key is used for this algorithm' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jws_verify()                                                 #
+#                                                                              #
+# Verify a JWS signature: $input is the signing input (protected.payload),     #
+# $sig the raw signature. $k is { spki } for the public-key algorithms or {    #
+# secret } for HMAC. Returns 1 / 0, or undef when the algorithm or key type    #
+# cannot be checked.                                                           #
+#------------------------------------------------------------------------------#
+sub _jws_verify
+{
+  my ( $alg, $input, $sig, $k ) = @_;
+  my $a = $JWS_ALG{$alg} or return undef;
+  my ( $fam, $hash ) = @$a;
+  my $ok = eval {
+    if ( $fam eq 'HMAC' )
+    {
+      require Crypt::Mac::HMAC;
+      my $mac = Crypt::Mac::HMAC::hmac( $hash, $k->{secret}, $input );
+      return 0 unless length $mac == length $sig;
+      my $d = 0; $d |= ord( substr( $mac, $_, 1 ) ) ^ ord( substr( $sig, $_, 1 ) ) for 0 .. length($mac) - 1;
+      return $d == 0 ? 1 : 0;
+    }
+    my $spki = $k->{spki};
+    if ( $fam eq 'RSA' ) { return Crypt::PK::RSA->new( \$spki )->verify_message( $sig, $input, $hash, 'v1.5' ) ? 1 : 0; }
+    if ( $fam eq 'PSS' )
+    {
+      my %sl = ( SHA256 => 32, SHA384 => 48, SHA512 => 64 );
+      return Crypt::PK::RSA->new( \$spki )->verify_message( $sig, $input, $hash, 'pss', $sl{$hash} ) ? 1 : 0;
+    }
+    if ( $fam eq 'EC' ) { return Crypt::PK::ECC->new( \$spki )->verify_message_rfc7518( $sig, $input, $hash ) ? 1 : 0; }
+    if ( $fam eq 'OKP' )
+    {
+      my $t = ( _spki_info($spki) || {} )->{type} // '';
+      my $cls = $t eq 'Ed448' ? 'Crypt::PK::Ed448' : 'Crypt::PK::Ed25519';
+      eval "require $cls; 1" or die "$cls is not available\n";
+      return $cls->new( \$spki )->verify_message( $sig, $input ) ? 1 : 0;
+    }
+    return undef;
+  };
+  return $@ ? undef : $ok;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_num()                                                    #
+#                                                                              #
+# A NumericDate claim value (RFC 7519, section 2: a JSON number of seconds     #
+# since the epoch, fractions allowed) as a plain number, or undef when the     #
+# value is not a number or lies outside the years 1970 to 9999. A numeric      #
+# string is accepted, since some issuers send one.                             #
+#------------------------------------------------------------------------------#
+sub _jwt_num
+{
+  my $v = shift;
+  return undef unless defined $v && !ref $v && $v =~ /^\d{1,12}(?:\.\d{1,9})?$/;
+  return $v <= 253402300799 ? $v + 0 : undef;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_date()                                                   #
+#                                                                              #
+# A NumericDate claim as "epoch - YYYY-MM-DD HH:MM:SS UTC"; '' when the value  #
+# is not a NumericDate (_jwt_num).                                             #
+#------------------------------------------------------------------------------#
+sub _jwt_date
+{
+  my $e = _jwt_num(shift);
+  return '' unless defined $e;
+  my @g = gmtime int $e;
+  return sprintf '%s - %04d-%02d-%02d %02d:%02d:%02d UTC', $e, $g[5] + 1900, $g[4] + 1, @g[ 3, 2, 1, 0 ];
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_scalar()                                                 #
+#                                                                              #
+# A header parameter as display text: a string or number as it is, true /      #
+# false for a JSON boolean, and compact JSON for an array or object (a header  #
+# from an untrusted token may hold any JSON type where a string is expected).  #
+#------------------------------------------------------------------------------#
+sub _jwt_scalar
+{
+  my $v = shift;
+  return undef unless defined $v;
+  return _jwt_claim_value($v);
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_span()                                                   #
+#                                                                              #
+# A time span in seconds as "42 min", "3 h", "12 days".                        #
+#------------------------------------------------------------------------------#
+sub _jwt_span
+{
+  my $s = abs( shift // 0 );
+  return $s < 60 ? "$s s" : $s < 3600 ? int( $s / 60 ) . ' min' : $s < 172800 ? int( $s / 3600 ) . ' h' : int( $s / 86400 ) . ' days';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_claim_value()                                            #
+#                                                                              #
+# The display value of a claim: strings as they are, numbers as numbers,       #
+# booleans as true / false, arrays and objects as compact JSON.                #
+#------------------------------------------------------------------------------#
+sub _jwt_claim_value
+{
+  my $v = shift;
+  return 'null' unless defined $v;
+  return $v ? 'true' : 'false' if JSON::PP::is_bool($v);
+  return JSON::PP->new->canonical->allow_nonref->encode($v) if ref $v;
+  return "$v";
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_evaluate()                                               #
+#                                                                              #
+# Analyse one parsed token against the keys, the secret and the clock. Returns #
+# a hashref with the header, payload, claims, time state, the key used and the #
+# verification result, plus the security issues                                #
+# ({sev,title,desc,sol,refs,affected}) and the assessment.                     #
+#------------------------------------------------------------------------------#
+sub _jwt_evaluate
+{
+  my ( $tk, $keys, $secret, $now ) = @_;
+  my %e = ( tk => $tk, issues => [] );
+  my $hdr = _jwt_json( $tk->{prot} );
+  if ( ref $tk->{unprot} eq 'HASH' ) { $hdr = { %{ ref $hdr eq 'HASH' ? $hdr : {} }, %{ $tk->{unprot} } }; }
+  return { %e, err => 'The header is not valid base64url JSON.' } unless ref $hdr eq 'HASH';
+  $e{hdr} = $hdr;
+  # "alg" is a case-sensitive string (RFC 7515, section 4.1.1); any other JSON
+  # type is shown as JSON text and is an unknown algorithm.
+  my $alg = _jwt_scalar( $hdr->{alg} ) // '';
+  $e{alg} = $alg;
+  return \%e if $tk->{kind} eq 'jwe';
+  my $iss = sub { push @{ $e{issues} }, { sev => $_[0], title => $_[1], desc => $_[2], affected => $_[3], sol => $_[4], refs => $_[5] || [] }; };
+  my $bcp = [ [ 'RFC 8725, JSON Web Token Best Current Practices', 'https://www.rfc-editor.org/rfc/rfc8725' ] ];
+
+  # payload: base64url, or raw when "b64": false (RFC 7797)
+  my $b64 = !( exists $hdr->{b64} && JSON::PP::is_bool( $hdr->{b64} ) && !$hdr->{b64} );
+  my $pl = $b64 ? _b64url_decode( $tk->{payload} ) : $tk->{payload};
+  $e{payload_raw} = $pl;
+  my $claims = eval { JSON::PP->new->utf8->decode($pl) };
+  $e{claims} = ref $claims eq 'HASH' ? $claims : undef;
+
+  # times
+  if ( my $c = $e{claims} )
+  {
+    # exp / nbf / iat as NumericDate values; a value that is present but is not
+    # a number in range is reported, and counts as absent for the time check.
+    my ( $exp, $nbf, $iat ) = map { _jwt_num( $c->{$_} ) } qw(exp nbf iat);
+    my @badt = grep { defined $c->{$_} && !defined _jwt_num( $c->{$_} ) } qw(exp nbf iat);
+    $iss->( 'weak', 'Time claim is not a NumericDate (' . join( ', ', @badt ) . ')',
+            'RFC 7519 defines exp, nbf and iat as JSON numbers of seconds since 1970-01-01 UTC. A value that is not such a number is ignored or rejected by verifiers, so the token may be refused, or accepted without the limit it was meant to carry.',
+            [ map { "$_: " . _jwt_claim_value( $c->{$_} ) } @badt ], 'Issue the claim as a JSON number of seconds, for example "exp": 1798588800.',
+            [ [ 'RFC 7519, JSON Web Token', 'https://www.rfc-editor.org/rfc/rfc7519' ] ] ) if @badt;
+    if ( defined $exp && $exp + $JWT_SKEW < $now ) { $e{time} = 'expired'; $e{time_txt} = 'expired ' . _jwt_span( $now - $exp ) . ' ago'; }
+    elsif ( defined $nbf && $nbf - $JWT_SKEW > $now ) { $e{time} = 'notyet'; $e{time_txt} = 'not valid for another ' . _jwt_span( $nbf - $now ); }
+    elsif ( defined $exp ) { $e{time} = 'valid'; $e{time_txt} = 'expires in ' . _jwt_span( $exp - $now ); }
+    else { $e{time} = 'noexp'; $e{time_txt} = ( grep { $_ eq 'exp' } @badt ) ? 'exp unreadable' : 'no expiry'; }
+    my $start = defined $iat ? $iat : $nbf;
+    $e{lifetime} = $exp - $start if defined $exp && defined $start && $exp >= $start;
+    if ( $e{time} eq 'noexp' && !grep { $_ eq 'exp' } @badt )
+    {
+      $iss->( 'weak', 'No expiry (exp)', 'The token carries no exp claim, so it stays valid until the key or secret is changed. A leaked token can be replayed for ever.',
+              [ 'exp missing', ( defined $iat ? 'iat ' . _jwt_date($iat) : () ) ],
+              'Issue tokens with a short exp (minutes to hours) and refresh them; rotate the key or secret to cut off old tokens.', $bcp );
+    }
+    elsif ( defined $e{lifetime} && $e{lifetime} > 86400 )
+    {
+      $iss->( 'warn', 'Long-lived token', 'The token is valid for ' . _jwt_span( $e{lifetime} ) . '. The longer a bearer token lives, the longer a leaked copy can be used.',
+              [ 'lifetime ' . _jwt_span( $e{lifetime} ) ], 'Keep access tokens short (minutes to an hour) and use refresh tokens for longer sessions.', $bcp );
+    }
+    $iss->( 'warn', 'Expired token', 'The exp time has passed, also when ' . $JWT_SKEW . ' s of clock skew are allowed for; verifiers reject it.',
+            [ 'exp ' . _jwt_date($exp) ], 'Request a new token.', [] ) if $e{time} eq 'expired';
+    $iss->( 'warn', 'Token not yet valid', 'The nbf time lies in the future; verifiers reject the token until then.',
+            [ 'nbf ' . _jwt_date($nbf) ], 'Check the clocks of the issuer and the verifier.', [] ) if $e{time} eq 'notyet';
+  }
+
+  # header warnings
+  my @urls = grep { defined $hdr->{$_} } qw(jku x5u);
+  $iss->( 'warn', 'Key URL in the header (' . join( ' / ', @urls ) . ')',
+          'The header points to a URL for the verification key. This tool does not fetch it. A verifier that follows such a URL without an allow-list can be made to accept a key chosen by the attacker.',
+          [ map { "$_: " . _jwt_scalar( $hdr->{$_} ) } @urls ], 'Verify with keys configured at the verifier, and ignore or allow-list jku / x5u.', $bcp ) if @urls;
+  if ( ref $hdr->{crit} eq 'ARRAY' )
+  {
+    my @unk = grep { !defined $_ || ref $_ || $_ ne 'b64' } @{ $hdr->{crit} };
+    $iss->( 'warn', 'Critical header parameter', 'The crit list names header parameters that a verifier must understand and process; a verifier that does not must reject the token (RFC 7515, section 4.1.11). This tool does not interpret them.',
+            [ map { 'crit: ' . _jwt_claim_value($_) } @unk ], 'Use only header parameters the verifiers understand, or drop them from crit.',
+            [ [ 'RFC 7515, JSON Web Signature', 'https://www.rfc-editor.org/rfc/rfc7515' ] ] ) if @unk;
+  }
+
+  # signature
+  my $sig = _b64url_decode( $tk->{sig} );
+  $e{sig_len} = length $sig;
+  my $input = $tk->{prot} . '.' . ( $tk->{payload} // '' );
+  my $a = ref $hdr->{alg} ? undef : $JWS_ALG{$alg};
+  # "none" in another spelling (None, NONE, nOnE) is not a registered algorithm,
+  # but verifiers that compare without regard to case treat it as "none": the
+  # token is unsecured all the same.
+  my $none_variant = ( !$a && !ref $hdr->{alg} && lc $alg eq 'none' ) ? 1 : 0;
+  $a = $JWS_ALG{none} if $none_variant;
+  if ( !$a )
+  {
+    $e{verify} = 'unknown';
+    $e{verify_txt} = 'not checked (unknown algorithm &quot;' . esc($alg) . '&quot;)';
+  }
+  elsif ( $a->[0] eq 'none' )
+  {
+    $e{verify} = 'none';
+    $e{verify_txt} = 'unsecured &ndash; the token has no signature' . ( length $sig ? ' (but a signature part is present)' : '' );
+    $iss->( 'weak', 'Unsecured token (alg: none)', 'The token is not signed. Anyone can create or change it; a verifier that accepts "none" accepts forged tokens.',
+            [ "alg: $alg" ], 'Reject alg "none" at every verifier and sign tokens with an asymmetric algorithm (ES256, EdDSA, RS256).', $bcp );
+    $iss->( 'weak', 'Non-standard spelling of "none"', 'The algorithm name is case-sensitive and only "none" is registered. Other spellings are a known way to slip an unsigned token past a verifier that blocks the exact string "none" but compares without regard to case elsewhere.',
+            [ "alg: $alg" ], 'Have the verifier accept only the algorithms it expects (an allow-list), never a block-list.', $bcp ) if $none_variant;
+  }
+  elsif ( $a->[0] eq 'HMAC' )
+  {
+    if ( defined $secret && length $secret )
+    {
+      $e{verify} = _jws_verify( $alg, $input, $sig, { secret => $secret } ) ? 'valid' : 'failed';
+      $e{key_txt} = 'the HMAC secret you entered (' . length($secret) . ' bytes, not shown)';
+      my %min = ( SHA256 => 32, SHA384 => 48, SHA512 => 64 );
+      $iss->( 'weak', 'HMAC secret shorter than the hash', 'RFC 7518 (section 3.2) requires an HMAC key at least as long as the hash output. A short or guessable secret can be brute-forced offline from any token.',
+              [ length($secret) . " bytes, $alg needs at least $min{ $a->[1] }" ], 'Use a random secret of at least ' . $min{ $a->[1] } . ' bytes, or an asymmetric algorithm.', $bcp )
+          if length($secret) < $min{ $a->[1] };
+    }
+    else
+    {
+      $e{verify} = 'unchecked';
+      $e{verify_txt} = "not checked ($alg needs the shared secret)";
+      $iss->( 'warn', 'Signature not checked', 'An HMAC token can only be verified with its shared secret, which was not given.',
+              [ $alg ], 'Enter the secret in the HMAC secret field (HTTPS only) to check the signature.', [] );
+    }
+  }
+  else
+  {
+    # candidate keys: the ones given (kid first), else the token's own x5c / jwk
+    my @cand = @$keys;
+    my $kid = ref $hdr->{kid} ? undef : $hdr->{kid};
+    if ( defined $kid && grep { defined $_->{kid} } @cand )
+    {
+      my @m = grep { defined $_->{kid} && !ref $_->{kid} && $_->{kid} eq $kid } @cand;
+      $e{kid_found} = @m ? 1 : 0;
+      @cand = @m if @m;
+    }
+    my $own = 0;
+    if ( !@cand )
+    {
+      if ( ref $hdr->{x5c} eq 'ARRAY' && @{ $hdr->{x5c} } )
+      {
+        my $c0  = $hdr->{x5c}[0];
+        my $der = defined $c0 && !ref $c0 && !defined _x5c_problem( $c0 =~ s/\s+//gr ) ? eval { MIME::Base64::decode_base64($c0) } : undef;
+        my $spki = $der ? _spki_from_cert_der($der) : undef;
+        push @cand, { spki => $spki, label => 'the first x5c certificate of the token' } if $spki;
+        $own = 1;
+      }
+      elsif ( ref $hdr->{jwk} eq 'HASH' && !grep { defined $hdr->{jwk}{$_} } qw(d p q k) )
+      {
+        my $spki = _jwk_spki( $hdr->{jwk} );
+        push @cand, { spki => $spki, label => 'the jwk embedded in the header' } if $spki;
+        $own = 1;
+      }
+    }
+    my @fit = grep { ( _jws_key_fits( $alg, $_ ) )[0] } @cand;
+    if ( !@cand )
+    {
+      $e{verify} = 'unchecked';
+      $e{verify_txt} = 'not checked (no key given)';
+      $iss->( 'warn', 'Signature not checked', 'No verification key was given, so the signature could not be checked.',
+              [ $alg . ( defined $kid ? ", kid $kid" : '' ) ], 'Paste the issuer\'s JWKS (or the public key / certificate) in the key field.', [] );
+    }
+    elsif ( !@fit )
+    {
+      $e{verify} = 'unchecked';
+      $e{verify_txt} = 'not checked (' . ( _jws_key_fits( $alg, $cand[0] ) )[1] . ')';
+    }
+    else
+    {
+      $e{verify} = 'failed';
+      for my $k (@fit)
+      {
+        my $r = _jws_verify( $alg, $input, $sig, $k );
+        if ( !defined $r ) { $e{verify} = 'unchecked'; $e{verify_txt} = 'not checked (CryptX cannot verify this key type)'; next; }
+        if ($r) { $e{verify} = 'valid'; $e{key} = $k; last; }
+      }
+      $e{key} //= $fit[0];
+      my $info = _spki_info( $e{key}{spki} ) || {};
+      $e{key_info} = $info;
+      $e{key_txt} = $e{key}{label} . ' &ndash; ' . esc( _pubkey_headline($info) )
+                  . ( $e{key}{thumb} ? ', thumbprint <span class="v-mono">' . esc( $e{key}{thumb} ) . '</span>' : '' );
+      if ( $info->{type} && $info->{type} =~ /^RSA/ && ( $info->{bits} // 0 ) < 2048 )
+      {
+        $iss->( 'weak', 'RSA key below 2048 bits', 'The signing key gives less than 112-bit security; RFC 7518 (section 3.3) requires at least 2048 bits.',
+                [ _pubkey_headline($info) ], 'Sign with an RSA key of 2048 bits or more, or with ES256 / EdDSA.', $bcp );
+      }
+      if ( defined $e{key}{jwk_alg} && ( ref $e{key}{jwk_alg} || $e{key}{jwk_alg} ne $alg ) )
+      {
+        my $ja = _jwt_scalar( $e{key}{jwk_alg} );
+        $iss->( 'warn', 'Algorithm differs from the key\'s "alg"', 'The JWK says it is for ' . $ja . ', the token uses ' . $alg . '. A verifier that honours the JWK "alg" rejects the token.',
+                [ "token alg $alg", "key alg $ja" ], 'Sign with the algorithm the key is published for.', [] );
+      }
+      if ( $own && $e{verify} eq 'valid' )
+      {
+        $iss->( 'warn', 'Key taken from the token itself', 'The signature was checked with a key carried inside the token (' . ( ref $hdr->{x5c} eq 'ARRAY' ? 'x5c' : 'jwk' ) . '). That only proves the token is consistent: anyone can sign a token and embed their own key.',
+                [ $e{key}{label} ], 'Verify with the issuer\'s published key, or check that the x5c chain leads to a CA you trust (see below).', $bcp );
+      }
+    }
+  }
+  # assessment
+  my $v = $e{verify} // 'unchecked';
+  ( $e{verdict}, $e{verdict_cls}, $e{verdict_txt} ) =
+      $v eq 'none'    ? ( 'UNSECURED', 'tier-weak', 'the token has no signature' )
+    : $v eq 'failed'  ? ( 'FAILED', 'tier-weak', 'the signature does not match the ' . ( $a && $a->[0] eq 'HMAC' ? 'secret' : 'key' ) )
+    : $v ne 'valid'   ? ( 'NOT CHECKED', 'tier-legacy', ( $a && $a->[0] eq 'HMAC' ? 'no secret given for this HMAC token' : 'the signature was not checked' ) )
+    : ( $e{time} // '' ) eq 'expired' ? ( 'EXPIRED', 'tier-weak', 'signature verified, but the token has expired' )
+    : ( $e{time} // '' ) eq 'notyet'  ? ( 'NOT YET VALID', 'tier-legacy', 'signature verified, but nbf lies in the future' )
+    :                                   ( 'VALID', 'tier-good', 'signature verified' . ( ( $e{time} // '' ) eq 'valid' ? ', within its validity window' : '' ) );
+  return \%e;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jwt_render()                                                 #
+#                                                                              #
+# Render one evaluated token as a "Token #n" section: assessment, header,      #
+# claims, signature, security notes and the trust note.                        #
+#------------------------------------------------------------------------------#
+sub _jwt_render
+{
+  my ( $e, $n ) = @_;
+  my $tk = $e->{tk};
+  my $c  = $e->{claims};
+  my $cn = $c && defined $c->{sub} && !ref $c->{sub} ? $c->{sub} : $c && defined $c->{iss} && !ref $c->{iss} ? $c->{iss} : uc( $tk->{kind} );
+  $cn = substr( $cn, 0, 120 ) . '...' if length $cn > 120;
+  my $h = qq{<div class="tool-section">\n<h2 class="tool-section-title"><span class="cert-index">Token #$n</span>}
+        . qq{<span class="cn">} . esc($cn) . qq{</span></h2>\n};
+  if ( $e->{err} ) { return $h . qq{<div class="cert-error">} . esc( $e->{err} ) . qq{</div>\n</div>\n}; }
+  my $hdr = $e->{hdr};
+  my $alg = $e->{alg};
+  my $a   = ref $hdr->{alg} ? undef : ( $JWS_ALG{$alg} || ( lc $alg eq 'none' ? $JWS_ALG{none} : undef ) );
+  my $hs  = sub { _jwt_scalar( $hdr->{ $_[0] } ) };            # header parameter as display text
+  my $tier = sub { my ( $cls, $w ) = @_; qq{<span class="$cls">} . esc($w) . '</span>'; };
+  my $pj = sub { '<pre class="block">' . esc( JSON::PP->new->canonical->pretty->allow_nonref->encode( $_[0] ) ) . '</pre>' };
+  if ( $tk->{kind} eq 'jwe' )
+  {
+    $h .= qq{<p class="rev-detail">Encrypted token (JWE): the payload cannot be read without the recipient&rsquo;s key, so only the header is shown. }
+        . esc( $tk->{ser} ) . qq{.</p>\n};
+    $h .= qq{<h3 class="result-subhead">Header</h3>\n<table class="kv">\n};
+    $h .= row( 'Key management (alg)', '<code>' . esc( $hs->('alg') // '?' ) . '</code>'
+         . ( ( $hs->('alg') // '' ) eq 'RSA1_5' ? ' ' . $tier->( 'tier-weak', 'weak' ) . ' <span class="rev-detail">(RSAES-PKCS1-v1_5, open to padding-oracle attacks; RFC 8725 says not to use it)</span>' : '' ) );
+    $h .= row( 'Content encryption (enc)', '<code>' . esc( $hs->('enc') // '?' ) . '</code>' );
+    $h .= row( 'Key ID (kid)', '<code>' . esc( $hs->('kid') ) . '</code>' ) if defined $hdr->{kid};
+    $h .= row( 'JSON', $pj->($hdr) );
+    return $h . "</table>\n</div>\n";
+  }
+  my $checked = ( $e->{verify} // '' ) =~ /^(?:valid|failed)$/
+      ? ' The signature was checked with ' . ( $e->{key} ? $e->{key}{label} : 'the HMAC secret you entered' ) . '.' : '';
+  $h .= qq{<p class="rev-detail">Decoded locally; nothing was fetched.$checked}
+      . ( $tk->{ser} ne 'JWS compact serialization' ? ' ' . esc( $tk->{ser} ) . '.' : '' ) . qq{</p>\n};
+  my @dims;
+  my $vt = $e->{verify} // 'unchecked';
+  push @dims, 'Signature ' . ( $vt eq 'valid' ? $tier->( 'tier-good', 'valid' ) . ( $e->{key} && defined $e->{key}{kid} ? ' (key ' . esc( _jwt_scalar( $e->{key}{kid} ) ) . ')' : '' )
+                             : $vt eq 'failed' ? $tier->( 'tier-weak', 'does not verify' )
+                             : $vt eq 'none'   ? $tier->( 'tier-weak', 'none' )
+                             : '<span class="muted">not checked</span>' . ( $a && $a->[0] eq 'HMAC' ? " ($alg needs the shared secret)" : '' ) );
+  my $arate = !$a ? $tier->( 'tier-none', 'unrated' ) : $a->[0] eq 'none' ? $tier->( 'tier-weak', 'weak' ) : $tier->( 'tier-good', 'good' );
+  push @dims, "Algorithm $arate (" . esc( $alg || '?' ) . ')';
+  if ( defined $e->{time} )
+  {
+    push @dims, 'Time ' . ( $e->{time} eq 'valid' ? $tier->( 'st-success', 'valid' ) . ' (' . esc( $e->{time_txt} ) . ')'
+                          : $e->{time} eq 'noexp' ? $tier->( 'tier-weak', $e->{time_txt} // 'no expiry' )
+                          : $tier->( 'tier-weak', $e->{time} eq 'expired' ? 'expired' : 'not yet valid' ) . ' (' . esc( $e->{time_txt} ) . ')' );
+  }
+  push @dims, 'Lifetime ' . esc( _jwt_span( $e->{lifetime} ) ) if defined $e->{lifetime};
+  $h .= qq{<table class="kv cv-combined"><tbody>\n<tr><th>Assessment</th><td><div class="cv-verdict">}
+      . $tier->( $e->{verdict_cls}, $e->{verdict} ) . ' &ndash; ' . esc( $e->{verdict_txt} ) . qq{</div>}
+      . qq{<div class="cv-dims">} . join( ' &middot; ', @dims ) . qq{</div></td></tr>\n</tbody></table>\n};
+
+  # header
+  $h .= qq{<h3 class="result-subhead">Header</h3>\n<table class="kv">\n};
+  $h .= row( 'Algorithm (alg)', '<code>' . esc( $alg || '(missing)' ) . '</code>' . ( $a ? ' &ndash; ' . esc( $a->[2] ) . ' ' . $arate : ' &ndash; unknown algorithm' ) );
+  $h .= row( 'Type (typ)', '<code>' . esc( $hs->('typ') ) . '</code>' ) if defined $hdr->{typ};
+  $h .= row( 'Content type (cty)', '<code>' . esc( $hs->('cty') ) . '</code>' . ( uc( $hs->('cty') ) eq 'JWT' ? ' <span class="rev-detail">(nested JWT)</span>' : '' ) ) if defined $hdr->{cty};
+  $h .= row( 'Key ID (kid)', '<code>' . esc( $hs->('kid') ) . '</code>'
+       . ( !defined $e->{kid_found} ? '' : $e->{kid_found} ? ' &ndash; <span class="st-success">found</span> in the keys you provided'
+                                                           : ' &ndash; <span class="st-failed">not found</span> in the keys you provided' ) ) if defined $hdr->{kid};
+  for my $u (qw(jku x5u))
+  {
+    $h .= row( $u, '<span class="v-mono">' . esc( $hs->($u) ) . '</span> <span class="rev-detail">(not fetched)</span>' ) if defined $hdr->{$u};
+  }
+  $h .= row( 'Certificate chain (x5c)', scalar( @{ $hdr->{x5c} } ) . ' certificate' . ( @{ $hdr->{x5c} } == 1 ? '' : 's' ) . ' &ndash; decoded and trust-checked below' )
+      if ref $hdr->{x5c} eq 'ARRAY' && @{ $hdr->{x5c} };
+  $h .= row( 'Embedded key (jwk)', 'present' . ( defined $hdr->{jwk}{kty} ? ' (' . esc( _jwt_scalar( $hdr->{jwk}{kty} ) ) . ')' : '' ) ) if ref $hdr->{jwk} eq 'HASH';
+  $h .= row( 'Critical (crit)', esc( join ', ', map { _jwt_claim_value($_) } @{ $hdr->{crit} } ) ) if ref $hdr->{crit} eq 'ARRAY';
+  $h .= row( 'JSON', $pj->($hdr) );
+  $h .= "</table>\n";
+
+  # claims
+  if ($c)
+  {
+    my $now = time;
+    $h .= qq{<h3 class="result-subhead">Claims (} . scalar( keys %$c ) . qq{)</h3>\n}
+        . qq{<table class="list"><thead><tr><th>Claim</th><th>Value</th><th>Meaning</th></tr></thead><tbody>\n};
+    my @order = ( ( grep { exists $c->{$_} } qw(iss sub aud exp nbf iat jti) ), sort grep { !/^(?:iss|sub|aud|exp|nbf|iat|jti)$/ } keys %$c );
+    for my $k (@order)
+    {
+      my $v = $c->{$k};
+      my $tv  = $JWT_TIME_CLAIM{$k} ? _jwt_num($v) : undef;
+      my $val = defined $tv ? _jwt_date($v) : _jwt_claim_value($v);
+      my $mean = $JWT_CLAIM{$k} ? esc( $JWT_CLAIM{$k} ) : '<span class="muted">not a registered claim</span>';
+      $mean .= ' &ndash; <span class="st-failed">not a NumericDate</span>' if $JWT_TIME_CLAIM{$k} && defined $v && !defined $tv;
+      if ( defined $tv )
+      {
+        my $d = $tv - $now;
+        $mean .= $k eq 'exp' ? ' &ndash; ' . ( $d + $JWT_SKEW < 0 ? '<span class="st-failed">expired ' . esc( _jwt_span($d) ) . ' ago</span>' : '<span class="st-success">in ' . esc( _jwt_span($d) ) . '</span>' )
+               : $k eq 'nbf' ? ' &ndash; ' . ( $d - $JWT_SKEW > 0 ? '<span class="st-failed">in ' . esc( _jwt_span($d) ) . '</span>' : '<span class="st-success">reached</span>' )
+               : ' &ndash; ' . esc( $d > 0 ? 'in ' . _jwt_span($d) : _jwt_span($d) . ' ago' );
+      }
+      $h .= '<tr><td><code>' . esc($k) . '</code></td><td><span class="v-mono">' . esc($val) . "</span></td><td>$mean</td></tr>\n";
+    }
+    $h .= "</tbody></table>\n";
+  }
+  else
+  {
+    my $p = $e->{payload_raw} // '';
+    $h .= qq{<h3 class="result-subhead">Payload</h3>\n<table class="kv">\n}
+        . row( 'Payload', $p =~ /^[\x20-\x7e\t\r\n]*$/ ? '<span class="v-mono">' . esc($p) . '</span>'
+                                                       : length($p) . ' bytes of binary data (not JSON)' )
+        . "</table>\n";
+  }
+
+  # signature
+  my $what = $a && $a->[0] eq 'HMAC' ? 'secret' : 'key';
+  my %vh = ( valid => '<span class="tier-good">VALID</span> &ndash; the signature matches the ' . $what,
+             failed => '<span class="tier-weak">FAILED</span> &ndash; the signature does not match the ' . $what,
+             none => '<span class="tier-weak">none</span> &ndash; ' . ( $e->{verify_txt} // '' ),
+             unchecked => '<span class="muted">' . ( $e->{verify_txt} // 'not checked' ) . '</span>',
+             unknown   => '<span class="muted">' . ( $e->{verify_txt} // 'not checked' ) . '</span>' );
+  $h .= qq{<h3 class="result-subhead">Signature</h3>\n<table class="kv">\n};
+  $h .= row( 'Algorithm', '<code>' . esc( $alg || '?' ) . '</code>' );
+  $h .= row( 'Signature size', $e->{sig_len} . ' bytes' . ( $a && $a->[0] eq 'EC' && $e->{sig_len} ? ' (R and S, ' . ( $e->{sig_len} / 2 ) . ' bytes each)' : '' ) );
+  $h .= row( 'Key', $e->{key_txt} ) if $e->{key_txt};
+  $h .= row( 'Verification', $vh{ $e->{verify} // 'unchecked' } );
+  $h .= "</table>\n";
+  $h .= qq{<p class="rev-detail muted">A VALID signature proves the token was signed with this key. Whether the key belongs }
+      . qq{to the issuer (<code>iss</code>) is for you to judge: compare it with the issuer&rsquo;s published JWKS.</p>\n}
+      if ( $e->{verify} // '' ) eq 'valid' && !( $a && $a->[0] eq 'HMAC' );
+  $h .= _issue_notes_section( 'Grouped weaknesses of this token. They are advisory and explain the assessment above.', 'items', @{ $e->{issues} } );
+  return $h . "</div>\n";
+}
+
+#------------------------------------------------------------------------------#
+# function name: jwt_decode_page()                                             #
+#                                                                              #
+# Full page of the JWT / JWS decoder: the form on its own, or the decoded      #
+# tokens (plus the certificates of any x5c chain, decoded and trust-checked    #
+# like a pasted certificate).                                                  #
+#------------------------------------------------------------------------------#
+sub jwt_decode_page
+{
+  my $query = shift;
+  page_head( $query, no_store => 1 );
+  unless ( _jwt_have() )
+  {
+    print _tool_topnav( $query, 'jwt' );
+    print page_banner( 'error', $ENABLE_JWT
+        ? '&#9888; The JWT / JWS decoder needs the JSON::PP and CryptX modules, which are not available in this build.'
+        : '&#9888; The JWT / JWS decoder is disabled on this server ($ENABLE_JWT is off).' );
+    page_foot( $query, new_query => 1 );
+    return;
+  }
+  my $raw = $query->param('p_jwt_text');
+  my $keytxt = '';
+  my $kfh = eval { $query->upload('p_jwt_keyfile') };
+  if ($kfh) { local $/; binmode $kfh; my $d = <$kfh>; $keytxt = $d if defined $d; }
+  if ( !length $keytxt ) { my $t = $query->param('p_jwt_keytext'); $keytxt = $t if defined $t; }
+  my $secret = $query->param('p_jwt_secret');
+  my $sec_long = ( defined $secret && length $secret > 256 ) ? 1 : 0;      # the form field's maxlength
+  undef $secret if $sec_long;
+  if ( !defined $raw || $raw !~ /\S/ )
+  {
+    print _tool_topnav( $query, 'jwt' );
+    # a genuine (but empty) submit, not a fresh ?tool=jwt form open
+    print page_banner( 'warn', 'No input was provided &ndash; add your input below and try again.' )
+        if defined $query->param('p_jwt');
+    _form_jwt($query);
+    page_foot( $query, new_query => 0 );
+    return;
+  }
+  my ( $toks, $terr ) = length($raw) > _upload_max_bytes() ? ( [], 'The input is too large (limit ' . _upload_max_label() . ').' ) : _jwt_tokens($raw);
+  my ( $keys, $kerr ) = _jwt_keys($keytxt);
+  if ( $terr || $kerr )
+  {
+    print _tool_topnav( $query, 'jwt' );
+    print page_banner( 'error', '&#9888; ' . esc( $terr || $kerr ) );
+    _form_jwt($query);
+    page_foot( $query, new_query => 0 );
+    return;
+  }
+  my $https = is_https($query);
+  my $sec_note;
+  if ( defined $secret && length $secret && !$https ) { $sec_note = 1; undef $secret; }
+  print _result_header( $query, 'JWT / JWS decoder' );
+  print page_banner( 'warn', '&#9888; The HMAC secret is used over HTTPS only; it was ignored.' ) if $sec_note;
+  print page_banner( 'warn', '&#9888; The HMAC secret is longer than 256 characters; it was ignored.' ) if $sec_long;
+  my $ntot = scalar @$toks;
+  if ( @$toks > $JWT_MAX_TOKENS )
+  {
+    print qq{<div class="cert-error">The input holds $ntot tokens; the first $JWT_MAX_TOKENS are shown.</div>\n};
+    splice @$toks, $JWT_MAX_TOKENS;
+  }
+  my %ser = map { ( $_->{ser} =~ /^(JW[SE] \S+ serialization)/ )[0] => 1 } @$toks;
+  print qq{<p class="summary-line">Found $ntot token} . ( $ntot == 1 ? '' : 's' ) . ' in the input ('
+      . esc( join ', ', sort keys %ser ) . qq{).</p>\n};
+  my $now = time;
+  my ( $i, @x5c ) = (0);
+  for my $tk (@$toks)
+  {
+    my $e = _jwt_evaluate( $tk, $keys, $secret, $now );
+    print _jwt_render( $e, ++$i );
+    push @x5c, @{ $e->{hdr}{x5c} } if $e->{hdr} && ref $e->{hdr}{x5c} eq 'ARRAY';
+  }
+  # certificates of any x5c chain: decoded and trust-checked like a pasted certificate
+  if (@x5c)
+  {
+    my ( @meta, %seen );
+    my $cn = 0;
+    for my $b64 (@x5c)
+    {
+      next if ref $b64;                             # x5c entries are strings
+      ( my $clean = $b64 // '' ) =~ s/\s+//g;
+      next if $seen{$clean}++;
+      # the same bound as the Decode box: each certificate costs a decode and
+      # a place in the chain build
+      if ( $MAX_BLOCKS > 0 && $cn >= $MAX_BLOCKS )
+      {
+        print qq{<div class="cert-error">x5c: more than $MAX_BLOCKS certificates; the rest are not decoded.</div>\n};
+        last;
+      }
+      my $prob = _x5c_problem($clean);
+      if ( defined $prob ) { print qq{<div class="cert-error">x5c: &#9888; $prob</div>\n}; next; }
+      my ( $h, $meta ) = decode_one( MIME::Base64::encode_base64( MIME::Base64::decode_base64($clean) ), ++$cn, 0, 0 );
+      print $h;
+      push @meta, $meta if $meta;
+    }
+    if (@meta)
+    {
+      print intercept_banner( [ map { $_->{der} } grep { $_->{der} } @meta ] );
+      print chain_controls( \@meta );
+    }
+  }
+  page_foot( $query, new_query => 1 );
+}
+
+#------------------------------------------------------------------------------#
+# OpenPGP keys & signatures (?tool=pgp). Reads OpenPGP public keys - ASCII     #
+# armour or binary, versions 4 (RFC 4880) and 6 (RFC 9580), v3 and v5          #
+# recognised - with a bounded pure-Perl packet parser, verifies the            #
+# self-signatures with CryptX, and rates the key, its subkeys, the signature   #
+# hashes and the preferences; the signature functions further down verify      #
+# detached and cleartext signatures against those keys. Secret-key blocks are  #
+# refused; nothing is sent to a key server.                                    #
+#------------------------------------------------------------------------------#
+our %PGP_PK_ALGO = (
+  1 => 'RSA', 2 => 'RSA (encrypt-only)', 3 => 'RSA (sign-only)', 16 => 'ElGamal',
+  17 => 'DSA', 18 => 'ECDH', 19 => 'ECDSA', 20 => 'ElGamal (sign and encrypt)',
+  22 => 'EdDSA (legacy)', 25 => 'X25519', 26 => 'X448', 27 => 'Ed25519', 28 => 'Ed448',
+);
+our %PGP_HASH = (
+  1  => [ 'MD5',      'MD5' ],      2  => [ 'SHA-1',    'SHA1' ],
+  3  => [ 'RIPEMD-160', 'RIPEMD160' ],
+  8  => [ 'SHA-256',  'SHA256' ],   9  => [ 'SHA-384',  'SHA384' ],
+  10 => [ 'SHA-512',  'SHA512' ],   11 => [ 'SHA-224',  'SHA224' ],
+  12 => [ 'SHA3-256', 'SHA3_256' ], 14 => [ 'SHA3-512', 'SHA3_512' ],
+);
+our %PGP_SYM = (
+  0 => 'plaintext', 1 => 'IDEA', 2 => '3DES', 3 => 'CAST5', 4 => 'Blowfish',
+  7 => 'AES128', 8 => 'AES192', 9 => 'AES256', 10 => 'Twofish',
+  11 => 'Camellia128', 12 => 'Camellia192', 13 => 'Camellia256',
+);
+our %PGP_COMP = ( 0 => 'uncompressed', 1 => 'ZIP', 2 => 'ZLIB', 3 => 'BZip2' );
+our %PGP_AEAD = ( 1 => 'EAX', 2 => 'OCB', 3 => 'GCM' );
+# Curve OID (hex of the DER OID content) -> [ display name, CryptX name, bits ].
+our %PGP_CURVE = (
+  '2a8648ce3d030107'     => [ 'NIST P-256',      'secp256r1',       256 ],
+  '2b81040022'           => [ 'NIST P-384',      'secp384r1',       384 ],
+  '2b81040023'           => [ 'NIST P-521',      'secp521r1',       521 ],
+  '2b2403030208010107'   => [ 'brainpoolP256r1', 'brainpoolp256r1', 256 ],
+  '2b240303020801010b'   => [ 'brainpoolP384r1', 'brainpoolp384r1', 384 ],
+  '2b240303020801010d'   => [ 'brainpoolP512r1', 'brainpoolp512r1', 512 ],
+  '2b06010401da470f01'   => [ 'Ed25519',         'ed25519',         255 ],
+  '2b060104019755010501' => [ 'Curve25519',      'x25519',          255 ],
+  '2b6570'               => [ 'Ed25519',         'ed25519',         255 ],
+  '2b656e'               => [ 'X25519',          'x25519',          255 ],
+  '2b6571'               => [ 'Ed448',           'ed448',           448 ],
+  '2b656f'               => [ 'X448',            'x448',            448 ],
+);
+our %PGP_SIGTYPE = (
+  0x00 => 'binary document', 0x01 => 'text document', 0x02 => 'standalone',
+  0x10 => 'generic certification', 0x11 => 'persona certification',
+  0x12 => 'casual certification', 0x13 => 'positive certification',
+  0x18 => 'subkey binding', 0x19 => 'primary key binding', 0x1F => 'direct key',
+  0x20 => 'key revocation', 0x28 => 'subkey revocation',
+  0x30 => 'certification revocation', 0x40 => 'timestamp',
+  0x50 => 'third-party confirmation',
+);
+our %PGP_TAG = (
+  1 => 'PKESK', 2 => 'Signature', 3 => 'SKESK', 4 => 'One-pass signature',
+  5 => 'Secret key', 6 => 'Public key', 7 => 'Secret subkey', 8 => 'Compressed data',
+  9 => 'Encrypted data', 10 => 'Marker', 11 => 'Literal data', 12 => 'Trust',
+  13 => 'User ID', 14 => 'Public subkey', 17 => 'User attribute',
+  18 => 'Encrypted data (SEIPD)', 19 => 'MDC', 20 => 'AEAD encrypted data', 21 => 'Padding',
+);
+# Signature subpacket types this viewer understands; an unknown one flagged
+# critical makes the signature invalid (RFC 9580, section 5.2.3.7).
+our %PGP_KNOWN_SUB = map { $_ => 1 } ( 2 .. 7, 9, 11, 12, 16, 20 .. 39 );
+our $PGP_MAX_PACKETS = 2000;     # per input
+our $PGP_MAX_SIGS    = 20;       # signatures verified per request (each hashes the signed data)
+# Digest size in bits of each signature hash (RFC 9580, table 23).
+our %PGP_HASH_BITS = ( 1 => 128, 2 => 160, 3 => 160, 8 => 256, 9 => 384, 10 => 512, 11 => 224, 12 => 256, 14 => 512 );
+our $_PGP_HAVE;
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_max_keys()                                               #
+#                                                                              #
+# The number of OpenPGP keys read from one request: $PGP_MAX_KEY_COUNT brought #
+# into the range 1 to 250 (50 when it is not a whole number).                  #
+#------------------------------------------------------------------------------#
+sub _pgp_max_keys
+{
+  my $n = $PGP_MAX_KEY_COUNT;
+  return 50  unless defined $n && $n =~ /^-?\d+$/;
+  return 1   if $n < 1;
+  return 250 if $n > 250;
+  return $n + 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_have()                                                   #
+#                                                                              #
+# True when the OpenPGP keys & signatures tool is enabled ($ENABLE_OPENPGP)    #
+# and the CryptX digest modules it needs load. Memoised per process; the       #
+# per-algorithm key classes are loaded only when a signature of that type is   #
+# checked.                                                                     #
+#------------------------------------------------------------------------------#
+sub _pgp_have
+{
+  return 0 unless $ENABLE_OPENPGP;
+  return $_PGP_HAVE if defined $_PGP_HAVE;
+  $_PGP_HAVE = eval {
+    require Crypt::Digest; require Crypt::Digest::SHA1; require Crypt::Digest::SHA256;
+    require Crypt::Digest::MD5; require MIME::Base64;
+    1;
+  } ? 1 : 0;
+  return $_PGP_HAVE;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_crc24()                                                  #
+#                                                                              #
+# CRC-24 of the armour checksum (RFC 9580, section 6.1): initial value         #
+# 0xB704CE, polynomial 0x1864CFB.                                              #
+#------------------------------------------------------------------------------#
+sub _pgp_crc24
+{
+  my $data = shift;
+  my $crc  = 0xB704CE;
+  for my $c ( unpack 'C*', $data )
+  {
+    $crc ^= $c << 16;
+    for ( 1 .. 8 ) { $crc <<= 1; $crc ^= 0x1864CFB if $crc & 0x1000000; }
+  }
+  return $crc & 0xFFFFFF;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_dearmor()                                                #
+#                                                                              #
+# Decode every ASCII-armoured block of a text. Returns a list of { type, data, #
+# crc, error }: type is the armour label ("PUBLIC KEY BLOCK", "PRIVATE KEY     #
+# BLOCK", ...), data the decoded bytes, crc 1 / 0 for a matching / failing     #
+# checksum line and undef when there is none (optional since RFC 9580). Armour #
+# header lines ("Version: ...") are skipped.                                   #
+#------------------------------------------------------------------------------#
+sub _pgp_dearmor
+{
+  my $text = shift;
+  my @blocks;
+  # Linear scan: each BEGIN line, then index() for the END line of the same
+  # type. One lazy BEGIN.*?END pattern restarts its search at every BEGIN, which
+  # is quadratic on a flood of BEGIN lines whose END never comes. A type without
+  # an END is remembered, and after a few such misses the scan stops: real input
+  # has one at most (the SIGNED MESSAGE line of a cleartext signature).
+  my ( %no_end, $miss );
+  while ( $text =~ /-----BEGIN PGP ([A-Z0-9 ,\/]+?)-----[ \t]*\r?\n/g )
+  {
+    my $type = $1;
+    my $from = pos($text);
+    next if $no_end{$type};
+    my $end = "-----END PGP $type-----";
+    my $ei  = index( $text, $end, $from );
+    if ( $ei < 0 )
+    {
+      $no_end{$type} = 1;
+      last if ++$miss > 8;
+      next;
+    }
+    my $inner = substr( $text, $from, $ei - $from );
+    pos($text) = $ei + length $end;
+    my @lines = split /\r?\n/, $inner;
+    shift @lines while @lines && $lines[0] =~ /^[A-Za-z][A-Za-z0-9-]*:\s?/;
+    my ( $b64, $crc ) = ( '', undef );
+    for my $l (@lines)
+    {
+      ( my $t = $l ) =~ s/\s+//g;
+      next unless length $t;
+      if ( $t =~ /^=([A-Za-z0-9+\/]{4})$/ ) { $crc = $1; next; }
+      $b64 .= $t;
+    }
+    my $b = { type => $type };
+    if ( $b64 =~ m{[^A-Za-z0-9+/=]} || !length $b64 )
+    {
+      $b->{error} = 'the armoured data is not valid base64';
+    }
+    else
+    {
+      $b->{data} = MIME::Base64::decode_base64($b64);
+      if ( defined $crc )
+      {
+        my $want = unpack 'N', "\0" . MIME::Base64::decode_base64($crc);
+        $b->{crc} = ( _pgp_crc24( $b->{data} ) == $want ) ? 1 : 0;
+      }
+    }
+    push @blocks, $b;
+  }
+  return @blocks;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_packets()                                                #
+#                                                                              #
+# Read the packet framing of a binary OpenPGP stream (old and new packet       #
+# formats). Returns ( \@packets, $error ); each packet is { tag, off, hlen,    #
+# len, body }. Bounded: every length is checked against the data, the packet   #
+# count is capped at $PGP_MAX_PACKETS, and partial body lengths (not allowed   #
+# in key material) end the parse with an error.                                #
+#------------------------------------------------------------------------------#
+sub _pgp_packets
+{
+  my ($d) = @_;
+  my @p;
+  my $o = 0;
+  my $n = length $d;
+  while ( $o < $n )
+  {
+    return ( \@p, 'too many packets' ) if @p >= $PGP_MAX_PACKETS;
+    my $start = $o;
+    my $ctb   = ord substr( $d, $o++, 1 );
+    return ( \@p, "invalid packet header at offset $start" ) unless $ctb & 0x80;
+    my ( $tag, $len );
+    if ( $ctb & 0x40 )
+    {
+      $tag = $ctb & 0x3F;
+      return ( \@p, "truncated packet header at offset $start" ) if $o >= $n;
+      my $l1 = ord substr( $d, $o++, 1 );
+      if ( $l1 < 192 ) { $len = $l1; }
+      elsif ( $l1 < 224 )
+      {
+        return ( \@p, "truncated packet header at offset $start" ) if $o >= $n;
+        $len = ( ( $l1 - 192 ) << 8 ) + ord( substr( $d, $o++, 1 ) ) + 192;
+      }
+      elsif ( $l1 == 255 )
+      {
+        return ( \@p, "truncated packet header at offset $start" ) if $o + 4 > $n;
+        $len = unpack 'N', substr( $d, $o, 4 );
+        $o += 4;
+      }
+      else { return ( \@p, "partial-length packet at offset $start (not allowed in a key)" ); }
+    }
+    else
+    {
+      $tag = ( $ctb >> 2 ) & 0x0F;
+      my $lt = $ctb & 3;
+      my $w  = $lt == 0 ? 1 : $lt == 1 ? 2 : $lt == 2 ? 4 : 0;
+      return ( \@p, "truncated packet header at offset $start" ) if $o + $w > $n;
+      $len = $lt == 0 ? ord( substr( $d, $o, 1 ) )
+           : $lt == 1 ? unpack( 'n', substr( $d, $o, 2 ) )
+           : $lt == 2 ? unpack( 'N', substr( $d, $o, 4 ) )
+           :            $n - $o;
+      $o += $w;
+    }
+    return ( \@p, "packet at offset $start runs past the end of the data" ) if $o + $len > $n;
+    push @p, { tag => $tag, off => $start, hlen => $o - $start, len => $len,
+               body => substr( $d, $o, $len ) };
+    $o += $len;
+  }
+  return ( \@p, undef );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_mpi()                                                    #
+#                                                                              #
+# Read one multiprecision integer at offset $$or of $b and advance the offset. #
+# Returns { bits, v } (v: the big-endian value bytes) or undef when it runs    #
+# past the end.                                                                #
+#------------------------------------------------------------------------------#
+sub _pgp_mpi
+{
+  my ( $b, $or ) = @_;
+  return undef if $$or + 2 > length $b;
+  my $bits  = unpack 'n', substr( $b, $$or, 2 );
+  my $bytes = int( ( $bits + 7 ) / 8 );
+  return undef if $$or + 2 + $bytes > length $b;
+  my $v = substr( $b, $$or + 2, $bytes );
+  $$or += 2 + $bytes;
+  return { bits => $bits, v => $v };
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_strip0()                                                 #
+#                                                                              #
+# Big-endian bytes without their leading zero bytes.                           #
+#------------------------------------------------------------------------------#
+sub _pgp_strip0 { my $v = shift; $v = '' unless defined $v; $v =~ s/^\x00+//; return $v; }
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_bitlen()                                                 #
+#                                                                              #
+# Bit length of a big-endian integer.                                          #
+#------------------------------------------------------------------------------#
+sub _pgp_bitlen
+{
+  my $v = _pgp_strip0(shift);
+  return 0 unless length $v;
+  my ( $b, $top ) = ( 8 * ( length($v) - 1 ), ord substr( $v, 0, 1 ) );
+  while ($top) { $b++; $top >>= 1; }
+  return $b;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_pad()                                                    #
+#                                                                              #
+# Left-pad big-endian bytes (leading zeros removed first) to exactly $n bytes; #
+# undef when the value is longer.                                              #
+#------------------------------------------------------------------------------#
+sub _pgp_pad
+{
+  my ( $v, $n ) = @_;
+  $v = _pgp_strip0($v);
+  return undef if length $v > $n;
+  return ( "\0" x ( $n - length $v ) ) . $v;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_oid_text()                                               #
+#                                                                              #
+# Dotted text form of a DER OID content (for an unknown curve).                #
+#------------------------------------------------------------------------------#
+sub _pgp_oid_text
+{
+  my @b = unpack 'C*', shift;
+  return '' unless @b;
+  my $f = shift @b;
+  my @o = ( int( $f / 40 ), $f % 40 );
+  my $v = 0;
+  for my $c (@b) { $v = ( $v << 7 ) | ( $c & 0x7F ); unless ( $c & 0x80 ) { push @o, $v; $v = 0; } }
+  return join '.', @o;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_parse_key()                                              #
+#                                                                              #
+# Parse a public-key or public-subkey packet body (tag 6 / 14): version,       #
+# creation time, algorithm, the public parameters, bit size or curve,          #
+# fingerprint and key ID. v4 fingerprints are SHA-1 over 0x99, a two-octet     #
+# length and the body (key ID: the last 8 octets); v5 and v6 use SHA-256 over  #
+# 0x9A / 0x9B, a four-octet length and the body (key ID: the first 8 octets);  #
+# v3 RSA keys use MD5 over n and e (key ID: the low 64 bits of n). Returns a   #
+# hashref; ->{err} is set when the packet cannot be read.                      #
+#------------------------------------------------------------------------------#
+sub _pgp_parse_key
+{
+  my ( $body, $tag ) = @_;
+  my $k = { tag => $tag, body => $body, is_sub => ( $tag == 14 ) ? 1 : 0, bits => 0 };
+  my $L = length $body;
+  if ( $L < 1 ) { $k->{err} = 'empty key packet'; return $k; }
+  my $ver = $k->{ver} = ord substr( $body, 0, 1 );
+  my ( $o, $end );
+  if ( $ver == 2 || $ver == 3 )
+  {
+    if ( $L < 8 ) { $k->{err} = 'truncated key packet'; return $k; }
+    $k->{created} = unpack 'N', substr( $body, 1, 4 );
+    $k->{v3days}  = unpack 'n', substr( $body, 5, 2 );
+    $k->{algo}    = ord substr( $body, 7, 1 );
+    ( $o, $end ) = ( 8, $L );
+  }
+  elsif ( $ver == 4 )
+  {
+    if ( $L < 6 ) { $k->{err} = 'truncated key packet'; return $k; }
+    $k->{created} = unpack 'N', substr( $body, 1, 4 );
+    $k->{algo}    = ord substr( $body, 5, 1 );
+    ( $o, $end ) = ( 6, $L );
+  }
+  elsif ( $ver == 5 || $ver == 6 )
+  {
+    if ( $L < 10 ) { $k->{err} = 'truncated key packet'; return $k; }
+    $k->{created} = unpack 'N', substr( $body, 1, 4 );
+    $k->{algo}    = ord substr( $body, 5, 1 );
+    my $ml = unpack 'N', substr( $body, 6, 4 );
+    ( $o, $end ) = ( 10, 10 + $ml );
+    if ( $end > $L ) { $k->{err} = 'truncated key material'; return $k; }
+  }
+  else { $k->{err} = "unsupported key version $ver"; return $k; }
+
+  my $a   = $k->{algo};
+  my $mat = substr( $body, 0, $end );
+  my $m   = sub { _pgp_mpi( $mat, \$o ) };
+  if ( $a == 1 || $a == 2 || $a == 3 )
+  {
+    my ( $n, $e ) = ( $m->(), $m->() );
+    unless ( $n && $e ) { $k->{err} = 'malformed RSA key'; return $k; }
+    @$k{qw(n e)} = ( $n->{v}, $e->{v} );
+    $k->{bits} = _pgp_bitlen( $n->{v} );
+  }
+  elsif ( $a == 17 )
+  {
+    my @v = ( $m->(), $m->(), $m->(), $m->() );
+    if ( grep { !defined } @v ) { $k->{err} = 'malformed DSA key'; return $k; }
+    @$k{qw(p q g y)} = map { $_->{v} } @v;
+    $k->{bits}  = _pgp_bitlen( $k->{p} );
+    $k->{qbits} = _pgp_bitlen( $k->{q} );
+  }
+  elsif ( $a == 16 || $a == 20 )
+  {
+    my @v = ( $m->(), $m->(), $m->() );
+    if ( grep { !defined } @v ) { $k->{err} = 'malformed ElGamal key'; return $k; }
+    @$k{qw(p g y)} = map { $_->{v} } @v;
+    $k->{bits} = _pgp_bitlen( $k->{p} );
+  }
+  elsif ( $a == 18 || $a == 19 || $a == 22 )
+  {
+    my $ol = $o < length $mat ? ord substr( $mat, $o, 1 ) : 0;
+    if ( !$ol || $ol == 0xFF || $o + 1 + $ol > length $mat ) { $k->{err} = 'malformed curve OID'; return $k; }
+    my $oid = substr( $mat, $o + 1, $ol );
+    $o += 1 + $ol;
+    my $pt = $m->();
+    unless ($pt) { $k->{err} = 'malformed EC point'; return $k; }
+    $k->{oid}   = unpack 'H*', $oid;
+    $k->{point} = $pt->{v};
+    my $c = $PGP_CURVE{ $k->{oid} };
+    $k->{curve} = $c ? $c->[0] : 'curve ' . _pgp_oid_text($oid);
+    $k->{cx}    = $c ? $c->[1] : '';
+    $k->{bits}  = $c ? $c->[2] : 0;
+    if ( $a == 18 && $o < length $mat )
+    {
+      my $kl  = ord substr( $mat, $o, 1 );
+      my $kdf = substr( $mat, $o + 1, $kl );
+      if ( length $kdf >= 3 ) { $k->{kdf_hash} = ord substr( $kdf, 1, 1 ); $k->{kdf_sym} = ord substr( $kdf, 2, 1 ); }
+    }
+  }
+  elsif ( $a == 25 || $a == 26 || $a == 27 || $a == 28 )
+  {
+    my %len = ( 25 => 32, 26 => 56, 27 => 32, 28 => 57 );
+    if ( $o + $len{$a} > length $mat ) { $k->{err} = 'truncated key material'; return $k; }
+    $k->{raw}   = substr( $mat, $o, $len{$a} );
+    $k->{curve} = $PGP_PK_ALGO{$a};
+    $k->{bits}  = ( $a == 25 || $a == 27 ) ? 255 : 448;
+  }
+  else { $k->{unknown_algo} = 1; }
+
+  if ( $ver == 4 )
+  {
+    if ( $L > 0xFFFF ) { $k->{err} = 'key packet too large'; return $k; }
+    $k->{fp}    = Crypt::Digest::SHA1::sha1( "\x99" . pack( 'n', $L ) . $body );
+    $k->{keyid} = substr( $k->{fp}, -8 );
+  }
+  elsif ( $ver == 5 || $ver == 6 )
+  {
+    $k->{fp}    = Crypt::Digest::SHA256::sha256( ( $ver == 6 ? "\x9B" : "\x9A" ) . pack( 'N', $L ) . $body );
+    $k->{keyid} = substr( $k->{fp}, 0, 8 );
+  }
+  elsif ( defined $k->{n} )
+  {
+    $k->{fp}    = Crypt::Digest::MD5::md5( _pgp_strip0( $k->{n} ) . _pgp_strip0( $k->{e} ) );
+    my $n = _pgp_strip0( $k->{n} );
+    $k->{keyid} = length $n >= 8 ? substr( $n, -8 ) : _pgp_pad( $n, 8 );
+  }
+  else { $k->{fp} = $k->{keyid} = ''; }
+  return $k;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_subpackets()                                             #
+#                                                                              #
+# Parse the subpacket area of a signature into a list of { type, crit, data,   #
+# hashed }. Stops at the first malformed length.                               #
+#------------------------------------------------------------------------------#
+sub _pgp_subpackets
+{
+  my ( $d, $hashed ) = @_;
+  my @out;
+  my ( $o, $n ) = ( 0, length $d );
+  while ( $o < $n )
+  {
+    my $l1 = ord substr( $d, $o, 1 );
+    my $len;
+    if ( $l1 < 192 ) { $len = $l1; $o += 1; }
+    elsif ( $l1 < 255 )
+    {
+      last if $o + 2 > $n;
+      $len = ( ( $l1 - 192 ) << 8 ) + ord( substr( $d, $o + 1, 1 ) ) + 192;
+      $o += 2;
+    }
+    else
+    {
+      last if $o + 5 > $n;
+      $len = unpack 'N', substr( $d, $o + 1, 4 );
+      $o += 5;
+    }
+    last if $len < 1 || $o + $len > $n;
+    my $t = ord substr( $d, $o, 1 );
+    push @out, { type => $t & 0x7F, crit => ( $t & 0x80 ) ? 1 : 0,
+                 data => substr( $d, $o + 1, $len - 1 ), hashed => $hashed };
+    $o += $len;
+  }
+  return @out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_parse_sig()                                              #
+#                                                                              #
+# Parse a signature packet body (versions 3, 4, 5 and 6): type, public-key and #
+# hash algorithm, the hashed part that the signature covers, the hash prefix   #
+# (left 16 bits), the v6 salt, the signature values and the subpackets. The    #
+# fields the viewer uses (creation and expiry times, key flags, preferences,   #
+# features, issuer, revocation reason, embedded back-signature) are read from  #
+# the hashed area; the issuer and the embedded signature may also sit in the   #
+# unhashed area. Returns a hashref; ->{err} is set when the packet cannot be   #
+# read.                                                                        #
+#------------------------------------------------------------------------------#
+sub _pgp_parse_sig
+{
+  my $b = shift;
+  my $L = length $b;
+  my $s = { body => $b, sub => [] };
+  if ( $L < 1 ) { $s->{err} = 'empty signature packet'; return $s; }
+  my $v = $s->{ver} = ord substr( $b, 0, 1 );
+  if ( $v == 2 || $v == 3 )
+  {
+    if ( $L < 19 || ord( substr( $b, 1, 1 ) ) != 5 ) { $s->{err} = 'malformed v3 signature'; return $s; }
+    $s->{type}        = ord substr( $b, 2, 1 );
+    $s->{created}     = unpack 'N', substr( $b, 3, 4 );
+    $s->{issuer}      = substr( $b, 7, 8 );
+    $s->{pk}          = ord substr( $b, 15, 1 );
+    $s->{hash}        = ord substr( $b, 16, 1 );
+    $s->{left16}      = substr( $b, 17, 2 );
+    $s->{hashed_part} = substr( $b, 2, 5 );
+    $s->{sigdata}     = substr( $b, 19 );
+    return $s;
+  }
+  unless ( $v == 4 || $v == 5 || $v == 6 ) { $s->{err} = "unsupported signature version $v"; return $s; }
+  if ( $L < 6 ) { $s->{err} = 'truncated signature'; return $s; }
+  $s->{type} = ord substr( $b, 1, 1 );
+  $s->{pk}   = ord substr( $b, 2, 1 );
+  $s->{hash} = ord substr( $b, 3, 1 );
+  my $cw  = $v == 4 ? 2 : 4;
+  my $cnt = sub { my $at = shift; return undef if $at + $cw > $L;
+                  return $cw == 2 ? unpack( 'n', substr( $b, $at, 2 ) ) : unpack( 'N', substr( $b, $at, 4 ) ); };
+  my $o  = 4;
+  my $hl = $cnt->($o);
+  if ( !defined $hl || $o + $cw + $hl > $L ) { $s->{err} = 'truncated signature'; return $s; }
+  $o += $cw;
+  my $hashed = substr( $b, $o, $hl );
+  $o += $hl;
+  $s->{hashed_part} = substr( $b, 0, $o );
+  my $ul = $cnt->($o);
+  if ( !defined $ul || $o + $cw + $ul + 2 > $L ) { $s->{err} = 'truncated signature'; return $s; }
+  $o += $cw;
+  my $unhashed = substr( $b, $o, $ul );
+  $o += $ul;
+  $s->{left16} = substr( $b, $o, 2 );
+  $o += 2;
+  if ( $v == 6 )
+  {
+    my $sl = $o < $L ? ord substr( $b, $o, 1 ) : 0;
+    if ( $o + 1 + $sl > $L ) { $s->{err} = 'truncated signature salt'; return $s; }
+    $s->{salt} = substr( $b, $o + 1, $sl );
+    $o += 1 + $sl;
+  }
+  $s->{sigdata} = substr( $b, $o );
+  $s->{sub}     = [ _pgp_subpackets( $hashed, 1 ), _pgp_subpackets( $unhashed, 0 ) ];
+
+  for my $sp ( @{ $s->{sub} } )
+  {
+    my ( $t, $d ) = ( $sp->{type}, $sp->{data} );
+    if    ( $t == 16 && length $d == 8 ) { $s->{issuer} //= $d; }
+    elsif ( $t == 33 && length $d > 1 )  { $s->{issuer_fp} //= substr( $d, 1 ); }
+    elsif ( $t == 32 )                   { $s->{embedded} //= $d; }
+    next unless $sp->{hashed};
+    if ( $sp->{crit} && !$PGP_KNOWN_SUB{$t} ) { push @{ $s->{unknown_crit} }, $t; next; }
+    if    ( $t == 2 && length $d == 4 ) { $s->{created} = unpack 'N', $d; }
+    elsif ( $t == 3 && length $d == 4 ) { $s->{sig_exp} = unpack 'N', $d; }
+    elsif ( $t == 9 && length $d == 4 ) { $s->{key_exp} = unpack 'N', $d; }
+    elsif ( $t == 11 ) { $s->{pref_sym}  = [ unpack 'C*', $d ]; }
+    elsif ( $t == 21 ) { $s->{pref_hash} = [ unpack 'C*', $d ]; }
+    elsif ( $t == 22 ) { $s->{pref_comp} = [ unpack 'C*', $d ]; }
+    elsif ( $t == 34 ) { $s->{pref_aead} = [ map { $PGP_AEAD{$_} // "id $_" } unpack 'C*', $d ]; }
+    elsif ( $t == 39 )
+    {
+      my @x = unpack 'C*', $d;
+      my @p;
+      while ( @x >= 2 )
+      {
+        my ( $c, $m ) = splice @x, 0, 2;
+        push @p, ( $PGP_SYM{$c} // "id $c" ) . '/' . ( $PGP_AEAD{$m} // "id $m" );
+      }
+      $s->{pref_aead} = \@p;
+    }
+    elsif ( $t == 23 ) { $s->{ks_prefs}    = $d; }
+    elsif ( $t == 24 ) { $s->{pref_ks}     = $d; }
+    elsif ( $t == 25 ) { $s->{primary_uid} = ( length $d && ord $d ) ? 1 : 0; }
+    elsif ( $t == 27 ) { $s->{flags}       = $d; }
+    elsif ( $t == 30 ) { $s->{features}    = $d; }
+    elsif ( $t == 29 && length $d ) { $s->{rev_code} = ord $d; $s->{rev_reason} = substr( $d, 1 ); }
+  }
+  return $s;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_sig_values()                                             #
+#                                                                              #
+# The signature values of a parsed signature for its public-key algorithm: one #
+# value for RSA, ( r, s ) for DSA, ECDSA and EdDSA (legacy), the raw 64 / 114  #
+# octets for Ed25519 / Ed448. Empty when malformed or for an algorithm the     #
+# viewer does not verify.                                                      #
+#------------------------------------------------------------------------------#
+sub _pgp_sig_values
+{
+  my $s  = shift;
+  my $d  = $s->{sigdata} // '';
+  my $o  = 0;
+  my $pk = $s->{pk} // 0;
+  if ( $pk == 1 || $pk == 3 ) { my $m = _pgp_mpi( $d, \$o ); return $m ? ( $m->{v} ) : (); }
+  if ( $pk == 17 || $pk == 19 || $pk == 22 )
+  {
+    my $r = _pgp_mpi( $d, \$o );
+    my $x = _pgp_mpi( $d, \$o );
+    return ( $r && $x ) ? ( $r->{v}, $x->{v} ) : ();
+  }
+  return length $d >= 64  ? ( substr( $d, 0, 64 ) )  : () if $pk == 27;
+  return length $d >= 114 ? ( substr( $d, 0, 114 ) ) : () if $pk == 28;
+  return ();
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_der_len()                                                #
+#                                                                              #
+# DER length octets.                                                           #
+#------------------------------------------------------------------------------#
+sub _pgp_der_len
+{
+  my $l = shift;
+  return chr $l if $l < 128;
+  my $b = '';
+  while ($l) { $b = chr( $l & 0xFF ) . $b; $l >>= 8; }
+  return chr( 0x80 | length $b ) . $b;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_der_sig()                                                #
+#                                                                              #
+# DER SEQUENCE { INTEGER r, INTEGER s } from two big-endian values: the        #
+# signature form CryptX expects for DSA and ECDSA.                             #
+#------------------------------------------------------------------------------#
+sub _pgp_der_sig
+{
+  my $c = '';
+  for my $x (@_)
+  {
+    my $v = _pgp_strip0($x);
+    $v = "\0" unless length $v;
+    $v = "\0$v" if ord($v) & 0x80;
+    $c .= "\x02" . _pgp_der_len( length $v ) . $v;
+  }
+  return "\x30" . _pgp_der_len( length $c ) . $c;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_key_frame()                                              #
+#                                                                              #
+# A key packet framed for hashing: 0x99 and a two-octet length for v3 / v4     #
+# keys, 0x9A (v5) or 0x9B (v6) and a four-octet length, then the body.         #
+#------------------------------------------------------------------------------#
+sub _pgp_key_frame
+{
+  my $k = shift;
+  my ( $b, $v ) = ( $k->{body}, $k->{ver} // 4 );
+  return "\x9B" . pack( 'N', length $b ) . $b if $v == 6;
+  return "\x9A" . pack( 'N', length $b ) . $b if $v == 5;
+  return "\x99" . pack( 'n', length $b ) . $b;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_uid_frame()                                              #
+#                                                                              #
+# A user ID (0xB4) or user attribute (0xD1) framed for a v4 / v6               #
+# certification: the tag octet, a four-octet length and the body. A v3         #
+# signature hashes the bare body.                                              #
+#------------------------------------------------------------------------------#
+sub _pgp_uid_frame
+{
+  my ( $u, $sigver ) = @_;
+  return $u->{body} if ( $sigver // 4 ) < 4;
+  return ( $u->{tag} == 17 ? "\xD1" : "\xB4" ) . pack( 'N', length $u->{body} ) . $u->{body};
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_pk_verify()                                              #
+#                                                                              #
+# Check a public-key signature over a digest with the key $k: RSA PKCS#1 v1.5, #
+# DSA (digest truncated to the length of q), ECDSA on the NIST and brainpool   #
+# curves, EdDSA (legacy encoding, Ed25519) and native Ed25519 / Ed448, where   #
+# OpenPGP signs the digest itself. Returns 1 / 0, or undef when the algorithm  #
+# or curve is not verifiable here. Dies when a CryptX class is missing (the    #
+# caller reports that).                                                        #
+#------------------------------------------------------------------------------#
+sub _pgp_pk_verify
+{
+  my ( $k, $s, $dg, @sv ) = @_;
+  my ( $a, $pk ) = ( $k->{algo} // 0, $s->{pk} // 0 );
+  my $rsa = sub { $_[0] == 1 || $_[0] == 3 };
+  return 0 unless $pk == $a || ( $rsa->($pk) && $rsa->($a) );
+  if ( $rsa->($a) )
+  {
+    require Crypt::PK::RSA;
+    my $key = Crypt::PK::RSA->new;
+    $key->import_key( { N => unpack( 'H*', _pgp_strip0( $k->{n} ) ), e => unpack( 'H*', _pgp_strip0( $k->{e} ) ) } );
+    my $sig = _pgp_pad( $sv[0], length _pgp_strip0( $k->{n} ) );
+    return 0 unless defined $sig;
+    return $key->verify_hash( $sig, $dg, $PGP_HASH{ $s->{hash} }[1], 'v1.5' ) ? 1 : 0;
+  }
+  if ( $a == 17 )
+  {
+    require Crypt::PK::DSA;
+    my $key = Crypt::PK::DSA->new;
+    $key->import_key( { map { $_ => unpack( 'H*', _pgp_strip0( $k->{$_} ) ) } qw(p q g y) } );
+    my $ql = length _pgp_strip0( $k->{q} );
+    my $h  = length $dg > $ql ? substr( $dg, 0, $ql ) : $dg;
+    return $key->verify_hash( _pgp_der_sig(@sv), $h ) ? 1 : 0;
+  }
+  if ( $a == 19 )
+  {
+    return undef unless ( $k->{cx} // '' ) =~ /^(?:secp|brainpool)/;
+    require Crypt::PK::ECC;
+    my $key = Crypt::PK::ECC->new;
+    $key->import_key_raw( $k->{point}, $k->{cx} );
+    return $key->verify_hash( _pgp_der_sig(@sv), $dg ) ? 1 : 0;
+  }
+  if ( $a == 22 )
+  {
+    return undef unless ( $k->{cx} // '' ) eq 'ed25519';
+    my $pt = $k->{point} // '';
+    return 0 unless length $pt == 33 && substr( $pt, 0, 1 ) eq "\x40";
+    my ( $r, $x ) = ( _pgp_pad( $sv[0], 32 ), _pgp_pad( $sv[1], 32 ) );
+    return 0 unless defined $r && defined $x;
+    require Crypt::PK::Ed25519;
+    my $key = Crypt::PK::Ed25519->new;
+    $key->import_key_raw( substr( $pt, 1 ), 'public' );
+    return $key->verify_message( $r . $x, $dg ) ? 1 : 0;
+  }
+  if ( $a == 27 || $a == 28 )
+  {
+    my $cls = $a == 27 ? 'Crypt::PK::Ed25519' : 'Crypt::PK::Ed448';
+    eval "require $cls; 1" or die "$cls is not available\n";
+    my $key = $cls->new;
+    $key->import_key_raw( $k->{raw}, 'public' );
+    return $key->verify_message( $sv[0], $dg ) ? 1 : 0;
+  }
+  return undef;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_salt_len()                                               #
+#                                                                              #
+# Salt length a v6 signature must carry for its hash algorithm (RFC 9580,      #
+# section 9.5).                                                                #
+#------------------------------------------------------------------------------#
+sub _pgp_salt_len
+{
+  my %l = ( 8 => 16, 9 => 24, 10 => 32, 11 => 16, 12 => 16, 14 => 32 );
+  return $l{ shift // 0 };
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_hash_too_short()                                         #
+#                                                                              #
+# RFC 9580, sections 5.2.3.2 to 5.2.3.5: a DSA signature needs a hash at least #
+# as long as q, an ECDSA or legacy EdDSA signature one at least as long as the #
+# curve (512 bits for NIST P-521), Ed25519 at least 256 bits and Ed448 at      #
+# least 512 bits; a verifier rejects a shorter one. Returns the reason, or     #
+# undef when the hash is long enough or the rule does not apply.               #
+#------------------------------------------------------------------------------#
+sub _pgp_hash_too_short
+{
+  my ( $s, $k ) = @_;
+  my $hb = $PGP_HASH_BITS{ $s->{hash} // 0 } or return undef;
+  my $a  = $k->{algo} // 0;
+  my $kb = $k->{bits} // 0;
+  my $need = $a == 17 ? ( $k->{qbits} // 0 )
+           : $a == 19 ? ( $kb == 521 ? 512 : $kb )
+           : $a == 22 ? ( $kb == 255 ? 256 : $kb == 448 ? 512 : 0 )
+           : $a == 27 ? 256
+           : $a == 28 ? 512
+           :            0;
+  return undef unless $need && $hb < $need;
+  my $hn = $PGP_HASH{ $s->{hash} }[0];
+  return "the $hn hash ($hb bits) is shorter than this key requires ($need bits)";
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_weak_hash_text()                                         #
+#                                                                              #
+# One sentence on why a weak signature hash (MD5, SHA-1, RIPEMD-160) is weak,  #
+# shared by the key notes and the signature notes.                             #
+#------------------------------------------------------------------------------#
+sub _pgp_weak_hash_text
+{
+  my $h = shift // 0;
+  return 'MD5 collisions can be computed in seconds, so two different documents can carry the same signature.' if $h == 1;
+  return 'SHA-1 has practical chosen-prefix collisions (2020), so two different documents can be prepared to carry the same signature.' if $h == 2;
+  return 'RIPEMD-160 gives at most 80-bit collision resistance, below the 112-bit floor, and is deprecated.' if $h == 3;
+  return 'This hash no longer gives adequate collision resistance.';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_verify()                                                 #
+#                                                                              #
+# Verify signature $s made by key $signer over the framed material $data (key, #
+# user ID and/or subkey frames). The digest covers the v6 salt, the material,  #
+# the signature's hashed part and the version trailer; its first two octets    #
+# must match the stored hash prefix. Returns ( 1, '' ) when valid, ( 0, $why ) #
+# when invalid, ( undef, $why ) when it cannot be checked (v5 signatures, an   #
+# unsupported hash or algorithm, a missing CryptX class).                      #
+#------------------------------------------------------------------------------#
+sub _pgp_verify
+{
+  my ( $s, $signer, $data ) = @_;
+  return ( 0, $s->{err} ) if $s->{err};
+  return ( 0, 'unknown critical subpacket' ) if $s->{unknown_crit};
+  return ( undef, 'v5 (LibrePGP) signatures are not checked' ) if $s->{ver} == 5;
+  return ( undef, 'the signing key could not be read' ) if !$signer || $signer->{err};
+  # RFC 9580, section 5.2.5: a signature whose version does not fit the key is
+  # malformed (a version 6 key makes version 6 signatures only, and only it).
+  my $kv = $signer->{ver} // 0;
+  return ( 0, "a version $s->{ver} signature cannot come from a version $kv key" )
+      if ( $kv == 6 ) != ( $s->{ver} == 6 );
+  return ( 0, 'the legacy EdDSA algorithm is not allowed in a version 6 signature' ) if $s->{ver} == 6 && ( $s->{pk} // 0 ) == 22;
+  # section 5.2.3.11: the creation time must be in the hashed area
+  return ( 0, 'no signature creation time in the hashed area' ) if $s->{ver} >= 4 && !defined $s->{created};
+  my $h = $PGP_HASH{ $s->{hash} // 0 }
+      or return ( undef, 'hash algorithm ' . ( $s->{hash} // '?' ) . ' is not supported' );
+  my $short = _pgp_hash_too_short( $s, $signer );
+  return ( 0, $short ) if defined $short;
+  my $ctx = eval { require Crypt::Digest; Crypt::Digest->new( $h->[1] ) }
+      or return ( undef, "$h->[0] is not available" );
+  if ( $s->{ver} == 6 )
+  {
+    my $want = _pgp_salt_len( $s->{hash} );
+    return ( 0, 'salt length does not match the hash algorithm' )
+        unless defined $want && length( $s->{salt} // '' ) == $want;
+    $ctx->add( $s->{salt} );
+  }
+  $ctx->add($data);
+  $ctx->add( $s->{hashed_part} );
+  $ctx->add( chr( $s->{ver} ) . "\xFF" . pack( 'N', length $s->{hashed_part} ) ) if $s->{ver} >= 4;
+  my $dg = $ctx->digest;
+  return ( 0, 'hash prefix does not match' ) unless substr( $dg, 0, 2 ) eq ( $s->{left16} // '' );
+  my @sv = _pgp_sig_values($s);
+  return ( undef, 'signatures of this algorithm are not checked' ) unless @sv;
+  my $ok = eval { _pgp_pk_verify( $signer, $s, $dg, @sv ) };
+  if ($@) { ( my $e = $@ ) =~ s/\s+at .*//s; return ( undef, "could not be checked ($e)" ); }
+  return ( undef, 'signatures of this algorithm or curve are not checked' ) unless defined $ok;
+  return $ok ? ( 1, '' ) : ( 0, 'signature does not verify' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_uid_text()                                               #
+#                                                                              #
+# UTF-8 user ID text for display: control characters replaced, bytes kept as   #
+# they are (the page is UTF-8).                                                #
+#------------------------------------------------------------------------------#
+sub _pgp_uid_text
+{
+  my $t = shift // '';
+  $t =~ s/[\x00-\x1F\x7F]/?/g;
+  return $t;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_attr_text()                                              #
+#                                                                              #
+# Label of a user attribute packet: a photo ID (with its image format and      #
+# size) or a generic attribute.                                                #
+#------------------------------------------------------------------------------#
+sub _pgp_attr_text
+{
+  my $b = shift // '';
+  my @sp = _pgp_subpackets( $b, 0 );
+  if ( @sp && $sp[0]{type} == 1 && length $sp[0]{data} >= 16 )
+  {
+    my $enc = ord substr( $sp[0]{data}, 3, 1 );
+    return 'Photo ID (' . ( $enc == 1 ? 'JPEG' : "image format $enc" ) . ', '
+         . ( length( $sp[0]{data} ) - 16 ) . ' bytes)';
+  }
+  return 'User attribute (' . length($b) . ' bytes)';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_group()                                                  #
+#                                                                              #
+# Group the packets of one OpenPGP stream into transferable public keys: each  #
+# public-key packet starts a key; the signatures that follow belong to the key #
+# itself (direct-key and key-revocation signatures), to the last user ID or    #
+# user attribute, or to the last subkey. Returns ( \@keys, $error ), where     #
+# $error is 'secret' for a secret-key packet (the viewer refuses those).       #
+#------------------------------------------------------------------------------#
+sub _pgp_group
+{
+  my ($pk) = @_;
+  my ( @keys, $cur, $ctx );
+  for my $p (@$pk)
+  {
+    my $t = $p->{tag};
+    return ( undef, 'secret' ) if $t == 5 || $t == 7;
+    if ( $t == 6 )
+    {
+      $cur = { primary => _pgp_parse_key( $p->{body}, 6 ), direct => [], uids => [],
+               subs => [], packets => [ $p ], other => [] };
+      push @keys, $cur;
+      $ctx = $cur->{direct};
+      next;
+    }
+    next unless $cur;
+    push @{ $cur->{packets} }, $p;
+    if ( $t == 13 || $t == 17 )
+    {
+      my $u = { tag => $t, body => $p->{body}, sigs => [] };
+      $u->{text} = $t == 13 ? _pgp_uid_text( $p->{body} ) : _pgp_attr_text( $p->{body} );
+      push @{ $cur->{uids} }, $u;
+      $ctx = $u->{sigs};
+    }
+    elsif ( $t == 14 )
+    {
+      my $sk = _pgp_parse_key( $p->{body}, 14 );
+      $sk->{sigs} = [];
+      push @{ $cur->{subs} }, $sk;
+      $ctx = $sk->{sigs};
+    }
+    elsif ( $t == 2 )
+    {
+      my $s = _pgp_parse_sig( $p->{body} );
+      $p->{sig} = $s;
+      push @$ctx, $s;
+    }
+    elsif ( $t == 10 || $t == 12 || $t == 21 ) { }    # marker, trust, padding
+    else { push @{ $cur->{other} }, $t; }
+  }
+  return ( \@keys, undef );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_latest()                                                 #
+#                                                                              #
+# The newest of a list of signatures, by creation time.                        #
+#------------------------------------------------------------------------------#
+sub _pgp_latest
+{
+  my @s = sort { ( $b->{created} // 0 ) <=> ( $a->{created} // 0 ) } grep { defined } @_;
+  return $s[0];
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_usage()                                                  #
+#                                                                              #
+# Usage of a key from its key-flags octets: ( text, inferred ). Without key    #
+# flags the usage is inferred from the algorithm, the way GnuPG does it (a     #
+# sign-capable primary key certifies, signs and authenticates).                #
+#------------------------------------------------------------------------------#
+sub _pgp_usage
+{
+  my ( $flags, $algo, $primary ) = @_;
+  my @u;
+  if ( defined $flags && length $flags )
+  {
+    my $f  = ord substr( $flags, 0, 1 );
+    my $f2 = length $flags > 1 ? ord substr( $flags, 1, 1 ) : 0;
+    push @u, 'Certify'      if $f & 0x01;
+    push @u, 'Sign'         if $f & 0x02;
+    push @u, 'Encrypt'      if $f & 0x0C;
+    push @u, 'Authenticate' if $f & 0x20;
+    push @u, 'Restricted encryption' if $f2 & 0x04;
+    push @u, 'Timestamping' if $f2 & 0x08;
+    return ( @u ? join( ', ', @u ) : 'none', 0 );
+  }
+  my %can = ( 1 => 'SE', 2 => 'E', 3 => 'S', 16 => 'E', 17 => 'S', 18 => 'E', 19 => 'S',
+              20 => 'SE', 22 => 'S', 25 => 'E', 26 => 'E', 27 => 'S', 28 => 'S' );
+  my $c = $can{ $algo // 0 } // '';
+  if ( $c =~ /S/ ) { push @u, $primary ? ( 'Certify', 'Sign', 'Authenticate' ) : ('Sign'); }
+  push @u, 'Encrypt' if $c =~ /E/;
+  return ( @u ? join( ', ', @u ) : 'none', 1 );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_key_rating()                                             #
+#                                                                              #
+# Strength rating of an OpenPGP key: ( tier, security bits, note ). RSA uses   #
+# the thresholds of the SSH key rating; DSA and ElGamal are weak below 2048    #
+# bits and legacy above (RFC 9580 deprecates both for new keys); the NIST,     #
+# brainpool and Curve25519 / Curve448 families are good; v3 keys are weak.     #
+#------------------------------------------------------------------------------#
+sub _pgp_key_rating
+{
+  my $k = shift;
+  my ( $a, $b ) = ( $k->{algo} // 0, $k->{bits} // 0 );
+  return ( 'none', 0, 'the key could not be read' ) if $k->{err};
+  return ( 'weak', 0, 'v3 keys are obsolete (MD5 fingerprint)' ) if ( $k->{ver} // 4 ) < 4;
+  if ( $a == 1 || $a == 2 || $a == 3 )
+  {
+    return ( 'good', 256, '' ) if $b >= 15360;
+    return ( 'good', 192, '' ) if $b >= 7680;
+    return ( 'good', 128, 'meets the 128-bit target' ) if $b >= 3072;
+    return ( 'legacy', 112, 'below 128-bit; plan to replace' ) if $b >= 2048;
+    return ( 'weak', $b >= 1024 ? 80 : 0, 'RSA below 2048 bits' );
+  }
+  if ( $a == 17 )
+  {
+    return ( 'weak', $b >= 1024 ? 80 : 0, 'DSA is deprecated for new keys' ) if $b < 2048;
+    return ( 'legacy', $b >= 3072 ? 128 : 112, 'DSA is deprecated for new keys' );
+  }
+  if ( $a == 16 || $a == 20 )
+  {
+    return ( 'weak', $b >= 1024 ? 80 : 0, 'ElGamal below 2048 bits' ) if $b < 2048;
+    return ( 'legacy', $b >= 3072 ? 128 : 112, 'ElGamal is deprecated for new keys' );
+  }
+  if ( $a == 18 || $a == 19 || $a == 22 )
+  {
+    return ( 'none', 0, 'unknown curve' ) unless $k->{cx};
+    my %sec = ( 255 => 128, 256 => 128, 384 => 192, 448 => 224, 512 => 256, 521 => 256 );
+    return ( 'good', $sec{$b} // 0, '' );
+  }
+  return ( 'good', 128, '' ) if $a == 25 || $a == 27;
+  return ( 'good', 224, '' ) if $a == 26 || $a == 28;
+  return ( 'none', 0, 'unknown algorithm' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_hash_rating()                                            #
+#                                                                              #
+# Rating of a signature hash algorithm: MD5, SHA-1 and RIPEMD-160 are weak,    #
+# SHA-224 is legacy, SHA-256 and stronger and SHA-3 are good.                  #
+#------------------------------------------------------------------------------#
+sub _pgp_hash_rating
+{
+  my $h = shift // 0;
+  return 'weak'   if $h == 1 || $h == 2 || $h == 3;
+  return 'legacy' if $h == 11;
+  return $PGP_HASH{$h} ? 'good' : 'none';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_alg_long()                                               #
+#                                                                              #
+# Long algorithm description of a key for the result table, e.g. "DSA (17),    #
+# 1024-bit", "ECDH (18), Curve25519" or "Ed25519 (27)".                        #
+#------------------------------------------------------------------------------#
+sub _pgp_alg_long
+{
+  my $k = shift;
+  my $a = $k->{algo} // 0;
+  my $n = ( $PGP_PK_ALGO{$a} // 'unknown algorithm' ) . " ($a)";
+  return "$n, $k->{bits}-bit" if ( $a <= 3 || $a == 16 || $a == 17 || $a == 20 ) && $k->{bits};
+  return "$n, $k->{curve}" if ( $a == 18 || $a == 19 || $a == 22 ) && $k->{curve};
+  return $n;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_alg_short()                                              #
+#                                                                              #
+# Short algorithm description of a key for tables and notes, e.g. "DSA         #
+# 1024-bit", "ElGamal 2048-bit", "Ed25519", "Cv25519" or "NIST P-256".         #
+#------------------------------------------------------------------------------#
+sub _pgp_alg_short
+{
+  my $k = shift;
+  my $a = $k->{algo} // 0;
+  return "RSA $k->{bits}-bit"     if $a >= 1 && $a <= 3;
+  return "DSA $k->{bits}-bit"     if $a == 17;
+  return "ElGamal $k->{bits}-bit" if $a == 16 || $a == 20;
+  if ( $a == 18 || $a == 19 || $a == 22 )
+  {
+    my $c = $k->{curve} // '?';
+    return 'Cv25519' if $c eq 'Curve25519';
+    return $a == 19 ? "ECDSA $c" : $a == 18 ? "ECDH $c" : $c;
+  }
+  return $PGP_PK_ALGO{$a} // "algorithm $a";
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_fp_text()                                                #
+#                                                                              #
+# A fingerprint as upper-case hex in groups of four, with a double space at    #
+# the half (the GnuPG layout).                                                 #
+#------------------------------------------------------------------------------#
+sub _pgp_fp_text
+{
+  my $h = uc unpack 'H*', ( shift // '' );
+  my @g = $h =~ /(.{1,4})/g;
+  return '' unless @g;
+  my $half = int( @g / 2 );
+  return join( ' ', @g[ 0 .. $half - 1 ] ) . '  ' . join( ' ', @g[ $half .. $#g ] );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_hex()                                                    #
+#                                                                              #
+# Key ID (or any short binary ID) as upper-case hex.                           #
+#------------------------------------------------------------------------------#
+sub _pgp_hex { return uc unpack 'H*', ( shift // '' ); }
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_date()                                                   #
+#                                                                              #
+# Epoch seconds as YYYY-MM-DD (UTC).                                           #
+#------------------------------------------------------------------------------#
+sub _pgp_date
+{
+  my $t = shift;
+  return '' unless defined $t;
+  my @g = gmtime $t;
+  return sprintf '%04d-%02d-%02d', $g[5] + 1900, $g[4] + 1, $g[3];
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_datetime()                                               #
+#                                                                              #
+# Epoch seconds as YYYY-MM-DD hh:mm:ss UTC.                                    #
+#------------------------------------------------------------------------------#
+sub _pgp_datetime
+{
+  my $t = shift;
+  return '' unless defined $t;
+  my @g = gmtime $t;
+  return sprintf '%04d-%02d-%02d %02d:%02d:%02d UTC', $g[5] + 1900, $g[4] + 1, $g[3], @g[ 2, 1, 0 ];
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_sig_label()                                              #
+#                                                                              #
+# Short description of a signature for the notes and the packet table: its     #
+# type name and code, e.g. "subkey binding (0x18)".                            #
+#------------------------------------------------------------------------------#
+sub _pgp_sig_label
+{
+  my $s = shift;
+  my $t = $s->{type} // 0;
+  return ( $PGP_SIGTYPE{$t} // 'signature' ) . sprintf( ' (0x%02X)', $t );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_evaluate()                                               #
+#                                                                              #
+# Evaluate one grouped key: verify every self-signature, then derive the       #
+# effective properties the way RFC 9580 describes them - user-ID validity and  #
+# revocation, the primary user ID, key flags, expiry and preferences (v6: from #
+# the direct-key signature; v4: from the primary user ID's newest              #
+# self-certification, falling back to a direct-key signature), key revocation, #
+# and for each subkey its newest valid binding with flags, expiry, revocation  #
+# and, for a signing subkey, the embedded primary-key binding (back-signature) #
+# checked with the subkey. Certifications by other keys are collected          #
+# unverified.                                                                  #
+#------------------------------------------------------------------------------#
+sub _pgp_evaluate
+{
+  my ( $key, $now ) = @_;
+  $now //= time;
+  my $P = $key->{primary};
+  return $key if $P->{err};
+  my $fP = _pgp_key_frame($P);
+  my $is_self = sub {
+    my $s = shift;
+    return 1 if defined $s->{issuer_fp} && $s->{issuer_fp} eq $P->{fp};
+    return 1 if defined $s->{issuer} && $s->{issuer} eq $P->{keyid};
+    return ( !defined $s->{issuer} && !defined $s->{issuer_fp} ) ? 2 : 0;
+  };
+  my $check = sub {
+    my ( $s, $data, $signer ) = @_;
+    my ( $ok, $why ) = _pgp_verify( $s, $signer, $data );
+    $s->{ok}  = $ok;
+    $s->{why} = $why;
+    $s->{self} = 1;
+  };
+  my $sig_live = sub { my $s = shift; !( $s->{sig_exp} && $now > ( $s->{created} // 0 ) + $s->{sig_exp} ) };
+
+  for my $s ( @{ $key->{direct} } )
+  {
+    my $me = $is_self->($s);
+    next unless $me;
+    $check->( $s, $fP, $P );
+    delete $s->{self} if $me == 2 && !$s->{ok};
+  }
+
+  for my $u ( @{ $key->{uids} } )
+  {
+    $u->{third} = [];
+    for my $s ( @{ $u->{sigs} } )
+    {
+      my $me = $is_self->($s);
+      if ($me) { $check->( $s, $fP . _pgp_uid_frame( $u, $s->{ver} ), $P ); }
+      if ( !$me || ( $me == 2 && !$s->{ok} ) ) { delete $s->{self}; push @{ $u->{third} }, $s; }
+    }
+    my @self = grep { $_->{self} } @{ $u->{sigs} };
+    $u->{self} = _pgp_latest( grep { $_->{ok} && $_->{type} >= 0x10 && $_->{type} <= 0x13 && $sig_live->($_) } @self );
+    my $rev = _pgp_latest( grep { $_->{ok} && $_->{type} == 0x30 } @self );
+    $u->{revoked} = $rev if $rev && ( !$u->{self} || ( $rev->{created} // 0 ) >= ( $u->{self}{created} // 0 ) );
+    $u->{bad}   = [ grep { defined $_->{ok} && !$_->{ok} } @self ];
+    $u->{valid} = ( $u->{self} && !$u->{revoked} ) ? 1 : 0;
+  }
+
+  my $dk  = _pgp_latest( grep { $_->{self} && $_->{ok} && $_->{type} == 0x1F && $sig_live->($_) } @{ $key->{direct} } );
+  my $rev = _pgp_latest( grep { $_->{self} && $_->{ok} && $_->{type} == 0x20 } @{ $key->{direct} } );
+  $key->{revoked} = $rev;
+  my @valid = grep { $_->{valid} } @{ $key->{uids} };
+  my ($pu) = sort { ( $b->{self}{created} // 0 ) <=> ( $a->{self}{created} // 0 ) }
+             grep { $_->{self}{primary_uid} && $_->{tag} == 13 } @valid;
+  $pu ||= ( grep { $_->{tag} == 13 } @valid )[0] || $valid[0];
+  $key->{primary_uid} = $pu;
+  my @order = ( $P->{ver} // 4 ) >= 6 ? ( $dk, $pu && $pu->{self} ) : ( $pu && $pu->{self}, $dk );
+  @order = grep { $_ } @order;
+  $key->{source_sig} = $order[0];
+  for my $f (qw(key_exp flags pref_sym pref_hash pref_comp pref_aead features ks_prefs pref_ks))
+  {
+    for my $s (@order) { if ( defined $s->{$f} ) { $key->{$f} = $s->{$f}; last; } }
+  }
+  $key->{certified} = @order ? 1 : 0;
+  $key->{expires}   = $key->{key_exp} ? ( $P->{created} // 0 ) + $key->{key_exp} : undef;
+  $key->{expired}   = ( $key->{expires} && $now > $key->{expires} ) ? 1 : 0;
+  ( $key->{usage}, $key->{usage_inferred} ) = _pgp_usage( $key->{flags}, $P->{algo}, 1 );
+
+  for my $sk ( @{ $key->{subs} } )
+  {
+    next if $sk->{err};
+    my $fS = _pgp_key_frame($sk);
+    for my $s ( @{ $sk->{sigs} } )
+    {
+      my $me = $is_self->($s);
+      next unless $me;
+      $check->( $s, $fP . $fS, $P );
+      delete $s->{self} if $me == 2 && !$s->{ok};
+    }
+    my @self = grep { $_->{self} } @{ $sk->{sigs} };
+    $sk->{binding} = _pgp_latest( grep { $_->{ok} && $_->{type} == 0x18 && $sig_live->($_) } @self );
+    $sk->{revoked} = _pgp_latest( grep { $_->{ok} && $_->{type} == 0x28 } @self );
+    $sk->{bad}     = [ grep { defined $_->{ok} && !$_->{ok} } @self ];
+    if ( my $bs = $sk->{binding} )
+    {
+      $sk->{flags}   = $bs->{flags};
+      $sk->{expires} = $bs->{key_exp} ? ( $sk->{created} // 0 ) + $bs->{key_exp} : undef;
+      my $signs = defined $bs->{flags} && length $bs->{flags} && ( ord( $bs->{flags} ) & 0x03 );
+      if ($signs)
+      {
+        $sk->{needs_back} = 1;
+        if ( defined $bs->{embedded} )
+        {
+          my $e = _pgp_parse_sig( $bs->{embedded} );
+          if ( !$e->{err} && ( $e->{type} // 0 ) == 0x19 )
+          {
+            my ( $ok, $why ) = _pgp_verify( $e, $sk, $fP . $fS );
+            ( $sk->{back}, $sk->{back_why} ) = ( $ok, $why );
+          }
+          else { ( $sk->{back}, $sk->{back_why} ) = ( 0, 'the embedded signature is not a primary-key binding' ); }
+        }
+        else { ( $sk->{back}, $sk->{back_why} ) = ( 0, 'missing' ); }
+      }
+    }
+    $sk->{expired} = ( $sk->{expires} && $now > $sk->{expires} ) ? 1 : 0;
+    ( $sk->{usage}, $sk->{usage_inferred} ) = _pgp_usage( $sk->{flags}, $sk->{algo}, 0 );
+  }
+  return $key;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_self_sigs()                                              #
+#                                                                              #
+# All self-signatures of an evaluated key with a label naming what each one    #
+# covers.                                                                      #
+#------------------------------------------------------------------------------#
+sub _pgp_self_sigs
+{
+  my $key = shift;
+  my @out;
+  push @out, map { [ 'Key: ' . _pgp_sig_label($_), $_ ] } grep { $_->{self} } @{ $key->{direct} };
+  for my $u ( @{ $key->{uids} } )
+  {
+    push @out, map { [ ( $u->{tag} == 13 ? 'User ID' : 'User attribute' ) . ' "' . $u->{text} . '": ' . _pgp_sig_label($_), $_ ] }
+               grep { $_->{self} } @{ $u->{sigs} };
+  }
+  for my $sk ( @{ $key->{subs} } )
+  {
+    push @out, map { [ 'Subkey ' . _pgp_hex( $sk->{keyid} ) . ': ' . _pgp_sig_label($_), $_ ] }
+               grep { $_->{self} } @{ $sk->{sigs} || [] };
+  }
+  return @out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_assessment()                                             #
+#                                                                              #
+# The assessment model of an evaluated key: ( verdict tier, verdict label,     #
+# dimensions ). Each dimension is [ label, tier or status, detail ]; the worst #
+# rating decides the verdict, and a revoked or expired key says so instead.    #
+#------------------------------------------------------------------------------#
+sub _pgp_assessment
+{
+  my $key = shift;
+  my $P   = $key->{primary};
+  my %rank = ( good => 0, none => 0, legacy => 1, weak => 2 );
+  my $worst = 'good';
+  my $bump  = sub { my $t = shift; $worst = $t if ( $rank{$t} // 0 ) > ( $rank{$worst} // 0 ); };
+  my @dims;
+
+  my ($pt) = _pgp_key_rating($P);
+  push @dims, [ 'Primary key', $pt, _pgp_alg_short($P) ];
+  $bump->($pt);
+
+  my @ss     = map { $_->[1] } _pgp_self_sigs($key);
+  my @chk    = grep { defined $_->{ok} } @ss;
+  my @good   = grep { $_->{ok} } @chk;
+  my %hashes = map { $_->{hash} => 1 } @ss;
+  my $ht = 'good';
+  for my $h ( keys %hashes ) { my $r = _pgp_hash_rating($h); $ht = $r if ( $rank{$r} // 0 ) > ( $rank{$ht} // 0 ); }
+  $ht = 'weak' if @chk > @good;
+  my $hn = join '/', map { $PGP_HASH{$_} ? $PGP_HASH{$_}[0] : "hash $_" } sort { $a <=> $b } keys %hashes;
+  push @dims, [ 'Self-signatures', $ht, ( $hn || 'none' ) . ', ' . scalar(@good) . ' of ' . scalar(@ss) . ' valid' ];
+  $bump->($ht);
+
+  for my $role ( [ 'Encryption subkey', qr/Encrypt/ ], [ 'Signing subkey', qr/Sign/ ] )
+  {
+    my @sk = grep { !$_->{err} && !$_->{revoked} && ( $_->{usage} // '' ) =~ $role->[1] } @{ $key->{subs} };
+    next unless @sk;
+    my ( $wt, $wk ) = ( 'good', $sk[0] );
+    for my $s (@sk) { my ($t) = _pgp_key_rating($s); ( $wt, $wk ) = ( $t, $s ) if ( $rank{$t} // 0 ) > ( $rank{$wt} // 0 ); }
+    if ( $role->[0] eq 'Signing subkey' && grep { $_->{needs_back} && !$_->{back} } @sk ) { $wt = 'weak'; }
+    push @dims, [ $role->[0], $wt, _pgp_alg_short($wk) ];
+    $bump->($wt);
+  }
+
+  if ( my $ps = $key->{pref_sym} )
+  {
+    my $aes = grep { $_ >= 7 && $_ <= 13 } @$ps;
+    my $t   = $aes ? 'good' : 'weak';
+    push @dims, [ 'Cipher preferences', $t, $aes ? join( ', ', map { $PGP_SYM{$_} // "id $_" } grep { $_ >= 7 && $_ <= 13 } @$ps ) : 'no AES' ];
+    $bump->($t);
+  }
+
+  my $st = $key->{revoked} ? 'revoked' : $key->{expired} ? 'expired' : !$key->{certified} ? 'not certified' : 'valid';
+  my $ex = $key->{expires} ? 'expires ' . _pgp_date( $key->{expires} ) : 'no expiry';
+  push @dims, [ 'Status', $st, $st eq 'valid' ? $ex : $key->{expired} ? 'expired ' . _pgp_date( $key->{expires} ) : '' ];
+
+  my $label;
+  if    ( $key->{revoked} )    { $label = 'REVOKED - do not use this key'; $worst = 'weak'; }
+  elsif ( $key->{expired} )    { $label = 'EXPIRED - this key is no longer valid'; $worst = 'weak'; }
+  elsif ( !$key->{certified} ) { $label = 'NOT VALID - no valid self-signature'; $worst = 'weak'; }
+  else
+  {
+    $label = $worst eq 'weak' ? 'WEAK - replace this key'
+           : $worst eq 'legacy' ? 'LEGACY - plan to replace this key'
+           : 'GOOD';
+  }
+  return ( $worst, $label, \@dims );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_issues()                                                 #
+#                                                                              #
+# The grouped security notes of an evaluated key, in the structure             #
+# _issue_notes_section and the PDF reports share: weak or legacy key           #
+# algorithms and sizes, weak signature hashes, self-signatures that do not     #
+# verify, signing subkeys without a back-signature, cipher preferences without #
+# AES, obsolete v3 keys, and a missing expiry, key flags or features           #
+# subpacket.                                                                   #
+#------------------------------------------------------------------------------#
+sub _pgp_issues
+{
+  my $key = shift;
+  my $P   = $key->{primary};
+  return () if $P->{err};
+  my $rfc  = [ 'RFC 9580, OpenPGP', 'https://www.rfc-editor.org/rfc/rfc9580' ];
+  my $nist = [ 'NIST SP 800-57 Part 1 Rev. 5', 'https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-57pt1r5.pdf' ];
+  my @keys = ( [ 'primary key', $P ], map { [ 'subkey', $_ ] } grep { !$_->{err} && !$_->{revoked} } @{ $key->{subs} } );
+  my ( @weak, @legacy, @v3 );
+  for my $e (@keys)
+  {
+    my ( $role, $k ) = @$e;
+    if ( ( $k->{ver} // 4 ) < 4 ) { push @v3, $e; next; }
+    my ( $t, $bits ) = _pgp_key_rating($k);
+    my $id = ( $role eq 'primary key' ? 'Primary key ' : 'Subkey ' ) . _pgp_hex( $k->{keyid} ) . ' (' . _pgp_alg_short($k) . ')';
+    push @weak,   [ $role, $k, $id, $bits ] if $t eq 'weak';
+    push @legacy, [ $role, $k, $id, $bits ] if $t eq 'legacy';
+  }
+  my @out;
+  if (@v3)
+  {
+    push @out, { sev => 'weak', title => 'Obsolete v3 key',
+      desc => 'Version 3 keys date from PGP 2: their fingerprint is an MD5 hash and their key ID can be forged. RFC 9580 forbids creating them.',
+      affected => [ map { ucfirst( $_->[0] ) . ' ' . _pgp_hex( $_->[1]{keyid} ) } @v3 ],
+      sol => 'Create a new key (Ed25519 with a Cv25519 encryption subkey, or RSA 3072-bit or more) and move to it.',
+      refs => [$rfc] };
+  }
+  if (@weak)
+  {
+    my $one   = @weak == 1 ? $weak[0] : undef;
+    my $title = $one ? _pgp_short_bits_title( $one->[1], $one->[0] ) : 'Keys below the 112-bit security floor';
+    my $dsa   = grep { ( $_->[1]{algo} // 0 ) == 17 } @weak;
+    my $desc  = $one && $one->[3]
+      ? "A key of this size gives about $one->[3]-bit security, below today's floor of 112 bits."
+      : 'These keys give less than 112-bit security, the floor for keys in use today.';
+    $desc .= ' RFC 9580 deprecates DSA: such keys must not be generated or used to sign or verify.' if $dsa;
+    push @out, { sev => 'weak', title => $title, desc => $desc,
+      affected => [ map { $_->[2] } @weak ],
+      sol => 'Create a new key (Ed25519 for certify/sign with a Cv25519 encryption subkey, or RSA 3072-bit or more), move to it, and publish a revocation for this key once your correspondents have switched.',
+      refs => [ $rfc, $nist ] };
+  }
+  my @ss = _pgp_self_sigs($key);
+  my %wh;
+  for my $e (@ss) { my $h = $e->[1]{hash} // 0; push @{ $wh{$h} }, $e->[0] if _pgp_hash_rating($h) eq 'weak'; }
+  if (%wh)
+  {
+    my @names = map { $PGP_HASH{$_} ? $PGP_HASH{$_}[0] : "hash $_" } sort { $a <=> $b } keys %wh;
+    push @out, { sev => 'weak', title => join( '/', @names ) . ' self-signatures',
+      desc => join( ' ', map { _pgp_weak_hash_text($_) } sort { $a <=> $b } keys %wh )
+            . ' RFC 9580 (section 9.5) forbids creating such signatures and tells implementations not to validate recent ones, so some reject a key that depends on them.',
+      affected => [ map { @{ $wh{$_} } } sort { $a <=> $b } keys %wh ],
+      sol => ( ( $P->{algo} // 0 ) == 17 && ( $P->{bits} // 0 ) < 2048 )
+           ? 'Replace the key; re-signing a 1024-bit DSA key with a longer hash does not fix its key size.'
+           : 'Re-create the self-signatures with SHA-256 or stronger (a current GnuPG does this when you change the expiry date), or move to a new key.',
+      refs => [ [ 'Leurent & Peyrin, SHA-1 is a Shambles', 'https://sha-mbles.github.io/' ], $rfc ] };
+  }
+  my @bad = grep { defined $_->[1]{ok} && !$_->[1]{ok} } @ss;
+  if (@bad)
+  {
+    push @out, { sev => 'weak', title => 'Self-signatures that do not verify',
+      desc => 'A user ID or subkey whose self-signature does not verify was not bound by the key holder or has been altered. It is ignored for the key\'s properties.',
+      affected => [ map { $_->[0] . ' - ' . ( $_->[1]{why} || 'invalid' ) } @bad ],
+      sol => 'Obtain the key again from its owner or a trusted source; do not rely on the affected user IDs or subkeys.',
+      refs => [$rfc] };
+  }
+  my @nb = grep { $_->{needs_back} && !$_->{back} } @{ $key->{subs} };
+  if (@nb)
+  {
+    push @out, { sev => 'weak', title => 'Signing subkey without a valid back-signature',
+      desc => 'A signing subkey must carry a primary-key binding signature made by the subkey itself. Without it, anyone can attach another person\'s signing key to their own key and claim its signatures.',
+      affected => [ map { 'Subkey ' . _pgp_hex( $_->{keyid} ) . ' (' . _pgp_alg_short($_) . '): ' . ( $_->{back_why} || 'invalid' ) } @nb ],
+      sol => 'Re-create the subkey binding with a current OpenPGP implementation, which embeds the back-signature.',
+      refs => [$rfc] };
+  }
+  if ( my $ps = $key->{pref_sym} )
+  {
+    unless ( grep { $_ >= 7 && $_ <= 13 } @$ps )
+    {
+      my $list = join ', ', map { $PGP_SYM{$_} // "id $_" } @$ps;
+      push @out, { sev => 'weak', title => 'Cipher preferences without AES',
+        desc => "The key prefers $list. A sender that follows the preferences encrypts with one of them; IDEA, 3DES, CAST5 and Blowfish are 64-bit block ciphers.",
+        affected => [ "Preferred symmetric algorithms: $list" ],
+        sol => 'Put AES256, AES192 and AES128 first (gpg --edit-key <id>, then setpref), or use a new key.',
+        refs => [ [ 'Bhargavan & Leurent, Sweet32', 'https://sweet32.info/' ] ] };
+    }
+  }
+  if (@legacy)
+  {
+    my $one   = @legacy == 1 ? $legacy[0] : undef;
+    my $elg   = grep { ( $_->[1]{algo} // 0 ) == 16 || ( $_->[1]{algo} // 0 ) == 20 } @legacy;
+    my $title = $one
+      ? 'Legacy ' . ( ( $one->[1]{algo} // 0 ) == 16 ? 'ElGamal' : _pgp_alg_short( $one->[1] ) ) . ' ' . ( ( $one->[1]{usage} // '' ) =~ /Encrypt/ && $one->[0] eq 'subkey' ? 'encryption subkey' : $one->[0] )
+      : 'Legacy key algorithms or sizes';
+    push @out, { sev => 'warn', title => $title,
+      desc => join( ' ',
+              ( ( grep { ( $_->[3] // 0 ) < 128 } @legacy ) ? 'Keys of this size still give about 112-bit security but are below the 128-bit target.' : () ),
+              ( $elg ? 'RFC 9580 deprecates ElGamal: such keys must not be generated or encrypted to.' : () ),
+              ( ( grep { ( $_->[1]{algo} // 0 ) == 17 } @legacy ) ? 'RFC 9580 deprecates DSA: such keys must not be generated or used to sign or verify.' : () ) ),
+      affected => [ map { $_->[2] } @legacy ],
+      sol => 'Use Ed25519 / Cv25519 (or RSA 3072-bit and more) when the key is next replaced.',
+      refs => [$rfc] };
+  }
+  my @miss;
+  push @miss, 'expiry'    unless $key->{expires} || $key->{revoked};
+  push @miss, 'key flags' unless defined $key->{flags};
+  push @miss, 'features'  unless defined $key->{features};
+  if ( @miss && $key->{certified} )
+  {
+    my $title = 'No ' . ( @miss == 1 ? $miss[0] : join( ', ', @miss[ 0 .. $#miss - 1 ] ) . ' or ' . $miss[-1] );
+    $title = 'No expiry date' if "@miss" eq 'expiry';
+    my @d;
+    push @d, 'The key does not expire, so a lost key stays valid for everyone who holds a copy.' if grep { $_ eq 'expiry' } @miss;
+    push @d, 'Without a key-flags subpacket, other implementations infer the usage from the algorithm.' if grep { $_ eq 'key flags' } @miss;
+    push @d, 'Without a features subpacket, the key does not tell senders that it supports integrity-protected encryption.' if grep { $_ eq 'features' } @miss;
+    push @out, { sev => 'warn', title => $title, desc => join( ' ', @d ),
+      affected => [ 'Primary key ' . _pgp_hex( $P->{keyid} ) ],
+      sol => 'Set an expiry (for example two years) and extend it when needed; a current GnuPG writes key flags and features with every new self-signature.',
+      refs => [$rfc] };
+  }
+  return @out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_short_bits_title()                                       #
+#                                                                              #
+# Specific note title for a single weak key, e.g. "1024-bit DSA primary key"   #
+# or "1024-bit RSA subkey".                                                    #
+#------------------------------------------------------------------------------#
+sub _pgp_short_bits_title
+{
+  my ( $k, $role ) = @_;
+  my $a = $k->{algo} // 0;
+  my $n = $a <= 3 ? 'RSA' : $a == 17 ? 'DSA' : ( $a == 16 || $a == 20 ) ? 'ElGamal' : _pgp_alg_short($k);
+  return ( $k->{bits} ? "$k->{bits}-bit " : '' ) . "$n $role";
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_input()                                                  #
+#                                                                              #
+# Read the submitted key text or upload. ( $raw, undef ) on success, ( undef,  #
+# '' ) when there is nothing yet (render the form), ( undef, $msg ) on an      #
+# error.                                                                       #
+#------------------------------------------------------------------------------#
+sub _pgp_input
+{
+  my $query = shift;
+  my $raw   = '';
+  my $fh    = eval { $query->upload('p_pgp_file') };
+  if ($fh) { local $/; binmode $fh; my $d = <$fh>; $raw = $d if defined $d; }
+  if ( !length $raw )
+  {
+    my $t = $query->param('p_pgp_text');
+    $raw = $t if defined $t && length $t;
+  }
+  return ( undef, '' ) unless length $raw && ( $raw =~ /\S/ || $raw =~ /[\x80-\xFF]/ );
+  return ( undef, 'The input is too large (limit ' . _upload_max_label() . ').' )
+      if length($raw) > _upload_max_bytes();
+  return ( $raw, undef );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_streams()                                                #
+#                                                                              #
+# Turn the raw input into OpenPGP key streams. Returns ( \@streams, \@notes,   #
+# $error ): each stream is { data, label, crc }; notes are non-fatal remarks   #
+# (a failing armour checksum); $error is set for input that is not a public    #
+# key - a secret-key block, another armour type, or text without an OpenPGP    #
+# block.                                                                       #
+#------------------------------------------------------------------------------#
+sub _pgp_streams
+{
+  my $raw = shift;
+  my ( @st, @notes );
+  if ( $raw =~ /-----BEGIN PGP / )
+  {
+    my @b = _pgp_dearmor($raw);
+    return ( [], [], 'The OpenPGP armour could not be read (a BEGIN line without its matching END line).' ) unless @b;
+    my $i = 0;
+    for my $b (@b)
+    {
+      $i++;
+      if ( $b->{type} =~ /PRIVATE KEY|SECRET KEY/ ) { return ( [], [], 'secret' ); }
+      unless ( $b->{type} eq 'PUBLIC KEY BLOCK' )
+      {
+        return ( [], [], 'This is an OpenPGP ' . lc( $b->{type} ) . ', not a public key. The viewer reads public keys (-----BEGIN PGP PUBLIC KEY BLOCK-----).' );
+      }
+      return ( [], [], "Armour block $i: $b->{error}." ) if $b->{error};
+      push @notes, "The armour checksum of block $i does not match; the data may be damaged." if defined $b->{crc} && !$b->{crc};
+      push @st, { data => $b->{data}, label => "armour block $i", crc => $b->{crc} };
+    }
+    return ( \@st, \@notes, undef );
+  }
+  return ( [ { data => $raw, label => 'binary input' } ], [], undef ) if ord( substr( $raw, 0, 1 ) ) & 0x80;
+  return ( [], [], 'No OpenPGP key found. Paste an ASCII-armoured key (-----BEGIN PGP PUBLIC KEY BLOCK-----) or upload a binary .gpg / .pgp key file.' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: pgp_parse_input()                                             #
+#                                                                              #
+# Parse the input into evaluated keys. Returns ( \@keys, \@notes, $error ).    #
+# Every key carries its packets (for the structure table) and the label of the #
+# stream it came from.                                                         #
+#------------------------------------------------------------------------------#
+sub pgp_parse_input
+{
+  my ( $raw, $now ) = @_;
+  my ( $streams, $notes, $err ) = _pgp_streams($raw);
+  return ( [], $notes, $err ) if $err;
+  my @keys;
+  for my $s (@$streams)
+  {
+    my ( $pk, $perr ) = _pgp_packets( $s->{data} );
+    push @$notes, ucfirst( $s->{label} ) . ": $perr; the packets before it are shown." if $perr;
+    my ( $ks, $gerr ) = _pgp_group($pk);
+    return ( [], $notes, 'secret' ) if $gerr && $gerr eq 'secret';
+    push @$notes, ucfirst( $s->{label} ) . ': no public-key packet found.' unless $ks && @$ks;
+    for my $k ( @{ $ks || [] } ) { $k->{stream} = $s->{label}; push @keys, $k; }
+  }
+  return ( [], $notes, 'No OpenPGP public key found in the input.' ) unless @keys;
+  my $max = _pgp_max_keys();
+  if ( @keys > $max )
+  {
+    push @$notes, 'The input holds ' . scalar(@keys) . ' keys; ' . ( $max == 1 ? 'only the first is shown.' : "the first $max are shown." );
+    splice @keys, $max;
+  }
+  _pgp_evaluate( $_, $now ) for @keys;
+  return ( \@keys, $notes, undef );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_st_class()                                               #
+#                                                                              #
+# Colour class of a status word in the result tables: valid is green, expired  #
+# / revoked / invalid red, anything else amber.                                #
+#------------------------------------------------------------------------------#
+sub _pgp_st_class
+{
+  my $s = shift // '';
+  return 'st-success' if $s eq 'valid';
+  return 'st-failed' if $s =~ /^(?:revoked|expired|invalid|not certified)/;
+  return 'st-warn';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_sig_status_html()                                        #
+#                                                                              #
+# Status word of one signature for the tables: valid, invalid (with the        #
+# reason) or not checked.                                                      #
+#------------------------------------------------------------------------------#
+sub _pgp_sig_status_html
+{
+  my $s = shift;
+  return '<span class="muted">none</span>' unless $s;
+  my $what = ( $PGP_PK_ALGO{ $s->{pk} // 0 } // '?' ) . ' / ' . ( $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : 'hash ' . ( $s->{hash} // '?' ) )
+           . sprintf( ' (0x%02X)', $s->{type} // 0 );
+  my $st = !defined $s->{ok} ? '<span class="st-warn">not checked</span>'
+         : $s->{ok}          ? '<span class="st-success">valid</span>'
+         :                     '<span class="st-failed">invalid</span>';
+  return "$st <span class=\"muted\">" . esc($what) . '</span>';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_pref_rows()                                              #
+#                                                                              #
+# The key's preferences as a list of [ label, html ] rows.                     #
+#------------------------------------------------------------------------------#
+sub _pgp_pref_rows
+{
+  my $key = shift;
+  my $ns  = '<span class="muted">not stated</span>';
+  my $map = sub { my ( $l, $t ) = @_; return $l ? esc( join ', ', map { $t->{$_} // "id $_" } @$l ) : $ns; };
+  my @r;
+  my $sym = $map->( $key->{pref_sym}, \%PGP_SYM );
+  $sym .= ' &ndash; <span class="tier-weak">no AES</span>' if $key->{pref_sym} && !grep { $_ >= 7 && $_ <= 13 } @{ $key->{pref_sym} };
+  push @r, [ 'Symmetric ciphers', $sym ];
+  push @r, [ 'Hash algorithms', $map->( $key->{pref_hash}, { map { $_ => $PGP_HASH{$_}[0] } keys %PGP_HASH } ) ];
+  push @r, [ 'Compression', $map->( $key->{pref_comp}, \%PGP_COMP ) ];
+  push @r, [ 'AEAD', $key->{pref_aead} ? esc( join ', ', @{ $key->{pref_aead} } ) : $ns ];
+  if ( defined $key->{features} )
+  {
+    my $f = length $key->{features} ? ord $key->{features} : 0;
+    my @f;
+    push @f, 'MDC (SEIPDv1)' if $f & 0x01;
+    push @f, 'AEAD (LibrePGP)' if $f & 0x02;
+    push @f, 'v5 keys (LibrePGP)' if $f & 0x04;
+    push @f, 'SEIPDv2' if $f & 0x08;
+    push @r, [ 'Features', @f ? esc( join ', ', @f ) : '<span class="st-warn">none</span>' ];
+  }
+  else { push @r, [ 'Features', '<span class="st-warn">none</span> <span class="muted">(MDC / SEIPDv2 not advertised)</span>' ]; }
+  push @r, [ 'Key server', esc( $key->{pref_ks} ) ] if defined $key->{pref_ks} && length $key->{pref_ks};
+  return @r;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_packet_text()                                            #
+#                                                                              #
+# Content summary of one packet for the packet-structure table.                #
+#------------------------------------------------------------------------------#
+sub _pgp_packet_text
+{
+  my ( $p, $key ) = @_;
+  my $t = $p->{tag};
+  if ( $t == 6 || $t == 14 )
+  {
+    my $k = $t == 6 ? $key->{primary} : ( grep { $_->{body} eq $p->{body} } @{ $key->{subs} } )[0];
+    return $k && !$k->{err}
+      ? 'v' . $k->{ver} . ', ' . _pgp_alg_short($k) . ', created ' . _pgp_date( $k->{created} )
+      : ( $k ? $k->{err} : '' );
+  }
+  return _pgp_uid_text( $p->{body} ) if $t == 13;
+  return _pgp_attr_text( $p->{body} ) if $t == 17;
+  if ( $t == 2 && ( my $s = $p->{sig} ) )
+  {
+    return $s->{err} if $s->{err};
+    my $by = defined $s->{issuer_fp} ? _pgp_hex( $s->{issuer_fp} ) : defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : 'unknown issuer';
+    $by = _pgp_hex( $key->{primary}{keyid} ) if $s->{self};
+    my $st = !$s->{self} ? 'not verified (other key)' : !defined $s->{ok} ? 'not checked' : $s->{ok} ? 'valid' : 'invalid';
+    return 'v' . $s->{ver} . ', ' . sprintf( '0x%02X ', $s->{type} ) . ( $PGP_SIGTYPE{ $s->{type} } // 'signature' ) . ', '
+         . ( $PGP_PK_ALGO{ $s->{pk} } // "algorithm $s->{pk}" ) . ' / ' . ( $PGP_HASH{ $s->{hash} } ? $PGP_HASH{ $s->{hash} }[0] : "hash $s->{hash}" )
+         . ", by $by: $st";
+  }
+  return '';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_render_key()                                             #
+#                                                                              #
+# Render one evaluated key as the result section shown in the mock-up:         #
+# assessment, primary key, user IDs, subkeys, preferences, certifications by   #
+# other keys, security notes and the packet structure.                         #
+#------------------------------------------------------------------------------#
+sub _pgp_render_key
+{
+  my ( $key, $idx, $n ) = @_;
+  my $P  = $key->{primary};
+  my $pu = $key->{primary_uid};
+  my $h  = '';
+  my $title = "Key $idx of $n" . ( $pu ? ' &ndash; ' . esc( $pu->{text} ) : '' );
+  $h .= qq{<div class="tool-section">\n<h2 class="tool-section-title">$title</h2>\n};
+  if ( $P->{err} )
+  {
+    $h .= qq{<div class="cert-error">The public-key packet could not be read: } . esc( $P->{err} ) . qq{</div>\n</div>\n};
+    return $h;
+  }
+  $h .= qq{<p class="rev-detail">Parsed locally from the input; no key server was contacted. }
+      . qq{The self-signatures were verified with the primary key.</p>\n};
+
+  my ( $worst, $label, $dims ) = _pgp_assessment($key);
+  my $vl = $label;
+  $vl =~ s/^(\S+)(.*)$/'<span class="' . _tier_class($worst) . '">' . esc($1) . '<\/span>' . esc($2)/e;
+  $vl =~ s/ - / &ndash; /;
+  my @dh;
+  for my $d (@$dims)
+  {
+    my ( $l, $t, $det ) = @$d;
+    my $cls = $l eq 'Status' ? _pgp_st_class($t) : _tier_class($t);
+    push @dh, esc($l) . qq{ <span class="$cls">} . esc($t) . '</span>' . ( length $det ? ' (' . esc($det) . ')' : '' );
+  }
+  $h .= qq{<table class="kv cv-combined"><tbody>\n<tr><th>Assessment</th><td>}
+      . qq{<div class="cv-verdict">$vl</div><div class="cv-dims">} . join( ' &middot; ', @dh ) . qq{</div></td></tr>\n</tbody></table>\n};
+
+  # --- primary key
+  my ( $pt, $pbits, $pnote ) = _pgp_key_rating($P);
+  my $ver = 'v' . $P->{ver} . ( $P->{ver} == 5 ? ' (LibrePGP)' : $P->{ver} < 4 ? ' (obsolete)' : '' );
+  $h .= qq{<h3 class="result-subhead">Primary key</h3>\n<table class="kv"><tbody>\n};
+  $h .= row( 'Format', esc( ( $key->{stream} // '' ) eq 'binary input' ? 'Binary OpenPGP public key' : 'ASCII-armoured OpenPGP public key' )
+           . ' <span class="muted">(transferable public key, RFC 9580)</span>' );
+  $h .= row( 'Key version', esc($ver) );
+  my $alg = esc( _pgp_alg_long($P) );
+  $alg .= ' <span class="muted">(q: ' . $P->{qbits} . '-bit)</span>' if $P->{qbits};
+  $h .= row( 'Algorithm / size', $alg );
+  $h .= row( 'Rating', qq{<span class="} . _tier_class($pt) . qq{">$pt</span>}
+           . ( $pbits ? " &ndash; ~$pbits-bit security" : '' )
+           . ( length $pnote ? ' <span class="muted">(' . esc($pnote) . ')</span>' : '' ) );
+  my $fpl = $P->{ver} >= 5 ? 'SHA-256' : $P->{ver} == 4 ? 'SHA-1' : 'MD5';
+  $h .= row_copy( "Fingerprint (v$P->{ver}, $fpl)", _pgp_fp_text( $P->{fp} ) );
+  $h .= row( 'Key ID (long)', '<code>' . _pgp_hex( $P->{keyid} ) . '</code>' );
+  $h .= row( 'Created', esc( _pgp_datetime( $P->{created} ) ) );
+  my $exp = $key->{expires}
+    ? esc( _pgp_datetime( $key->{expires} ) ) . ( $key->{expired} ? ' <span class="st-failed">expired</span>' : '' )
+    : '<span class="st-warn">never</span> <span class="muted">(no key-expiration subpacket)</span>';
+  $h .= row( 'Expires', $exp );
+  my $st;
+  if ( my $r = $key->{revoked} )
+  {
+    $st = '<span class="st-failed">revoked</span> on ' . esc( _pgp_date( $r->{created} ) )
+        . ( defined $r->{rev_code} ? ' &ndash; ' . esc( _pgp_rev_reason( $r->{rev_code} ) ) : '' )
+        . ( length( $r->{rev_reason} // '' ) ? ': ' . esc( _pgp_uid_text( $r->{rev_reason} ) ) : '' );
+  }
+  elsif ( $key->{expired} )    { $st = '<span class="st-failed">expired</span>'; }
+  elsif ( !$key->{certified} ) { $st = '<span class="st-failed">not certified</span> &ndash; no valid self-signature binds a user ID'; }
+  else                         { $st = '<span class="st-success">valid</span> &ndash; not revoked, not expired'; }
+  $h .= row( 'Status', $st );
+  $h .= row( 'Usage', esc( $key->{usage} )
+           . ( $key->{usage_inferred} ? ' <span class="muted">(inferred from the algorithm &ndash; the self-signature carries no key-flags subpacket)</span>' : '' ) );
+  $h .= qq{</tbody></table>\n};
+
+  # --- user IDs
+  my @u = @{ $key->{uids} };
+  $h .= qq{<h3 class="result-subhead">User IDs (} . scalar(@u) . qq{)</h3>\n};
+  if (@u)
+  {
+    $h .= qq{<table class="list"><thead><tr><th>User ID</th><th>Primary</th><th>Self-signature</th><th>Created</th><th>Expires</th><th>Status</th></tr></thead><tbody>\n};
+    for my $x (@u)
+    {
+      my $sig = $x->{self} || _pgp_latest( @{ $x->{bad} || [] } ) || _pgp_latest( grep { $_->{self} } @{ $x->{sigs} } );
+      my $ust = $x->{revoked} ? 'revoked' : $x->{valid} ? 'valid' : 'invalid';
+      # v4: the key expiry this self-signature states. v5/v6 carry it on the
+      # direct-key signature, so show the key's effective expiry there.
+      my $uexp = ( $sig && $sig->{key_exp} ) ? _pgp_date( ( $P->{created} // 0 ) + $sig->{key_exp} )
+               : ( ( $P->{ver} // 4 ) >= 5 && $key->{expires} ) ? _pgp_date( $key->{expires} ) : 'never';
+      $h .= '<tr><td class="cn">' . esc( $x->{text} ) . '</td><td>' . ( $pu && $x == $pu ? 'yes' : '' ) . '</td><td>'
+          . _pgp_sig_status_html($sig) . '</td><td class="dt">' . esc( $sig ? _pgp_date( $sig->{created} ) : '' ) . '</td><td class="dt">'
+          . esc( $sig ? $uexp : '' ) . qq{</td><td><span class="} . _pgp_st_class($ust) . qq{">$ust</span></td></tr>\n};
+    }
+    $h .= qq{</tbody></table>\n};
+  }
+  else { $h .= qq{<p class="rev-detail">None.</p>\n}; }
+
+  # --- subkeys
+  my @s = @{ $key->{subs} };
+  $h .= qq{<h3 class="result-subhead">Subkeys (} . scalar(@s) . qq{)</h3>\n};
+  if (@s)
+  {
+    $h .= qq{<table class="list"><thead><tr><th>Key ID</th><th>Algorithm / size</th><th>Usage</th><th>Created</th><th>Expires</th><th>Binding signature</th><th>Rating</th></tr></thead><tbody>\n};
+    for my $sk (@s)
+    {
+      if ( $sk->{err} ) { $h .= '<tr><td colspan="7" class="cert-error">' . esc( $sk->{err} ) . "</td></tr>\n"; next; }
+      my ($t) = _pgp_key_rating($sk);
+      my $bs  = $sk->{binding} || _pgp_latest( @{ $sk->{bad} || [] } );
+      my $sst = $sk->{revoked} ? '<span class="st-failed">revoked</span>' : $sk->{expired} ? '<span class="st-failed">expired</span>' : '';
+      my $back = $sk->{needs_back}
+        ? ( $sk->{back} ? '<br><span class="muted">back-signature</span> <span class="st-success">valid</span>'
+                        : '<br><span class="muted">back-signature</span> <span class="st-failed">' . esc( $sk->{back_why} || 'invalid' ) . '</span>' )
+        : '';
+      # A v6 (SHA-256) fingerprint is too wide for one line in this table: split
+      # it at the half-way gap.
+      my $sfp = join '<br>', map { esc($_) } length( $sk->{fp} // '' ) > 20 ? split( /  /, _pgp_fp_text( $sk->{fp} ) ) : _pgp_fp_text( $sk->{fp} );
+      $h .= '<tr><td><code>' . _pgp_hex( $sk->{keyid} ) . '</code><div class="fp">' . $sfp . '</div></td>'
+          . '<td>' . esc( _pgp_alg_short($sk) ) . '</td>'
+          . '<td>' . esc( $sk->{usage} ) . ( $sk->{usage_inferred} ? ' <span class="muted">(inferred)</span>' : '' ) . '</td>'
+          . '<td class="dt">' . esc( _pgp_date( $sk->{created} ) ) . '</td>'
+          . '<td class="dt">' . ( $sk->{expires} ? esc( _pgp_date( $sk->{expires} ) ) : 'never' ) . ( $sst ? " $sst" : '' ) . '</td>'
+          . '<td>' . _pgp_sig_status_html($bs) . $back . '</td>'
+          . qq{<td><span class="} . _tier_class($t) . qq{">$t</span></td></tr>\n};
+    }
+    $h .= qq{</tbody></table>\n};
+  }
+  else { $h .= qq{<p class="rev-detail">None.</p>\n}; }
+
+  # --- preferences
+  $h .= qq{<h3 class="result-subhead">Preferences</h3>\n<table class="kv"><tbody>\n};
+  $h .= row( $_->[0], $_->[1] ) for _pgp_pref_rows($key);
+  $h .= qq{</tbody></table>\n};
+
+  # --- third-party certifications
+  my @tp = map { my $u = $_; map { [ $u, $_ ] } @{ $u->{third} || [] } } @u;
+  $h .= qq{<h3 class="result-subhead">Certifications by other keys</h3>\n};
+  if (@tp)
+  {
+    $h .= qq{<p class="rev-detail">Not verified: the signers' keys are not part of the input.</p>\n}
+        . qq{<table class="list"><thead><tr><th>User ID</th><th>Signer</th><th>Type</th><th>Created</th><th>Algorithm / hash</th></tr></thead><tbody>\n};
+    for my $e (@tp)
+    {
+      my ( $u, $s ) = @$e;
+      my $by = defined $s->{issuer_fp} ? _pgp_fp_text( $s->{issuer_fp} ) : defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : 'unknown';
+      $h .= '<tr><td class="cn">' . esc( $u->{text} ) . '</td><td><code>' . esc($by) . '</code></td><td>' . esc( _pgp_sig_label($s) )
+          . '</td><td class="dt">' . esc( _pgp_date( $s->{created} ) ) . '</td><td>'
+          . esc( ( $PGP_PK_ALGO{ $s->{pk} // 0 } // '?' ) . ' / ' . ( $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : '?' ) ) . "</td></tr>\n";
+    }
+    $h .= qq{</tbody></table>\n};
+  }
+  else { $h .= qq{<p class="rev-detail">None in this key.</p>\n}; }
+  $h .= qq{</div>\n};
+
+  # --- security notes
+  my @iss = _pgp_issues($key);
+  if (@iss)
+  {
+    my $sec = _issue_notes_section( 'Grouped weaknesses of this key. They are advisory and explain the ratings above.',
+                                    'keys / signatures', @iss );
+    $sec =~ s{^<h3 class="result-subhead">(Security notes \(\d+\))</h3>}{<h2 class="tool-section-title">$1</h2>};
+    $h .= qq{<div class="tool-section">\n$sec</div>\n};
+  }
+
+  # --- packet structure
+  $h .= qq{<div class="tool-section">\n<h2 class="tool-section-title">Packet structure</h2>\n}
+      . qq{<table class="list"><thead><tr><th>Offset</th><th>Packet</th><th>Length</th><th>Content</th></tr></thead><tbody>\n};
+  for my $p ( @{ $key->{packets} } )
+  {
+    my $txt = esc( _pgp_packet_text( $p, $key ) );
+    $txt =~ s/: valid$/: <span class="st-success">valid<\/span>/;
+    $txt =~ s/: invalid$/: <span class="st-failed">invalid<\/span>/;
+    $h .= '<tr><td>' . $p->{off} . '</td><td>' . esc( ( $PGP_TAG{ $p->{tag} } // 'Unknown' ) . " ($p->{tag})" ) . '</td><td>'
+        . $p->{len} . "</td><td>$txt</td></tr>\n";
+  }
+  $h .= qq{</tbody></table>\n</div>\n};
+  return $h;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_rev_reason()                                             #
+#                                                                              #
+# Text of a revocation reason code (RFC 9580, section 5.2.3.31).               #
+#------------------------------------------------------------------------------#
+sub _pgp_rev_reason
+{
+  my %r = ( 0 => 'no reason specified', 1 => 'key superseded', 2 => 'key compromised',
+            3 => 'key retired', 32 => 'user ID no longer valid' );
+  return $r{ shift // -1 } // 'reason code unknown';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _form_pgp()                                                   #
+#                                                                              #
+# Entry form of the OpenPGP keys & signatures tool: key upload and paste box,  #
+# the optional signature part (signature file or paste, signed file) and the   #
+# PDF-report option.                                                           #
+#------------------------------------------------------------------------------#
+sub _form_pgp
+{
+  my $query = shift;
+  print qq{<div class="tool-section">\n};
+  print qq{<h2 class="tool-section-title">OpenPGP keys &amp; signatures</h2>\n};
+  print qq{<p class="rev-detail">Inspect an OpenPGP public key (GnuPG / PGP; RFC 4880 and RFC 9580, key versions 4 }
+      . qq{and 6) and, optionally, verify a signature made with it. The key&rsquo;s algorithm and size, fingerprint, }
+      . qq{user IDs, subkeys, expiry, usage and preferences are shown, the self-signatures are verified, and weak }
+      . qq{algorithms, hashes and settings are rated and explained. Several keys may be pasted at once. Only public }
+      . qq{keys are read: a secret-key block is refused. Nothing is sent to a key server.</p>\n};
+  print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
+  print qq{<input type="hidden" name="p_pgp" value="1">\n};
+  print qq{<div class="file-row"><label for="p_pgp_file">File (.asc / .gpg / .pgp / .key): </label>}
+      . qq{<input type="file" name="p_pgp_file" id="p_pgp_file" accept=".asc,.gpg,.pgp,.key,.txt,.pub"></div>\n};
+  print _upload_limit_hint();
+  print qq{<div class="file-row"><label for="p_pgp_text">or paste the key: </label>}
+      . qq{<textarea name="p_pgp_text" id="p_pgp_text" class="cer-input" rows="8" }
+      . qq{placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----" }
+      . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+  print qq{<h3 class="result-subhead">Verify a signature (optional)</h3>\n};
+  print qq{<div class="file-row"><label for="p_pgp_sigfile">Signature (.asc / .sig): </label>}
+      . qq{<input type="file" name="p_pgp_sigfile" id="p_pgp_sigfile" accept=".asc,.sig,.gpg,.sign,.txt"></div>\n};
+  print _upload_limit_hint('key, signature and signed file together');
+  print qq{<div class="file-row"><label for="p_pgp_sigtext">or paste it: </label>}
+      . qq{<textarea name="p_pgp_sigtext" id="p_pgp_sigtext" class="cer-input" rows="5" }
+      . qq{placeholder="-----BEGIN PGP SIGNATURE-----  or  -----BEGIN PGP SIGNED MESSAGE-----" }
+      . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></textarea></div>\n};
+  print qq{<div class="file-row"><label for="p_pgp_datafile">Signed file: </label>}
+      . qq{<input type="file" name="p_pgp_datafile" id="p_pgp_datafile"></div>\n};
+  print qq{<p class="file-hint"><strong>Optional.</strong> For a <strong>detached</strong> signature }
+      . qq{(<code>file.asc</code> / <code>file.sig</code>) give the signature and the file it signs; the file is }
+      . qq{hashed and discarded, never stored. A }
+      . qq{<strong>cleartext-signed</strong> message (<code>-----BEGIN PGP SIGNED MESSAGE-----</code>, e.g. }
+      . qq{<code>SHA256SUMS.asc</code>) carries its own text and needs no file. The signer&rsquo;s key must be in the }
+      . qq{key field above.</p>\n};
+  print pdf_report_checkbox();
+  print qq{<div class="action-row">};
+  print $query->submit( -name => 'p_pgpbtn', -value => 'Decode / verify', -class => 'btn' );
+  print qq{</div>\n};
+  print $query->end_form;
+  print qq{</div>\n};
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_sig_input()                                              #
+#                                                                              #
+# Read the optional signature part of the OpenPGP form: the signature (file    #
+# upload or paste: an armoured or binary detached signature, or a              #
+# cleartext-signed message) and the signed file. Returns ( $sig_input, $data,  #
+# $data_name, $error ); $sig_input is undef when no signature was given.       #
+#------------------------------------------------------------------------------#
+sub _pgp_sig_input
+{
+  my $query = shift;
+  my $sig = '';
+  my $fh = eval { $query->upload('p_pgp_sigfile') };
+  if ($fh) { local $/; binmode $fh; my $d = <$fh>; $sig = $d if defined $d; }
+  if ( !length $sig ) { my $t = $query->param('p_pgp_sigtext'); $sig = $t if defined $t; }
+  my ( $data, $name );
+  my $dfh = eval { $query->upload('p_pgp_datafile') };
+  if ($dfh)
+  {
+    local $/; binmode $dfh; my $d = <$dfh>;
+    $data = defined $d ? $d : '';
+    ( $name = '' . ( scalar $query->param('p_pgp_datafile') // '' ) ) =~ s{.*[/\\]}{};
+  }
+  return ( undef, $data, $name, undef ) unless length $sig && ( $sig =~ /\S/ || $sig =~ /[\x80-\xFF]/ );
+  return ( undef, undef, undef, 'The signature input is too large (limit ' . _upload_max_label() . ').' )
+      if length($sig) > _upload_max_bytes();
+  return ( $sig, $data, $name, undef );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_cleartext_parse()                                        #
+#                                                                              #
+# Split a cleartext-signed message (RFC 9580, section 7) into the signed text  #
+# in its canonical form (dash-escaping removed, trailing spaces and tabs       #
+# removed from each line, lines joined with CR LF, no final line break), the   #
+# values of its Hash headers, the armoured signature block, the header lines   #
+# that are not well-formed Hash headers, and the number of text lines that     #
+# start with "-" without dash-escaping. Returns ( $text, \@hash, $sig_block,   #
+# \@bad_headers, $unescaped ), or () when malformed.                           #
+#------------------------------------------------------------------------------#
+sub _pgp_cleartext_parse
+{
+  ( my $raw = shift ) =~ s/\r\n?/\n/g;
+  my @l = split /\n/, $raw, -1;
+  my $i = 0;
+  $i++ while $i < @l && $l[$i] !~ /^-----BEGIN PGP SIGNED MESSAGE-----\s*$/;
+  return () if $i >= @l;
+  $i++;
+  # RFC 9580, section 7.1: up to the first empty line only well-formed Hash
+  # headers (a comma-separated list of hash names) may appear. Anything else is
+  # kept in @bad, and the message is then not validated: such lines are not
+  # covered by the signature, but a reader would take them for signed text.
+  my ( @hash, @bad );
+  while ( $i < @l && $l[$i] =~ /\S/ )
+  {
+    if ( $l[$i] =~ /^Hash:[ \t]*([A-Za-z0-9-]+(?:[ \t]*,[ \t]*[A-Za-z0-9-]+)*)[ \t]*$/ ) { push @hash, split /[ \t]*,[ \t]*/, $1; }
+    else                                                                              { push @bad, $l[$i]; }
+    $i++;
+  }
+  $i++;
+  my @body;
+  while ( $i < @l && $l[$i] !~ /^-----BEGIN PGP SIGNATURE-----\s*$/ ) { push @body, $l[ $i++ ]; }
+  return () if $i >= @l;
+  my $sig = join "\n", @l[ $i .. $#l ];
+  # section 7.2: a line that starts with "-" must have been escaped as "- "
+  my $unesc = grep { /^-(?! )/ } @body;
+  my $text = join "\r\n", map { ( my $x = $_ ) =~ s/^- //; $x =~ s/[ \t]+$//; $x } @body;
+  return ( $text, \@hash, $sig, \@bad, $unesc );
+}
+
+#------------------------------------------------------------------------------#
+# function name: pgp_parse_sigs()                                              #
+#                                                                              #
+# Parse the signature input into signature packets. Returns a hashref: kind    #
+# (detached or cleartext), the parsed signatures, for a cleartext-signed       #
+# message its canonical text and Hash headers, and notes; or { err } for input #
+# that is not a signature (an inline-signed or encrypted PGP MESSAGE is named  #
+# and refused).                                                                #
+#------------------------------------------------------------------------------#
+sub pgp_parse_sigs
+{
+  my $raw = shift;
+  my %r = ( sigs => [], notes => [], kind => 'detached' );
+  my $inline = 'This is an inline-signed or encrypted OpenPGP message (-----BEGIN PGP MESSAGE-----), not a signature. '
+             . 'Use a detached signature (gpg --detach-sign) or a cleartext-signed message (gpg --clearsign).';
+  if ( $raw =~ /-----BEGIN PGP SIGNED MESSAGE-----/ )
+  {
+    my ( $text, $hash, $blk, $bad, $unesc ) = _pgp_cleartext_parse($raw);
+    return { err => 'The cleartext-signed message is malformed: no -----BEGIN PGP SIGNATURE----- block follows the text.' }
+        unless defined $blk;
+    @r{qw(kind text hash_hdr bad_hdr)} = ( 'cleartext', $text, $hash, $bad );
+    push @{ $r{notes} }, "The cleartext message has $unesc line" . ( $unesc == 1 ? '' : 's' )
+        . ' starting with "-" that ' . ( $unesc == 1 ? 'is' : 'are' ) . ' not dash-escaped ("- "); a conforming signer escapes them (RFC 9580, section 7.2).'
+        if $unesc;
+    $raw = $blk;
+  }
+  my $bin;
+  if ( $raw =~ /-----BEGIN PGP / )
+  {
+    my @b = _pgp_dearmor($raw);
+    return { err => 'The OpenPGP armour of the signature could not be read.' } unless @b;
+    my $b = $b[0];
+    return { err => $inline } if $b->{type} eq 'MESSAGE';
+    return { err => 'This is an OpenPGP ' . lc( $b->{type} ) . ', not a signature. Put keys in the key field above.' }
+        unless $b->{type} eq 'SIGNATURE';
+    return { err => "The signature armour: $b->{error}." } if $b->{error};
+    push @{ $r{notes} }, 'The armour checksum of the signature does not match; the data may be damaged.'
+        if defined $b->{crc} && !$b->{crc};
+    $bin = $b->{data};
+  }
+  elsif ( length $raw && ord( substr( $raw, 0, 1 ) ) & 0x80 ) { $bin = $raw; }
+  else
+  {
+    return { err => 'No OpenPGP signature found. Paste an armoured signature (-----BEGIN PGP SIGNATURE-----) or a '
+                  . 'cleartext-signed message, or upload a binary .sig file.' };
+  }
+  my ( $pk, $perr ) = _pgp_packets($bin);
+  push @{ $r{notes} }, "Signature data: $perr; the packets before it are used." if $perr;
+  for my $p (@$pk)
+  {
+    return { err => $inline } if $p->{tag} == 4 || $p->{tag} == 8 || $p->{tag} == 11;
+    return { err => 'This is an OpenPGP key, not a signature. Put keys in the key field above.' } if $p->{tag} == 6 || $p->{tag} == 5;
+    push @{ $r{sigs} }, _pgp_parse_sig( $p->{body} ) if $p->{tag} == 2;
+  }
+  return { err => 'The signature input holds no signature packet.' } unless @{ $r{sigs} };
+  if ( @{ $r{sigs} } > $PGP_MAX_SIGS )
+  {
+    push @{ $r{notes} }, 'The input holds ' . scalar( @{ $r{sigs} } ) . " signatures; the first $PGP_MAX_SIGS are checked.";
+    splice @{ $r{sigs} }, $PGP_MAX_SIGS;
+  }
+  return \%r;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_sig_evaluate()                                           #
+#                                                                              #
+# Check one document signature: find the signing key (primary key or subkey,   #
+# by issuer fingerprint or key ID) among the keys given, hash the signed file  #
+# or text (binary, or with CR LF line endings for a text signature), verify,   #
+# and check that the key could sign at that time: signing flag, subkey binding #
+# and back-signature, not expired, not revoked. Returns a hashref with the     #
+# result, verdict, dimensions and security issues.                             #
+#------------------------------------------------------------------------------#
+sub _pgp_sig_evaluate
+{
+  my ( $s, $sigin, $keys, $data, $dname, $now ) = @_;
+  my %v = ( s => $s, kind => $sigin->{kind}, issues => [], cleartext => $sigin->{text}, hash_hdr => $sigin->{hash_hdr} );
+  my $iss = sub { push @{ $v{issues} }, { sev => $_[0], title => $_[1], desc => $_[2], affected => $_[3], sol => $_[4], refs => $_[5] || [] }; };
+  my $rfc = [ [ 'RFC 9580, OpenPGP', 'https://www.rfc-editor.org/rfc/rfc9580' ] ];
+  my ( $ifp, $iid ) = ( $s->{issuer_fp}, $s->{issuer} );
+  ( $v{key}, $v{signer}, $v{is_sub}, $v{key_idx} ) = ();
+  my $ki = 0;
+  K: for my $k (@$keys)
+  {
+    $ki++;
+    for my $c ( [ $k->{primary}, 0 ], map { [ $_, 1 ] } @{ $k->{subs} || [] } )
+    {
+      my $p = $c->[0];
+      next if !$p || $p->{err};
+      my $hit = defined $ifp ? ( defined $p->{fp} && $p->{fp} eq $ifp )
+              : defined $iid ? ( defined $p->{keyid} && $p->{keyid} eq $iid ) : 0;
+      if ($hit) { @v{qw(key signer is_sub key_idx)} = ( $k, $p, $c->[1], $ki ); last K; }
+    }
+  }
+  # the signed data, in the form the signature covers
+  my $text;
+  if ( $v{kind} eq 'cleartext' ) { $text = $sigin->{text}; }
+  elsif ( defined $data )
+  {
+    $text = $data;
+    $text =~ s/\r\n|\r|\n/\r\n/g if ( $s->{type} // 0 ) == 0x01;
+  }
+  if ( defined( $v{kind} eq 'cleartext' ? $sigin->{text} : $data ) )
+  {
+    require Digest::SHA;
+    my $orig = $v{kind} eq 'cleartext' ? $sigin->{text} : $data;
+    @v{qw(data_size data_sha256 data_name)} = ( length $orig, Digest::SHA::sha256_hex($orig), $dname );
+  }
+  my $type = $s->{type} // -1;
+  my $doc  = ( $type == 0x00 || $type == 0x01 ) ? 1 : 0;
+  if ( $s->{err} ) { @v{qw(verify verify_txt fail_txt)} = ( 'failed', $s->{err}, 'the signature packet is malformed' ); }
+  elsif ( $v{kind} eq 'cleartext' && @{ $sigin->{bad_hdr} || [] } )
+  {
+    # RFC 9580, section 7.1: decline to validate
+    my @bh = @{ $sigin->{bad_hdr} };
+    splice @bh, 5 if @bh > 5;
+    @v{qw(verify verify_txt)} = ( 'declined', 'not validated: the message has a header line other than a well-formed Hash header before the text' );
+    $iss->( 'weak', 'Unsigned header lines in the cleartext message',
+            'Between the BEGIN PGP SIGNED MESSAGE line and the first empty line only "Hash:" headers are allowed. Other lines there are not covered by the signature, yet a reader takes them for part of the signed text; RFC 9580 (section 7.1) tells verifiers not to validate such a message. The same weakness is behind the cleartext signature forgeries reported against GnuPG in December 2025.',
+            [ map { length($_) > 120 ? substr( $_, 0, 120 ) . '...' : $_ } @bh ],
+            'Treat the message as unsigned. Ask the sender for a detached signature (gpg --detach-sign), which has no such ambiguity.',
+            [ @$rfc, [ 'GnuPG: Cleartext Signatures Considered Harmful', 'https://gnupg.org/blog/20251226-cleartext-signatures.html' ] ] );
+  }
+  elsif ( !$doc )
+  {
+    @v{qw(verify verify_txt)} = ( 'unchecked', sprintf( 'not a document signature (type 0x%02X: %s)', $type, $PGP_SIGTYPE{$type} // 'unknown' ) );
+  }
+  elsif ( !$v{key} )
+  {
+    @v{qw(verify verify_txt)} = ( 'unchecked', 'the signer&rsquo;s key is not in the input' );
+  }
+  elsif ( !defined $text )
+  {
+    @v{qw(verify verify_txt)} = ( 'unchecked', 'the signed file was not given' );
+  }
+  else
+  {
+    my ( $ok, $why ) = _pgp_verify( $s, $v{signer}, $text );
+    if    ( !defined $ok ) { @v{qw(verify verify_txt)} = ( 'unchecked', 'not checked (' . $why . ')' ); }
+    elsif ($ok)            { @v{qw(verify verify_txt)} = ( 'valid', 'the signature matches the key and the ' . ( $v{kind} eq 'cleartext' ? 'text' : 'file' ) ); }
+    elsif ( $why =~ /prefix/ )
+    {
+      @v{qw(verify verify_txt)} = ( 'failed', 'the hash does not match: the ' . ( $v{kind} eq 'cleartext' ? 'text was changed' : 'file was changed or is not the one that was signed' ) );
+    }
+    else
+    {
+      # the data hashes to the value the signature names, but the signature is
+      # not acceptable: it does not verify with this key, or it is malformed
+      @v{qw(verify verify_txt fail_txt)} = ( 'failed', $why, $why eq 'signature does not verify' ? 'the signature was not made by this key' : $why );
+    }
+  }
+  # the key: could it sign, at that time?
+  my $ct = $s->{created};
+  if ( my $key = $v{key} )
+  {
+    my $sg = $v{signer};
+    my $usage = $v{is_sub} ? ( $sg->{usage} // '' ) : ( $key->{usage} // '' );
+    $v{may_sign} = $usage =~ /Sign/ ? 1 : 0;
+    $v{usage} = $usage;
+    $iss->( 'weak', 'Signed by a key that may not sign', 'The key flags of the signing ' . ( $v{is_sub} ? 'subkey' : 'key' ) . ' do not allow signing data; verifiers reject such a signature.',
+            [ ( $v{is_sub} ? 'subkey ' : 'key ' ) . _pgp_hex( $sg->{keyid} ) . ": $usage" ], 'Sign with a key or subkey that carries the Sign flag.', $rfc ) unless $v{may_sign};
+    if ( $v{is_sub} )
+    {
+      if ( !$sg->{binding} )
+      {
+        $v{bad_key} = 'the subkey has no valid binding signature';
+        $iss->( 'weak', 'Signing subkey without a valid binding', 'The subkey that made the signature is not bound to the primary key by a valid self-signature, so it is not part of the key.',
+                [ 'subkey ' . _pgp_hex( $sg->{keyid} ) ], 'Re-bind the subkey (gpg --edit-key, then addkey or re-sign), or sign with a bound key.', $rfc );
+      }
+      elsif ( $sg->{needs_back} && !$sg->{back} )
+      {
+        $v{bad_key} = 'the signing subkey has no valid back-signature';
+        $iss->( 'weak', 'Signing subkey without a valid back-signature', 'A signing subkey must carry a primary-key binding signature (0x19) made by the subkey itself; without it, someone else\'s signing key could have been attached.',
+                [ 'subkey ' . _pgp_hex( $sg->{keyid} ) ], 'Re-create the binding with a current GnuPG (it adds the back-signature), or sign with the primary key.', $rfc );
+      }
+    }
+    my $kc = $sg->{created};
+    my $ke = $v{is_sub} ? $sg->{expires} : $key->{expires};
+    # a subkey is only as valid as its primary key: an expired primary key ends
+    # the subkey too
+    if ( $v{is_sub} && defined $ct && $key->{expires} && $ct > $key->{expires} )
+    {
+      $v{bad_key} //= 'the primary key had expired when the subkey signed';
+      $iss->( 'weak', 'Signed after the primary key expired', 'The signature was made after the expiry date of the primary key. A subkey is valid only while its primary key is, so verifiers reject it.',
+              [ 'signature ' . _pgp_datetime($ct), 'primary key expired ' . _pgp_datetime( $key->{expires} ) ], 'Extend the key\'s expiry (gpg --quick-set-expire) and sign again.', $rfc );
+    }
+    my $rv = $v{is_sub} ? $sg->{revoked} : $key->{revoked};
+    $rv ||= $key->{revoked} if $v{is_sub};
+    if ( defined $ct && defined $kc && $ct < $kc )
+    {
+      $v{bad_key} //= 'the signature is older than the key';
+      $iss->( 'weak', 'Signature older than the key', 'The signature creation time lies before the key was created, which is impossible for a genuine signature.',
+              [ 'signature ' . _pgp_datetime($ct), 'key ' . _pgp_datetime($kc) ], 'Treat the signature as invalid.', [] );
+    }
+    if ( defined $ct && $ke && $ct > $ke )
+    {
+      $v{bad_key} //= 'the key had expired when it signed';
+      $iss->( 'weak', 'Signed after the key expired', 'The signature was made after the key\'s expiry date, so verifiers reject it.',
+              [ 'signature ' . _pgp_datetime($ct), 'key expired ' . _pgp_datetime($ke) ], 'Extend the key\'s expiry (gpg --quick-set-expire) and sign again.', $rfc );
+    }
+    if ($rv)
+    {
+      my $code = $rv->{rev_code};
+      my $soft = defined $code && ( $code == 1 || $code == 3 ) ? 1 : 0;       # superseded / retired
+      my $before = $soft && defined $ct && defined $rv->{created} && $ct < $rv->{created};
+      $v{bad_key} //= 'the key is revoked' . ( defined $code ? ' (' . _pgp_rev_reason($code) . ')' : '' ) unless $before;
+      $iss->( $before ? 'warn' : 'weak', 'Signing key revoked',
+              $before ? 'The key was revoked later as superseded or retired; signatures made before the revocation remain valid.'
+                      : 'The key is revoked ' . ( defined $code ? 'as ' . _pgp_rev_reason($code) : 'without a reason' ) . '; signatures made with it can no longer be trusted, whenever they were made.',
+              [ 'revoked ' . _pgp_date( $rv->{created} ) ], 'Ask the signer for a signature made with their current key.', $rfc );
+    }
+    my ($kt) = _pgp_key_rating($sg);
+    $v{key_tier} = $kt;
+    if ( $kt eq 'weak' )
+    {
+      $v{weak_key} = 1;
+      $iss->( 'weak', 'Weak signing key', 'The signing key gives less than 112-bit security (' . _pgp_alg_short($sg) . '), so forging a signature is within reach of a well-funded attacker. RFC 9580 (section 12.4) says not to verify with RSA keys below 2048 bits.',
+              [ _pgp_alg_short($sg) ], 'Ask the signer to move to a current key (Ed25519, or RSA 3072-bit and larger).', $rfc );
+    }
+  }
+  my $ht = _pgp_hash_rating( $s->{hash} // 0 );
+  $v{hash_tier} = $ht;
+  my $hn = $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : '?';
+  if ( $ht eq 'weak' )
+  {
+    $iss->( 'weak', "$hn signature", _pgp_weak_hash_text( $s->{hash} )
+            . ' RFC 9580 (section 9.5) tells implementations not to validate recent signatures that depend on it'
+            . ( ( $s->{hash} // 0 ) == 1 ? '; GnuPG rejects MD5 signatures.' : '; GnuPG still accepts such a data signature, so a "Good signature" from gpg says nothing about the hash.' ),
+            [ "hash: $hn" ], 'Sign again with SHA-256 or stronger (gpg --digest-algo SHA256).',
+            [ [ 'Leurent & Peyrin, SHA-1 is a Shambles', 'https://sha-mbles.github.io/' ], @$rfc ] );
+  }
+  if ( defined $ct && $s->{sig_exp} && $ct + $s->{sig_exp} < $now )
+  {
+    $v{sig_expired} = 1;
+    $iss->( 'weak', 'Signature expired', 'The signature carries an expiry time that has passed.', [ 'expired ' . _pgp_datetime( $ct + $s->{sig_exp} ) ], 'Ask for a new signature.', $rfc );
+  }
+  if ( defined $ct && $ct > $now + 300 )
+  {
+    $iss->( 'warn', 'Signature from the future', 'The signature creation time lies in the future (clock skew, or a forged time).', [ _pgp_datetime($ct) ], 'Check the signer\'s clock.', [] );
+  }
+  # verdict
+  my $what = $v{kind} eq 'cleartext' ? 'text' : 'file';
+  ( $v{verdict}, $v{verdict_cls}, $v{verdict_txt} ) =
+      $v{verify} eq 'failed'   ? ( 'FAILED', 'tier-weak', $v{fail_txt} // "the $what does not match the signature" )
+    : $v{verify} eq 'declined' ? ( 'NOT VALID', 'tier-weak', 'the cleartext message has unsigned header lines before the text' )
+    : $v{verify} ne 'valid'    ? ( 'NOT CHECKED', 'tier-legacy', $v{verify_txt} )
+    : $v{bad_key}              ? ( 'NOT VALID', 'tier-weak', "the signature matches, but $v{bad_key}" )
+    : !$v{may_sign}            ? ( 'NOT VALID', 'tier-weak', 'the signature matches, but the key may not sign' )
+    : $v{sig_expired}          ? ( 'EXPIRED', 'tier-weak', 'the signature matches, but it has expired' )
+    : $ht eq 'weak'            ? ( 'WEAK', 'tier-weak', "the signature matches, but it uses $hn" )
+    : $v{weak_key}             ? ( 'WEAK', 'tier-weak', 'the signature matches, but the signing key is weak (' . _pgp_alg_short( $v{signer} ) . ')' )
+    :                          ( 'VALID', 'tier-good', "the $what was signed by this key" );
+  return \%v;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_sig_kind_text()                                          #
+#                                                                              #
+# Kind of a document signature as text: "detached signature over a binary      #
+# document", "cleartext-signed message", with the signature type.              #
+#------------------------------------------------------------------------------#
+sub _pgp_sig_kind_text
+{
+  my $v = shift;
+  my $t = $v->{s}{type} // 0;
+  my $kind = $v->{kind} eq 'cleartext' ? 'cleartext-signed message'
+           : 'detached signature over a ' . ( $t == 0x01 ? 'text document' : $t == 0x00 ? 'binary document' : ( $PGP_SIGTYPE{$t} // 'document' ) );
+  return ( $kind, sprintf( 'type 0x%02X', $t ) );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_render_sig()                                             #
+#                                                                              #
+# Render one evaluated signature as a "Signature i of n" section: assessment,  #
+# the signature details, the signed data and the security notes.               #
+#------------------------------------------------------------------------------#
+sub _pgp_render_sig
+{
+  my ( $v, $i, $n ) = @_;
+  my $s   = $v->{s};
+  my $key = $v->{key};
+  my $pu  = $key && $key->{primary_uid} ? $key->{primary_uid}{text} : undef;
+  my $title = "Signature $i of $n &ndash; " . ( defined $pu ? esc($pu) : 'key ' . esc( defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : 'unknown' ) );
+  my $t = sub { my ( $c, $w ) = @_; qq{<span class="$c">} . esc($w) . '</span>'; };
+  my %tc = ( good => 'tier-good', legacy => 'tier-legacy', weak => 'tier-weak' );
+  my $hn = $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : '?';
+  my @dims;
+  push @dims, 'Signature ' . ( $v->{verify} eq 'valid' ? $t->( 'tier-good', 'valid' ) : $v->{verify} eq 'failed' ? $t->( 'tier-weak', 'does not verify' )
+                             : $v->{verify} eq 'declined' ? $t->( 'tier-weak', 'not validated' ) : '<span class="muted">not checked</span>' );
+  push @dims, 'Hash ' . $t->( $tc{ $v->{hash_tier} } // 'tier-none', $v->{hash_tier} ) . " ($hn)";
+  if ($key)
+  {
+    push @dims, 'Signing key ' . $t->( $tc{ $v->{key_tier} } // 'tier-none', $v->{key_tier} ) . ' (' . esc( _pgp_alg_short( $v->{signer} ) ) . ')';
+    push @dims, 'Key at signing time ' . ( $v->{bad_key} ? $t->( 'tier-weak', 'not valid' ) : $t->( 'st-success', 'valid' ) );
+    my $now_st = $key->{revoked} ? $t->( 'st-failed', 'revoked' ) : $key->{expired} ? $t->( 'st-failed', 'expired' )
+               : $t->( 'st-success', 'valid' ) . ( $key->{expires} ? ' (expires ' . esc( _pgp_date( $key->{expires} ) ) . ')' : '' );
+    push @dims, "Key now $now_st";
+  }
+  else { push @dims, 'Issuer <span class="v-mono">' . esc( defined $s->{issuer_fp} ? _pgp_hex( $s->{issuer_fp} ) : defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : '?' ) . '</span>'; }
+  my $h = qq{<div class="tool-section">\n<h2 class="tool-section-title">$title</h2>\n}
+        . qq{<p class="rev-detail">Checked locally against the key in the input; no key server was contacted.</p>\n}
+        . qq{<table class="kv cv-combined"><tbody>\n<tr><th>Assessment</th><td><div class="cv-verdict">}
+        . $t->( $v->{verdict_cls}, $v->{verdict} ) . ' &ndash; ' . $v->{verdict_txt}
+        . qq{</div><div class="cv-dims">} . join( ' &middot; ', @dims ) . qq{</div></td></tr>\n</tbody></table>\n};
+  my ( $kind, $ty ) = _pgp_sig_kind_text($v);
+  $h .= qq{<h3 class="result-subhead">Signature</h3>\n<table class="kv"><tbody>\n};
+  $h .= row( 'Kind', esc($kind) . ' <span class="muted">(' . esc($ty) . ')</span>' );
+  $h .= row( 'Version', 'v' . esc( $s->{ver} // '?' ) );
+  $h .= row( 'Created', esc( defined $s->{created} ? _pgp_datetime( $s->{created} ) : 'not stated' ) );
+  $h .= row( 'Expires', esc( _pgp_datetime( $s->{created} + $s->{sig_exp} ) ) . ( $v->{sig_expired} ? ' <span class="st-failed">expired</span>' : '' ) )
+      if defined $s->{created} && $s->{sig_exp};
+  $h .= row( 'Algorithm / hash', esc( ( $PGP_PK_ALGO{ $s->{pk} // 0 } // '?' ) . " / $hn" ) . ' ' . $t->( $tc{ $v->{hash_tier} } // 'tier-none', $v->{hash_tier} ) );
+  $h .= row( 'Issuer', defined $s->{issuer_fp}
+      ? '<span class="v-mono">' . esc( _pgp_fp_text( $s->{issuer_fp} ) ) . '</span> <span class="muted">(issuer fingerprint subpacket)</span>'
+      : defined $s->{issuer} ? '<span class="v-mono">' . esc( _pgp_hex( $s->{issuer} ) ) . '</span> <span class="muted">(issuer key ID subpacket)</span>'
+      : '<span class="muted">not stated</span>' );
+  if ($key)
+  {
+    $h .= row( 'Signed by', ( $v->{is_sub} ? 'subkey' : 'primary key' ) . ' <code>' . esc( _pgp_hex( $v->{signer}{keyid} ) ) . '</code>'
+         . ( defined $pu ? ' of <strong>' . esc($pu) . '</strong>' : '' ) . ' &ndash; key ' . $v->{key_idx} . ' below' );
+    $h .= row( 'Key may sign', ( $v->{may_sign} ? '<span class="st-success">yes</span>' : '<span class="st-failed">no</span>' )
+         . ' &ndash; key flags: ' . esc( $v->{usage} || 'none' ) );
+  }
+  my %vh = ( valid => '<span class="tier-good">VALID</span>', failed => '<span class="tier-weak">FAILED</span>',
+             declined => '<span class="tier-weak">NOT VALID</span>' );
+  $h .= row( 'Verification', ( $vh{ $v->{verify} } // '<span class="muted">not checked</span>' ) . ' &ndash; ' . $v->{verify_txt} );
+  $h .= "</tbody></table>\n";
+  if ( defined $v->{data_size} )
+  {
+    $h .= qq{<h3 class="result-subhead">Signed data</h3>\n<table class="kv"><tbody>\n};
+    if ( $v->{kind} eq 'cleartext' )
+    {
+      my @hh = @{ $v->{hash_hdr} || [] };
+      $h .= row( 'Hash header', esc( join ', ', @hh ) ) if @hh;
+      $h .= row( 'Size', $v->{data_size} . ' bytes (canonical form, CR LF line endings)' );
+      $h .= row_copy( 'SHA-256', $v->{data_sha256} );
+      my $shown = substr( $v->{cleartext} // '', 0, 8000 );
+      $shown =~ s/\r\n/\n/g;
+      $h .= row( 'Text', '<pre class="block">' . esc($shown) . '</pre>'
+           . ( length( $v->{cleartext} // '' ) > 8000 ? '<span class="muted">(first 8000 characters)</span>' : '' ) );
+    }
+    else
+    {
+      $h .= row( 'File', '<code>' . esc( length( $v->{data_name} // '' ) ? $v->{data_name} : '(unnamed)' ) . '</code>' );
+      ( my $sz = $v->{data_size} ) =~ s/(?<=\d)(?=(?:\d{3})+$)/,/g;
+      $h .= row( 'Size', "$sz bytes" );
+      $h .= row_copy( 'SHA-256', $v->{data_sha256} );
+    }
+    $h .= "</tbody></table>\n";
+  }
+  if ( $v->{verdict} eq 'VALID' )
+  {
+    $h .= qq{<p class="rev-detail muted">A VALID signature proves the } . ( $v->{kind} eq 'cleartext' ? 'text' : 'file' )
+        . qq{ is unchanged since this key signed it. It does not prove the key belongs to the publisher: compare the }
+        . qq{fingerprint with one from a source you trust.</p>\n};
+  }
+  elsif ( !$key && $v->{verify} eq 'unchecked' )
+  {
+    $h .= qq{<p class="rev-detail muted">Paste the signer&rsquo;s public key in the key field to verify the signature.</p>\n};
+  }
+  $h .= _issue_notes_section( 'Grouped weaknesses of this signature. They are advisory and explain the assessment above.', 'items', @{ $v->{issues} } );
+  return $h . "</div>\n";
+}
+
+#------------------------------------------------------------------------------#
+# function name: pgp_decode_page()                                             #
+#                                                                              #
+# Full page of the OpenPGP keys & signatures tool: the form on its own, an     #
+# error with the form, or the verified signatures and the decoded keys with    #
+# the optional PDF export.                                                     #
+#------------------------------------------------------------------------------#
+sub pgp_decode_page
+{
+  my $query = shift;
+  page_head( $query, no_store => 1 );
+  if ( !$ENABLE_OPENPGP || !_pgp_have() )
+  {
+    print _tool_topnav( $query, 'pgp' );
+    print page_banner( 'error', $ENABLE_OPENPGP
+        ? '&#9888; The OpenPGP tool needs the CryptX module, which is not available in this build.'
+        : '&#9888; The OpenPGP tool is disabled on this server ($ENABLE_OPENPGP is off).' );
+    page_foot( $query, new_query => 1 );
+    return;
+  }
+  my ( $raw, $err ) = _pgp_input($query);
+  my ( $sigraw, $data, $dname, $serr ) = _pgp_sig_input($query);
+  $err //= $serr if defined $serr;
+  if ( ( !defined $raw && !defined $sigraw ) || ( defined $err && length $err ) )
+  {
+    print _tool_topnav( $query, 'pgp' );
+    if ( defined $err && length $err ) { print page_banner( 'error', '&#9888; ' . esc($err) ); }
+    elsif ( defined $query->param('p_pgp') )
+    {
+      print page_banner( 'warn', 'No input was provided &ndash; add your input below and try again.' );
+    }
+    _form_pgp($query);
+    page_foot( $query, new_query => 0 );
+    return;
+  }
+  my ( $keys, $notes, $perr ) = defined $raw ? pgp_parse_input( $raw, time ) : ( [], [], undef );
+  my $sigin = defined $sigraw ? pgp_parse_sigs($sigraw) : undef;
+  $perr //= $sigin->{err} if $sigin && $sigin->{err};
+  if ($perr)
+  {
+    print _tool_topnav( $query, 'pgp' );
+    my $msg = $perr eq 'secret'
+      ? '&#9888; This is an OpenPGP <strong>secret key</strong>. The tool reads public keys only: '
+        . 'export the public key with <code>gpg --armor --export &lt;key-id&gt;</code> and paste that. '
+        . 'The secret key was not processed or stored.'
+      : '&#9888; ' . esc($perr);
+    print page_banner( 'error', $msg );
+    _form_pgp($query);
+    page_foot( $query, new_query => 0 );
+    return;
+  }
+
+  print _result_header( $query, 'OpenPGP keys &amp; signatures' );
+  print qq{<div class="cert-error">} . esc($_) . qq{</div>\n} for @$notes, @{ $sigin ? $sigin->{notes} : [] };
+  print qq{<div class="cert-error">The signed file was ignored: no signature was given.</div>\n}
+      if !$sigin && defined $data;
+  # signatures first (the question when verifying), then the keys unchanged
+  my @sv;
+  if ($sigin)
+  {
+    my $now = time;
+    @sv = map { _pgp_sig_evaluate( $_, $sigin, $keys, $data, $dname, $now ) } @{ $sigin->{sigs} };
+    my $ns = scalar @sv;
+    my $j  = 0;
+    print _pgp_render_sig( $_, ++$j, $ns ) for @sv;
+  }
+  my $n = scalar @$keys;
+  my $i = 0;
+  print _pgp_render_key( $_, ++$i, $n ) for @$keys;
+  # Optional PDF report: the Export PDF row sits after the result, at the page
+  # end, as on the other tools' result pages.
+  if ( $HAVE_PDF && $query->param('p_pdfreport') )
+  {
+    my $bytes = eval { pgp_report_pdf( $keys, { generated => scalar( gmtime() ) . ' UTC', sigs => \@sv } ) };
+    if ( defined $bytes && length $bytes )
+    {
+      conv_tmp_reap();
+      my $id = @$keys && $keys->[0]{primary}{keyid} ? _pgp_hex( $keys->[0]{primary}{keyid} )
+             : @sv && defined $sv[0]{s}{issuer} ? _pgp_hex( $sv[0]{s}{issuer} ) : 'openpgp';
+      my $tok = conv_bundle_store( { pdf => $bytes, cn => $id, pdf_name => "openpgp-report-$id" } );
+      if ( defined $tok )
+      {
+        my $url = '/cgi-bin/' . esc($ProgName) . '?pdf=' . $tok;
+        print qq{<div class="action-row"><a class="btn" href="$url">Export PDF</a> }
+            . qq{<span class="rev-detail">Full report of this decode: }
+            . ( @sv ? 'signatures, ' : '' )
+            . qq{keys, user IDs, subkeys, preferences, security notes and packets.</span></div>\n};
+      }
+    }
+  }
+  page_foot( $query, new_query => 1 );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _looks_like_pgp()                                             #
+#                                                                              #
+# True when the input holds an OpenPGP key block (armoured, or binary starting #
+# with a public-key packet). Only a hint trigger for the certificate decoder,  #
+# which points to the OpenPGP keys & signatures tile.                          #
+#------------------------------------------------------------------------------#
+sub _looks_like_pgp
+{
+  my $t = shift;
+  return 0 unless defined $t;
+  return 1 if $t =~ /-----BEGIN PGP (?:PUBLIC|PRIVATE) KEY BLOCK-----/;
+  # binary: a public-key packet first (old format 0x98 / 0x99 / 0x9A with a 1-,
+  # 2- or 4-octet length, or new format 0xC6), then key version 3, 4, 5 or 6 -
+  # never the 0x30 of DER
+  return $t =~ /\A(?:\x98.|\x99..|\x9A....|\xC6(?:[\x00-\xBF]|[\xC0-\xDF].|\xFF....))[\x03-\x06]/s ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: pgp_report_pdf()                                              #
+#                                                                              #
+# OpenPGP key PDF report. Same page furniture and base-14 fonts as the other   #
+# reports (kept self-contained). One section per key: assessment, primary key, #
+# user IDs, subkeys, preferences, certifications by other keys, security notes #
+# and packet structure. Returns the PDF bytes, or undef when PDF::API2 is      #
+# absent.                                                                      #
+#------------------------------------------------------------------------------#
+sub pgp_report_pdf
+{
+  my ( $keys, $ctx ) = @_;
+  $ctx ||= {};
+  my $sigs = $ctx->{sigs} || [];
+  $keys ||= [];
+  return undef unless $HAVE_PDF && ( @$keys || @$sigs );
+  my $pdf = PDF::API2->new;
+  my $FN  = $pdf->corefont('Helvetica');
+  my $FB  = $pdf->corefont('Helvetica-Bold');
+  my $FM  = $pdf->corefont('Courier');
+  my ( $PW, $PH, $ML, $MR, $MT, $MB ) = ( 595.28, 841.89, 54, 54, 70, 54 );
+  my $CW = $PW - $ML - $MR;
+  my %C = ( brand => '#164a8f', band => '#2a6fc4', ok => '#1a7f37', warn => '#b06a00',
+            bad => '#b00020', rule => '#d0d7e2', soft => '#555555', label => '#334155', head => '#eef2f8' );
+  my $when = $ctx->{generated} || ( gmtime() . ' UTC' );
+  my $first = @$keys ? $keys->[0]{primary} : undef;      # no autovivification of $keys->[0]
+  my $tag   = $first && $first->{keyid} ? 'key ' . _pgp_hex( $first->{keyid} )
+            : @$sigs && defined $sigs->[0]{s}{issuer} ? 'signature by ' . _pgp_hex( $sigs->[0]{s}{issuer} ) : 'OpenPGP';
+  my ( $page, $gfx, $txt, $y, $np ) = ( undef, undef, undef, 0, 0 );
+  my $plain = sub { my $s = shift // ''; $s =~ s/[^\x20-\x7E]/?/g; return $s; };
+
+  my $new_page = sub {
+    $np++;
+    $page = $pdf->page; $page->mediabox( $PW, $PH );
+    $gfx = $page->graphics; $txt = $page->text;
+    $gfx->fillcolor( $C{brand} ); $gfx->rect( 0, $PH - 46, $PW, 46 ); $gfx->fill;
+    $txt->font( $FB, 15 ); $txt->fillcolor('#ffffff');
+    $txt->translate( $ML, $PH - 30 ); $txt->text('Certificate Toolbox');
+    $txt->font( $FN, 10 ); $txt->translate( $PW - $MR, $PH - 30 ); $txt->text_right( $sigs && @$sigs ? 'OpenPGP signature report' : 'OpenPGP key report' );
+    $gfx->fillcolor( $C{rule} ); $gfx->rect( $ML, $MB - 8, $CW, 0.8 ); $gfx->fill;
+    $txt->font( $FN, 8 ); $txt->fillcolor( $C{soft} );
+    $txt->translate( $ML, $MB - 20 ); $txt->text("decode_cer v$VERSION  |  generated $when");
+    $txt->translate( $PW - $MR, $MB - 20 ); $txt->text_right("$tag  -  page $np");
+    $y = $PH - $MT;
+  };
+  my $need = sub { my $hh = shift; $new_page->() if $y - $hh < $MB; };
+  my $fits = sub { my ( $s, $f, $sz, $w ) = @_; $txt->advancewidth( $s, font => $f, fontsize => $sz ) <= $w };
+  my $wrap = sub {
+    my ( $s, $f, $sz, $w ) = @_;
+    return ('') unless defined $s && length $s;
+    my @out;
+    for my $seg ( split /\n/, $s )
+    {
+      my $line = '';
+      for my $word ( split /\s+/, $seg )
+      {
+        while ( !$fits->( $word, $f, $sz, $w ) )
+        {
+          my $fit = '';
+          for my $ch ( split //, $word ) { last unless $fits->( $fit . $ch, $f, $sz, $w ); $fit .= $ch; }
+          last unless length $fit;
+          push @out, length $line ? "$line $fit" : $fit;
+          $line = '';
+          $word = substr( $word, length $fit );
+        }
+        my $try = length $line ? "$line $word" : $word;
+        if ( $fits->( $try, $f, $sz, $w ) ) { $line = $try; } else { push @out, $line if length $line; $line = $word; }
+      }
+      push @out, $line;
+    }
+    @out ? @out : ('');
+  };
+  my $fit1 = sub {
+    my ( $s, $f, $sz, $w ) = @_; $s = '' unless defined $s;
+    return $s if $fits->( $s, $f, $sz, $w );
+    my $o = ''; for my $ch ( split //, $s ) { last if !$fits->( $o . $ch . '.', $f, $sz, $w ); $o .= $ch; } return "$o.";
+  };
+  my $section = sub {
+    my ($title) = @_; $need->(34); $y -= 8;
+    $txt->font( $FB, 11.5 ); $txt->fillcolor( $C{brand} ); $txt->translate( $ML, $y ); $txt->text( $fit1->( $title, $FB, 11.5, $CW ) );
+    $y -= 5; $gfx->fillcolor( $C{band} ); $gfx->rect( $ML, $y, $CW, 1.2 ); $gfx->fill; $y -= 14;
+  };
+  my $sub = sub {
+    my ($title) = @_; $need->(30); $y -= 2;
+    $txt->font( $FB, 9.5 ); $txt->fillcolor( $C{label} ); $txt->translate( $ML, $y ); $txt->text($title); $y -= 13;
+  };
+  my $kv = sub {
+    my ( $rows, %o ) = @_; my $lw = $o{label_w} // 130;
+    for my $r (@$rows)
+    {
+      my ( $k, $v, $mono, $col ) = @$r; $v = '' unless defined $v;
+      my $vf = $mono ? $FM : $FN; my $vs = $mono ? 8.5 : 9.5;
+      my @vl = $wrap->( $v, $vf, $vs, $CW - $lw - 8 ); $need->( 12 * @vl + 2 );
+      $txt->font( $FN, 9.5 ); $txt->fillcolor( $C{label} ); $txt->translate( $ML, $y ); $txt->text($k);
+      $txt->font( $vf, $vs ); $txt->fillcolor( $col // '#111111' );
+      for my $ln (@vl) { $txt->translate( $ML + $lw, $y ); $txt->text($ln); $y -= 12; }
+      $y -= 1;
+    }
+    $y -= 4;
+  };
+  my $para = sub {
+    my ( $s, %o ) = @_; my $c = $o{color} || '#111111'; my $sz = $o{size} || 9.5; my $f = $o{bold} ? $FB : $FN;
+    for my $ln ( $wrap->( $s, $f, $sz, $CW ) ) { $need->( $sz + 2.5 ); $txt->font( $f, $sz ); $txt->fillcolor($c);
+      $txt->translate( $ML, $y ); $txt->text($ln); $y -= ( $sz + 2.5 ); }
+    $y -= 3;
+  };
+  my $grid = sub {
+    my ( $cols, $rows ) = @_;      # cols: [ [ title, width fraction ], ... ]; rows: [ [ text, colour ], ... ]
+    return unless @$rows;
+    my @w  = map { $CW * $_->[1] } @$cols;
+    my $rh = 13;
+    $need->( $rh * ( 1 + ( @$rows > 3 ? 3 : @$rows ) ) + 6 );
+    my $head = sub {
+      $gfx->fillcolor( $C{head} ); $gfx->rect( $ML, $y - 3, $CW, $rh ); $gfx->fill;
+      my $x = $ML + 4; $txt->font( $FB, 8.5 ); $txt->fillcolor( $C{label} );
+      for my $i ( 0 .. $#$cols ) { $txt->translate( $x, $y ); $txt->text( $fit1->( $cols->[$i][0], $FB, 8.5, $w[$i] - 6 ) ); $x += $w[$i]; }
+      $y -= $rh;
+    };
+    $head->();
+    for my $r (@$rows)
+    {
+      if ( $y - $rh < $MB ) { $new_page->(); $head->(); }
+      my $x = $ML + 4;
+      for my $i ( 0 .. $#$cols )
+      {
+        my ( $t, $col, $mono ) = @{ $r->[$i] // [ '' ] };
+        my $f = $mono ? $FM : $FN; my $sz = $mono ? 7.5 : 8.5;
+        $txt->font( $f, $sz ); $txt->fillcolor( $col // '#111111' );
+        $txt->translate( $x, $y ); $txt->text( $fit1->( $plain->($t), $f, $sz, $w[$i] - 6 ) ); $x += $w[$i];
+      }
+      $y -= $rh; $gfx->fillcolor( $C{rule} ); $gfx->rect( $ML, $y + $rh - 4, $CW, 0.4 ); $gfx->fill;
+    }
+    $y -= 6;
+  };
+  my $badge = sub {
+    my ( $label, $state ) = @_; my $col = $C{$state} || $C{soft};
+    my $w = $txt->advancewidth( $label, font => $FB, fontsize => 9 ) + 16;
+    $need->(24);
+    $gfx->fillcolor($col); $gfx->rect( $ML, $y - 3, $w, 16 ); $gfx->fill;
+    $txt->font( $FB, 9 ); $txt->fillcolor('#ffffff'); $txt->translate( $ML + 8, $y + 1 ); $txt->text($label);
+    $y -= 22;
+  };
+  my %tcol = ( good => $C{ok}, legacy => $C{warn}, weak => $C{bad} );
+  my $stcol = sub { my $s = shift // ''; $s eq 'valid' ? $C{ok} : $s =~ /^(?:revoked|expired|invalid|not)/ ? $C{bad} : $C{warn} };
+  my $sigtxt = sub {
+    my $s = shift;
+    return ( 'none', $C{soft} ) unless $s;
+    my $st = !defined $s->{ok} ? 'not checked' : $s->{ok} ? 'valid' : 'invalid';
+    return ( "$st, " . ( $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : '?' ) . sprintf( ' (0x%02X)', $s->{type} // 0 ), $stcol->($st) );
+  };
+
+  $new_page->();
+  # HTML fragments of the signature evaluation, as plain text
+  my $untag = sub {
+    my $x = shift // '';
+    $x =~ s/<[^>]+>//g;
+    $x =~ s/&ndash;/-/g; $x =~ s/&rsquo;/'/g; $x =~ s/&lt;/</g; $x =~ s/&gt;/>/g; $x =~ s/&amp;/&/g; $x =~ s/&[a-z]+;//g;
+    return $x;
+  };
+  my $notes_out = sub {
+    my ( $intro, @iss ) = @_;
+    return unless @iss;
+    $need->(130);
+    $section->( 'Security notes (' . scalar(@iss) . ')' );
+    $para->( $intro, color => $C{soft}, size => 8.5 );
+    for my $it (@iss)
+    {
+      my $weak = ( $it->{sev} // '' ) eq 'weak' ? 1 : 0;
+      $need->(40);
+      $txt->font( $FB, 10 ); $txt->fillcolor( $weak ? $C{bad} : $C{warn} ); $txt->translate( $ML, $y );
+      $txt->text( $fit1->( ( $weak ? '[weak] ' : '[advisory] ' ) . $it->{title}, $FB, 10, $CW ) );
+      $y -= 13;
+      $para->( $it->{desc}, size => 9 );
+      $kv->( [ [ 'Affected', $plain->( join( ', ', @{ $it->{affected} || [] } ) ), 1 ] ], label_w => 70 );
+      $para->( 'Solution: ' . $it->{sol}, size => 9, color => $C{label} );
+      $para->( "$_->[0] - $_->[1]", size => 8, color => $C{soft} ) for @{ $it->{refs} || [] };
+      $y -= 3;
+    }
+  };
+  my $ns = scalar @$sigs;
+  my $si = 0;
+  for my $v (@$sigs)
+  {
+    $si++;
+    my $s  = $v->{s};
+    my $pu = $v->{key} && $v->{key}{primary_uid} ? $v->{key}{primary_uid}{text} : undef;
+    $new_page->() if $si > 1;
+    $section->( "Signature $si of $ns - " . ( defined $pu ? $plain->($pu) : 'key ' . ( defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : 'unknown' ) ) );
+    $badge->( $v->{verdict}, $v->{verdict_cls} eq 'tier-good' ? 'ok' : $v->{verdict_cls} eq 'tier-legacy' ? 'warn' : 'bad' );
+    $para->( $untag->( $v->{verdict_txt} ), color => $C{soft}, size => 9 );
+    my $hn = $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : '?';
+    my ( $kind, $ty ) = _pgp_sig_kind_text($v);
+    my @r = ( [ 'Kind', "$kind ($ty)" ], [ 'Version', 'v' . ( $s->{ver} // '?' ) ],
+              [ 'Created', defined $s->{created} ? _pgp_datetime( $s->{created} ) : 'not stated' ],
+              [ 'Algorithm / hash', ( $PGP_PK_ALGO{ $s->{pk} // 0 } // '?' ) . " / $hn - $v->{hash_tier}", 0, $tcol{ $v->{hash_tier} } ],
+              [ 'Issuer', defined $s->{issuer_fp} ? _pgp_fp_text( $s->{issuer_fp} ) : defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : 'not stated', 1 ] );
+    if ( $v->{key} )
+    {
+      push @r, [ 'Signed by', ( $v->{is_sub} ? 'subkey ' : 'primary key ' ) . _pgp_hex( $v->{signer}{keyid} ) . ( defined $pu ? ' of ' . $plain->($pu) : '' ) ],
+               [ 'Key may sign', ( $v->{may_sign} ? 'yes' : 'no' ) . ' - key flags: ' . ( $v->{usage} || 'none' ), 0, $v->{may_sign} ? $C{ok} : $C{bad} ];
+    }
+    push @r, [ 'Verification', ( $v->{verify} eq 'valid' ? 'VALID' : $v->{verify} eq 'failed' ? 'FAILED' : $v->{verify} eq 'declined' ? 'NOT VALID' : 'not checked' ) . ' - ' . $untag->( $v->{verify_txt} ),
+               0, $v->{verify} eq 'valid' ? $C{ok} : $v->{verify} eq 'failed' ? $C{bad} : $C{warn} ];
+    $sub->('Signature');
+    $kv->( \@r );
+    if ( defined $v->{data_size} )
+    {
+      $sub->('Signed data');
+      my @d = $v->{kind} eq 'cleartext'
+        ? ( [ 'Size', $v->{data_size} . ' bytes (canonical form)' ], [ 'SHA-256', $v->{data_sha256}, 1 ] )
+        : ( [ 'File', length( $v->{data_name} // '' ) ? $plain->( $v->{data_name} ) : '(unnamed)' ], [ 'Size', $v->{data_size} . ' bytes' ], [ 'SHA-256', $v->{data_sha256}, 1 ] );
+      $kv->( \@d );
+      if ( $v->{kind} eq 'cleartext' )
+      {
+        my @lines = split /\r\n/, $v->{cleartext} // '';
+        my $more = @lines > 40 ? @lines - 40 : 0;
+        splice @lines, 40 if $more;
+        $kv->( [ [ 'Text', $plain->( join( ' / ', @lines ) ) . ( $more ? " ... (+$more lines)" : '' ), 1 ] ] );
+      }
+    }
+    $notes_out->( 'Grouped weaknesses of this signature. They are advisory and explain the assessment above.', @{ $v->{issues} } );
+  }
+  my $n = scalar @$keys;
+  my $i = 0;
+  for my $key (@$keys)
+  {
+    $i++;
+    my $P  = $key->{primary};
+    my $pu = $key->{primary_uid};
+    $new_page->() if $i > 1 || @$sigs;
+    $section->( "Key $i of $n" . ( $pu ? ' - ' . $plain->( $pu->{text} ) : '' ) );
+    if ( $P->{err} ) { $para->( 'The public-key packet could not be read: ' . $P->{err}, color => $C{bad} ); next; }
+    my ( $worst, $label, $dims ) = _pgp_assessment($key);
+    my ($head) = $label =~ /^(\S+)/;
+    $badge->( $head, $worst eq 'good' ? 'ok' : $worst eq 'legacy' ? 'warn' : 'bad' );
+    ( my $rest = $label ) =~ s/^\S+\s*-?\s*//;
+    $para->( $rest, color => $C{soft}, size => 9 ) if length $rest;
+    $para->( join( '  |  ', map { $_->[0] . ': ' . $_->[1] . ( length $_->[2] ? " ($_->[2])" : '' ) } @$dims ), size => 8.5, color => $C{label} );
+
+    my ( $pt, $pbits, $pnote ) = _pgp_key_rating($P);
+    my $fpl = $P->{ver} >= 5 ? 'SHA-256' : $P->{ver} == 4 ? 'SHA-1' : 'MD5';
+    $sub->('Primary key');
+    $kv->( [
+      [ 'Key version', 'v' . $P->{ver} ],
+      [ 'Algorithm / size', _pgp_alg_long($P) . ( $P->{qbits} ? " (q: $P->{qbits}-bit)" : '' ) ],
+      [ 'Rating', $pt . ( $pbits ? " - ~$pbits-bit security" : '' ) . ( length $pnote ? " ($pnote)" : '' ), 0, $tcol{$pt} ],
+      [ "Fingerprint ($fpl)", _pgp_fp_text( $P->{fp} ), 1 ],
+      [ 'Key ID (long)', _pgp_hex( $P->{keyid} ), 1 ],
+      [ 'Created', _pgp_datetime( $P->{created} ) ],
+      [ 'Expires', $key->{expires} ? _pgp_datetime( $key->{expires} ) . ( $key->{expired} ? ' (expired)' : '' ) : 'never (no key-expiration subpacket)' ],
+      [ 'Status', $key->{revoked} ? 'revoked on ' . _pgp_date( $key->{revoked}{created} ) . ( defined $key->{revoked}{rev_code} ? ' - ' . _pgp_rev_reason( $key->{revoked}{rev_code} ) : '' )
+                : $key->{expired} ? 'expired' : $key->{certified} ? 'valid - not revoked, not expired' : 'not certified',
+        0, $key->{revoked} || $key->{expired} || !$key->{certified} ? $C{bad} : $C{ok} ],
+      [ 'Usage', $key->{usage} . ( $key->{usage_inferred} ? ' (inferred from the algorithm)' : '' ) ],
+    ] );
+
+    my @u = @{ $key->{uids} };
+    $sub->( 'User IDs (' . scalar(@u) . ')' );
+    $grid->( [ [ 'User ID', 0.40 ], [ 'Primary', 0.09 ], [ 'Self-signature', 0.27 ], [ 'Created', 0.12 ], [ 'Status', 0.12 ] ],
+      [ map {
+          my $x = $_;
+          my $sig = $x->{self} || _pgp_latest( @{ $x->{bad} || [] } );
+          my $ust = $x->{revoked} ? 'revoked' : $x->{valid} ? 'valid' : 'invalid';
+          [ [ $x->{text} ], [ ( $pu && $x == $pu ) ? 'yes' : '' ], [ $sigtxt->($sig) ],
+            [ $sig ? _pgp_date( $sig->{created} ) : '' ], [ $ust, $stcol->($ust) ] ]
+        } @u ] ) if @u;
+
+    my @s = grep { !$_->{err} } @{ $key->{subs} };
+    $sub->( 'Subkeys (' . scalar(@s) . ')' );
+    $grid->( [ [ 'Key ID', 0.20 ], [ 'Algorithm', 0.17 ], [ 'Usage', 0.17 ], [ 'Created', 0.11 ], [ 'Expires', 0.11 ], [ 'Binding', 0.14 ], [ 'Rating', 0.10 ] ],
+      [ map {
+          my $sk = $_;
+          my ($t) = _pgp_key_rating($sk);
+          my $bs = $sk->{binding} || _pgp_latest( @{ $sk->{bad} || [] } );
+          my ( $bt, $bc ) = $sigtxt->($bs);
+          $bt =~ s/,.*//;
+          $bt .= $sk->{needs_back} ? ( $sk->{back} ? ', back-sig ok' : ', no back-sig' ) : '';
+          [ [ _pgp_hex( $sk->{keyid} ), undef, 1 ], [ _pgp_alg_short($sk) ], [ $sk->{usage} ],
+            [ _pgp_date( $sk->{created} ) ],
+            [ $sk->{revoked} ? 'revoked' : $sk->{expires} ? _pgp_date( $sk->{expires} ) : 'never', $sk->{revoked} || $sk->{expired} ? $C{bad} : undef ],
+            [ $bt, ( $sk->{needs_back} && !$sk->{back} ) ? $C{bad} : $bc ], [ $t, $tcol{$t} ] ]
+        } @s ] ) if @s;
+
+    $sub->('Preferences');
+    my @pr;
+    for my $r ( _pgp_pref_rows($key) )
+    {
+      ( my $v = $r->[1] ) =~ s/<[^>]+>//g;
+      $v =~ s/&ndash;/-/g; $v =~ s/&amp;/&/g; $v =~ s/&lt;/</g; $v =~ s/&gt;/>/g;
+      push @pr, [ $r->[0], $v ];
+    }
+    $kv->( \@pr );
+
+    my @tp = map { my $u = $_; map { [ $u, $_ ] } @{ $u->{third} || [] } } @u;
+    $sub->('Certifications by other keys');
+    if (@tp)
+    {
+      $para->( "Not verified: the signers' keys are not part of the input.", size => 8.5, color => $C{soft} );
+      $grid->( [ [ 'User ID', 0.34 ], [ 'Signer', 0.40 ], [ 'Created', 0.13 ], [ 'Hash', 0.13 ] ],
+        [ map { my ( $u, $s ) = @$_;
+                [ [ $u->{text} ], [ defined $s->{issuer_fp} ? _pgp_hex( $s->{issuer_fp} ) : defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : 'unknown', undef, 1 ],
+                  [ _pgp_date( $s->{created} ) ], [ $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : '?' ] ] } @tp ] );
+    }
+    else { $para->( 'None in this key.', size => 9, color => $C{soft} ); }
+
+    my @iss = _pgp_issues($key);
+    if (@iss)
+    {
+      $need->(130);
+      $section->( 'Security notes (' . scalar(@iss) . ')' );
+      $para->( 'Grouped weaknesses of this key. They are advisory and explain the ratings above.', color => $C{soft}, size => 8.5 );
+      for my $it (@iss)
+      {
+        my $weak = ( $it->{sev} // '' ) eq 'weak' ? 1 : 0;
+        my @dl = $wrap->( $it->{desc}, $FN, 9, $CW );
+        $need->( 14 + 11.5 * ( @dl > 4 ? 4 : scalar @dl ) + 14 );
+        $txt->font( $FB, 10 ); $txt->fillcolor( $weak ? $C{bad} : $C{warn} ); $txt->translate( $ML, $y );
+        $txt->text( $fit1->( ( $weak ? '[weak] ' : '[advisory] ' ) . $it->{title}, $FB, 10, $CW ) );
+        $y -= 13;
+        $para->( $it->{desc}, size => 9 );
+        $kv->( [ [ 'Affected', $plain->( join( ', ', @{ $it->{affected} || [] } ) ), 1 ] ], label_w => 70 );
+        $para->( 'Solution: ' . $it->{sol}, size => 9, color => $C{label} );
+        $para->( "$_->[0] - $_->[1]", size => 8, color => $C{soft} ) for @{ $it->{refs} || [] };
+        $y -= 3;
+      }
+    }
+
+    $section->('Packet structure');
+    $grid->( [ [ 'Offset', 0.09 ], [ 'Packet', 0.19 ], [ 'Length', 0.08 ], [ 'Content', 0.64 ] ],
+      [ map { my $t = _pgp_packet_text( $_, $key );
+              [ [ $_->{off} ], [ ( $PGP_TAG{ $_->{tag} } // 'Unknown' ) . " ($_->{tag})" ], [ $_->{len} ],
+                [ $t, $t =~ /: valid$/ ? $C{ok} : $t =~ /: invalid$/ ? $C{bad} : undef ] ] } @{ $key->{packets} } ] );
+  }
+  return $pdf->stringify;
+}
+
+#------------------------------------------------------------------------------#
+# function name: cert_fields()                                                 #
+#                                                                              #
 # cert_fields() - the single per-certificate extractor.                        #
 #                                                                              #
 # Parses one certificate's DER into a flat, semantic model (raw values, not    #
 # HTML) that every renderer consumes: decode_one() for the result page and     #
-# report_pdf() for the PDF export. Keeping extraction here means the PDF can    #
+# report_pdf() for the PDF export. Keeping extraction here means the PDF can   #
 # never disagree with the page, and a new field shows up in both.              #
 #                                                                              #
-# $decoded = Crypt::X509 object, $x509 = Crypt::OpenSSL::X509 (may be undef).   #
+# $decoded = Crypt::X509 object, $x509 = Crypt::OpenSSL::X509 (may be undef).  #
 # Returns a hash-ref; callers read $F->{...}. Pure extraction - no network,    #
 # no revocation (that is request-scoped and passed in by the caller).          #
 #------------------------------------------------------------------------------#
@@ -7675,7 +12582,12 @@ sub cert_fields
 # Merkle Tree Certificate helpers (display only - never a trust verdict).       #
 #------------------------------------------------------------------------------#
 
-# big-endian bytes -> integer (used for <= 8-byte fields: uint24/uint48, serial)
+#------------------------------------------------------------------------------#
+# function name: _mtc_be_int()                                                 #
+#                                                                              #
+# big-endian bytes -> integer (used for <= 8-byte fields: uint24/uint48,       #
+# serial)                                                                      #
+#------------------------------------------------------------------------------#
 sub _mtc_be_int
 {
   my ($b) = @_;
@@ -7684,8 +12596,13 @@ sub _mtc_be_int
   return $v;
 }
 
-# serialNumber of an MTC is (log_number << 48) | leaf_index. Read the INTEGER
-# bytes straight from the DER and split. Returns (log_number, leaf_index) or ().
+#------------------------------------------------------------------------------#
+# function name: _mtc_serial_split()                                           #
+#                                                                              #
+# serialNumber of an MTC is (log_number << 48) | leaf_index. Read the INTEGER  #
+# bytes straight from the DER and split. Returns (log_number, leaf_index) or   #
+# ().                                                                          #
+#------------------------------------------------------------------------------#
 sub _mtc_serial_split
 {
   my ($der) = @_;
@@ -7707,8 +12624,13 @@ sub _mtc_serial_split
   return ( _mtc_be_int($log), _mtc_be_int($idx) );
 }
 
-# The signatureValue BIT STRING content (unused-bits octet dropped). For a
-# classic certificate this is the raw signature; for an MTC it is the MTCProof.
+#------------------------------------------------------------------------------#
+# function name: _cert_sigvalue()                                              #
+#                                                                              #
+# The signatureValue BIT STRING content (unused-bits octet dropped). For a     #
+# classic certificate this is the raw signature; for an MTC it is the          #
+# MTCProof.                                                                    #
+#------------------------------------------------------------------------------#
 sub _cert_sigvalue
 {
   my ($der) = @_;
@@ -7722,12 +12644,17 @@ sub _cert_sigvalue
   return substr( $der, $p + $bh + 1, $bl - 1 );     # skip the unused-bits octet
 }
 
-# Parse the TLS-encoded MTCProof (draft-ietf-plants-merkle-tree-certs-09):
-#   struct { Extension extensions<0..2^16-1>; uint48 start; uint48 end;
-#            opaque inclusion_proof<0..2^16-1>;
-#            Cosignature signatures<0..2^24-1>; }
-# where Cosignature = { opaque cosigner_id<1..2^8-1>; opaque signature<0..2^16-1> }.
-# Display only; the widths live here so a draft bump is a one-spot edit.
+#------------------------------------------------------------------------------#
+# function name: _mtc_proof_parse()                                            #
+#                                                                              #
+# Parse the TLS-encoded MTCProof (draft-ietf-plants-merkle-tree-certs-09):     #
+#   struct { Extension extensions<0..2^16-1>; uint48 start; uint48 end;        #
+#            opaque inclusion_proof<0..2^16-1>;                                #
+#            Cosignature signatures<0..2^24-1>; }                              #
+# where Cosignature = { opaque cosigner_id<1..2^8-1>; opaque                   #
+# signature<0..2^16-1> }. Display only; the widths live here so a draft bump   #
+# is a one-spot edit.                                                          #
+#------------------------------------------------------------------------------#
 sub _mtc_proof_parse
 {
   my ($der) = @_;
@@ -7776,9 +12703,11 @@ sub _mtc_proof_parse
 }
 
 #------------------------------------------------------------------------------#
-# Structure view: a modal dialog showing the certificate's field tree. Generic  #
-# for every certificate; for an MTC the signatureValue branch expands into the  #
-# MTCProof. Browser only - it is never fed to report_pdf().                     #
+# function name: cert_structure_html()                                         #
+#                                                                              #
+# Structure view: a modal dialog showing the certificate's field tree. Generic #
+# for every certificate; for an MTC the signatureValue branch expands into the #
+# MTCProof. Browser only - it is never fed to report_pdf().                    #
 #------------------------------------------------------------------------------#
 sub cert_structure_html
 {
@@ -7923,13 +12852,14 @@ STRUCT
 }
 
 #------------------------------------------------------------------------------#
-# decode and render a single certificate -> returns an HTML fragment           #
+# function name: _der_validity()                                               #
+#                                                                              #
+# L3: parse the validity dates straight from the DER with correct RFC 5280     #
+# semantics, independent of Convert::ASN1's time decoding (which pivots every  #
+# UTCTime 2-digit year to 20xx and mis-scales some GeneralizedTime values).    #
+# Returns ( notBefore_epoch, notAfter_epoch ); a field is undef when it cannot #
+# be parsed, so the caller can fall back to the library value.                 #
 #------------------------------------------------------------------------------#
-# L3: parse the validity dates straight from the DER with correct RFC 5280
-# semantics, independent of Convert::ASN1's time decoding (which pivots every
-# UTCTime 2-digit year to 20xx and mis-scales some GeneralizedTime values).
-# Returns ( notBefore_epoch, notAfter_epoch ); a field is undef when it cannot
-# be parsed, so the caller can fall back to the library value.
 sub _der_validity
 {
   my $der = shift;
@@ -7955,11 +12885,15 @@ sub _der_validity
   return @out == 2 ? @out : ();
 }
 
-# Convert an ASN.1 time (tag 0x17 UTCTime / 0x18 GeneralizedTime) to epoch
-# seconds, or undef. Only the Zulu forms RFC 5280 mandates are accepted (UTCTime
-# YYMMDDHHMMSSZ with the 2000/1900 pivot at year 50; GeneralizedTime
-# YYYYMMDDHHMMSSZ with a four-digit year); an offset, missing seconds, fraction
-# or an out-of-range field returns undef.
+#------------------------------------------------------------------------------#
+# function name: _asn1_time_epoch()                                            #
+#                                                                              #
+# Convert an ASN.1 time (tag 0x17 UTCTime / 0x18 GeneralizedTime) to epoch     #
+# seconds, or undef. Only the Zulu forms RFC 5280 mandates are accepted        #
+# (UTCTime YYMMDDHHMMSSZ with the 2000/1900 pivot at year 50; GeneralizedTime  #
+# YYYYMMDDHHMMSSZ with a four-digit year); an offset, missing seconds,         #
+# fraction or an out-of-range field returns undef.                             #
+#------------------------------------------------------------------------------#
 sub _asn1_time_epoch
 {
   my ( $tag, $s ) = @_;
@@ -7984,7 +12918,11 @@ sub _asn1_time_epoch
   return ( defined $e ? $e : undef );
 }
 
-# L2: the first extension OID (dotted) that appears more than once, or undef.
+#------------------------------------------------------------------------------#
+# function name: _dup_ext_oid()                                                #
+#                                                                              #
+# L2: the first extension OID (dotted) that appears more than once, or undef.  #
+#------------------------------------------------------------------------------#
 sub _dup_ext_oid
 {
   my $der = shift;
@@ -7993,10 +12931,14 @@ sub _dup_ext_oid
   return undef;
 }
 
-# L2: structural RFC 5280 4.1 conformity lints surfaced as Security warnings - a
-# v1 certificate that nonetheless carries extensions, an unknown version, a
-# non-positive serial number, and an empty subject with no critical SAN. Pure
-# _tlv() reader; returns a (possibly empty) list of messages.
+#------------------------------------------------------------------------------#
+# function name: _cert_struct_lints()                                          #
+#                                                                              #
+# L2: structural RFC 5280 4.1 conformity lints surfaced as Security warnings - #
+# a v1 certificate that nonetheless carries extensions, an unknown version, a  #
+# non-positive serial number, and an empty subject with no critical SAN. Pure  #
+# _tlv() reader; returns a (possibly empty) list of messages.                  #
+#------------------------------------------------------------------------------#
 sub _cert_struct_lints
 {
   my ( $der, $decoded ) = @_;
@@ -8038,10 +12980,14 @@ sub _cert_struct_lints
   return @w;
 }
 
-# L1: RFC 5280 4.1.1.2 / 4.1.2.3 - the outer signatureAlgorithm MUST equal the
-# inner tbsCertificate.signature AlgorithmIdentifier. A mismatch is malformed (or
-# altered): a verifier and a display can then disagree on the algorithm. Returns
-# 1 when they differ.
+#------------------------------------------------------------------------------#
+# function name: _sigalg_mismatch()                                            #
+#                                                                              #
+# L1: RFC 5280 4.1.1.2 / 4.1.2.3 - the outer signatureAlgorithm MUST equal the #
+# inner tbsCertificate.signature AlgorithmIdentifier. A mismatch is malformed  #
+# (or altered): a verifier and a display can then disagree on the algorithm.   #
+# Returns 1 when they differ.                                                  #
+#------------------------------------------------------------------------------#
 sub _sigalg_mismatch
 {
   my $der = shift;
@@ -8059,6 +13005,13 @@ sub _sigalg_mismatch
   return ( $inner ne $outer ) ? 1 : 0;
 }
 
+#------------------------------------------------------------------------------#
+# function name: decode_one()                                                  #
+#                                                                              #
+# Decode and render a single certificate; returns an HTML fragment. $b64raw is #
+# the base64 body, $n its position on the page and $do_crl requests the CRL    #
+# check; $cached, $served and $from_aia mark where the certificate came from.  #
+#------------------------------------------------------------------------------#
 sub decode_one
 {
   my ( $b64raw, $n, $do_crl, $cached, $served, $from_aia ) = @_;
@@ -8940,7 +13893,9 @@ sub decode_one
   my $pin = cert_spki_pin($der);
   $out .= row_copy( 'SPKI pin (pin-sha256)', $pin ) if defined $pin;
 
-  $out .= "</table>\n</div>\n";
+  # OpenSSL trust settings, when the certificate came from a TRUSTED CERTIFICATE block
+  my ( $aux_rows, $aux_note ) = $REQ_CERT_AUX{ _fp($der) } ? _cert_aux_rows( $REQ_CERT_AUX{ _fp($der) } ) : ( '', '' );
+  $out .= $aux_rows . "</table>\n" . $aux_note . "</div>\n";
 
   # Structure dialog (field tree) for this certificate. HTML only; it is never
   # part of the cert_fields() model, so it does not reach report_pdf().
@@ -8968,15 +13923,17 @@ sub decode_one
 }
 
 #------------------------------------------------------------------------------#
-# report_pdf() - render a decode result as a single PDF, anchored on the first  #
-# certificate. Consumes the cert_fields() model (same data as the page) plus    #
-# request context. Pure PDF::API2 + base-14 fonts (no font files); returns the  #
-# PDF bytes, or undef when PDF::API2 is absent.                                  #
+# function name: report_pdf()                                                  #
 #                                                                              #
-#   $metas = [ decode_one meta, ... ] (each ->{fields} is the model)            #
-#   $ctx   = { host => $CHECK_HOST, trust => [[store,result],..],               #
-#              combined => _combined_verdict_model() hashref (Overall assessment),#
-#              generated => 'YYYY-MM-DD HH:MM UTC' }                            #
+# report_pdf() - render a decode result as a single PDF, anchored on the first #
+# certificate. Consumes the cert_fields() model (same data as the page) plus   #
+# request context. Pure PDF::API2 + base-14 fonts (no font files); returns the #
+# PDF bytes, or undef when PDF::API2 is absent.                                #
+#                                                                              #
+#   $metas = [ decode_one meta, ... ] (each ->{fields} is the model)           #
+#   $ctx   = { host => $CHECK_HOST, trust => [[store,result],..], combined =>  #
+#              _combined_verdict_model() hashref (Overall assessment),         #
+#              generated => 'YYYY-MM-DD HH:MM UTC' }                           #
 #------------------------------------------------------------------------------#
 sub report_pdf
 {
@@ -9505,15 +14462,24 @@ sub report_pdf
 
   if ( $ctx->{trust} && @{$ctx->{trust}} ) {
     $band->('Trust verification');
-    $grid->( ['Trust store','Result'], $ctx->{trust}, [220,$CW-220], state_col=>1 );
+    $grid->( ['Trust store','Result','Chain ends at'], $ctx->{trust}, [92,132,$CW-224], state_col=>1 );
+    # the notes the page shows under the table (browser distrust, cross-sign
+    # fork, a legacy path that no store uses): without them a DISTRUSTED row
+    # has no explanation in the report
+    for my $n ( @{ $ctx->{trust_notes} || [] } ) {
+      $para->( $n->[0], size => 8.5, color => ( $n->[1] eq 'bad' ? $C{bad} : $n->[1] eq 'warn' ? $C{warn} : $C{soft} ) );
+    }
   }
 
-  if ( $ctx->{keys} && @{$ctx->{keys}} ) {
-    $band->('Private keys');
-    for my $k ( @{$ctx->{keys}} ) {
+  for my $kind ( 'private', 'public' ) {
+    my @ks = grep { ( $_->{kind} // 'private' ) eq $kind } @{ $ctx->{keys} || [] };
+    next unless @ks;
+    $band->( $kind eq 'private' ? 'Private keys' : 'Public keys' );
+    for my $k (@ks) {
       my @r = ( [ 'Type', $k->{type} ] );
       push @r, [ 'Size', $k->{size} ]      if defined $k->{size};
       push @r, [ 'Public key', $k->{match} ] if defined $k->{match};
+      push @r, [ 'SPKI pin', $k->{pin} ]     if defined $k->{pin};
       push @r, [ 'Status', $k->{note} ]    if defined $k->{note};
       $kv->(\@r, label_w=>110);
     }
@@ -9521,17 +14487,19 @@ sub report_pdf
 
   if ( $ctx->{match} && @{$ctx->{match}} ) {
     $band->('Key / request match');
-    $grid->( ['Check','Result'], $ctx->{match}, [$CW-170,170], state_col=>1 );
+    $grid->( ['Check','Result','Same public key: SPKI pin (pin-sha256)'], $ctx->{match}, [190,55,$CW-245], state_col=>1 );
   }
 
   return $pdf->stringify;
 }
 
 #------------------------------------------------------------------------------#
-# SSH cipher-test PDF report. Same page furniture and base-14 fonts as          #
-# report_pdf (kept self-contained so the certificate report is untouched).      #
-# $ctx: host, banner, versions, hostkey, worst, unrated, generated.             #
-# Returns the PDF bytes, or undef when PDF::API2 is absent.                      #
+# function name: ssh_report_pdf()                                              #
+#                                                                              #
+# SSH cipher-test PDF report. Same page furniture and base-14 fonts as         #
+# report_pdf (kept self-contained so the certificate report is untouched).     #
+# $ctx: host, banner, versions, hostkey, worst, unrated, generated.            #
+# Returns the PDF bytes, or undef when PDF::API2 is absent.                    #
 #------------------------------------------------------------------------------#
 sub ssh_report_pdf
 {
@@ -9720,6 +14688,8 @@ sub ssh_report_pdf
 }
 
 #------------------------------------------------------------------------------#
+# function name: decode_csr()                                                  #
+#                                                                              #
 # decode and render a CSR                                                      #
 #------------------------------------------------------------------------------#
 sub decode_csr
@@ -9857,13 +14827,24 @@ sub decode_csr
     $out .= row( 'Self-signature', qq{<span class="$c">$t</span>} );
   }
 
+  # the hash of the request's public key, as the certificate and key boxes show
+  # it: equal pins mean the request, the key and the certificate belong together
+  {
+    my $spki = _spki_from_csr_der($der);
+    require Digest::SHA;
+    $out .= row_copy( 'SPKI pin (pin-sha256)', MIME::Base64::encode_base64( Digest::SHA::sha256($spki), '' ) )
+        if defined $spki && length $spki;
+  }
+
   $out .= "</table>\n</div>\n";
   return $out;
 }
 
 #------------------------------------------------------------------------------#
-# decode and render a single PEM private key (RSA / EC / DSA) via CryptX. Shows#
-# type, size and PUBLIC parameters only - never the private scalar.            #
+# function name: decode_key()                                                  #
+#                                                                              #
+# decode and render a single PEM private key (RSA / EC / DSA) via CryptX.      #
+# Shows type, size and PUBLIC parameters only - never the private scalar.      #
 #------------------------------------------------------------------------------#
 sub decode_key
 {
@@ -9879,12 +14860,14 @@ sub decode_key
   my $encrypted =
       ( $label =~ /ENCRYPTED/ || $pem =~ /Proc-Type:\s*4,\s*ENCRYPTED/i ) ? 1 : 0;
 
-  # candidate classes: narrow by label, else try all three
+  # candidate classes: narrow by label, else try RSA, EC, DSA and the EdDSA /
+  # X25519 classes (a PKCS#8 "PRIVATE KEY" can hold any of them). The Ed / X
+  # classes are loaded on demand; an older CryptX without them just skips them.
   my @try =
         $label =~ /^RSA/ ? ('Crypt::PK::RSA')
       : $label =~ /^EC/  ? ('Crypt::PK::ECC')
       : $label =~ /^DSA/ ? ('Crypt::PK::DSA')
-      :   ( 'Crypt::PK::RSA', 'Crypt::PK::ECC', 'Crypt::PK::DSA' );
+      :   ( 'Crypt::PK::RSA', 'Crypt::PK::ECC', 'Crypt::PK::DSA', _pk_edx_classes() );
 
   my @args = ( \$pem );
   push @args, $password if defined $password && length $password;
@@ -9909,7 +14892,8 @@ sub decode_key
 
   my $type = $cls eq 'Crypt::PK::RSA' ? 'RSA'
            : $cls eq 'Crypt::PK::ECC' ? 'EC'
-           :                            'DSA';
+           : $cls eq 'Crypt::PK::DSA' ? 'DSA'
+           :                            ( $cls =~ /::(\w+)$/ )[0];   # Ed25519 / Ed448 / X25519 / X448
   my $h = eval { $pk->key2hash } || {};
 
   # headline (type + size/curve)
@@ -9975,16 +14959,28 @@ sub decode_key
           if $h->{ $f->[1] };
     }
   }
+  else    # Ed25519 / Ed448 / X25519 / X448: only the public key is shown
+  {
+    $out .= row( 'Public key', '<span class="v-mono">' . esc( lc $h->{pub} ) . '</span>' ) if $h->{pub};
+    $out .= row_text( 'Use', $type =~ /^Ed/ ? 'signatures (EdDSA)' : 'key agreement only' );
+  }
 
   # standard SubjectPublicKeyInfo SHA-256 (matches `openssl ... -pubout | sha256`)
   my $fp = pk_spki_sha256($pk);
   $out .= row_text( 'SPKI SHA-256', $fp ) if defined $fp;
+  # the same hash in base64: the value a certificate box shows as its SPKI pin,
+  # so the reader can see for himself that key and certificate belong together
+  my $pin = _spki_hex_pin($fp);
+  $out .= row_copy( 'SPKI pin (pin-sha256)', $pin ) if defined $pin;
+  $PDF_KEY_ROWS[-1]{pin} = $pin if defined $pin && @PDF_KEY_ROWS;
 
   $out .= "</table>\n</div>\n";
   return $out;
 }
 
 #------------------------------------------------------------------------------#
+# function name: chain_label()                                                 #
+#                                                                              #
 # helper: sanitise a CN/DN for use as a Mermaid node label                     #
 #         (whitelist only - prevents breaking out of the diagram or the        #
 #          surrounding <pre>, and avoids Mermaid metacharacters)               #
@@ -10010,7 +15006,11 @@ sub chain_label
 our @VP_TABLE;                 # sorted [ epoch, maxdays ] breakpoints
 our $VP_SRC = "\0unparsed";    # the $VALIDITY_PERIODE value @VP_TABLE was built from
 
-# days since the epoch for a YYYY-MM-DD date (UTC), or undef.
+#------------------------------------------------------------------------------#
+# function name: _ymd_to_epoch()                                               #
+#                                                                              #
+# days since the epoch for a YYYY-MM-DD date (UTC), or undef.                  #
+#------------------------------------------------------------------------------#
 sub _ymd_to_epoch
 {
   my ( $y, $m, $d ) = @_;
@@ -10019,6 +15019,12 @@ sub _ymd_to_epoch
   return ( defined $t ? $t : undef );
 }
 
+#------------------------------------------------------------------------------#
+# function name: _vp_parse()                                                   #
+#                                                                              #
+# Parse $VALIDITY_PERIODE (';'-separated YYYY-MM-DD/days entries) into the     #
+# breakpoint table @VP_TABLE. Re-parsed only when the config value changes.    #
+#------------------------------------------------------------------------------#
 sub _vp_parse
 {
   my $src = defined $VALIDITY_PERIODE ? $VALIDITY_PERIODE : '';
@@ -10039,10 +15045,14 @@ sub _vp_parse
   @VP_TABLE = sort { $a->[0] <=> $b->[0] } @VP_TABLE;
 }
 
-# Max allowed validity (days) and the window-start label for a notBefore epoch.
-# Returns ( $maxdays, 'YYYY-MM-DD' ) or () when no breakpoint applies (notBefore
-# precedes the earliest entry -> no over-length warning). Falls back to a single
-# 398-day cap when the schedule is empty/unparseable.
+#------------------------------------------------------------------------------#
+# function name: validity_cap_for()                                            #
+#                                                                              #
+# Max allowed validity (days) and the window-start label for a notBefore       #
+# epoch. Returns ( $maxdays, 'YYYY-MM-DD' ) or () when no breakpoint applies   #
+# (notBefore precedes the earliest entry -> no over-length warning). Falls     #
+# back to a single 398-day cap when the schedule is empty/unparseable.         #
+#------------------------------------------------------------------------------#
 sub validity_cap_for
 {
   my $nb = shift;
@@ -10064,7 +15074,11 @@ sub validity_cap_for
   return ( $hit->[1], $label );
 }
 
-# Human-readable over-length message.
+#------------------------------------------------------------------------------#
+# function name: _validity_msg()                                               #
+#                                                                              #
+# Human-readable over-length message.                                          #
+#------------------------------------------------------------------------------#
 sub _validity_msg
 {
   my ( $span, $cap, $win ) = @_;
@@ -10073,6 +15087,12 @@ sub _validity_msg
   return $m;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _dnkey()                                                      #
+#                                                                              #
+# Normalised comparison key for a DN string: no spaces around the separators,  #
+# whitespace collapsed, lower case.                                            #
+#------------------------------------------------------------------------------#
 sub _dnkey
 {
   my $s = shift;
@@ -10084,9 +15104,11 @@ sub _dnkey
 }
 
 #------------------------------------------------------------------------------#
+# function name: render_chain()                                                #
+#                                                                              #
 # build the chain section (hidden until "Analyze chain" is pressed). Links are #
-# matched by Issuer DN == Subject DN. No revocation check. Returns '' for fewer#
-# than two certificates.                                                       #
+# matched by Issuer DN == Subject DN. No revocation check. Returns '' for      #
+# fewer than two certificates.                                                 #
 #------------------------------------------------------------------------------#
 sub render_chain
 {
@@ -10158,7 +15180,38 @@ sub render_chain
   }
   load_chrome_distrust();                            # authoritative dates if primed
 
-  my ( @nodes, @edges, @roots, @leaves_id, @miss, @cache_id, @dis_id );
+  # A cross-certificate and the root it stands in for. A CA certificate of this
+  # set that is not self-signed can carry the name and key of a self-signed
+  # root that the trust stores hold (a new root, cross-signed by an older one
+  # for clients that do not know it yet). A browser with that root ends the
+  # chain there and ignores the cross-certificate and everything above it, so
+  # the diagram must not show the supplied tail as the only way up. %twin maps
+  # the index of such a certificate to the store root: its name and the stores
+  # that hold it. Nothing is added when the root itself is in the set.
+  my %twin;
+  {
+    my @ca = grep { $_->{der} && !$_->{selfsigned} && $_->{is_ca} && $linked{ $_->{idx} } } @c;
+    my %want;
+    for my $m (@ca) { my $k = _spki_fp( $m->{der} ); $want{$k} //= $m->{idx} if length $k; }
+    if (%want)
+    {
+      my %have = map { lc _fp( $_->{der} ) => 1 } grep { $_->{der} } @c;
+      for my $st ( trust_stores() )
+      {
+        for my $rd ( @{ trust_store_ders( $st->{path} ) } )
+        {
+          my $k = _spki_fp($rd);
+          next unless length $k && exists $want{$k};
+          next if $have{ lc _fp($rd) };
+          my $t = $twin{ $want{$k} } //= { cn => _cn_of_der($rd), stores => [], seen => {} };
+          ( my $short = $st->{label} ) =~ s/\s*(?:\(.*\)|Root Store)\s*$//;
+          push @{ $t->{stores} }, $short unless $t->{seen}{$short}++;
+        }
+      }
+    }
+  }
+
+  my ( @nodes, @edges, @roots, @leaves_id, @miss, @cache_id, @dis_id, @twin_id );
   for my $m (@c)
   {
     my $idx = $m->{idx};
@@ -10168,6 +15221,7 @@ sub render_chain
     # children here is still shown as a CA, never as an "end-entity".
     my $tag = $m->{selfsigned} ? 'root (self-signed)'
             : ( $m->{is_ca}    ? 'intermediate CA' : 'end-entity' );
+    $tag = 'cross-certificate' if $twin{$idx};
     $tag .= $m->{from_aia} ? ', fetched via AIA'
           : $m->{from_cache} ? ', from cache' : '';
     # Terminal-root distrust badge: this anchor's own status (Chrome SCTNotAfter /
@@ -10220,12 +15274,24 @@ sub render_chain
         $idx, chain_label( $missing_issuer{$idx} ) );
     push @miss, "m$idx";
   }
+  # the store root beside its cross-certificate: not part of the input
+  for my $idx ( sort { $a <=> $b } keys %twin )
+  {
+    push @nodes, sprintf( '  t%d("%s (self-signed root in the trust stores: %s) - browsers end here")',
+        $idx, chain_label( $twin{$idx}{cn} ), join( ' / ', map { chain_label($_) } @{ $twin{$idx}{stores} } ) );
+    push @twin_id, "t$idx";
+  }
   for my $m (@c)
   {
     my $idx = $m->{idx};
     if ( exists $parent{$idx} )
     {
-      push @edges, "  c$idx -->|issued by| c$parent{$idx}";
+      # whatever a cross-certificate issued leads to the store root as well, and
+      # the way up from the cross-certificate is the one browsers do not take
+      push @edges, "  c$idx -->|issued by| t$parent{$idx}" if $twin{ $parent{$idx} };
+      push @edges, $twin{$idx}
+          ? "  c$idx -.->|issued by - only for clients without the root| c$parent{$idx}"
+          : "  c$idx -->|issued by| c$parent{$idx}";
     }
     elsif ( exists $missing_issuer{$idx} )
     {
@@ -10240,45 +15306,55 @@ sub render_chain
   # Independent roots never reach here - they were filtered out above and are
   # listed on their own below.
   my %node_line;                                   # node id -> its definition line
-  for my $ln (@nodes) { $node_line{$1} = $ln if $ln =~ /^\s*([cm]\d+)[\[(]/; }
+  for my $ln (@nodes) { $node_line{$1} = $ln if $ln =~ /^\s*([cmt]\d+)[\[(]/; }
   my @edge_ends;                                   # [ from_id, to_id, line ]
   for my $ln (@edges) {
-    push @edge_ends, [ $1, $2, $ln ] if $ln =~ /^\s*(c\d+)\s+-\.?->.*?\s([cm]\d+)\s*$/;
+    push @edge_ends, [ $1, $2, $ln ] if $ln =~ /^\s*(c\d+)\s+-\.?->.*?\s([cmt]\d+)\s*$/;
   }
   my %uf;                                          # union-find over node ids
   $uf{$_} //= $_ for keys %node_line;
   my $find = sub { my $x = shift; $uf{$x} //= $x; my $r = $x; $r = $uf{$r} while $uf{$r} ne $r; $uf{$x} = $r; return $r; };
   for my $e (@edge_ends) { my ( $ra, $rb ) = ( $find->( $e->[0] ), $find->( $e->[1] ) ); $uf{$ra} = $rb if $ra ne $rb; }
   my ( @comp_order, %comp_nodes, %comp_edges );    # components, in low-index-first order
-  for my $id ( sort { ( $a =~ /(\d+)/ )[0] <=> ( $b =~ /(\d+)/ )[0] } keys %node_line ) {
+  for my $id ( sort { ( $a =~ /(\d+)/ )[0] <=> ( $b =~ /(\d+)/ )[0] || $a cmp $b } keys %node_line ) {
     my $r = $find->($id);
     push @comp_order, $r unless exists $comp_nodes{$r};
     push @{ $comp_nodes{$r} }, $id;
   }
   push @{ $comp_edges{ $find->( $_->[0] ) } }, $_->[2] for @edge_ends;
 
+  # The class of a root certificate is "rootca", not "root": Mermaid gives the
+  # outermost <g> of every flowchart the class "root", so a classDef of that
+  # name also styles everything else in the diagram - intermediate CAs and
+  # edges turned green, and a curved edge was filled and showed as a wedge.
+  # The green of CA certificates and of the edges is therefore stated here
+  # ("default" = a node without a class of its own, i.e. an intermediate CA).
   my @classdefs = (
-    '  classDef root fill:#e6ffec,stroke:#1a7f37,color:#16232e;',
+    '  classDef default fill:#e6ffec,stroke:#1a7f37,color:#16232e;',
+    '  classDef rootca fill:#e6ffec,stroke:#1a7f37,color:#16232e;',
     '  classDef leaf fill:#eaf2fb,stroke:#1a5fb4,color:#16232e;',
     '  classDef missing fill:#ffddd6,stroke:#c0362c,color:#7a1c14;',
     '  classDef distrust fill:#ffddd6,stroke:#c0362c,color:#7a1c14;',
     '  classDef cache fill:#fff8e6,stroke:#9a6700,stroke-dasharray:4 3,color:#16232e;',
     '  classDef revoked fill:#ffddd6,stroke:#c0362c,color:#7a1c14,stroke-width:3px;',
+    '  classDef storeroot fill:#d3f5dc,stroke:#1a7f37,stroke-width:3px,color:#16232e;',
   );
   my @revoked_id = map { "c$_->{idx}" } grep { ( $_->{revocation} // '' ) eq 'revoked' } @c;
   my %class_of;                                    # id -> ordered class list (later wins)
-  push @{ $class_of{$_} }, 'root'     for @roots;
+  push @{ $class_of{$_} }, 'rootca'   for @roots;
   push @{ $class_of{$_} }, 'leaf'     for @leaves_id;
   push @{ $class_of{$_} }, 'missing'  for @miss;
   push @{ $class_of{$_} }, 'distrust' for @dis_id;
   push @{ $class_of{$_} }, 'cache'    for @cache_id;
   push @{ $class_of{$_} }, 'revoked'  for @revoked_id;
+  push @{ $class_of{$_} }, 'storeroot' for @twin_id;
 
   my @mermaid_blocks;
   for my $cr (@comp_order) {
     my @blk = ( 'graph TD' );
     push @blk, $node_line{$_} for @{ $comp_nodes{$cr} };
     push @blk, @{ $comp_edges{$cr} } if $comp_edges{$cr};
+    push @blk, '  linkStyle default stroke:#1a7f37,fill:none;' if $comp_edges{$cr};
     push @blk, @classdefs;
     for my $id ( @{ $comp_nodes{$cr} } ) {
       push @blk, "  class $id $_;" for @{ $class_of{$id} || [] };
@@ -10302,12 +15378,17 @@ sub render_chain
   my @lines;
   for my $leaf (@leaves)
   {
-    my ( @path, %seen );
+    my ( @path, %seen, $alt );
     my $cur = $leaf->{idx};
     my $status = 'loop detected';
     while ( defined $cur && !$seen{$cur}++ )
     {
       my $m = $byidx{$cur};
+      # the same path as a browser builds it: up to the cross-certificate, then
+      # the self-signed root from its own store in place of it
+      $alt //= join( ' -> ', @path, chain_label( $twin{$cur}{cn} ) . ' (self-signed root in the trust stores)' )
+             . '  [the path browsers use: they have this root and ignore the cross-certificate #' . $cur . ' and what is above it]'
+          if $twin{$cur} && @path;
       push @path, "#$cur " . chain_label( $m->{cn} );
       if ( $m->{selfsigned} )
       {
@@ -10332,7 +15413,8 @@ sub render_chain
               . chain_label( $missing_issuer{$cur} );
       last;
     }
-    push @lines, join( ' -> ', @path ) . "  [$status]";
+    push @lines, join( ' -> ', @path ) . "  [$status" . ( defined $alt ? '; the chain as supplied' : '' ) . ']';
+    push @lines, $alt if defined $alt;
   }
 
   # The dashed-node caption belongs INSIDE the chain box and only when the graph
@@ -10342,6 +15424,12 @@ sub render_chain
       ? qq{<p class="rev-detail">Dashed nodes were completed from the local CA }
         . qq{cache (the cached CA was verified to have signed the child). This }
         . qq{fills chain gaps; it is not a trust validation.</p>\n}
+      : '';
+  my $twin_note = %twin
+      ? qq{<p class="rev-detail">A <strong>cross-certificate</strong> has the name and the key of a root, but is }
+        . qq{issued by another CA. The node with the thick border is that root as the trust stores hold it; it is }
+        . qq{not part of the input. A browser that has the root ends the chain there and ignores the }
+        . qq{cross-certificate and the dashed way up from it, which only serves clients without the root.</p>\n}
       : '';
 
   #--- HTML -----------------------------------------------------------------
@@ -10358,6 +15446,7 @@ sub render_chain
                  . qq{CAs), so each is listed on its own below rather than drawn as a }
                  . qq{diagram.</p>\n} )
            . $cache_note
+           . $twin_note
            . qq{<div class="chain-text"><p class="summary-line">Chain (text):</p>\n<ul>\n}
            . join( '', map { '<li><span class="v-mono">' . esc($_) . "</span></li>\n" } @lines )
            . qq{</ul></div>\n}
@@ -10369,12 +15458,15 @@ sub render_chain
   # Inline bootstrap carries the per-request CSP nonce (F-03). Mermaid runs in
   # 'strict' mode with htmlLabels:false: our node labels are already plain,
   # single-line text (chain_label strips all markup), so this changes nothing
-  # visible while disabling Mermaid's HTML-in-label path entirely.
+  # visible while disabling Mermaid's HTML-in-label path entirely. The switch
+  # is given twice: mermaid 11 and later read the global htmlLabels (and draw
+  # node labels as HTML in a <foreignObject> when only the flowchart one is
+  # set), older releases read flowchart.htmlLabels.
   $html .= qq{<script nonce="$CSP_NONCE">\n};
   $html .= <<'JS';
 (function(){
   try { if (window.mermaid && typeof mermaid.initialize === 'function')
-          mermaid.initialize({ startOnLoad:false, securityLevel:'strict',
+          mermaid.initialize({ startOnLoad:false, securityLevel:'strict', htmlLabels:false,
                                flowchart:{ htmlLabels:false, wrappingWidth:400, useMaxWidth:true },
                                themeVariables:{ edgeLabelBackground:'#ffffff' } }); } catch(e){}
   var btn = document.getElementById('analyze-chain-btn');
@@ -10406,6 +15498,13 @@ JS
 #------------------------------------------------------------------------------#
 # CRL helpers                                                                  #
 #------------------------------------------------------------------------------#
+
+#------------------------------------------------------------------------------#
+# function name: crl_host()                                                    #
+#                                                                              #
+# Host part of an http(s) URL, for display; the input itself when it is not    #
+# such a URL.                                                                  #
+#------------------------------------------------------------------------------#
 sub crl_host
 {
     my $u = shift;
@@ -10413,13 +15512,15 @@ sub crl_host
 }
 
 #------------------------------------------------------------------------------#
-# SSRF guard (F-02). CRL / OCSP URLs come from the submitted certificate, so an#
-# attacker could point them at loopback or intranet hosts. Before every        #
+# function name: _ip_is_blocked()                                              #
+#                                                                              #
+# SSRF guard (F-02). CRL / OCSP URLs come from the submitted certificate, so   #
+# an attacker could point them at loopback or intranet hosts. Before every     #
 # outbound request we require an http(s) scheme, reject embedded credentials,  #
 # and block any target that is - or resolves to - a loopback / private /       #
 # link-local / ULA / multicast / reserved address. When a host name cannot be  #
-# resolved locally we fail OPEN: on this host direct egress is unresolvable and#
-# simply fails, while through the forward proxy the proxy resolves it and      #
+# resolved locally we fail OPEN: on this host direct egress is unresolvable    #
+# and simply fails, while through the forward proxy the proxy resolves it and  #
 # enforces its own egress policy - so blocking there would break legitimate    #
 # public CRLs the server itself cannot resolve.                                #
 #------------------------------------------------------------------------------#
@@ -10479,6 +15580,11 @@ sub _ip_is_blocked
     return 0;    # not an IP literal
 }
 
+#------------------------------------------------------------------------------#
+# function name: _looks_like_ip()                                              #
+#                                                                              #
+# True when $h is an IPv4 or IPv6 literal.                                     #
+#------------------------------------------------------------------------------#
 sub _looks_like_ip
 {
     my $h = shift;
@@ -10488,6 +15594,12 @@ sub _looks_like_ip
     return 0;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _resolve_ips()                                                #
+#                                                                              #
+# Resolve a host name to all of its addresses (IPv4 and IPv6) as text; empty   #
+# on failure.                                                                  #
+#------------------------------------------------------------------------------#
 sub _resolve_ips
 {
     my $host = shift;
@@ -10519,6 +15631,12 @@ our @LN_GLOBS;                 # compiled hostname globs (qr//)
 our @LN_NETS;                  # [ family, packed-network, prefixlen ]
 our $LN_SRC = "\0unparsed";    # the $LOCAL_NETWORK value @LN_* were built from
 
+#------------------------------------------------------------------------------#
+# function name: _ln_pack()                                                    #
+#                                                                              #
+# Pack a textual IP address: ( address family, packed bytes ), or () when it   #
+# is not an IP literal.                                                        #
+#------------------------------------------------------------------------------#
 sub _ln_pack
 {
   my $ip = shift;
@@ -10530,6 +15648,12 @@ sub _ln_pack
   return ();
 }
 
+#------------------------------------------------------------------------------#
+# function name: _ln_parse()                                                   #
+#                                                                              #
+# Parse $LOCAL_NETWORK into host-name globs (@LN_GLOBS) and CIDR networks      #
+# (@LN_NETS). Re-parsed only when the config value changes.                    #
+#------------------------------------------------------------------------------#
 sub _ln_parse
 {
   my $src = defined $LOCAL_NETWORK ? $LOCAL_NETWORK : '';
@@ -10565,6 +15689,11 @@ sub _ln_parse
   }
 }
 
+#------------------------------------------------------------------------------#
+# function name: _net_match()                                                  #
+#                                                                              #
+# True when the packed address $a lies inside the network $net/$plen.          #
+#------------------------------------------------------------------------------#
 sub _net_match
 {
   my ( $a, $net, $plen ) = @_;
@@ -10577,6 +15706,12 @@ sub _net_match
       == ( ord( substr( $net, $full, 1 ) ) & $mask );
 }
 
+#------------------------------------------------------------------------------#
+# function name: _ip_in_local()                                                #
+#                                                                              #
+# True when a textual IP address falls inside one of the $LOCAL_NETWORK CIDR   #
+# ranges.                                                                      #
+#------------------------------------------------------------------------------#
 sub _ip_in_local
 {
   my $ip = shift;
@@ -10592,6 +15727,11 @@ sub _ip_in_local
   return 0;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _host_glob_match()                                            #
+#                                                                              #
+# True when a host name matches one of the $LOCAL_NETWORK name globs.          #
+#------------------------------------------------------------------------------#
 sub _host_glob_match
 {
   my $h = lc shift;
@@ -10600,7 +15740,12 @@ sub _host_glob_match
   return 0;
 }
 
-# Is the target considered local? $ips = resolved addresses (arrayref, optional).
+#------------------------------------------------------------------------------#
+# function name: host_is_local()                                               #
+#                                                                              #
+# Is the target considered local? $ips = resolved addresses (arrayref,         #
+# optional).                                                                   #
+#------------------------------------------------------------------------------#
 sub host_is_local
 {
   my ( $host, $ips ) = @_;
@@ -10612,18 +15757,27 @@ sub host_is_local
   return 0;
 }
 
-# Is a forward proxy actually in effect?
+#------------------------------------------------------------------------------#
+# function name: proxy_active()                                                #
+#                                                                              #
+# Is a forward proxy actually in effect?                                       #
+#------------------------------------------------------------------------------#
 sub proxy_active
 {
   return ( $ENABLE_PROXY && defined $PROXY && length $PROXY ) ? 1 : 0;
 }
 
-# Routing decision for a target host. Returns ( 'proxy', $phost, $pport ) or
-# ( 'direct' ). Two mutually-exclusive per-request overrides (the online-check
-# proxy radio): $no_proxy forces direct even for a host that would be proxied;
-# $force_proxy forces the proxy even for a host in LOCAL_NETWORK. no_proxy wins
-# if both are somehow set. Revocation lookups pass neither and follow the
-# configured proxy/excludes (with an automatic fallback, see safe_lwp_get_routed).
+#------------------------------------------------------------------------------#
+# function name: route_for_host()                                              #
+#                                                                              #
+# Routing decision for a target host. Returns ( 'proxy', $phost, $pport ) or ( #
+# 'direct' ). Two mutually-exclusive per-request overrides (the online-check   #
+# proxy radio): $no_proxy forces direct even for a host that would be proxied; #
+# $force_proxy forces the proxy even for a host in LOCAL_NETWORK. no_proxy     #
+# wins if both are somehow set. Revocation lookups pass neither and follow the #
+# configured proxy/excludes (with an automatic fallback, see                   #
+# safe_lwp_get_routed).                                                        #
+#------------------------------------------------------------------------------#
 sub route_for_host
 {
   my ( $host, $no_proxy, $ips, $force_proxy ) = @_;
@@ -10634,8 +15788,13 @@ sub route_for_host
   return ( 'proxy', _proxy_parts() );
 }
 
-# Point an LWP::UserAgent at the proxy iff routing for $host says so, else force
-# a direct connection. Credentials (if any) are URL-encoded into the proxy URL.
+#------------------------------------------------------------------------------#
+# function name: apply_proxy_to_ua()                                           #
+#                                                                              #
+# Point an LWP::UserAgent at the proxy iff routing for $host says so, else     #
+# force a direct connection. Credentials (if any) are URL-encoded into the     #
+# proxy URL.                                                                   #
+#------------------------------------------------------------------------------#
 sub apply_proxy_to_ua
 {
   my ( $ua, $host, $no_proxy, $ips, $force_proxy ) = @_;
@@ -10665,6 +15824,12 @@ sub apply_proxy_to_ua
 our @IC_NAMES;                 # configured CA names, lower-cased
 our $IC_SRC = "\0unparsed";    # the $INTERCEPT_CA value @IC_NAMES was built from
 
+#------------------------------------------------------------------------------#
+# function name: _ic_parse()                                                   #
+#                                                                              #
+# Parse $INTERCEPT_CA (';'-separated CA names) into @IC_NAMES, lower-cased.    #
+# Re-parsed only when the config value changes.                                #
+#------------------------------------------------------------------------------#
 sub _ic_parse
 {
   my $src = defined $INTERCEPT_CA ? $INTERCEPT_CA : '';
@@ -10680,7 +15845,11 @@ sub _ic_parse
   }
 }
 
-# Does this CN exactly match a configured interception CA (case-insensitive)?
+#------------------------------------------------------------------------------#
+# function name: _ic_match_cn()                                                #
+#                                                                              #
+# Does this CN exactly match a configured interception CA (case-insensitive)?  #
+#------------------------------------------------------------------------------#
 sub _ic_match_cn
 {
   my $cn = shift;
@@ -10692,8 +15861,12 @@ sub _ic_match_cn
   return 0;
 }
 
-# Is this DER issued by (or is it) a configured interception CA? Matches the
-# Issuer CN (the intercepted leaf) or the Subject CN (the proxy CA itself).
+#------------------------------------------------------------------------------#
+# function name: cert_is_intercepted()                                         #
+#                                                                              #
+# Is this DER issued by (or is it) a configured interception CA? Matches the   #
+# Issuer CN (the intercepted leaf) or the Subject CN (the proxy CA itself).    #
+#------------------------------------------------------------------------------#
 sub cert_is_intercepted
 {
   my $der = shift;
@@ -10706,7 +15879,11 @@ sub cert_is_intercepted
   return _ic_match_cn( $x->subject_cn ) ? 1 : 0;
 }
 
-# Red page banner when any DER in the list is an interception certificate.
+#------------------------------------------------------------------------------#
+# function name: intercept_banner()                                            #
+#                                                                              #
+# Red page banner when any DER in the list is an interception certificate.     #
+#------------------------------------------------------------------------------#
 sub intercept_banner
 {
   my $ders = shift;
@@ -10722,9 +15899,13 @@ sub intercept_banner
   return '';
 }
 
-# A notice banner shown below the title bar. $level is warn | error | info.
-# Banners are plain stacked block elements, so several (e.g. an interception
-# warning and a duplicate-certificate warning) sit one under the other.
+#------------------------------------------------------------------------------#
+# function name: page_banner()                                                 #
+#                                                                              #
+# A notice banner shown below the title bar. $level is warn | error | info.    #
+# Banners are plain stacked block elements, so several (e.g. an interception   #
+# warning and a duplicate-certificate warning) sit one under the other.        #
+#------------------------------------------------------------------------------#
 sub page_banner
 {
   my ( $level, $html ) = @_;
@@ -10737,10 +15918,14 @@ sub page_banner
   return qq{<div class="page-banner $c" role="alert">$html</div>\n};
 }
 
-# Warn when the decoded set contains the SAME certificate more than once (common
-# in a PKCS#12 bag that carries the leaf twice). The display stays faithful - it
-# still shows every copy - but the banner flags the redundancy. Returns '' when
-# there are no duplicates.
+#------------------------------------------------------------------------------#
+# function name: dup_cert_banner()                                             #
+#                                                                              #
+# Warn when the decoded set contains the SAME certificate more than once       #
+# (common in a PKCS#12 bag that carries the leaf twice). The display stays     #
+# faithful - it still shows every copy - but the banner flags the redundancy.  #
+# Returns '' when there are no duplicates.                                     #
+#------------------------------------------------------------------------------#
 sub dup_cert_banner
 {
   my ($meta) = @_;
@@ -10759,7 +15944,13 @@ sub dup_cert_banner
     . ' &ndash; the same certificate appears more than once.' );
 }
 
-# Returns ( $ok, $reason ).
+#------------------------------------------------------------------------------#
+# function name: url_is_safe()                                                 #
+#                                                                              #
+# SSRF gate for a URL taken from a certificate (CRL, OCSP, AIA): the scheme    #
+# must be http or https, it must carry no userinfo, and its host must not      #
+# resolve to a blocked address (see _ip_is_blocked). Returns ( $ok, $reason ). #
+#------------------------------------------------------------------------------#
 sub url_is_safe
 {
     my $url = shift;
@@ -10814,13 +16005,17 @@ sub url_is_safe
     return ( 1, 'ok (not locally resolvable; proxy resolves)', [] );
 }
 
-# Pin an http request to a vetted IP (F1). On the DIRECT path, rewrite the URL
-# host to the IP url_is_safe validated and carry the original name in Host:, so
-# the fetch cannot re-resolve to a different (blocked) address between the check
-# and the connection. Returns ( $effective_url, $host_header | undef ). Only
-# http is pinned - https would then fail certificate/SNI verification, and these
-# transports (CRL, OCSP) are http in practice; via the proxy we do NOT pin (the
-# proxy is the egress control and resolves the name itself).
+#------------------------------------------------------------------------------#
+# function name: _pin_request()                                                #
+#                                                                              #
+# Pin an http request to a vetted IP (F1). On the DIRECT path, rewrite the URL #
+# host to the IP url_is_safe validated and carry the original name in Host:,   #
+# so the fetch cannot re-resolve to a different (blocked) address between the  #
+# check and the connection. Returns ( $effective_url, $host_header | undef ).  #
+# Only http is pinned - https would then fail certificate/SNI verification,    #
+# and these transports (CRL, OCSP) are http in practice; via the proxy we do   #
+# NOT pin (the proxy is the egress control and resolves the name itself).      #
+#------------------------------------------------------------------------------#
 sub _pin_request
 {
     my ( $url, $ips, $route ) = @_;
@@ -10840,10 +16035,14 @@ sub _pin_request
     return ( $pu->as_string, $hostport );
 }
 
-# GET with a pre-validated URL and per-hop redirect validation. $ua must have
-# max_redirect(0) set; we follow redirects manually, re-checking each target.
-# $route ('direct'|'proxy') enables IP-pinning on the direct path (F1).
-# Returns ( $response, $error_string ). On a blocked URL $response is undef.
+#------------------------------------------------------------------------------#
+# function name: safe_lwp_get()                                                #
+#                                                                              #
+# GET with a pre-validated URL and per-hop redirect validation. $ua must have  #
+# max_redirect(0) set; we follow redirects manually, re-checking each target.  #
+# $route ('direct'|'proxy') enables IP-pinning on the direct path (F1).        #
+# Returns ( $response, $error_string ). On a blocked URL $response is undef.   #
+#------------------------------------------------------------------------------#
 sub safe_lwp_get
 {
     my ( $ua, $url, $max_hops, $route ) = @_;
@@ -10868,10 +16067,15 @@ sub safe_lwp_get
     return ( $res, 'too many redirects' );
 }
 
-# True when LWP could not get a server response at all (timeout, connection
-# refused, no route, DNS) - i.e. a routing/reachability failure, NOT an HTTP
-# status. LWP marks these with 'Client-Warning: Internal response'. An HTTP
-# 404/403/500 FROM a server is a real answer and must never trigger a fallback.
+#------------------------------------------------------------------------------#
+# function name: _conn_failed()                                                #
+#                                                                              #
+# True when LWP could not get a server response at all (timeout, connection    #
+# refused, no route, DNS) - i.e. a routing/reachability failure, NOT an HTTP   #
+# status. LWP marks these with 'Client-Warning: Internal response'. An HTTP    #
+# 404/403/500 FROM a server is a real answer and must never trigger a          #
+# fallback.                                                                    #
+#------------------------------------------------------------------------------#
 sub _conn_failed
 {
     my ($res) = @_;
@@ -10879,15 +16083,20 @@ sub _conn_failed
     return ( ( $res->header('Client-Warning') // '' ) eq 'Internal response' ) ? 1 : 0;
 }
 
-# safe_lwp_get with an automatic proxy<->direct fallback for revocation/AIA.
-# Runs on the route the config picks (or an explicit per-request override, if the
-# caller passes $no_proxy/$force - then NO fallback, the choice was deliberate).
-# On a connection-level failure (not an HTTP status), with a proxy configured and
-# the request budget not spent, it retries once via the OTHER route. safe_lwp_get
-# re-runs url_is_safe on the retry, so a direct fallback still blocks loopback /
-# private / reserved targets not covered by LOCAL_NETWORK (no new SSRF surface).
-# The fallback result is kept only if it reached a server; otherwise the original
-# (primary) failure - which is the more informative one - is returned.
+#------------------------------------------------------------------------------#
+# function name: safe_lwp_get_routed()                                         #
+#                                                                              #
+# safe_lwp_get with an automatic proxy<->direct fallback for revocation/AIA.   #
+# Runs on the route the config picks (or an explicit per-request override, if  #
+# the caller passes $no_proxy/$force - then NO fallback, the choice was        #
+# deliberate). On a connection-level failure (not an HTTP status), with a      #
+# proxy configured and the request budget not spent, it retries once via the   #
+# OTHER route. safe_lwp_get re-runs url_is_safe on the retry, so a direct      #
+# fallback still blocks loopback / private / reserved targets not covered by   #
+# LOCAL_NETWORK (no new SSRF surface). The fallback result is kept only if it  #
+# reached a server; otherwise the original (primary) failure - which is the    #
+# more informative one - is returned.                                          #
+#------------------------------------------------------------------------------#
 sub safe_lwp_get_routed
 {
     my ( $ua, $url, $max_hops, $host, $no_proxy, $force_proxy ) = @_;
@@ -10914,7 +16123,11 @@ sub safe_lwp_get_routed
 # so OpenSSL < 1.1.0 (no s_client -proxy) still works.                         #
 #------------------------------------------------------------------------------#
 
-# Parse "host", "host:port" or "[v6]:port" -> ( $host, $port, $err ).
+#------------------------------------------------------------------------------#
+# function name: _split_host_port()                                            #
+#                                                                              #
+# Parse "host", "host:port" or "[v6]:port" -> ( $host, $port, $err ).          #
+#------------------------------------------------------------------------------#
 sub _split_host_port
 {
   my ( $in, $default_port ) = @_;
@@ -10955,10 +16168,14 @@ sub _split_host_port
   return ( $host, $port, undef );
 }
 
-# Host-safety gate for the online check. Returns ( $ok, $reason ). Through the
-# proxy the proxy resolves and enforces egress, so we fail open there (as the
-# CRL fetch does); for a direct connection we resolve and block by range.
-# hostname of a URL (IPv6 brackets stripped), '' if unparseable.
+#------------------------------------------------------------------------------#
+# function name: _url_host()                                                   #
+#                                                                              #
+# Host-safety gate for the online check. Returns ( $ok, $reason ). Through the #
+# proxy the proxy resolves and enforces egress, so we fail open there (as the  #
+# CRL fetch does); for a direct connection we resolve and block by range.      #
+# hostname of a URL (IPv6 brackets stripped), '' if unparseable.               #
+#------------------------------------------------------------------------------#
 sub _url_host
 {
   my $url = shift;
@@ -10970,13 +16187,18 @@ sub _url_host
   return $h;
 }
 
-# Raw, untransformed response body or ( undef, reason ). We deliberately avoid
-# decoded_content(): max_size() caps the on-the-wire bytes, but decoded_content
-# would inflate a gzip/deflate "compression bomb" to its full size in memory
-# before any post-hoc length check could fire. The DER bodies we fetch (CRL,
-# CA cert via AIA, OCSP response) are never transfer-encoded, so a response that
-# carries a Content-Encoding is malformed for our purposes and is refused rather
-# than inflated. ->content returns exactly the (size-capped) bytes received.
+#------------------------------------------------------------------------------#
+# function name: _raw_http_body()                                              #
+#                                                                              #
+# Raw, untransformed response body or ( undef, reason ). We deliberately avoid #
+# decoded_content(): max_size() caps the on-the-wire bytes, but                #
+# decoded_content would inflate a gzip/deflate "compression bomb" to its full  #
+# size in memory before any post-hoc length check could fire. The DER bodies   #
+# we fetch (CRL, CA cert via AIA, OCSP response) are never transfer-encoded,   #
+# so a response that carries a Content-Encoding is malformed for our purposes  #
+# and is refused rather than inflated. ->content returns exactly the           #
+# (size-capped) bytes received.                                                #
+#------------------------------------------------------------------------------#
 sub _raw_http_body
 {
   my $res = shift;
@@ -10985,7 +16207,11 @@ sub _raw_http_body
   return ( $res->content, undef );
 }
 
-# ( $proxy_host, $proxy_port ) from $PROXY, or () if not configured.
+#------------------------------------------------------------------------------#
+# function name: _proxy_parts()                                                #
+#                                                                              #
+# ( $proxy_host, $proxy_port ) from $PROXY, or () if not configured.           #
+#------------------------------------------------------------------------------#
 sub _proxy_parts
 {
   return () unless defined $PROXY && length $PROXY;
@@ -10996,7 +16222,11 @@ sub _proxy_parts
   return ( $p, 3128 );                          # bare host -> default proxy port
 }
 
-# Proxy-Authorization header line (with CRLF) when proxy credentials are set.
+#------------------------------------------------------------------------------#
+# function name: _proxy_auth_header()                                          #
+#                                                                              #
+# Proxy-Authorization header line (with CRLF) when proxy credentials are set.  #
+#------------------------------------------------------------------------------#
 sub _proxy_auth_header
 {
   return '' unless length $PROXY_USER;
@@ -11005,10 +16235,15 @@ sub _proxy_auth_header
   return "Proxy-Authorization: Basic $tok\r\n";
 }
 
-# Fork a loopback forwarder that CONNECT-tunnels one TCP connection through the
-# HTTP proxy to $thost:$tport. openssl s_client then connects to 127.0.0.1:<port>
-# and is relayed to the target. Returns ( $lport, $fpid ) or ( undef, undef,
-# $err ). Core modules only - no s_client -proxy (OpenSSL < 1.1.0 lacks it).
+#------------------------------------------------------------------------------#
+# function name: _connect_tunnel_fork()                                        #
+#                                                                              #
+# Fork a loopback forwarder that CONNECT-tunnels one TCP connection through    #
+# the HTTP proxy to $thost:$tport. openssl s_client then connects to           #
+# 127.0.0.1:<port> and is relayed to the target. Returns ( $lport, $fpid ) or  #
+# ( undef, undef, $err ). Core modules only - no s_client -proxy (OpenSSL <    #
+# 1.1.0 lacks it).                                                             #
+#------------------------------------------------------------------------------#
 sub _connect_tunnel_fork
 {
   my ( $thost, $tport, $phost, $pport, $timeout ) = @_;
@@ -11075,8 +16310,13 @@ sub _connect_tunnel_fork
   return ( $lport, $fpid );
 }
 
-# Run openssl s_client with a wall-clock timeout (it otherwise blocks on a dead
-# host or a half-open TLS). Returns ( $stdout, $stderr, $rc, $timed_out ).
+#------------------------------------------------------------------------------#
+# function name: openssl_sclient()                                             #
+#                                                                              #
+# Run openssl s_client with a wall-clock timeout (it otherwise blocks on a     #
+# dead host or a half-open TLS). Returns ( $stdout, $stderr, $rc, $timed_out   #
+# ).                                                                           #
+#------------------------------------------------------------------------------#
 sub openssl_sclient
 {
   my ( $args, $timeout, $env_extra ) = @_;
@@ -11131,13 +16371,17 @@ sub openssl_sclient
   return ( $out, $e, $rc, $timed_out );
 }
 
-# Extract the served certificate chain (DER list) from s_client output,
-# de-duplicated by fingerprint and kept in first-seen order. With -trace,
-# openssl prints every certificate TWICE - once in the -showcerts chain and
-# again when the handshake dump pretty-prints the Certificate message as PEM -
-# so a plain scrape doubles every cert and inflates "Certificates served" (a
-# 3-cert chain scraped as 6). The server sent each certificate once; return it
-# once. De-duping here also keeps the chain diagram's input clean.
+#------------------------------------------------------------------------------#
+# function name: _scrape_cert_ders()                                           #
+#                                                                              #
+# Extract the served certificate chain (DER list) from s_client output,        #
+# de-duplicated by fingerprint and kept in first-seen order. With -trace,      #
+# openssl prints every certificate TWICE - once in the -showcerts chain and    #
+# again when the handshake dump pretty-prints the Certificate message as PEM - #
+# so a plain scrape doubles every cert and inflates "Certificates served" (a   #
+# 3-cert chain scraped as 6). The server sent each certificate once; return it #
+# once. De-duping here also keeps the chain diagram's input clean.             #
+#------------------------------------------------------------------------------#
 sub _scrape_cert_ders
 {
   my $text = shift;
@@ -11153,8 +16397,12 @@ sub _scrape_cert_ders
   return @ders;
 }
 
-# Fetch and return the served certificate chain (DER list) from $host:$port.
-# Returns ( \@ders, $err, \%info ). $starttls is '' or smtp/imap/pop3/ftp.
+#------------------------------------------------------------------------------#
+# function name: online_fetch_chain()                                          #
+#                                                                              #
+# Fetch and return the served certificate chain (DER list) from $host:$port.   #
+# Returns ( \@ders, $err, \%info ). $starttls is '' or smtp/imap/pop3/ftp.     #
+#------------------------------------------------------------------------------#
 sub online_fetch_chain
 {
   my ( $host, $port, $starttls, $no_proxy, $timeout, $want_trace, $force_proxy ) = @_;
@@ -11307,17 +16555,22 @@ sub online_fetch_chain
   return ( \@ders, undef, \%info );
 }
 
-# Locate the genuine post-handshake summary in the STDOUT of an s_client run made
-# WITHOUT -status / -trace / -msg, and return its two parts:
-#   chain   - the "Certificate chain" section (to the "---" that closes it)
-#   session - what follows it, through the "---" that closes the block holding
-#             "Verify return code:" (the end of what s_client prints in one go
-#             when the handshake completes, on every OpenSSL from 1.0.2 to 3.x)
-# In such a run nothing multi-line and server-controlled is printed before the
-# summary (names are single-line and control-escaped), so the FIRST line-anchored
-# "Certificate chain" is the real one; and whatever the server sends afterwards
-# (application data is echoed to stdout) lies beyond the returned region. Returns
-# undef when there is no chain section.
+#------------------------------------------------------------------------------#
+# function name: _sclient_summary()                                            #
+#                                                                              #
+# Locate the genuine post-handshake summary in the STDOUT of an s_client run   #
+# made WITHOUT -status / -trace / -msg, and return its two parts:              #
+#   chain   - the "Certificate chain" section (to the "---" that closes it)    #
+#   session - what follows it, through the "---" that closes the block holding #
+#             "Verify return code:" (the end of what s_client prints in one go #
+#             when the handshake completes, on every OpenSSL from 1.0.2 to     #
+#             3.x)                                                             #
+# In such a run nothing multi-line and server-controlled is printed before the #
+# summary (names are single-line and control-escaped), so the FIRST            #
+# line-anchored "Certificate chain" is the real one; and whatever the server   #
+# sends afterwards (application data is echoed to stdout) lies beyond the      #
+# returned region. Returns undef when there is no chain section.               #
+#------------------------------------------------------------------------------#
 sub _sclient_summary
 {
   my $out = shift;
@@ -11337,7 +16590,11 @@ sub _sclient_summary
   return { chain => $chain, session => $session };
 }
 
-# Short, safe message from s_client output when no certificate came back.
+#------------------------------------------------------------------------------#
+# function name: _sclient_err()                                                #
+#                                                                              #
+# Short, safe message from s_client output when no certificate came back.      #
+#------------------------------------------------------------------------------#
 sub _sclient_err
 {
   my $t = shift; $t = '' unless defined $t;
@@ -11358,15 +16615,20 @@ sub _sclient_err
   return 'no certificate was served';
 }
 
-# Parse the negotiated TLS parameters out of s_client's post-handshake summary.
-# Returns a hashref with any of: tls_version, tls_cipher, tls_group, peer_sig,
-# alpn, secure_reneg, ems, compression. Every pattern is anchored to the start
-# of a line: the summary also echoes certificate names (server-chosen text) on
-# lines of their own, and an unanchored match would let such a name stand in for
-# a real field. The SSL-Session "Protocol:" / "Cipher:" lines are authoritative;
-# TLS 1.3 prints that block only later (with the session ticket), so the
-# "New, TLSv1.3, Cipher is ..." line of the summary is the fallback for both. A
-# null cipher (0000 / (NONE)) means the handshake produced no usable session.
+#------------------------------------------------------------------------------#
+# function name: _parse_sclient_session()                                      #
+#                                                                              #
+# Parse the negotiated TLS parameters out of s_client's post-handshake         #
+# summary. Returns a hashref with any of: tls_version, tls_cipher, tls_group,  #
+# peer_sig, alpn, secure_reneg, ems, compression. Every pattern is anchored to #
+# the start of a line: the summary also echoes certificate names               #
+# (server-chosen text) on lines of their own, and an unanchored match would    #
+# let such a name stand in for a real field. The SSL-Session "Protocol:" /     #
+# "Cipher:" lines are authoritative; TLS 1.3 prints that block only later      #
+# (with the session ticket), so the "New, TLSv1.3, Cipher is ..." line of the  #
+# summary is the fallback for both. A null cipher (0000 / (NONE)) means the    #
+# handshake produced no usable session.                                        #
+#------------------------------------------------------------------------------#
 sub _parse_sclient_session
 {
   my $t = shift;
@@ -11418,16 +16680,20 @@ sub _parse_sclient_session
   return \%o;
 }
 
-# Parse the OCSP-stapling result out of an `s_client -status` run. Returns a
-# hashref: staple ('none' | 'good' | 'revoked' | 'unknown' | 'present') and, for
-# a successful response, the assertions it carries (staple_serial, and the
-# staple_thisupd / staple_nextupd / staple_produced epochs).
-#
-# IMPORTANT: s_client only PRINTS a stapled response - it does not verify the
-# responder's signature - so everything returned here is the server's own,
-# unauthenticated claim. Callers must never treat a stapled "good" as proof that
-# the certificate is not revoked. Only the delimited "OCSP response:" block is
-# read, and the serial is the one of the response's Certificate ID.
+#------------------------------------------------------------------------------#
+# function name: _parse_sclient_staple()                                       #
+#                                                                              #
+# Parse the OCSP-stapling result out of an `s_client -status` run. Returns a   #
+# hashref: staple ('none' | 'good' | 'revoked' | 'unknown' | 'present') and,   #
+# for a successful response, the assertions it carries (staple_serial, and the #
+# staple_thisupd / staple_nextupd / staple_produced epochs).                   #
+#                                                                              #
+# IMPORTANT: s_client only PRINTS a stapled response - it does not verify the  #
+# responder's signature - so everything returned here is the server's own,     #
+# unauthenticated claim. Callers must never treat a stapled "good" as proof    #
+# that the certificate is not revoked. Only the delimited "OCSP response:"     #
+# block is read, and the serial is the one of the response's Certificate ID.   #
+#------------------------------------------------------------------------------#
 sub _parse_sclient_staple
 {
   my $t = shift;
@@ -11452,22 +16718,27 @@ sub _parse_sclient_staple
   return \%o;
 }
 
-# Consistency checks on a handshake-stapled OCSP response, from the assertions
-# the response itself carries (_parse_sclient_staple):
-#   * binding   - its Certificate ID serial is the SERVED leaf's serial, not some
-#                 other certificate's;
-#   * freshness - now lies within [thisUpdate, nextUpdate] (a stale staple is as
-#                 good as none to an enforcing client) and producedAt is not in
-#                 the future;
-#   * status    - good / revoked / unknown.
-# These are checks of what the server CLAIMS. s_client prints a staple without
-# verifying the responder's signature, and its raw bytes are not available here,
-# so a response that passes is consistent, NOT authenticated - it must never be
-# used as proof of non-revocation (see _staple_revocation_state). Every check
-# fails closed: a missing serial or validity window counts as not checked.
-# Pure function over the parsed values, so it is unit-testable. Returns
-# ( consistent, \@rows, binding_ok ) where each row is [ label, detail, state ]
-# with state '' (ok), 'warn' or 'bad' - server_report_rows' row shape.
+#------------------------------------------------------------------------------#
+# function name: _staple_verify()                                              #
+#                                                                              #
+# Consistency checks on a handshake-stapled OCSP response, from the assertions #
+# the response itself carries (_parse_sclient_staple):                         #
+#   * binding   - its Certificate ID serial is the SERVED leaf's serial, not   #
+#                 some other certificate's;                                    #
+#   * freshness - now lies within [thisUpdate, nextUpdate] (a stale staple is  #
+#                 as good as none to an enforcing client) and producedAt is    #
+#                 not in the future;                                           #
+#   * status    - good / revoked / unknown.                                    #
+# These are checks of what the server CLAIMS. s_client prints a staple without #
+# verifying the responder's signature, and its raw bytes are not available     #
+# here, so a response that passes is consistent, NOT authenticated - it must   #
+# never be used as proof of non-revocation (see _staple_revocation_state).     #
+# Every check fails closed: a missing serial or validity window counts as not  #
+# checked. Pure function over the parsed values, so it is unit-testable.       #
+# Returns ( consistent, \@rows, binding_ok ) where each row is [ label,        #
+# detail, state ] with state '' (ok), 'warn' or 'bad' - server_report_rows'    #
+# row shape.                                                                   #
+#------------------------------------------------------------------------------#
 sub _staple_verify
 {
   my (%a) = @_;    # staple, serial_staple, serial_leaf, thisupd, nextupd, produced, now
@@ -11539,13 +16810,17 @@ sub _staple_verify
   return ( $ok, \@rows, $bound );
 }
 
-# Reduce a handshake staple to a revocation signal for the Overall assessment.
-# A staple is unauthenticated here (see _staple_verify), so it can only ever
-# LOWER the verdict: a stapled "revoked" that is bound to the served leaf is
-# reported as revoked (a server gains nothing by forging that), whereas a stapled
-# "good" is never adopted - that needs a signature-verified answer, which the
-# CRL / OCSP checks provide. Returns 'revoked' or undef. Pure - the caller
-# supplies the leaf's normalised serial.
+#------------------------------------------------------------------------------#
+# function name: _staple_revocation_state()                                    #
+#                                                                              #
+# Reduce a handshake staple to a revocation signal for the Overall assessment. #
+# A staple is unauthenticated here (see _staple_verify), so it can only ever   #
+# LOWER the verdict: a stapled "revoked" that is bound to the served leaf is   #
+# reported as revoked (a server gains nothing by forging that), whereas a      #
+# stapled "good" is never adopted - that needs a signature-verified answer,    #
+# which the CRL / OCSP checks provide. Returns 'revoked' or undef. Pure - the  #
+# caller supplies the leaf's normalised serial.                                #
+#------------------------------------------------------------------------------#
 sub _staple_revocation_state
 {
   my ( $info, $leaf_serial ) = @_;
@@ -11560,15 +16835,19 @@ sub _staple_revocation_state
   return $bound ? 'revoked' : undef;
 }
 
-# Parse `s_client -trace` output for the algorithm lists the CLIENT advertised in
-# its ClientHello: the supported_groups and signature_algorithms extensions. The
-# server picks from these, so they frame the negotiation (and the selected group
-# / signature, parsed separately above, must appear in them). Scoped to the first
-# ClientHello so a later CertificateRequest's own signature_algorithms (mutual
-# TLS) is not mistaken for the client's. Returns { groups_offered => [...],
-# sigalgs_offered => [...] } with only the lists actually found. The names are
-# openssl's own labels (e.g. ecdh_x25519, rsa_pss_rsae_sha256); the trailing
-# "(NN)"/"(0xNNNN)" code is dropped.
+#------------------------------------------------------------------------------#
+# function name: _parse_sclient_trace()                                        #
+#                                                                              #
+# Parse `s_client -trace` output for the algorithm lists the CLIENT advertised #
+# in its ClientHello: the supported_groups and signature_algorithms            #
+# extensions. The server picks from these, so they frame the negotiation (and  #
+# the selected group / signature, parsed separately above, must appear in      #
+# them). Scoped to the first ClientHello so a later CertificateRequest's own   #
+# signature_algorithms (mutual TLS) is not mistaken for the client's. Returns  #
+# { groups_offered => [...], sigalgs_offered => [...] } with only the lists    #
+# actually found. The names are openssl's own labels (e.g. ecdh_x25519,        #
+# rsa_pss_rsae_sha256); the trailing "(NN)"/"(0xNNNN)" code is dropped.        #
+#------------------------------------------------------------------------------#
 sub _parse_sclient_trace
 {
   my $t = shift;
@@ -11690,9 +16969,13 @@ our @TLS_ENUM_PROTOS = (
 # limit that applies in practice.
 our $TLS_ENUM_MAX_CIPHERS = 128;
 
-# Vet the target once (same SSRF checks as online_fetch_chain) and return a
-# connection context, or ( undef, $err ). The context carries either a pinned
-# IP (direct) or the proxy coordinates (a fresh tunnel is opened per probe).
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_vet()                                               #
+#                                                                              #
+# Vet the target once (same SSRF checks as online_fetch_chain) and return a    #
+# connection context, or ( undef, $err ). The context carries either a pinned  #
+# IP (direct) or the proxy coordinates (a fresh tunnel is opened per probe).   #
+#------------------------------------------------------------------------------#
 sub _tls_enum_vet
 {
   my ( $host, $port, $no_proxy, $force_proxy ) = @_;
@@ -11723,11 +17006,16 @@ sub _tls_enum_vet
   return ( { route => 'direct', host => $host, port => $port, ip => $ips[0] }, undef );
 }
 
-# The relaxed-policy environment for the probe children: a permissive
-# OPENSSL_CONF ($TLS_ENUM_OPENSSL_CONF) applied via the openssl child env, so a
-# stock openssl.cnf (MinProtocol=TLSv1.2 / SECLEVEL=2) does not mask legacy
-# protocols the build supports. Returns a hashref or undef (nothing to override).
-# Only the enumeration probes use this; every other openssl call is untouched.
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_env()                                               #
+#                                                                              #
+# The relaxed-policy environment for the probe children: a permissive          #
+# OPENSSL_CONF ($TLS_ENUM_OPENSSL_CONF) applied via the openssl child env, so  #
+# a stock openssl.cnf (MinProtocol=TLSv1.2 / SECLEVEL=2) does not mask legacy  #
+# protocols the build supports. Returns a hashref or undef (nothing to         #
+# override). Only the enumeration probes use this; every other openssl call is #
+# untouched.                                                                   #
+#------------------------------------------------------------------------------#
 sub _tls_enum_env
 {
   return undef unless defined $TLS_ENUM_OPENSSL_CONF && length $TLS_ENUM_OPENSSL_CONF;
@@ -11735,9 +17023,14 @@ sub _tls_enum_env
   return { OPENSSL_CONF => $TLS_ENUM_OPENSSL_CONF };
 }
 
-# The cipher string for a <=1.2 probe: a broad list at SECLEVEL 0 so the policy
-# floor does not drop TLS 1.0/1.1 suites the build can still negotiate. This
-# alone unlocks TLS 1.0/1.1 on most modern builds even with no OPENSSL_CONF.
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_cipher_spec()                                       #
+#                                                                              #
+# The cipher string for a <=1.2 probe: a broad list at SECLEVEL 0 so the       #
+# policy floor does not drop TLS 1.0/1.1 suites the build can still negotiate. #
+# This alone unlocks TLS 1.0/1.1 on most modern builds even with no            #
+# OPENSSL_CONF.                                                                #
+#------------------------------------------------------------------------------#
 sub _tls_enum_cipher_spec
 {
   my $exclude = shift;
@@ -11745,12 +17038,16 @@ sub _tls_enum_cipher_spec
   return 'ALL:COMPLEMENTOFALL' . $exclude . ':@SECLEVEL=0';
 }
 
-# Is this protocol METHOD compiled into the binary? Tests the library, not a
-# handshake or the runtime policy: `openssl ciphers -<id>` exits 0 only when the
-# method exists, regardless of MinProtocol / SECLEVEL. Purely local (no network).
-# Cached per openssl binary (a build capability never changes within a process),
-# so an enumeration run shells out at most once per protocol id - and, under
-# mod_perl, once per id for the life of the worker.
+#------------------------------------------------------------------------------#
+# function name: _tls_proto_compiled()                                         #
+#                                                                              #
+# Is this protocol METHOD compiled into the binary? Tests the library, not a   #
+# handshake or the runtime policy: `openssl ciphers -<id>` exits 0 only when   #
+# the method exists, regardless of MinProtocol / SECLEVEL. Purely local (no    #
+# network). Cached per openssl binary (a build capability never changes within #
+# a process), so an enumeration run shells out at most once per protocol id -  #
+# and, under mod_perl, once per id for the life of the worker.                 #
+#------------------------------------------------------------------------------#
 sub _tls_proto_compiled
 {
   my $id  = shift;
@@ -11765,9 +17062,13 @@ sub _tls_proto_compiled
   return $_TLS_PROTO_COMPILED{$id} = ( defined $rc && $rc == 0 ) ? 1 : 0;
 }
 
-# Run one s_client handshake probe with the given extra args. Returns
-# ( \%session, $stderr, $rc ) where %session is _parse_sclient_session output
-# ( tls_version / tls_cipher present only on a successful handshake ).
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_probe()                                             #
+#                                                                              #
+# Run one s_client handshake probe with the given extra args. Returns          #
+# ( \%session, $stderr, $rc ) where %session is _parse_sclient_session output  #
+# ( tls_version / tls_cipher present only on a successful handshake ).         #
+#------------------------------------------------------------------------------#
 sub _tls_enum_probe
 {
   my ( $ctx, $starttls, $extra, $timeout ) = @_;
@@ -11794,7 +17095,11 @@ sub _tls_enum_probe
   return ( _parse_sclient_session($out), ( defined $e ? $e : '' ), $rc );
 }
 
-# Enumerate the ciphers a server accepts under one <=1.2 protocol flag.
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_ciphers_legacy()                                    #
+#                                                                              #
+# Enumerate the ciphers a server accepts under one <=1.2 protocol flag.        #
+#------------------------------------------------------------------------------#
 sub _tls_enum_ciphers_legacy
 {
   my ( $ctx, $starttls, $flag, $timeout ) = @_;
@@ -11821,7 +17126,11 @@ sub _tls_enum_ciphers_legacy
   return wantarray ? ( \@found, $partial ) : \@found;
 }
 
-# Enumerate which fixed TLS 1.3 suites a server accepts.
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_ciphers_13()                                        #
+#                                                                              #
+# Enumerate which fixed TLS 1.3 suites a server accepts.                       #
+#------------------------------------------------------------------------------#
 sub _tls_enum_ciphers_13
 {
   my ( $ctx, $starttls, $timeout ) = @_;
@@ -11837,19 +17146,15 @@ sub _tls_enum_ciphers_13
   return wantarray ? ( \@found, $partial ) : \@found;
 }
 
-# Top-level: enumerate every protocol + its ciphers. Returns ( \@rows, $err ).
-# Each row: { id, label, status, ciphers=>[...] } with status one of
-# 'accepted' (and ciphers listed), 'refused' (compiled in, but the server
-# declined that version), or 'unavailable' (the method is not compiled into this
-# OpenSSL build). Whether the build can speak a version is decided by a local
-# `openssl ciphers -<id>` probe (not a handshake), so a runtime policy floor is
-# never mistaken for a missing method; the handshakes then run under the relaxed
-# enumeration policy so a compiled-in legacy version is actually reachable.
-# Build the ordered rows for the online check's "Server" box, as a model shared
-# by the HTML renderer (server_box_html) and the PDF report, so the two never
-# disagree. Each row is [ label, value, state, mono ]:
-#   state - '' | 'warn' | 'bad'  (HTML v-warn span; PDF cell colour)
-#   mono  - 1 when the HTML value is a <span class="v-mono"> (TLS flags)
+#------------------------------------------------------------------------------#
+# function name: server_report_rows()                                          #
+#                                                                              #
+# Build the ordered rows for the online check's "Server" box, as a model       #
+# shared by the HTML renderer (server_box_html) and the PDF report, so the two #
+# never disagree. Each row is [ label, value, state, mono ]:                   #
+#   state - '' | 'warn' | 'bad'  (HTML v-warn span; PDF cell colour)           #
+#   mono  - 1 when the HTML value is a <span class="v-mono"> (TLS flags)       #
+#------------------------------------------------------------------------------#
 sub server_report_rows
 {
   my ( $info, %o ) = @_;   # host, port, starttls, ders, fetch_time
@@ -11939,9 +17244,14 @@ sub server_report_rows
   return @r;
 }
 
-# Render the "Server" box from server_report_rows(). A row with mono or a state
-# is wrapped in a styled <span>; a plain row uses row_text (as the box always
-# did). OCSP-stapling "REVOKED" keeps its plain text (state is for the PDF only).
+#------------------------------------------------------------------------------#
+# function name: server_box_html()                                             #
+#                                                                              #
+# Render the "Server" box from server_report_rows(). A row with mono or a      #
+# state is wrapped in a styled <span>; a plain row uses row_text (as the box   #
+# always did). OCSP-stapling "REVOKED" keeps its plain text (state is for the  #
+# PDF only).                                                                   #
+#------------------------------------------------------------------------------#
 sub server_box_html
 {
   my ($rows) = @_;
@@ -11967,6 +17277,23 @@ sub server_box_html
   return $out;
 }
 
+#------------------------------------------------------------------------------#
+# function name: tls_enumerate()                                               #
+#                                                                              #
+# Top-level: enumerate every protocol + its ciphers. Returns ( \@rows, $err ). #
+# Each row: { id, label, status, ciphers=>[...] } with status one of           #
+# 'accepted' (and ciphers listed), 'refused' (compiled in, but the server      #
+# declined that version), or 'unavailable' (the method is not compiled into    #
+# this OpenSSL build). Whether the build can speak a version is decided by a   #
+# local `openssl ciphers -<id>` probe (not a handshake), so a runtime policy   #
+# floor is never mistaken for a missing method; the handshakes then run under  #
+# the relaxed enumeration policy so a compiled-in legacy version is actually   #
+# reachable.                                                                   #
+#                                                                              #
+# A row carries partial => 'cap' | 'budget' when its cipher list may be        #
+# incomplete; a protocol the request time budget no longer covered has the     #
+# status 'skipped'.                                                            #
+#------------------------------------------------------------------------------#
 sub tls_enumerate
 {
   my ( $host, $port, $starttls, $no_proxy, $timeout, $force_proxy ) = @_;
@@ -12025,9 +17352,13 @@ sub tls_enumerate
   return ( \@rows, undef );
 }
 
-# Render the enumeration rows as a results section.
-# Why an accepted protocol's cipher list may be incomplete (row {partial}), as
-# plain text shared by the HTML page and the PDF report. '' when it is complete.
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_partial_text()                                      #
+#                                                                              #
+# Why an accepted protocol's cipher list may be incomplete (row {partial}), as #
+# plain text shared by the HTML page and the PDF report. '' when it is         #
+# complete.                                                                    #
+#------------------------------------------------------------------------------#
 sub _tls_enum_partial_text
 {
   my $part = shift // '';
@@ -12038,6 +17369,14 @@ sub _tls_enum_partial_text
   return '';
 }
 
+#------------------------------------------------------------------------------#
+# function name: tls_enum_section()                                            #
+#                                                                              #
+# Render the enumeration rows as a results section.                            #
+#                                                                              #
+# $rate adds the Mozilla rating per suite and the rating summary; $issues are  #
+# the grouped security notes (_tls_issues) shown above the cipher lists.       #
+#------------------------------------------------------------------------------#
 sub tls_enum_section
 {
   my ( $rows, $elapsed, $rate, $issues ) = @_;
@@ -12161,12 +17500,25 @@ our $CIPHER_POLICY_TRIED = 0;
 # cached arrayref is never mutated.
 our %CIPHER_ATTRS_MEM;
 
+#------------------------------------------------------------------------------#
+# function name: _cipher_policy_path()                                         #
+#                                                                              #
+# Path of the Mozilla TLS policy JSON: $CIPHER_POLICY_FILE, else               #
+# mozilla-tls.json in $TRUSTED_CA_DIR.                                         #
+#------------------------------------------------------------------------------#
 sub _cipher_policy_path
 {
     return $CIPHER_POLICY_FILE ne '' ? $CIPHER_POLICY_FILE
                                      : "$TRUSTED_CA_DIR/mozilla-tls.json";
 }
 
+#------------------------------------------------------------------------------#
+# function name: _cipher_policy()                                              #
+#                                                                              #
+# Load and parse the Mozilla TLS policy JSON once per process. Returns the     #
+# policy hashref, or undef when the rating is off, JSON::PP is missing or the  #
+# file is not primed.                                                          #
+#------------------------------------------------------------------------------#
 sub _cipher_policy
 {
     return $CIPHER_POLICY_MEM if $CIPHER_POLICY_TRIED;
@@ -12213,9 +17565,13 @@ sub _cipher_policy
     return $CIPHER_POLICY_MEM;
 }
 
-# Classify a suite by name. Returns a list of human reasons it is weak/legacy
-# (empty = clean). Works on both OpenSSL (ECDHE-RSA-AES128-GCM-SHA256) and IANA
-# (TLS_AES_128_GCM_SHA256) spellings.
+#------------------------------------------------------------------------------#
+# function name: _cipher_attrs()                                               #
+#                                                                              #
+# Classify a suite by name. Returns a list of human reasons it is weak/legacy  #
+# (empty = clean). Works on both OpenSSL (ECDHE-RSA-AES128-GCM-SHA256) and     #
+# IANA (TLS_AES_128_GCM_SHA256) spellings.                                     #
+#------------------------------------------------------------------------------#
 sub _cipher_attrs
 {
     my $n = uc( $_[0] );
@@ -12249,10 +17605,15 @@ sub _cipher_attrs
     return @f;
 }
 
-# True when a suite carries a hard, break-level weakness (vs. merely being legacy
-# / suboptimal). These make a suite 'forbidden'; everything else outside the
-# Mozilla profiles is 'legacy'. No-PFS and CBC are NOT hard breaks (they rate
-# 'legacy') - that may change when a stricter (e.g. BSI) profile is added.
+#------------------------------------------------------------------------------#
+# function name: _cipher_broken()                                              #
+#                                                                              #
+# True when a suite carries a hard, break-level weakness (vs. merely being     #
+# legacy / suboptimal). These make a suite 'forbidden'; everything else        #
+# outside the Mozilla profiles is 'legacy'. No-PFS and CBC are NOT hard breaks #
+# (they rate 'legacy') - that may change when a stricter (e.g. BSI) profile is #
+# added.                                                                       #
+#------------------------------------------------------------------------------#
 sub _cipher_broken
 {
     my %f = map { $_ => 1 } _cipher_attrs( $_[0] );
@@ -12279,6 +17640,13 @@ sub _cipher_broken
 #   proto  -> protos (one or more @TLS_ENUM_PROTOS ids)                       #
 #   cert   -> test (sub($leaf)->bool) + affected (sub($leaf)->string) }.      #
 #=============================================================================#
+
+#------------------------------------------------------------------------------#
+# function name: _tls_issue_defs()                                             #
+#                                                                              #
+# The TLS/SSL security-note definitions described in the section comment       #
+# above: one hashref per weakness group, in display order.                     #
+#------------------------------------------------------------------------------#
 sub _tls_issue_defs
 {
     return (
@@ -12404,10 +17772,15 @@ sub _tls_issue_defs
     );
 }
 
-# Scan the enumerated protocol/cipher rows (tls_enumerate structure) and the
-# decoded leaf against _tls_issue_defs(). Returns the fired issues (in definition
-# order), each { %def, affected => [names] }. $leaf is from _tls_leaf_sig_info()
-# (or undef - then the certificate-signature groups are simply skipped).
+#------------------------------------------------------------------------------#
+# function name: _tls_issues()                                                 #
+#                                                                              #
+# Scan the enumerated protocol/cipher rows (tls_enumerate structure) and the   #
+# decoded leaf against _tls_issue_defs(). Returns the fired issues (in         #
+# definition order), each { %def, affected => [names] }. $leaf is from         #
+# _tls_leaf_sig_info() (or undef - then the certificate-signature groups are   #
+# simply skipped).                                                             #
+#------------------------------------------------------------------------------#
 sub _tls_issues
 {
     my ( $rows, $leaf ) = @_;
@@ -12439,10 +17812,15 @@ sub _tls_issues
     return @out;
 }
 
-# Decode the leaf DER just enough for the certificate-signature groups above:
-# its signature hash, RSA modulus bits (if RSA), and whether it is self-signed
-# (a self-signed server cert's own signature is not browser-verified, so SHA-1 /
-# MD5 there is not flagged). Returns a hashref, or undef when it cannot decode.
+#------------------------------------------------------------------------------#
+# function name: _tls_leaf_sig_info()                                          #
+#                                                                              #
+# Decode the leaf DER just enough for the certificate-signature groups above:  #
+# its signature hash, RSA modulus bits (if RSA), and whether it is self-signed #
+# (a self-signed server cert's own signature is not browser-verified, so SHA-1 #
+# / MD5 there is not flagged). Returns a hashref, or undef when it cannot      #
+# decode.                                                                      #
+#------------------------------------------------------------------------------#
 sub _tls_leaf_sig_info
 {
     my $der = shift;
@@ -12462,7 +17840,12 @@ sub _tls_leaf_sig_info
     return { sig_hash => $sh, rsa_bits => $rsa_bits, selfsigned => $self };
 }
 
-# Render the TLS/SSL grouped advisories (thin wrapper over the shared renderer).
+#------------------------------------------------------------------------------#
+# function name: _tls_issue_section()                                          #
+#                                                                              #
+# Render the TLS/SSL grouped advisories (thin wrapper over the shared          #
+# renderer).                                                                   #
+#------------------------------------------------------------------------------#
 sub _tls_issue_section
 {
     my @issues = @_;
@@ -12473,8 +17856,13 @@ sub _tls_issue_section
         'protocols / cipher suites', @issues );
 }
 
-# Verdict for one suite against the policy.
-# Returns { verdict => recommended|acceptable|deprecated|forbidden, reason => }.
+#------------------------------------------------------------------------------#
+# function name: _rate_suite()                                                 #
+#                                                                              #
+# Verdict for one suite against the policy.                                    #
+# Returns { verdict => recommended|acceptable|deprecated|forbidden, reason =>  #
+# }.                                                                           #
+#------------------------------------------------------------------------------#
 sub _rate_suite
 {
     my ( $name, $pol ) = @_;
@@ -12488,8 +17876,13 @@ sub _rate_suite
     return { verdict => $v, reason => ( @flags ? join( ', ', @flags ) : '' ) };
 }
 
-# Strictest Mozilla profile that covers every accepted suite AND permits no
-# weaker protocol than the server offers. Returns 'modern'|'intermediate'|'old'|''.
+#------------------------------------------------------------------------------#
+# function name: _matched_profile()                                            #
+#                                                                              #
+# Strictest Mozilla profile that covers every accepted suite AND permits no    #
+# weaker protocol than the server offers. Returns                              #
+# 'modern'|'intermediate'|'old'|''.                                            #
+#------------------------------------------------------------------------------#
 sub _matched_profile
 {
     my ( $rows, $pol ) = @_;
@@ -12519,9 +17912,14 @@ sub _matched_profile
     return '';
 }
 
-# When no single profile cleanly matches (the server also offers suites outside
-# Modern/Intermediate), the profile its forward-secret core would reach once the
-# non-profile suites are removed. Returns 'modern'|'intermediate'|''.
+#------------------------------------------------------------------------------#
+# function name: _closest_profile()                                            #
+#                                                                              #
+# When no single profile cleanly matches (the server also offers suites        #
+# outside Modern/Intermediate), the profile its forward-secret core would      #
+# reach once the non-profile suites are removed. Returns                       #
+# 'modern'|'intermediate'|''.                                                  #
+#------------------------------------------------------------------------------#
 sub _closest_profile
 {
     my ( $rows, $pol ) = @_;
@@ -12545,7 +17943,11 @@ sub _closest_profile
     return '';
 }
 
-# Small coloured verdict pill.
+#------------------------------------------------------------------------------#
+# function name: _suite_badge()                                                #
+#                                                                              #
+# Small coloured verdict pill.                                                 #
+#------------------------------------------------------------------------------#
 sub _suite_badge
 {
     my $v = shift;
@@ -12558,7 +17960,11 @@ sub _suite_badge
     return qq{<span class="cr-badge $d->[0]">$d->[1]</span>};
 }
 
-# Rating summary block for the whole enumeration.
+#------------------------------------------------------------------------------#
+# function name: _cipher_rating_summary()                                      #
+#                                                                              #
+# Rating summary block for the whole enumeration.                              #
+#------------------------------------------------------------------------------#
 sub _cipher_rating_summary
 {
     my ( $rows, $pol ) = @_;
@@ -12663,15 +18069,20 @@ sub _cipher_rating_summary
 }
 
 # ---- Reference-data health -------------------------------------------------
-# Status of the reference data the refresh scripts download: prime_trust.pl
-# (trust/distrust stores, CT log list, Mozilla TLS policy) and
-# gen_ssh_audit_db.pl (SSH algorithm ratings). Each row:
-#   { key, label, feature, path, needed, alert, present, mtime, age_days,
-#     max_age, status } ; status: off|missing|stale|ok.
-# 'alert' rows drive the tiles-screen warning box; non-alert rows (root stores,
-# SSH ratings) are shown on the Reference data page only. A row may carry
-# 'stamp', a code ref returning the data's own timestamp (epoch); the age is
-# then taken from it and the file's mtime is only the fallback.
+
+#------------------------------------------------------------------------------#
+# function name: _primed_data_status()                                         #
+#                                                                              #
+# Status of the reference data the refresh scripts download: prime_trust.pl    #
+# (trust/distrust stores, CT log list, Mozilla TLS policy) and                 #
+# gen_ssh_audit_db.pl (SSH algorithm ratings). Each row:                       #
+#   { key, label, feature, path, needed, alert, present, mtime, age_days,      #
+#     max_age, status } ; status: off|missing|stale|ok.                        #
+# 'alert' rows drive the tiles-screen warning box; non-alert rows (root        #
+# stores, SSH ratings) are shown on the Reference data page only. A row may    #
+# carry 'stamp', a code ref returning the data's own timestamp (epoch); the    #
+# age is then taken from it and the file's mtime is only the fallback.         #
+#------------------------------------------------------------------------------#
 sub _primed_data_status
 {
     my $d = sub { my $v = shift; ( defined $v && $v ne '' ) ? $v : "$TRUSTED_CA_DIR/" . shift };
@@ -12725,15 +18136,23 @@ sub _primed_data_status
     return \@rows;
 }
 
-# The alert rows that are currently a problem (missing/stale) for an enabled
-# feature - what the tiles-screen warning box lists.
+#------------------------------------------------------------------------------#
+# function name: _primed_data_alerts()                                         #
+#                                                                              #
+# The alert rows that are currently a problem (missing/stale) for an enabled   #
+# feature - what the tiles-screen warning box lists.                           #
+#------------------------------------------------------------------------------#
 sub _primed_data_alerts
 {
     return [ grep { $_->{alert} && ( $_->{status} eq 'missing' || $_->{status} eq 'stale' ) }
              @{ _primed_data_status() } ];
 }
 
-# Reference-data page.
+#------------------------------------------------------------------------------#
+# function name: _form_refdata()                                               #
+#                                                                              #
+# Reference-data page.                                                         #
+#------------------------------------------------------------------------------#
 sub _form_refdata
 {
     my $rows = _primed_data_status();
@@ -12800,14 +18219,18 @@ sub _form_refdata
     }
 }
 
-# Decode a list of certificate DERs as a chain (leaf..root), with cache
-# completion, harvesting and the per-cert view. Returns ( $html, \@meta,
-# \@missing ). @missing lists the NON-self-signed intermediates that had to be
-# backfilled from the cache because they were not in @$ders - i.e. for the
-# online check, the intermediates the server failed to send. Each entry is
-# { cn => subject CN of the missing intermediate, needed_by => comma list of
-# the served certs whose issuer it is }. A missing *root* is normal (clients
-# ship roots) and is NOT reported here.
+#------------------------------------------------------------------------------#
+# function name: decode_chain_section()                                        #
+#                                                                              #
+# Decode a list of certificate DERs as a chain (leaf..root), with cache        #
+# completion, harvesting and the per-cert view. Returns ( $html, \@meta,       #
+# \@missing ). @missing lists the NON-self-signed intermediates that had to be #
+# backfilled from the cache because they were not in @$ders - i.e. for the     #
+# online check, the intermediates the server failed to send. Each entry is     #
+# { cn => subject CN of the missing intermediate, needed_by => comma list of   #
+# the served certs whose issuer it is }. A missing *root* is normal (clients   #
+# ship roots) and is NOT reported here.                                        #
+#------------------------------------------------------------------------------#
 sub decode_chain_section
 {
   my ( $ders, $do_crl ) = @_;
@@ -12845,11 +18268,15 @@ sub decode_chain_section
   return ( $html, \@meta, $missing );
 }
 
-# Classify cache-backfilled certs against what was actually served. Given the
-# served DERs and the DERs that had to be filled from the cache, return the
-# NON-self-signed fills (missing intermediates) as
-# [ { cn, needed_by }, ... ]; a self-signed fill (a missing root) is omitted,
-# since clients ship roots and an absent root is not a server misconfiguration.
+#------------------------------------------------------------------------------#
+# function name: _missing_intermediates()                                      #
+#                                                                              #
+# Classify cache-backfilled certs against what was actually served. Given the  #
+# served DERs and the DERs that had to be filled from the cache, return the    #
+# NON-self-signed fills (missing intermediates) as [ { cn, needed_by }, ... ]; #
+# a self-signed fill (a missing root) is omitted, since clients ship roots and #
+# an absent root is not a server misconfiguration.                             #
+#------------------------------------------------------------------------------#
 sub _missing_intermediates
 {
   my ( $served, $filled ) = @_;
@@ -12879,11 +18306,14 @@ sub _missing_intermediates
   return \@missing;
 }
 
-# all http(s) CRL distribution point URLs of a decoded certificate
-# 1 when the certificate carries a cRLDistributionPoints extension at all, in
-# whatever scheme (http, ldap, a directory name). crl_urls_of() below returns
-# only the HTTP(S) URLs this tool can fetch; "is a CRL published?" is a
-# different question and must not be answered from that filtered list.
+#------------------------------------------------------------------------------#
+# function name: _crl_dp_present()                                             #
+#                                                                              #
+# 1 when the certificate carries a cRLDistributionPoints extension at all, in  #
+# whatever scheme (http, ldap, a directory name). crl_urls_of() below returns  #
+# only the HTTP(S) URLs this tool can fetch; "is a CRL published?" is a        #
+# different question and must not be answered from that filtered list.         #
+#------------------------------------------------------------------------------#
 sub _crl_dp_present
 {
   my ($der) = @_;
@@ -12891,6 +18321,13 @@ sub _crl_dp_present
   return ( defined $val && length $val ) ? 1 : 0;
 }
 
+#------------------------------------------------------------------------------#
+# function name: crl_urls_of()                                                 #
+#                                                                              #
+# all http(s) CRL distribution point URLs of a decoded certificate             #
+#                                                                              #
+# The list is de-duplicated.                                                   #
+#------------------------------------------------------------------------------#
 sub crl_urls_of
 {
     my $decoded = shift;
@@ -12909,11 +18346,15 @@ sub crl_urls_of
     return grep { !$seen{$_}++ } @urls;
 }
 
-# Append CRL distribution-point URLs seen on a submitted certificate to the
-# priming manifest ($CRL_URL_MANIFEST), one per line, so prime_trust.pl --crl can
-# pre-fetch and index them. Best-effort: never dies, stops appending once the
-# file passes $CRL_URL_MANIFEST_MAX (the primer de-duplicates on read), and takes
-# an exclusive lock so concurrent requests do not interleave lines.
+#------------------------------------------------------------------------------#
+# function name: _crl_manifest_add()                                           #
+#                                                                              #
+# Append CRL distribution-point URLs seen on a submitted certificate to the    #
+# priming manifest ($CRL_URL_MANIFEST), one per line, so prime_trust.pl --crl  #
+# can pre-fetch and index them. Best-effort: never dies, stops appending once  #
+# the file passes $CRL_URL_MANIFEST_MAX (the primer de-duplicates on read),    #
+# and takes an exclusive lock so concurrent requests do not interleave lines.  #
+#------------------------------------------------------------------------------#
 sub _crl_manifest_add
 {
   my @urls = grep { defined && m{^https?://} } @_;
@@ -12930,8 +18371,12 @@ sub _crl_manifest_add
   return;
 }
 
-# Reduce a parsed Crypt::X509::CRL to a small, fast-to-reload index:
-#   { nu => nextUpdate epoch, list => { decimal-serial => revocationDate|1 } }
+#------------------------------------------------------------------------------#
+# function name: _crl_to_index()                                               #
+#                                                                              #
+# Reduce a parsed Crypt::X509::CRL to a small, fast-to-reload index:           #
+#   { nu => nextUpdate epoch, list => { decimal-serial => revocationDate|1 } } #
+#------------------------------------------------------------------------------#
 sub _crl_to_index
 {
     my $crl = shift;
@@ -12948,7 +18393,12 @@ sub _crl_to_index
     return { nu => scalar $crl->next_update, list => \%list };
 }
 
-# Normalise a hex serial for comparison: uppercase, no leading zeros (keep one).
+#------------------------------------------------------------------------------#
+# function name: _hexnorm()                                                    #
+#                                                                              #
+# Normalise a hex serial for comparison: uppercase, no leading zeros (keep     #
+# one).                                                                        #
+#------------------------------------------------------------------------------#
 sub _hexnorm
 {
     my $h = uc( shift // '' );
@@ -12956,8 +18406,13 @@ sub _hexnorm
     return length $h ? $h : '0';
 }
 
-# A decimal serial (as the decoder carries it) -> normalised hex, to look it up
-# in an openssl-built CRL index (whose keys are hex). Done once per certificate.
+#------------------------------------------------------------------------------#
+# function name: _serial_to_hexnorm()                                          #
+#                                                                              #
+# A decimal serial (as the decoder carries it) -> normalised hex, to look it   #
+# up in an openssl-built CRL index (whose keys are hex). Done once per         #
+# certificate.                                                                 #
+#------------------------------------------------------------------------------#
 sub _serial_to_hexnorm
 {
     my ($dec) = @_;
@@ -12967,7 +18422,11 @@ sub _serial_to_hexnorm
     return _hexnorm($h);
 }
 
-# openssl text date ("MMM D HH:MM:SS YYYY GMT") -> epoch, or undef.
+#------------------------------------------------------------------------------#
+# function name: _parse_openssl_date()                                         #
+#                                                                              #
+# openssl text date ("MMM D HH:MM:SS YYYY GMT") -> epoch, or undef.            #
+#------------------------------------------------------------------------------#
 sub _parse_openssl_date
 {
     my ($s) = @_;
@@ -12980,11 +18439,18 @@ sub _parse_openssl_date
     return eval { Time::Local::timegm( $5, $4, $3, $2, $mon{$1}, $6 - 1900 ) };
 }
 
-# Parse `openssl crl -text` output into the same small index _crl_to_index
-# produces, but with HEX serial keys and fmt => 'hex':
-#   { nu => nextUpdate epoch, list => { HEX-serial => revDate epoch|1 }, fmt }.
-# Serials are kept as hex (openssl prints them that way) so a huge leaf CRL needs
-# no per-entry bignum conversion; crl_status converts the one cert serial to hex.
+#------------------------------------------------------------------------------#
+# function name: _parse_crl_text()                                             #
+#                                                                              #
+# Parse `openssl crl -text` output into the same small index _crl_to_index     #
+# produces, but with HEX serial keys and fmt => 'hex':                         #
+#   { nu   => nextUpdate epoch,                                                #
+#     list => { HEX-serial => revDate epoch|1 },                               #
+#     fmt  => 'hex' }.                                                         #
+# Serials are kept as hex (openssl prints them that way) so a huge leaf CRL    #
+# needs no per-entry bignum conversion; crl_status converts the one cert       #
+# serial to hex.                                                               #
+#------------------------------------------------------------------------------#
 sub _parse_crl_text
 {
     my ($text) = @_;
@@ -12999,8 +18465,13 @@ sub _parse_crl_text
     return { nu => $nu, list => \%list, fmt => 'hex' };
 }
 
-# Fallback CRL parse via the openssl binary - robust on the big end-entity CRLs
-# that the pure-Perl Crypt::X509::CRL chokes on. Returns the index, or undef.
+#------------------------------------------------------------------------------#
+# function name: _crl_index_via_openssl()                                      #
+#                                                                              #
+# Fallback CRL parse via the openssl binary - robust on the big end-entity     #
+# CRLs that the pure-Perl Crypt::X509::CRL chokes on. Returns the index, or    #
+# undef.                                                                       #
+#------------------------------------------------------------------------------#
 sub _crl_index_via_openssl
 {
     my ($der) = @_;
@@ -13011,15 +18482,15 @@ sub _crl_index_via_openssl
     return _parse_crl_text($out);
 }
 
-# Load a CRL as a serial index (fresh cached index, else fetch+parse+cache, else
-# stale index). Returns the index hashref, the string 'TOOBIG', or undef. The
-# expensive pure-Perl ASN.1 parse happens only on the first fetch; afterwards the
-# cached index is reloaded (fast) until the CRL's nextUpdate.
-# F3: verify a downloaded CRL is signed by the expected issuer before trusting
-# it. CRLs travel over plain HTTP, so without this an on-path party or a spoofed
-# DNS answer could forge a CRL (turning revoked into good, or poisoning the
-# cache with a far-future nextUpdate). Returns 1 only on a cryptographically
-# verified signature from $issuer_der.
+#------------------------------------------------------------------------------#
+# function name: _crl_verify()                                                 #
+#                                                                              #
+# F3: verify a downloaded CRL is signed by the expected issuer before trusting #
+# it. CRLs travel over plain HTTP, so without this an on-path party or a       #
+# spoofed DNS answer could forge a CRL (turning revoked into good, or          #
+# poisoning the cache with a far-future nextUpdate). Returns 1 only on a       #
+# cryptographically verified signature from $issuer_der.                       #
+#------------------------------------------------------------------------------#
 sub _crl_verify
 {
     my ( $crl_der, $issuer_der ) = @_;
@@ -13040,6 +18511,14 @@ sub _crl_verify
     return ( defined $rc && $rc == 0 && $text =~ /verify OK/i ) ? 1 : 0;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _crl_load()                                                   #
+#                                                                              #
+# Load a CRL as a serial index (fresh cached index, else fetch+parse+cache,    #
+# else stale index). Returns the index hashref, the string 'TOOBIG', or undef. #
+# The expensive pure-Perl ASN.1 parse happens only on the first fetch;         #
+# afterwards the cached index is reloaded (fast) until the CRL's nextUpdate.   #
+#------------------------------------------------------------------------------#
 sub _crl_load
 {
     my ( $url, $issuer_der ) = @_;
@@ -13142,6 +18621,11 @@ sub _crl_load
     return $stale;                                            # stale index, else undef
 }
 
+#------------------------------------------------------------------------------#
+# function name: crl_get()                                                     #
+#                                                                              #
+# Per-request memo around _crl_load: each CRL URL is loaded at most once.      #
+#------------------------------------------------------------------------------#
 sub crl_get
 {
     my ( $url, $issuer_der ) = @_;
@@ -13150,7 +18634,11 @@ sub crl_get
     return $CRL_MEM{$url} = $crl;    # may be undef
 }
 
-# ( state, detail ) where state is good | revoked | unknown
+#------------------------------------------------------------------------------#
+# function name: crl_status()                                                  #
+#                                                                              #
+# ( state, detail ) where state is good | revoked | unknown                    #
+#------------------------------------------------------------------------------#
 sub crl_status
 {
     my ( $issuer_der, $serial, @urls ) = @_;
@@ -13208,6 +18696,8 @@ sub crl_status
 }
 
 #------------------------------------------------------------------------------#
+# function name: chain_controls()                                              #
+#                                                                              #
 # "New query" + "Analyze chain" controls, plus the (hidden) chain section      #
 #------------------------------------------------------------------------------#
 sub chain_controls
@@ -13240,6 +18730,8 @@ sub chain_controls
 }
 
 #------------------------------------------------------------------------------#
+# function name: decode_pfx()                                                  #
+#                                                                              #
 # decode a PKCS#12 / PFX: reuse decode_one for its certificates (+ chain) and  #
 # decode_key for the private key (public parameters only). Returns ( $html,    #
 # \@cert_meta ).                                                               #
@@ -13312,10 +18804,14 @@ sub decode_pfx
     if ( defined $key_fp && defined $crt_fp )
     {
       my $match = ( $key_fp eq $crt_fp );
+      # with the pin both have, which the certificate box below shows as well
+      my $pin = $match ? _spki_hex_pin($key_fp) : undef;
       $out .= row( 'Key matches certificate',
           $match ? qq{<span class="st-success">yes</span>}
+                   . ( defined $pin ? qq{<br><span class="rev-detail">same public key &ndash; SPKI pin (pin-sha256) }
+                                    . qq{<span class="v-mono">} . esc($pin) . qq{</span></span>} : '' )
                  : qq{<span class="st-failed">no</span>} );
-      push @PDF_MATCH_ROWS, [ 'Private key matches certificate', ( $match ? 'yes' : 'no' ) ];
+      push @PDF_MATCH_ROWS, [ 'Private key matches certificate', ( $match ? 'yes' : 'no' ), $pin // '' ];
     }
   }
   $out .= "</table>\n</div>\n";
@@ -13353,22 +18849,43 @@ sub decode_pfx
 #   or temp files). Enabled only over HTTPS and with "Allow conversion".       #
 #------------------------------------------------------------------------------#
 
-# split a text blob into complete PEM blocks (with BEGIN/END markers)
+#------------------------------------------------------------------------------#
+# function name: split_pem()                                                   #
+#                                                                              #
+# split a text blob into complete PEM blocks (with BEGIN/END markers)          #
+#------------------------------------------------------------------------------#
 sub split_pem
 {
   my $t = shift;
   return () unless defined $t;
   my @out;
-  while ( $t =~ /(-----BEGIN [^-]+-----.*?-----END [^-]+-----)/gs ) { push @out, $1; }
+  # Linear scan, as in extract_blocks: each BEGIN line, then the first END line
+  # after it. One lazy BEGIN.*?END pattern restarts its search at every BEGIN,
+  # which is quadratic on a flood of BEGIN lines; when no END follows one BEGIN,
+  # none follows the later ones either, so the scan stops.
+  while ( $t =~ /-----BEGIN [^-]+-----/g )
+  {
+    my $start = $-[0];
+    last unless $t =~ /-----END [^-]+-----/g;
+    push @out, substr( $t, $start, pos($t) - $start );
+  }
   return @out;
 }
 
-# load a private key (any format, optionally encrypted) via CryptX; returns
-# ($pk_object, $class) or (undef, undef)
+#------------------------------------------------------------------------------#
+# function name: load_pk()                                                     #
+#                                                                              #
+# load a private key (any format, optionally encrypted) via CryptX; returns    #
+# ($pk_object, $class) or (undef, undef)                                       #
+#------------------------------------------------------------------------------#
 sub load_pk
 {
   my ( $pem, $pass ) = @_;
   return ( undef, undef ) unless $HAVE_PK && defined $pem && length $pem;
+  # One private key is a few kilobytes (RSA 16384-bit: about 13). The PEM readers
+  # of the key classes take time that grows with the square of the input on text
+  # made of BEGIN lines, so anything larger is not a key and is not given to them.
+  return ( undef, undef ) if length($pem) > 32768;
   for my $cls (qw(Crypt::PK::RSA Crypt::PK::ECC Crypt::PK::DSA))
   {
     my $pk = eval {
@@ -13381,10 +18898,18 @@ sub load_pk
   return ( undef, undef );
 }
 
-# traditional (PKCS#1 / SEC1) PEM for a loaded key
+#------------------------------------------------------------------------------#
+# function name: key_traditional()                                             #
+#                                                                              #
+# traditional (PKCS#1 / SEC1) PEM for a loaded key                             #
+#------------------------------------------------------------------------------#
 sub key_traditional { my $pk = shift; return eval { $pk->export_key_pem('private') }; }
 
-# CN and self-signed flag of a certificate PEM
+#------------------------------------------------------------------------------#
+# function name: cert_cn_selfsigned()                                          #
+#                                                                              #
+# CN and self-signed flag of a certificate PEM                                 #
+#------------------------------------------------------------------------------#
 sub cert_cn_selfsigned
 {
   my $pem = shift;
@@ -13402,7 +18927,11 @@ sub cert_cn_selfsigned
   return ( $cn, $self );
 }
 
-# safe file-name base from a CN ("*.net.acme.com" -> "wildcard.net.acme.com")
+#------------------------------------------------------------------------------#
+# function name: safe_name()                                                   #
+#                                                                              #
+# safe file-name base from a CN ("*.net.acme.com" -> "wildcard.net.acme.com")  #
+#------------------------------------------------------------------------------#
 sub safe_name
 {
   my $cn = shift;
@@ -13415,17 +18944,21 @@ sub safe_name
   return $cn;
 }
 
-# run openssl with stdin -> stdout; returns ($out, $err). Passphrases are never
-# passed through the environment (mod_perl does not reliably propagate %ENV to
-# the child) - callers use "-pass* file:..." instead (see _pass_arg).
-# Run openssl in a mod_perl-safe way: IPC::Open3 dups the parent's STDIN/STDOUT,
-# which under ModPerl::Registry are tied to the Apache request (not real OS file
-# descriptors), so the child sees empty stdin and its stdout is lost - exactly
-# the "unable to load key: no start line" / empty-output failures seen here.
-# Instead we fork, point the child's fd 0/1/2 at real temp files via dup2 (raw
-# fds, immune to the tie), exec openssl, then read the output back from the
-# files. Returns ( stdout, stderr, exit-code ). Works identically under plain
-# CGI and mod_perl.
+#------------------------------------------------------------------------------#
+# function name: openssl_exec()                                                #
+#                                                                              #
+# run openssl with stdin -> stdout; returns ($out, $err). Passphrases are      #
+# never passed through the environment (mod_perl does not reliably propagate   #
+# %ENV to the child) - callers use "-pass* file:..." instead (see _pass_arg).  #
+# Run openssl in a mod_perl-safe way: IPC::Open3 dups the parent's             #
+# STDIN/STDOUT, which under ModPerl::Registry are tied to the Apache request   #
+# (not real OS file descriptors), so the child sees empty stdin and its stdout #
+# is lost - exactly the "unable to load key: no start line" / empty-output     #
+# failures seen here. Instead we fork, point the child's fd 0/1/2 at real temp #
+# files via dup2 (raw fds, immune to the tie), exec openssl, then read the     #
+# output back from the files. Returns ( stdout, stderr, exit-code ). Works     #
+# identically under plain CGI and mod_perl.                                    #
+#------------------------------------------------------------------------------#
 sub openssl_exec
 {
   my ( $args, $stdin, $opt ) = @_;
@@ -13465,6 +18998,12 @@ sub openssl_exec
   return ( $out, $e, $rc );
 }
 
+#------------------------------------------------------------------------------#
+# function name: openssl_run()                                                 #
+#                                                                              #
+# openssl_exec for conversions: returns ( $stdout, undef ) on exit code 0,     #
+# else ( undef, $error ).                                                      #
+#------------------------------------------------------------------------------#
 sub openssl_run
 {
   my ( $args, $stdin ) = @_;
@@ -13473,13 +19012,17 @@ sub openssl_run
   return ( $out, undef );
 }
 
-# Read a PKCS#12 (PFX / keytool p12) with the openssl BINARY and return
-# ( \@pem_blocks, undef ) - the key (unencrypted) plus every certificate - or
-# ( undef, $err ). The key never leaves the 0600 temp output; only the PEM text
-# is read back. On a 3.x binary a first attempt uses the configured providers;
-# if that fails it retries with -legacy, which force-loads the legacy provider
-# even when OPENSSL_CONF is not set (covers old RC2-40/3DES containers). On
-# 1.0.2 the single attempt reads legacy containers natively.
+#------------------------------------------------------------------------------#
+# function name: _pfx_extract_cli()                                            #
+#                                                                              #
+# Read a PKCS#12 (PFX / keytool p12) with the openssl BINARY and return (      #
+# \@pem_blocks, undef ) - the key (unencrypted) plus every certificate - or (  #
+# undef, $err ). The key never leaves the 0600 temp output; only the PEM text  #
+# is read back. On a 3.x binary a first attempt uses the configured providers; #
+# if that fails it retries with -legacy, which force-loads the legacy provider #
+# even when OPENSSL_CONF is not set (covers old RC2-40/3DES containers). On    #
+# 1.0.2 the single attempt reads legacy containers natively.                   #
+#------------------------------------------------------------------------------#
 sub _pfx_extract_cli
 {
   my ( $der, $pass ) = @_;
@@ -13512,9 +19055,14 @@ sub _pfx_extract_cli
   return @blocks ? ( \@blocks, undef ) : ( undef, $err || 'could not read PKCS#12' );
 }
 
-# Split the PEM blocks from _pfx_extract_cli into ( $leaf, $ca, $key ): the leaf
-# is the certificate whose public key matches the private key (else the first
-# certificate), $ca is every other certificate joined, $key is the key PEM ('').
+#------------------------------------------------------------------------------#
+# function name: _pfx_split_blocks()                                           #
+#                                                                              #
+# Split the PEM blocks from _pfx_extract_cli into ( $leaf, $ca, $key ): the    #
+# leaf is the certificate whose public key matches the private key (else the   #
+# first certificate), $ca is every other certificate joined, $key is the key   #
+# PEM ('').                                                                    #
+#------------------------------------------------------------------------------#
 sub _pfx_split_blocks
 {
   my $blocks = shift;
@@ -13538,8 +19086,12 @@ sub _pfx_split_blocks
   return ( $leaf, join( "\n", @certs ), $key );
 }
 
-# A short note shown when a feature needs a capability the configured binary
-# lacks (e.g. reading modern AES-256/PBKDF2 PKCS#12 on a 1.0.2 build).
+#------------------------------------------------------------------------------#
+# function name: _openssl_cap_note()                                           #
+#                                                                              #
+# A short note shown when a feature needs a capability the configured binary   #
+# lacks (e.g. reading modern AES-256/PBKDF2 PKCS#12 on a 1.0.2 build).         #
+#------------------------------------------------------------------------------#
 sub _openssl_cap_note
 {
   my $what = shift;
@@ -13551,12 +19103,16 @@ sub _openssl_cap_note
        . qq{to enable it.</div>\n};
 }
 
-# Run an openssl conversion fully through temp files (-in / -out) - the same
-# AIX-proven channel as make_pfx. Feeding the key on stdin via IPC::Open3 is
-# unreliable on this host (openssl then sees no input -> "unable to load key:
-# no start line"), and AIX has no /dev/stdin, so the input is written to a 0600
-# temp file and the result read back from another. $args must NOT contain
-# -in/-out (they are appended). Returns ( $bytes, $err ).
+#------------------------------------------------------------------------------#
+# function name: key_convert_file()                                            #
+#                                                                              #
+# Run an openssl conversion fully through temp files (-in / -out) - the same   #
+# AIX-proven channel as make_pfx. Feeding the key on stdin via IPC::Open3 is   #
+# unreliable on this host (openssl then sees no input -> "unable to load key:  #
+# no start line"), and AIX has no /dev/stdin, so the input is written to a     #
+# 0600 temp file and the result read back from another. $args must NOT contain #
+# -in/-out (they are appended). Returns ( $bytes, $err ).                      #
+#------------------------------------------------------------------------------#
 sub key_convert_file
 {
   my ( $args, $input ) = @_;
@@ -13579,7 +19135,22 @@ sub key_convert_file
 }
 
 # key format conversions (input: a traditional/pkcs8 PEM), all file-based.
+
+#------------------------------------------------------------------------------#
+# function name: key_to_pkcs8()                                                #
+#                                                                              #
+# Convert a private key PEM to unencrypted PKCS#8. Returns ( $pem, undef ) or  #
+# ( undef, $error ).                                                           #
+#------------------------------------------------------------------------------#
 sub key_to_pkcs8 { my $k = shift; return key_convert_file( [qw(pkcs8 -topk8 -nocrypt)], $k ); }
+
+#------------------------------------------------------------------------------#
+# function name: key_to_encrypted()                                            #
+#                                                                              #
+# Convert a private key PEM to passphrase-encrypted PKCS#8 (PBES2,             #
+# AES-256-CBC). The passphrase reaches openssl through a 0600 file. Returns (  #
+# $pem, undef ) or ( undef, $error ).                                          #
+#------------------------------------------------------------------------------#
 sub key_to_encrypted
 {
   my ( $k, $pass ) = @_;
@@ -13590,9 +19161,13 @@ sub key_to_encrypted
   return ( $out, $err );
 }
 
-# PEM chain -> binary PKCS#7 (.p7b). crl2pkcs7 -certfile needs a real file (it
-# cannot read certs from stdin), and AIX has no /dev/stdin, so the chain PEM is
-# written to a brief 0600 temp file and passed as -certfile.
+#------------------------------------------------------------------------------#
+# function name: chain_to_p7b_der()                                            #
+#                                                                              #
+# PEM chain -> binary PKCS#7 (.p7b). crl2pkcs7 -certfile needs a real file (it #
+# cannot read certs from stdin), and AIX has no /dev/stdin, so the chain PEM   #
+# is written to a brief 0600 temp file and passed as -certfile.                #
+#------------------------------------------------------------------------------#
 sub chain_to_p7b_der
 {
   my ($pem) = @_;
@@ -13627,6 +19202,13 @@ sub chain_to_p7b_der
 # variable ..."), whereas a file is always readable by the child.
 # Directory for all short-lived conversion temp files. '' -> system temp.
 our $CONV_TMP_RANDOM;          # cached last-resort fallback dir (F7), per process
+
+#------------------------------------------------------------------------------#
+# function name: conv_tmp_dir()                                                #
+#                                                                              #
+# Directory for all short-lived conversion temp files: $CONV_TMP, created 0700 #
+# on demand, else the system temp directory.                                   #
+#------------------------------------------------------------------------------#
 sub conv_tmp_dir
 {
   require File::Spec;
@@ -13677,8 +19259,13 @@ sub conv_tmp_dir
   return $CONV_TMP;
 }
 
-# Cryptographically strong random hex token. Prefers CryptX's CSPRNG, falls
-# back to /dev/urandom, and only as a last resort to a weaker PID/time/rand mix.
+#------------------------------------------------------------------------------#
+# function name: conv_rand_token()                                             #
+#                                                                              #
+# Cryptographically strong random hex token. Prefers CryptX's CSPRNG, falls    #
+# back to /dev/urandom, and only as a last resort to a weaker PID/time/rand    #
+# mix.                                                                         #
+#------------------------------------------------------------------------------#
 sub conv_rand_token
 {
   my $n = shift || 16;
@@ -13698,12 +19285,16 @@ sub conv_rand_token
   return unpack( 'H*', $bytes );
 }
 
-# Best-effort reaper for stranded conversion temp files. The normal flow
-# unlinks each temp explicitly; this catches anything a crash (SIGKILL) left
-# behind on an earlier request. It only ever touches files this tool creates
-# (fixed name prefixes) and only once they are past their TTL, so it is safe
-# to call at the top of any conversion request. Password/PFX/signature temps
-# use $CONV_TMP_TTL; token bundles their own, longer $CONV_BUNDLE_TTL.
+#------------------------------------------------------------------------------#
+# function name: conv_tmp_reap()                                               #
+#                                                                              #
+# Best-effort reaper for stranded conversion temp files. The normal flow       #
+# unlinks each temp explicitly; this catches anything a crash (SIGKILL) left   #
+# behind on an earlier request. It only ever touches files this tool creates   #
+# (fixed name prefixes) and only once they are past their TTL, so it is safe   #
+# to call at the top of any conversion request. Password/PFX/signature temps   #
+# use $CONV_TMP_TTL; token bundles their own, longer $CONV_BUNDLE_TTL.         #
+#------------------------------------------------------------------------------#
 sub conv_tmp_reap
 {
   my $dir = conv_tmp_dir();
@@ -13726,14 +19317,19 @@ sub conv_tmp_reap
   closedir $dh;
 }
 
-# Symmetric keystream cipher for the server-side bundle: SHA-256 in counter mode
-# keyed by the token. It is an XOR, so the one routine both encrypts and
-# decrypts. The token is a 128-bit random value that lives ONLY in the client's
-# form; the on-disk file is named by the token's HASH and holds only ciphertext,
-# so a bundle stranded in the temp dir (e.g. a crash before reaping) reveals
-# neither the token nor, without it, the private key it protects. Core
-# Digest::SHA only (no CryptX dependency), so it works wherever the tool runs.
-# Each bundle gets a fresh random token, so a keystream is never reused.
+#------------------------------------------------------------------------------#
+# function name: _bundle_crypt()                                               #
+#                                                                              #
+# Symmetric keystream cipher for the server-side bundle: SHA-256 in counter    #
+# mode keyed by the token. It is an XOR, so the one routine both encrypts and  #
+# decrypts. The token is a 128-bit random value that lives ONLY in the         #
+# client's form; the on-disk file is named by the token's HASH and holds only  #
+# ciphertext, so a bundle stranded in the temp dir (e.g. a crash before        #
+# reaping) reveals neither the token nor, without it, the private key it       #
+# protects. Core Digest::SHA only (no CryptX dependency), so it works wherever #
+# the tool runs. Each bundle gets a fresh random token, so a keystream is      #
+# never reused.                                                                #
+#------------------------------------------------------------------------------#
 sub _bundle_crypt
 {
   my ( $data, $tok ) = @_;
@@ -13749,10 +19345,15 @@ sub _bundle_crypt
   return $out;
 }
 
-# F-01: keep private-key material server-side. Store the conversion bundle
-# (key/cert/inter/root/cn) encrypted in a 0600 file under the temp dir, named by
-# the HASH of an unguessable token; the HTML form carries only the token itself.
-# Returns the token, or undef on failure (caller then omits the download panel).
+#------------------------------------------------------------------------------#
+# function name: conv_bundle_store()                                           #
+#                                                                              #
+# F-01: keep private-key material server-side. Store the conversion bundle     #
+# (key/cert/inter/root/cn) encrypted in a 0600 file under the temp dir, named  #
+# by the HASH of an unguessable token; the HTML form carries only the token    #
+# itself. Returns the token, or undef on failure (caller then omits the        #
+# download panel).                                                             #
+#------------------------------------------------------------------------------#
 sub conv_bundle_store
 {
   my ($c) = @_;
@@ -13775,6 +19376,9 @@ sub conv_bundle_store
   # Carry rendered PDF report bytes only when present, so a key bundle's on-disk
   # shape is unchanged (and the conv_bundle round-trip test still holds).
   $bundle{pdf} = $c->{pdf} if defined $c->{pdf};
+  # Report-specific download base name (SSH cipher report, OpenPGP key report);
+  # without it pdf_report_download() falls back to cert-report-<cn>.pdf.
+  $bundle{pdf_name} = $c->{pdf_name} if defined $c->{pdf_name};
   # SSH Key-tools stash: the three rendered files ({priv,pub,ppk,base}). Added
   # only when present, so existing cert/key bundles keep their on-disk shape.
   $bundle{ssh} = $c->{ssh} if defined $c->{ssh};
@@ -13803,9 +19407,13 @@ sub conv_bundle_store
   return;
 }
 
-# Load a bundle by token. Validates the token shape, enforces the TTL, and
-# returns the thawed hashref (or undef). Not single-use: each download button
-# is its own POST, so the bundle must survive repeated reads until its TTL.
+#------------------------------------------------------------------------------#
+# function name: conv_bundle_load()                                            #
+#                                                                              #
+# Load a bundle by token. Validates the token shape, enforces the TTL, and     #
+# returns the thawed hashref (or undef). Not single-use: each download button  #
+# is its own POST, so the bundle must survive repeated reads until its TTL.    #
+#------------------------------------------------------------------------------#
 sub conv_bundle_load
 {
   my ($tok) = @_;
@@ -13831,13 +19439,20 @@ sub conv_bundle_load
   return ( ref $c eq 'HASH' ) ? $c : undef;
 }
 
-# Seconds of life left in a token's on-disk bundle: $CONV_BUNDLE_TTL minus its
-# age (the bundle's mtime is set once at conv_bundle_store and never touched, so
-# the real expiry is fixed at creation - re-rendering a download panel on a later
-# screen does NOT extend it). Returns the remaining seconds (0 if already past
-# the TTL), or undef when the token is malformed or the bundle is gone - the
-# countdown then falls back to the full TTL. Mirrors conv_bundle_load's path and
-# TTL arithmetic exactly, so the widget and the server agree on the deadline.
+#------------------------------------------------------------------------------#
+# function name: conv_bundle_remaining()                                       #
+#                                                                              #
+# Seconds of life left in a token's on-disk bundle: $CONV_BUNDLE_TTL minus its #
+# age (the bundle's mtime is set once at conv_bundle_store and never touched,  #
+# so the real expiry is fixed at creation - re-rendering a download panel on a #
+# later screen does NOT extend it). Returns the remaining seconds (0 if        #
+# already past the TTL), or undef when the token is malformed or the bundle is #
+# gone - the countdown then falls back to the full TTL. Mirrors                #
+# conv_bundle_load's path and TTL arithmetic exactly, so the widget and the    #
+# server agree on the deadline. Never more than the TTL: a file's mtime can    #
+# lead time() by a second (the kernel stamps files from a finer clock), which  #
+# counts as age 0.                                                             #
+#------------------------------------------------------------------------------#
 sub conv_bundle_remaining
 {
   my $tok = shift;
@@ -13847,13 +19462,18 @@ sub conv_bundle_remaining
   my @st = stat $p;
   return undef unless @st;
   my $rem = int($CONV_BUNDLE_TTL) - ( time - $st[9] );
+  $rem = int($CONV_BUNDLE_TTL) if $rem > $CONV_BUNDLE_TTL;   # mtime may lead time() by 1 s
   return $rem > 0 ? $rem : 0;
 }
 
-# Serve a previously-rendered PDF report by token (?pdf=<token>). The bytes were
-# stashed in a conv bundle at decode time; this streams them as application/pdf.
-# No private-key / p_allowconv gate: the report is only a formatted view of the
-# decode result the page already showed.
+#------------------------------------------------------------------------------#
+# function name: pdf_report_download()                                         #
+#                                                                              #
+# Serve a previously-rendered PDF report by token (?pdf=<token>). The bytes    #
+# were stashed in a conv bundle at decode time; this streams them as           #
+# application/pdf. No private-key / p_allowconv gate: the report is only a     #
+# formatted view of the decode result the page already showed.                 #
+#------------------------------------------------------------------------------#
 sub pdf_report_download
 {
   my ($query) = @_;
@@ -13880,10 +19500,13 @@ sub pdf_report_download
   return 1;
 }
 
-# Serve the all-certificates PEM bundle of a keystore by token (?certs=<token>).
-# The bytes were stashed in a conv bundle at decode time. No private-key /
-# p_allowconv gate: these are the public certificates the page already displayed
-# (the same rationale as the PDF report above).
+#------------------------------------------------------------------------------#
+# function name: emit_all_certs_button()                                       #
+#                                                                              #
+# Stash every certificate of a keystore (de-duplicated, without cache or AIA   #
+# additions) as one PEM bundle in a conv bundle and print its "Download all    #
+# certificates (PEM)" button.                                                  #
+#------------------------------------------------------------------------------#
 sub emit_all_certs_button
 {
   my ( $query, $metas ) = @_;
@@ -13910,6 +19533,16 @@ sub emit_all_certs_button
       . qq{</div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: certs_report_download()                                       #
+#                                                                              #
+# Serve the all-certificates PEM bundle of a keystore by token                 #
+# (?certs=<token>). The bytes were stashed in a conv bundle at decode time. No #
+# private-key / p_allowconv gate: these are the public certificates the page   #
+# already displayed (the same rationale as the PDF report above).              #
+#                                                                              #
+# Returns 1 when it handled the request, else 0.                               #
+#------------------------------------------------------------------------------#
 sub certs_report_download
 {
   my ($query) = @_;
@@ -13925,6 +19558,12 @@ sub certs_report_download
   return 1;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _pw_file()                                                    #
+#                                                                              #
+# Write a password to a fresh 0600 temp file and return its path; the caller   #
+# unlinks it.                                                                  #
+#------------------------------------------------------------------------------#
 sub _pw_file
 {
   my ( $val, $dir ) = @_;
@@ -13940,12 +19579,16 @@ sub _pw_file
   return $p;
 }
 
-# Choose an OpenSSL "-pass*" argument for a password.
-#   non-empty -> file:PATH  (secret kept off the command line; caller unlinks
-#                            the path returned as the second value)
-#   empty     -> pass:      (empty string on argv is not a secret, and OpenSSL
-#                            cannot read a password line from an empty file)
-# Returns ( $passarg, $pwfile_or_undef ).
+#------------------------------------------------------------------------------#
+# function name: _pass_arg()                                                   #
+#                                                                              #
+# Choose an OpenSSL "-pass*" argument for a password.                          #
+#   non-empty -> file:PATH  (secret kept off the command line; caller unlinks  #
+#                            the path returned as the second value)            #
+#   empty     -> pass:      (empty string on argv is not a secret, and OpenSSL #
+#                            cannot read a password line from an empty file)   #
+# Returns ( $passarg, $pwfile_or_undef ).                                      #
+#------------------------------------------------------------------------------#
 sub _pass_arg
 {
   my ( $val, $dir ) = @_;
@@ -13957,6 +19600,13 @@ sub _pass_arg
   return ( 'pass:', undef );
 }
 
+#------------------------------------------------------------------------------#
+# function name: make_pfx()                                                    #
+#                                                                              #
+# Build a PKCS#12 from a key, leaf and chain PEM with the openssl binary. The  #
+# password reaches openssl through a 0600 file. Returns ( $bytes, undef ) or ( #
+# undef, $error ).                                                             #
+#------------------------------------------------------------------------------#
 sub make_pfx
 {
   my ( $key, $leaf, $chain, $cn, $pass, $alias ) = @_;
@@ -14014,10 +19664,15 @@ sub make_pfx
   return ( $bytes, undef );
 }
 
-# Run keytool and capture ( stdout, stderr, exit-code ). We never rely on
-# keytool's stdout for the result (we read the output keystore file); this just
-# runs it with no stdin (all passwords are supplied via :file + -noprompt, so
-# keytool never blocks on a prompt) and surfaces stderr on failure.
+#------------------------------------------------------------------------------#
+# function name: keytool_capture()                                             #
+#                                                                              #
+# Run keytool and capture ( stdout, stderr, exit-code ). We never rely on      #
+# keytool's stdout for the result (we read the output keystore file); this     #
+# just runs it with no stdin (all passwords are supplied via :file +           #
+# -noprompt, so keytool never blocks on a prompt) and surfaces stderr on       #
+# failure.                                                                     #
+#------------------------------------------------------------------------------#
 sub keytool_capture
 {
   my ($args) = @_;
@@ -14034,21 +19689,16 @@ sub keytool_capture
   return ( $out, $e, $? >> 8 );
 }
 
-# Build a legacy Java KeyStore (.jks) containing the private key + its
-# certificate chain. keytool cannot import loose PEM, so we first build a
-# PKCS#12 with openssl (as for the PFX download) and then convert it with
-# keytool -importkeystore. The same user-supplied password protects the
-# transient p12, the JKS store and the key entry; it is handed to both tools
-# only through 0600 files (openssl -pass file:, keytool -*pass:file). Returns
-# ( $bytes, undef ) or ( undef, $error ).
-# keystore alias: user value, else the leaf CN, else a constant; reduced to a
-# safe character set (keytool aliases are case-insensitive; keep it portable).
-# True when an alias is safe to hand keytool as an argv value (F1). The JDK
-# launcher treats ANY argument beginning with '-' as a flag, wherever it stands
-# (e.g. -J-showversion in an option-value position), so an alias read from an
-# untrusted keystore that starts with '-' could inject JVM options - code
-# execution as the web user. Require a leading alphanumeric and a conservative
-# character set that still covers real-world aliases.
+#------------------------------------------------------------------------------#
+# function name: _alias_safe()                                                 #
+#                                                                              #
+# True when an alias is safe to hand keytool as an argv value (F1). The JDK    #
+# launcher treats ANY argument beginning with '-' as a flag, wherever it       #
+# stands (e.g. -J-showversion in an option-value position), so an alias read   #
+# from an untrusted keystore that starts with '-' could inject JVM options -   #
+# code execution as the web user. Require a leading alphanumeric and a         #
+# conservative character set that still covers real-world aliases.             #
+#------------------------------------------------------------------------------#
 sub _alias_safe
 {
   my $a = shift;
@@ -14056,6 +19706,12 @@ sub _alias_safe
   return ( $a =~ /\A[A-Za-z0-9][A-Za-z0-9._ \@-]*\z/ ) ? 1 : 0;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _jks_alias()                                                  #
+#                                                                              #
+# keystore alias: user value, else the leaf CN, else a constant; reduced to a  #
+# safe character set (keytool aliases are case-insensitive; keep it portable). #
+#------------------------------------------------------------------------------#
 sub _jks_alias
 {
   my ( $alias, $cn ) = @_;
@@ -14079,12 +19735,48 @@ sub _jks_alias
 
 # Minimal DER (the only shapes a keystore needs: SEQUENCE, OCTET STRING,       #
 # INTEGER, OID, NULL).                                                         #
+
+#------------------------------------------------------------------------------#
+# function name: _jks_dlen()                                                   #
+#                                                                              #
+# DER length octets for a content length: short form below 128, else long      #
+# form.                                                                        #
+#------------------------------------------------------------------------------#
 sub _jks_dlen { my $n = shift; return chr($n) if $n < 0x80; my $b = ''; while ($n) { $b = chr($n & 0xff) . $b; $n >>= 8; } return chr(0x80 | length $b) . $b; }
+
+#------------------------------------------------------------------------------#
+# function name: _jks_der()                                                    #
+#                                                                              #
+# One DER TLV: tag byte, length octets, content.                               #
+#------------------------------------------------------------------------------#
 sub _jks_der  { my ($t,$c) = @_; return chr($t) . _jks_dlen(length $c) . $c; }
+
+#------------------------------------------------------------------------------#
+# function name: _jks_dseq()                                                   #
+#                                                                              #
+# DER SEQUENCE of the given, already encoded elements.                         #
+#------------------------------------------------------------------------------#
 sub _jks_dseq { return _jks_der(0x30, join '', @_); }
+
+#------------------------------------------------------------------------------#
+# function name: _jks_doct()                                                   #
+#                                                                              #
+# DER OCTET STRING.                                                            #
+#------------------------------------------------------------------------------#
 sub _jks_doct { return _jks_der(0x04, $_[0]); }
+
+#------------------------------------------------------------------------------#
+# function name: _jks_dint()                                                   #
+#                                                                              #
+# DER INTEGER from a non-negative Perl integer.                                #
+#------------------------------------------------------------------------------#
 sub _jks_dint { my $n = shift; my $b = ''; do { $b = chr($n & 0xff) . $b; $n >>= 8 } while $n; $b = chr(0) . $b if ord(substr($b,0,1)) & 0x80; return _jks_der(0x02, $b); }
-# Encode a dotted OID string to its DER value bytes (no tag/length).
+
+#------------------------------------------------------------------------------#
+# function name: _jks_oid()                                                    #
+#                                                                              #
+# Encode a dotted OID string to its DER value bytes (no tag/length).           #
+#------------------------------------------------------------------------------#
 sub _jks_oid {
     my @a = split /\./, shift;
     my @o = ( 40 * shift(@a) + shift(@a) );
@@ -14096,7 +19788,12 @@ sub _jks_oid {
     }
     return pack 'C*', @o;
 }
-# Read one TLV at $off -> (tag, content, next-offset).
+
+#------------------------------------------------------------------------------#
+# function name: _jks_dtlv()                                                   #
+#                                                                              #
+# Read one TLV at $off -> (tag, content, next-offset).                         #
+#------------------------------------------------------------------------------#
 sub _jks_dtlv {
     my ($buf,$off) = @_;
     my $tag = ord substr($buf,$off,1); $off++;
@@ -14114,10 +19811,27 @@ our $JKS_MAC_SALT  = 'Mighty Aphrodite';
 
 # Password encodings: UTF-16BE for JKS keystream + the store MAC; 7-bit chars
 # for the JCEKS PBE (how SunJCE's PBEKey encodes a password).
+
+#------------------------------------------------------------------------------#
+# function name: _jks_pw16()                                                   #
+#                                                                              #
+# Password as UTF-16BE bytes (JKS key protection and the store MAC).           #
+#------------------------------------------------------------------------------#
 sub _jks_pw16 { join '', map { pack 'n', ord $_ } split //, ( defined $_[0] ? $_[0] : '' ); }
+
+#------------------------------------------------------------------------------#
+# function name: _jks_pw7()                                                    #
+#                                                                              #
+# Password reduced to 7-bit characters, the way SunJCE's PBEKey encodes it     #
+# (JCEKS PBE).                                                                 #
+#------------------------------------------------------------------------------#
 sub _jks_pw7  { join '', map { chr( ord($_) & 0x7f ) } split //, ( defined $_[0] ? $_[0] : '' ); }
 
-# Are the CryptX pieces the codec needs present? (All ship with CryptX.)
+#------------------------------------------------------------------------------#
+# function name: _jks_have()                                                   #
+#                                                                              #
+# Are the CryptX pieces the codec needs present? (All ship with CryptX.)       #
+#------------------------------------------------------------------------------#
 sub _jks_have {
     return $HAVE_PK && eval {
         require Crypt::Digest::SHA1; require Crypt::Digest::MD5;
@@ -14125,7 +19839,12 @@ sub _jks_have {
     } ? 1 : 0;
 }
 
-# JKS private-key protection: Sun's SHA-1 keystream, salt(20)|XOR|SHA1(pw|plain).
+#------------------------------------------------------------------------------#
+# function name: _jks_jprotect()                                               #
+#                                                                              #
+# JKS private-key protection: Sun's SHA-1 keystream,                           #
+# salt(20)|XOR|SHA1(pw|plain).                                                 #
+#------------------------------------------------------------------------------#
 sub _jks_jprotect {
     my ( $plain, $keypass ) = @_;
     require Crypt::Digest::SHA1; require Crypt::PRNG;
@@ -14137,6 +19856,13 @@ sub _jks_jprotect {
     return _jks_dseq( _jks_dseq( _jks_der(0x06,$JKS_OID_JKS), "\x05\x00" ),
                       _jks_doct( $salt . $enc . Crypt::Digest::SHA1::sha1($pw.$plain) ) );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _jks_junprotect()                                             #
+#                                                                              #
+# Reverse of _jks_jprotect: recover the PKCS#8 key from a JKS protected-key    #
+# blob with the key password.                                                  #
+#------------------------------------------------------------------------------#
 sub _jks_junprotect {
     my ( $blob, $keypass ) = @_;
     require Crypt::Digest::SHA1;
@@ -14151,8 +19877,12 @@ sub _jks_junprotect {
     return $plain;
 }
 
-# JCEKS PBEWithMD5AndTripleDES: Sun's MD5 KDF (salt halves, reverse-if-equal)
-# -> 24-byte 3DES key + 8-byte IV; DES-EDE-CBC with PKCS#7 padding.
+#------------------------------------------------------------------------------#
+# function name: _jks_kdf()                                                    #
+#                                                                              #
+# JCEKS PBEWithMD5AndTripleDES: Sun's MD5 KDF (salt halves, reverse-if-equal)  #
+# -> 24-byte 3DES key + 8-byte IV; DES-EDE-CBC with PKCS#7 padding.            #
+#------------------------------------------------------------------------------#
 sub _jks_kdf {
     my ( $pw, $salt, $iter ) = @_;
     require Crypt::Digest::MD5;
@@ -14162,6 +19892,13 @@ sub _jks_kdf {
     for my $half ( $s0, $s1 ) { my $c = $half; $c = Crypt::Digest::MD5::md5($c.$pw) for 1..$iter; $d .= $c; }
     return ( substr($d,0,24), substr($d,24,8) );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _jks_cprotect()                                               #
+#                                                                              #
+# JCEKS private-key protection: PBEWithMD5AndTripleDES with a random salt.     #
+# Returns the EncryptedPrivateKeyInfo DER.                                     #
+#------------------------------------------------------------------------------#
 sub _jks_cprotect {
     my ( $plain, $keypass ) = @_;
     require Crypt::Mode::CBC; require Crypt::PRNG;
@@ -14171,6 +19908,13 @@ sub _jks_cprotect {
     my $params = _jks_dseq( _jks_doct($salt), _jks_dint($iter) );
     return _jks_dseq( _jks_dseq( _jks_der(0x06,$JKS_OID_JCEKS), $params ), _jks_doct($ct) );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _jks_cunprotect()                                             #
+#                                                                              #
+# Reverse of _jks_cprotect: decrypt a JCEKS protected key with the key         #
+# password.                                                                    #
+#------------------------------------------------------------------------------#
 sub _jks_cunprotect {
     my ( $enc, $params, $keypass ) = @_;
     require Crypt::Mode::CBC;
@@ -14185,7 +19929,12 @@ sub _jks_cunprotect {
     return $pt;
 }
 
-# Parse an EncryptedPrivateKeyInfo -> (algorithm OID content, params DER, encData).
+#------------------------------------------------------------------------------#
+# function name: _jks_epki()                                                   #
+#                                                                              #
+# Parse an EncryptedPrivateKeyInfo -> (algorithm OID content, params DER,      #
+# encData).                                                                    #
+#------------------------------------------------------------------------------#
 sub _jks_epki {
     my ($der) = @_;
     my ( undef, $seq, undef ) = _jks_dtlv($der,0);
@@ -14196,7 +19945,11 @@ sub _jks_epki {
     return ( $oid, $params, $enc );
 }
 
-# A CryptX private key -> PKCS#8 PrivateKeyInfo DER (what a keystore stores).
+#------------------------------------------------------------------------------#
+# function name: _jks_pkcs8()                                                  #
+#                                                                              #
+# A CryptX private key -> PKCS#8 PrivateKeyInfo DER (what a keystore stores).  #
+#------------------------------------------------------------------------------#
 sub _jks_pkcs8 {
     my ($pk) = @_;
     my $ref = ref $pk;
@@ -14237,8 +19990,12 @@ sub _jks_pkcs8 {
     return $der;                                      # DSA / other: best effort
 }
 
-# Parse a whole keystore. Returns { type, version, entries=>[{kind,alias,
-# der|pkcs8,chain}], mac_ok } or dies on a malformed store.
+#------------------------------------------------------------------------------#
+# function name: _jks_parse()                                                  #
+#                                                                              #
+# Parse a whole keystore. Returns { type, version, entries=>[{kind,alias,      #
+# der|pkcs8,chain}], mac_ok } or dies on a malformed store.                    #
+#------------------------------------------------------------------------------#
 sub _jks_parse {
     my ( $buf, $storepass, $keypass ) = @_;
     require Crypt::Digest::SHA1;
@@ -14298,8 +20055,12 @@ sub _jks_parse {
     return { type=>$type, version=>$ver, entries=>\@ent, mac_ok=>$ok };
 }
 
-# Serialise a keystore. $entries: [{kind=>'key',alias,pkcs8,chain=>[DER..]} |
-# {kind=>'cert',alias,der}]. $type: 'JKS' or 'JCEKS'.
+#------------------------------------------------------------------------------#
+# function name: _jks_build()                                                  #
+#                                                                              #
+# Serialise a keystore. $entries: [{kind=>'key',alias,pkcs8,chain=>[DER..]} |  #
+# {kind=>'cert',alias,der}]. $type: 'JKS' or 'JCEKS'.                          #
+#------------------------------------------------------------------------------#
 sub _jks_build {
     my ( $type, $entries, $storepass, $keypass ) = @_;
     require Crypt::Digest::SHA1;
@@ -14334,19 +20095,39 @@ sub _jks_build {
 # Integration glue between the pure-Perl codec and the decode/export paths.  #
 #---------------------------------------------------------------------------#
 
-# DER -> PEM (64-column base64 body), for a certificate or a PKCS#8 key.
+#------------------------------------------------------------------------------#
+# function name: _jks_pem()                                                    #
+#                                                                              #
+# DER -> PEM (64-column base64 body), for a certificate or a PKCS#8 key.       #
+#------------------------------------------------------------------------------#
 sub _jks_pem {
     my ( $label, $der ) = @_;
     require MIME::Base64;
     ( my $b64 = MIME::Base64::encode_base64( $der, '' ) ) =~ s/(.{1,64})/$1\n/g;
     return "-----BEGIN $label-----\n$b64-----END $label-----\n";
 }
+
+#------------------------------------------------------------------------------#
+# function name: _jks_pem_cert()                                               #
+#                                                                              #
+# Certificate DER -> PEM.                                                      #
+#------------------------------------------------------------------------------#
 sub _jks_pem_cert { _jks_pem( 'CERTIFICATE', $_[0] ); }
+
+#------------------------------------------------------------------------------#
+# function name: _jks_pem_key()                                                #
+#                                                                              #
+# PKCS#8 key DER -> PEM (PRIVATE KEY).                                         #
+#------------------------------------------------------------------------------#
 sub _jks_pem_key  { _jks_pem( 'PRIVATE KEY', $_[0] ); }   # PKCS#8
 
-# Which keystore engine to use for this request: an explicit "Do not use Java
-# keytool" tick (p_jks_perl) forces pure-Perl; otherwise $JKS_ENGINE decides
-# (keytool | perl | auto), and a missing keytool always falls back to Perl.
+#------------------------------------------------------------------------------#
+# function name: _jks_engine()                                                 #
+#                                                                              #
+# Which keystore engine to use for this request: an explicit "Do not use Java  #
+# keytool" tick (p_jks_perl) forces pure-Perl; otherwise $JKS_ENGINE decides   #
+# (keytool | perl | auto), and a missing keytool always falls back to Perl.    #
+#------------------------------------------------------------------------------#
 sub _jks_engine {
     my $query = shift;
     return 'perl' if $query && $query->param('p_jks_perl');
@@ -14356,8 +20137,12 @@ sub _jks_engine {
     return $HAVE_KEYTOOL ? 'keytool' : ( $HAVE_JKS_PERL ? 'perl' : 'keytool' );
 }
 
-# Pure-Perl parallel to jks_list(): same 5-tuple contract
-# ( \@certs_pem, \@key_aliases, \@all_aliases, $err, $entries ).
+#------------------------------------------------------------------------------#
+# function name: _jks_list_perl()                                              #
+#                                                                              #
+# Pure-Perl parallel to jks_list(): same 5-tuple contract                      #
+# ( \@certs_pem, \@key_aliases, \@all_aliases, $err, $entries ).               #
+#------------------------------------------------------------------------------#
 sub _jks_list_perl {
     my ( $der, $type, $store_pass, $key_pass ) = @_;
     return ( undef, undef, undef, 'pure-Perl keystore engine needs CryptX' ) unless _jks_have();
@@ -14383,8 +20168,12 @@ sub _jks_list_perl {
     return ( \@certs, \@ka, \@all, undef, \@entries );
 }
 
-# Pure-Perl parallel to jks_extract_key()+jks_p12_components(): returns the
-# pfx_components()-shaped hashref for one key alias, or ( undef, $error ).
+#------------------------------------------------------------------------------#
+# function name: _jks_extract_key_perl()                                       #
+#                                                                              #
+# Pure-Perl parallel to jks_extract_key()+jks_p12_components(): returns the    #
+# pfx_components()-shaped hashref for one key alias, or ( undef, $error ).     #
+#------------------------------------------------------------------------------#
 sub _jks_extract_key_perl {
     my ( $der, $store_pass, $key_pass, $alias ) = @_;
     $key_pass = $store_pass unless defined $key_pass && length $key_pass;
@@ -14398,8 +20187,13 @@ sub _jks_extract_key_perl {
     return $c ? ( $c, undef ) : ( undef, "could not assemble the key for alias '$alias'" );
 }
 
-# Pure-Perl parallel to make_jks(): build a JKS (or JCEKS) store from PEM input.
-# Same ( $bytes, $error ) contract. $store_type is 'JKS' (default) or 'JCEKS'.
+#------------------------------------------------------------------------------#
+# function name: make_jks_perl()                                               #
+#                                                                              #
+# Pure-Perl parallel to make_jks(): build a JKS (or JCEKS) store from PEM      #
+# input. Same ( $bytes, $error ) contract. $store_type is 'JKS' (default) or   #
+# 'JCEKS'.                                                                     #
+#------------------------------------------------------------------------------#
 sub make_jks_perl {
     my ( $key, $leaf, $chain, $cn, $pass, $alias, $store_type ) = @_;
     return ( undef, 'pure-Perl keystore engine needs CryptX' ) unless _jks_have();
@@ -14421,8 +20215,12 @@ sub make_jks_perl {
     return ( $bytes, undef );
 }
 
-# Export-path shim: pick the keytool or pure-Perl builder, and pass the chosen
-# store format (JKS default, JCEKS). Both builders take $store_type last.
+#------------------------------------------------------------------------------#
+# function name: _jks_make_dispatch()                                          #
+#                                                                              #
+# Export-path shim: pick the keytool or pure-Perl builder, and pass the chosen #
+# store format (JKS default, JCEKS). Both builders take $store_type last.      #
+#------------------------------------------------------------------------------#
 sub _jks_make_dispatch {
     my ( $query, @args ) = @_;
     my $fmt = uc( scalar $query->param('out_jksfmt') // 'JKS' );
@@ -14431,12 +20229,27 @@ sub _jks_make_dispatch {
     return _jks_engine($query) eq 'perl' ? make_jks_perl(@args) : make_jks(@args);
 }
 
-# File extension for the chosen keystore format.
+#------------------------------------------------------------------------------#
+# function name: _jks_fmt_ext()                                                #
+#                                                                              #
+# File extension for the chosen keystore format.                               #
+#------------------------------------------------------------------------------#
 sub _jks_fmt_ext {
     my $query = shift;
     return ( uc( scalar $query->param('out_jksfmt') // '' ) eq 'JCEKS' ) ? 'jceks' : 'jks';
 }
 
+#------------------------------------------------------------------------------#
+# function name: make_jks()                                                    #
+#                                                                              #
+# Build a legacy Java KeyStore (.jks) containing the private key + its         #
+# certificate chain. keytool cannot import loose PEM, so we first build a      #
+# PKCS#12 with openssl (as for the PFX download) and then convert it with      #
+# keytool -importkeystore. The same user-supplied password protects the        #
+# transient p12, the JKS store and the key entry; it is handed to both tools   #
+# only through 0600 files (openssl -pass file:, keytool -*pass:file). Returns  #
+# ( $bytes, undef ) or ( undef, $error ).                                      #
+#------------------------------------------------------------------------------#
 sub make_jks
 {
   my ( $key, $leaf, $chain, $cn, $pass, $alias, $store_type ) = @_;
@@ -14512,12 +20325,16 @@ sub make_jks
   return ( $bytes, undef );
 }
 
-# Run keytool capturing its STDOUT and STDERR via temp-file redirection (not an
-# IPC::Open3 pipe). Unlike keytool_capture(), this is used where we actually
-# consume keytool's STDOUT (the JKS import listing): under mod_perl the standard
-# handles are tied to Apache and an Open3 stdout pipe can come back empty, so we
-# fork/exec with STDOUT/STDERR redirected to 0600 temp files and read them back.
-# Returns ( $stdout, $stderr, $exit_code ).
+#------------------------------------------------------------------------------#
+# function name: keytool_capture_out()                                         #
+#                                                                              #
+# Run keytool capturing its STDOUT and STDERR via temp-file redirection (not   #
+# an IPC::Open3 pipe). Unlike keytool_capture(), this is used where we         #
+# actually consume keytool's STDOUT (the JKS import listing): under mod_perl   #
+# the standard handles are tied to Apache and an Open3 stdout pipe can come    #
+# back empty, so we fork/exec with STDOUT/STDERR redirected to 0600 temp files #
+# and read them back. Returns ( $stdout, $stderr, $exit_code ).                #
+#------------------------------------------------------------------------------#
 sub keytool_capture_out
 {
   my ($args) = @_;
@@ -14575,9 +20392,13 @@ sub keytool_capture_out
 # All passwords reach keytool only through 0600 files (:file), never argv/env. #
 #------------------------------------------------------------------------------#
 
-# Identify a Java KeyStore by its magic number. Returns 'JKS', 'JCEKS' or undef
-# (undef => not a Java keystore we handle; PKCS#12 starts with 0x30 and goes
-# through the PFX path instead).
+#------------------------------------------------------------------------------#
+# function name: jks_detect_type()                                             #
+#                                                                              #
+# Identify a Java KeyStore by its magic number. Returns 'JKS', 'JCEKS' or      #
+# undef (undef => not a Java keystore we handle; PKCS#12 starts with 0x30 and  #
+# goes through the PFX path instead).                                          #
+#------------------------------------------------------------------------------#
 sub jks_detect_type
 {
   my ($der) = @_;
@@ -14588,16 +20409,24 @@ sub jks_detect_type
   return undef;
 }
 
-# keytool invocations are locale-forced to English so our parsing of the entry
-# listing never depends on the server's JVM locale.
+#------------------------------------------------------------------------------#
+# function name: _keytool_en()                                                 #
+#                                                                              #
+# keytool invocations are locale-forced to English so our parsing of the entry #
+# listing never depends on the server's JVM locale.                            #
+#------------------------------------------------------------------------------#
 sub _keytool_en
 {
   return ( '-J-Duser.language=en', '-J-Duser.country=US' );
 }
 
-# Extract every PEM certificate from keytool output. keytool is inconsistent
-# about streams (errors on stdout; IBM Java 8 emits -rfc certs on stderr while
-# OpenJDK uses stdout), so callers pass stdout and stderr concatenated.
+#------------------------------------------------------------------------------#
+# function name: _jks_extract_certs()                                          #
+#                                                                              #
+# Extract every PEM certificate from keytool output. keytool is inconsistent   #
+# about streams (errors on stdout; IBM Java 8 emits -rfc certs on stderr while #
+# OpenJDK uses stdout), so callers pass stdout and stderr concatenated.        #
+#------------------------------------------------------------------------------#
 sub _jks_extract_certs
 {
   my ($text) = @_;
@@ -14608,10 +20437,14 @@ sub _jks_extract_certs
   return \@c;
 }
 
-# Parse a plain `keytool -list` listing into ( \@all_aliases, \@key_aliases ).
-# Entry-type token varies by vendor: OpenJDK/Oracle say "PrivateKeyEntry",
-# IBM Java 8 (IBMJCE) says "keyEntry"; both mean a private-key entry. The alias
-# is the first comma-delimited field (date fields contain commas too).
+#------------------------------------------------------------------------------#
+# function name: _jks_inventory()                                              #
+#                                                                              #
+# Parse a plain `keytool -list` listing into ( \@all_aliases, \@key_aliases ). #
+# Entry-type token varies by vendor: OpenJDK/Oracle say "PrivateKeyEntry", IBM #
+# Java 8 (IBMJCE) says "keyEntry"; both mean a private-key entry. The alias is #
+# the first comma-delimited field (date fields contain commas too).            #
+#------------------------------------------------------------------------------#
 sub _jks_inventory
 {
   my ($text) = @_;
@@ -14631,11 +20464,16 @@ sub _jks_inventory
   return ( \@all, \@keys );
 }
 
-# Group `keytool -list -rfc` output into per-alias "slots" so the certificate
-# display can be labelled with the alias each cert belongs to - essential when a
-# store holds several keys and the user must know which alias (and key password)
-# to extract. Returns [ { alias, is_key, certs => [PEM,...] }, ... ] in listing
-# order. "Alias name:" is locale-forced to English (see _keytool_en).
+#------------------------------------------------------------------------------#
+# function name: _jks_entries()                                                #
+#                                                                              #
+# Group `keytool -list -rfc` output into per-alias "slots" so the certificate  #
+# display can be labelled with the alias each cert belongs to - essential when #
+# a store holds several keys and the user must know which alias (and key       #
+# password) to extract. Returns [ { alias, is_key, certs => [PEM,...] }, ... ] #
+# in listing order. "Alias name:" is locale-forced to English (see             #
+# _keytool_en).                                                                #
+#------------------------------------------------------------------------------#
 sub _jks_entries
 {
   my ( $text, $key_set ) = @_;
@@ -14658,7 +20496,11 @@ sub _jks_entries
   return \@entries;
 }
 
-# Map a keytool failure (stderr) to a short, safe message.
+#------------------------------------------------------------------------------#
+# function name: _jks_keytool_err()                                            #
+#                                                                              #
+# Map a keytool failure (stderr) to a short, safe message.                     #
+#------------------------------------------------------------------------------#
 sub _jks_keytool_err
 {
   my ( $e, $default ) = @_;
@@ -14682,9 +20524,14 @@ sub _jks_keytool_err
   return length $flat ? $flat : ( $default || 'keytool failed' );
 }
 
-# Tier A: list a keystore with the store password only.
-# Returns ( \@cert_pems, \@key_aliases, \@all_aliases, undef, \@entries )  or
-#         ( undef, undef, undef, $error ). \@entries groups the certs by alias.
+#------------------------------------------------------------------------------#
+# function name: jks_list()                                                    #
+#                                                                              #
+# Tier A: list a keystore with the store password only.                        #
+# Returns ( \@cert_pems, \@key_aliases, \@all_aliases, undef, \@entries )      #
+#      or ( undef, undef, undef, $error ).                                     #
+# \@entries groups the certificates by alias.                                  #
+#------------------------------------------------------------------------------#
 sub jks_list
 {
   my ( $jks_path, $type, $store_pass ) = @_;
@@ -14720,10 +20567,14 @@ sub jks_list
   return ( \@certs, \@key_aliases, \@all_aliases, undef, $entries );
 }
 
-# Tier B: extract ONE private-key entry (by alias) to an in-memory PKCS#12.
-# Returns ( $p12_bytes, $p12_pass, undef ) or ( undef, undef, $error ).
-# The destination PKCS#12 password is an ephemeral random token - it never
-# leaves the server and is handed straight to pfx_components().
+#------------------------------------------------------------------------------#
+# function name: jks_extract_key()                                             #
+#                                                                              #
+# Tier B: extract ONE private-key entry (by alias) to an in-memory PKCS#12.    #
+# Returns ( $p12_bytes, $p12_pass, undef ) or ( undef, undef, $error ).        #
+# The destination PKCS#12 password is an ephemeral random token - it never     #
+# leaves the server and is handed straight to pfx_components().                #
+#------------------------------------------------------------------------------#
 sub jks_extract_key
 {
   my ( $jks_path, $type, $store_pass, $key_pass, $alias ) = @_;
@@ -14785,12 +20636,16 @@ sub jks_extract_key
   return ( $bytes, $dpw, undef );
 }
 
-# Read key + certificates out of a PKCS#12 using the openssl BINARY (not
-# Crypt::OpenSSL::PKCS12). keytool's p12 carries an IBM bag attribute
-# (1.3.18.0.2.28.24 = IBM_SDK_JAVA_8_PKCS12) that the Perl XS module chokes on,
-# while the openssl command-line reads it fine - and openssl_exec() already
-# captures reliably under mod_perl (fork/exec + temp files). Returns the same
-# component hashref pfx_components() does, or undef.
+#------------------------------------------------------------------------------#
+# function name: jks_p12_components()                                          #
+#                                                                              #
+# Read key + certificates out of a PKCS#12 using the openssl BINARY (not       #
+# Crypt::OpenSSL::PKCS12). keytool's p12 carries an IBM bag attribute          #
+# (1.3.18.0.2.28.24 = IBM_SDK_JAVA_8_PKCS12) that the Perl XS module chokes    #
+# on, while the openssl command-line reads it fine - and openssl_exec()        #
+# already captures reliably under mod_perl (fork/exec + temp files). Returns   #
+# the same component hashref pfx_components() does, or undef.                  #
+#------------------------------------------------------------------------------#
 sub jks_p12_components
 {
   my ( $der, $pass ) = @_;
@@ -14802,12 +20657,16 @@ sub jks_p12_components
   return ( $blocks && @$blocks ) ? pem_components( $blocks, undef ) : undef;
 }
 
-# Orchestrate a JKS/JCEKS decode. Returns ( $html, \@meta, $conv ) where $conv
-# is undef (no key entries), { need_https => 1 } (keys present but connection not
-# secure), { error => MSG } (ambiguous/failed extraction) or
-# { components => <hashref>, alias => A }. The key is extracted (to show its
-# public parameters) whenever the connection is secure, exactly as a PFX decode
-# does; the "Allow conversion" checkbox then gates only the download panel.
+#------------------------------------------------------------------------------#
+# function name: decode_jks()                                                  #
+#                                                                              #
+# Orchestrate a JKS/JCEKS decode. Returns ( $html, \@meta, $conv ) where $conv #
+# is undef (no key entries), { need_https => 1 } (keys present but connection  #
+# not secure), { error => MSG } (ambiguous/failed extraction) or { components  #
+# => <hashref>, alias => A }. The key is extracted (to show its public         #
+# parameters) whenever the connection is secure, exactly as a PFX decode does; #
+# the "Allow conversion" checkbox then gates only the download panel.          #
+#------------------------------------------------------------------------------#
 sub decode_jks
 {
   my ( $der, $type, $store_pass, $key_pass, $alias, $do_crl, $https, $engine ) = @_;
@@ -14965,7 +20824,11 @@ sub decode_jks
   return ( $html, \@meta, $conv );
 }
 
-# stream a file as a download and stop
+#------------------------------------------------------------------------------#
+# function name: stream_download()                                             #
+#                                                                              #
+# stream a file as a download and stop                                         #
+#------------------------------------------------------------------------------#
 sub stream_download
 {
   my ( $query, $filename, $mime, $bytes ) = @_;
@@ -14985,17 +20848,16 @@ sub stream_download
   print $bytes;
 }
 
-# tiny helper: base64 decode a posted component field
-# normalise an input blob (uploaded file or pasted text) to PEM the decoder
-# understands. PEM passes through; PKCS#7 (PEM or DER) and binary DER
-# certificates / keys / CSRs are converted via openssl when available; with
-# no openssl a binary DER certificate is still wrapped directly. Non-PEM text
-# passes through unchanged (so "no PEM block" is still reported for garbage).
-# Does a DER blob look like a PKCS#8 EncryptedPrivateKeyInfo?
-#   SEQUENCE { AlgorithmIdentifier SEQUENCE { OID, ... }, encryptedData OCTET STRING }
-# A certificate's first inner element (tbsCertificate) starts with [0]/INTEGER,
-# not an OID, and its second element is a SEQUENCE - so this does not misfire
-# on certificates or on unencrypted keys.
+#------------------------------------------------------------------------------#
+# function name: _is_enc_pkcs8_der()                                           #
+#                                                                              #
+# Does a DER blob look like a PKCS#8 EncryptedPrivateKeyInfo?                  #
+#   SEQUENCE { AlgorithmIdentifier SEQUENCE { OID, ... },                      #
+#              encryptedData OCTET STRING }                                    #
+# A certificate's first inner element (tbsCertificate) starts with             #
+# [0]/INTEGER, not an OID, and its second element is a SEQUENCE - so this      #
+# does not misfire on certificates or on unencrypted keys.                     #
+#------------------------------------------------------------------------------#
 sub _is_enc_pkcs8_der
 {
   my $b = shift;
@@ -15012,16 +20874,18 @@ sub _is_enc_pkcs8_der
 }
 
 #------------------------------------------------------------------------------#
-# Cisco IOS / IOS-XE / ASA configuration certificate extraction.                #
-#                                                                               #
+# function name: _cisco_extract_certs()                                        #
+#                                                                              #
+# Cisco IOS / IOS-XE / ASA configuration certificate extraction.               #
+#                                                                              #
 # Such configs embed certificates as a hex dump of the DER, under              #
-#   crypto [pki|ca] certificate chain <name>                                    #
-#    certificate [ca|self-signed|...] <serial-hex>                              #
-#       30820560 30820348 ...   (whitespace-separated hex, the DER bytes)       #
-#      quit                                                                     #
-# The serial on the "certificate" line is metadata, NOT part of the DER; the    #
-# DER starts on the next line. We collect the hex between the certificate line  #
-# and "quit", strip everything that is not a hex digit, and pack to DER.        #
+#   crypto [pki|ca] certificate chain <name>                                   #
+#    certificate [ca|self-signed|...] <serial-hex>                             #
+#       30820560 30820348 ...   (whitespace-separated hex, the DER bytes)      #
+#      quit                                                                    #
+# The serial on the "certificate" line is metadata, NOT part of the DER; the   #
+# DER starts on the next line. We collect the hex between the certificate line #
+# and "quit", strip everything that is not a hex digit, and pack to DER.       #
 #------------------------------------------------------------------------------#
 sub _cisco_extract_certs
 {
@@ -15066,10 +20930,14 @@ sub _cisco_extract_certs
   return @out;
 }
 
-# Extract every embedded certificate from a Cisco config and return them as a
-# concatenated PEM bundle (empty string when none are found), so the result
-# flows through the normal decode pipeline (full decode, chain analysis, the
-# Structure view, and PEM/DER download).
+#------------------------------------------------------------------------------#
+# function name: _cisco_to_pem()                                               #
+#                                                                              #
+# Extract every embedded certificate from a Cisco config and return them as a  #
+# concatenated PEM bundle (empty string when none are found), so the result    #
+# flows through the normal decode pipeline (full decode, chain analysis, the   #
+# Structure view, and PEM/DER download).                                       #
+#------------------------------------------------------------------------------#
 sub _cisco_to_pem
 {
   my ($text) = @_;
@@ -15084,6 +20952,63 @@ sub _cisco_to_pem
   return $out;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _der_kind()                                                   #
+#                                                                              #
+# PEM label for an uploaded binary DER that the decode page reads and openssl  #
+# would not convert: OCSP RESPONSE, PUBLIC KEY (an SPKI), EC PARAMETERS (a     #
+# named-curve OID or explicit parameters), DH PARAMETERS (PKCS#3: a large odd  #
+# prime and a small generator), X9.42 DH PARAMETERS (p, g, q with a q of 128   #
+# bits or more; not DSA parameters, which are p, q, g) or RSA PUBLIC KEY       #
+# (PKCS#1: n and an odd exponent above 5).                                     #
+# Returns the label, or undef for anything else, so the openssl conversions    #
+# still handle certificates, CRLs, requests, PKCS#7 and private keys.          #
+#------------------------------------------------------------------------------#
+sub _der_kind
+{
+  my $b = shift;
+  return undef unless defined $b && length $b >= 2;
+  my ($top) = _der_items($b);
+  return undef unless $top && $top->{tot} == length $b;
+  if ( $top->{t} == 0x06 )
+  {
+    my ($fn) = _curve_names( uc unpack 'H*', $b );
+    return defined $fn ? 'EC PARAMETERS' : undef;
+  }
+  return undef unless $top->{t} == 0x30;
+  return 'OCSP RESPONSE' if _is_ocsp_resp_der($b);
+  my $k = _spki_info($b);
+  return 'PUBLIC KEY' if $k && !$k->{err};
+  my @i = _der_items( $top->{c} );
+  return undef unless @i >= 2 && !grep { $_->{t} != 0x02 } @i[ 0, 1 ];
+  my $p = _int_hex( $i[0]{c} );
+  my $pbits = _hex_bits($p);
+  return undef unless $pbits >= 512 && $p =~ /[13579bdf]$/;
+  if ( @i >= 3 && $i[2]{t} == 0x02 && _hex_bits( _int_hex( $i[2]{c} ) ) >= 128 )
+  {
+    # X9.42 is ( p, g, q ): q is the short subgroup order, or (p-1)/2 with a
+    # small g. DSA parameters are ( p, q, g ) - a short second and a long third
+    # value - and are not DH parameters; they are left alone.
+    my ( $b1, $b2 ) = map { _hex_bits( _int_hex( $i[$_]{c} ) ) } 1, 2;
+    return 'X9.42 DH PARAMETERS' if $b1 <= 32 || $b1 > $b2;
+    return undef;
+  }
+  return undef if @i > 3 || grep { $_->{t} != 0x02 } @i;
+  my $g = _int_hex( $i[1]{c} );
+  return undef if _hex_bits($g) > 32;
+  return 'DH PARAMETERS' if $g eq '2' || $g eq '3' || $g eq '5' || @i == 3;
+  return ( @i == 2 && $g =~ /[13579bdf]$/ ) ? 'RSA PUBLIC KEY' : 'DH PARAMETERS';
+}
+
+#------------------------------------------------------------------------------#
+# function name: normalize_blob()                                              #
+#                                                                              #
+# normalise an input blob (uploaded file or pasted text) to PEM the decoder    #
+# understands. PEM passes through; PKCS#7 (PEM or DER) and binary DER          #
+# certificates / keys / CSRs are converted via openssl when available; with    #
+# no openssl a binary DER certificate is still wrapped directly. Non-PEM text  #
+# passes through unchanged (so "no PEM block" is still reported for garbage).  #
+#------------------------------------------------------------------------------#
 sub normalize_blob
 {
   my $b = shift;
@@ -15092,6 +21017,13 @@ sub normalize_blob
   {
     my ($o) = openssl_run( [qw(pkcs7 -print_certs)], $b );
     return ( defined $o && $o =~ /BEGIN CERTIFICATE/ ) ? $o : '';
+  }
+  # Binary DER of the kinds recognised in pure Perl (no openssl fork): an OCSP
+  # response, a SubjectPublicKeyInfo, DH / EC parameters. Wrapped as the PEM
+  # block the decode page reads.
+  if ( my $lbl = _der_kind($b) )
+  {
+    return "-----BEGIN $lbl-----\n" . MIME::Base64::encode_base64($b) . "-----END $lbl-----\n";
   }
   if ( substr( $b, 0, 1 ) eq "\x30" )            # binary DER (SEQUENCE)
   {
@@ -15137,7 +21069,11 @@ sub normalize_blob
 #     openssl -subj (escaped), so no value can inject openssl.cnf directives.  #
 #------------------------------------------------------------------------------#
 
-# Validated CSR select defaults (out-of-range config -> built-in default).
+#------------------------------------------------------------------------------#
+# function name: _csr_defaults()                                               #
+#                                                                              #
+# Validated CSR select defaults (out-of-range config -> built-in default).     #
+#------------------------------------------------------------------------------#
 sub _csr_defaults
 {
   my %d;
@@ -15151,7 +21087,11 @@ sub _csr_defaults
   return \%d;
 }
 
-# Pick a submitted value if it is in the allowed set, else the fallback.
+#------------------------------------------------------------------------------#
+# function name: _csr_pick()                                                   #
+#                                                                              #
+# Pick a submitted value if it is in the allowed set, else the fallback.       #
+#------------------------------------------------------------------------------#
 sub _csr_pick
 {
   my ( $val, $allowed, $fallback ) = @_;
@@ -15159,7 +21099,11 @@ sub _csr_pick
   return ( exists $allowed->{$val} ) ? $val : $fallback;
 }
 
-# Build a <select> (values HTML-escaped; optional display labels).
+#------------------------------------------------------------------------------#
+# function name: _csr_select()                                                 #
+#                                                                              #
+# Build a <select> (values HTML-escaped; optional display labels).             #
+#------------------------------------------------------------------------------#
 sub _csr_select
 {
   my ( $name, $opts, $sel, $labels ) = @_;
@@ -15174,8 +21118,12 @@ sub _csr_select
   return $h . qq{</select>};
 }
 
-# Sanitise a Subject DN value: drop control chars/newlines, neutralise the
-# openssl.cnf variable/escape metacharacters defensively, trim, cap length.
+#------------------------------------------------------------------------------#
+# function name: _csr_clean_dn()                                               #
+#                                                                              #
+# Sanitise a Subject DN value: drop control chars/newlines, neutralise the     #
+# openssl.cnf variable/escape metacharacters defensively, trim, cap length.    #
+#------------------------------------------------------------------------------#
 sub _csr_clean_dn
 {
   my $v = shift;
@@ -15287,19 +21235,23 @@ our %CSR_COUNTRY = (
   ZA => 'South Africa', ZM => 'Zambia', ZW => 'Zimbabwe',
 );
 
-# Validate the RAW subject fields the user submitted (before _csr_clean_dn
-# neutralises them). Returns an error string naming the offending field, or ''
-# when every field is acceptable.
-#
-# The text fields are restricted to printable ASCII: non-ASCII (accents, umlauts,
-# ...) is REJECTED with an explanatory message rather than accepted. OpenSSL
-# would encode such input as a UTF8String, but public CAs commonly reject or
-# transliterate non-ASCII subjects, and a mis-encoding there silently corrupts
-# the request - so we keep CSR subjects to the portable, CA-safe ASCII set and
-# tell the user to substitute (e.g. ö -> oe). Control characters and the
-# cnf-unsafe '$' / '\\' are likewise rejected. Each field is held to its X.509
-# upper bound, the country must be a 2-letter ISO code, and the e-mail must be a
-# plausible IA5 address.
+#------------------------------------------------------------------------------#
+# function name: _csr_dn_check()                                               #
+#                                                                              #
+# Validate the RAW subject fields the user submitted (before _csr_clean_dn     #
+# neutralises them). Returns an error string naming the offending field, or '' #
+# when every field is acceptable.                                              #
+#                                                                              #
+# The text fields are restricted to printable ASCII: non-ASCII (accents,       #
+# umlauts, ...) is REJECTED with an explanatory message rather than accepted.  #
+# OpenSSL would encode such input as a UTF8String, but public CAs commonly     #
+# reject or transliterate non-ASCII subjects, and a mis-encoding there         #
+# silently corrupts the request - so we keep CSR subjects to the portable,     #
+# CA-safe ASCII set and tell the user to substitute (e.g. ö -> oe). Control    #
+# characters and the cnf-unsafe '$' / '\\' are likewise rejected. Each field   #
+# is held to its X.509 upper bound, the country must be a 2-letter ISO code,   #
+# and the e-mail must be a plausible IA5 address.                              #
+#------------------------------------------------------------------------------#
 sub _csr_dn_check
 {
   my $r = shift;
@@ -15343,9 +21295,14 @@ sub _csr_dn_check
   return '';
 }
 
-# Validate one SAN entry. Returns ( CANON_TYPE, CLEAN_VALUE ) or () if invalid.
-# The per-type whitelists exclude '$', '\\', whitespace and control chars, so a
-# value can never carry an openssl.cnf directive into the generated [san] block.
+#------------------------------------------------------------------------------#
+# function name: _csr_san_ok()                                                 #
+#                                                                              #
+# Validate one SAN entry. Returns ( CANON_TYPE, CLEAN_VALUE ) or () if         #
+# invalid. The per-type whitelists exclude '$', '\\', whitespace and control   #
+# chars, so a value can never carry an openssl.cnf directive into the          #
+# generated [san] block.                                                       #
+#------------------------------------------------------------------------------#
 sub _csr_san_ok
 {
   my ( $type, $val ) = @_;
@@ -15376,7 +21333,11 @@ sub _csr_san_ok
   return ( 'DNS', $val );
 }
 
-# Subject components primed from a certificate PEM.
+#------------------------------------------------------------------------------#
+# function name: _csr_subject_from_cert()                                      #
+#                                                                              #
+# Subject components primed from a certificate PEM.                            #
+#------------------------------------------------------------------------------#
 sub _csr_subject_from_cert
 {
   my $pem = shift;
@@ -15395,7 +21356,11 @@ sub _csr_subject_from_cert
   };
 }
 
-# SAN entries primed from a certificate PEM, as [ [ TYPE, VALUE ], ... ].
+#------------------------------------------------------------------------------#
+# function name: _csr_san_from_cert()                                          #
+#                                                                              #
+# SAN entries primed from a certificate PEM, as [ [ TYPE, VALUE ], ... ].      #
+#------------------------------------------------------------------------------#
 sub _csr_san_from_cert
 {
   my $pem = shift;
@@ -15418,9 +21383,13 @@ sub _csr_san_from_cert
   return \@out;
 }
 
-# Write a prompt=no openssl.cnf carrying ONLY the SAN extension (the Subject is
-# passed via -subj, which is not subject to cnf variable expansion). Returns
-# ( $path, $have_san ).
+#------------------------------------------------------------------------------#
+# function name: _csr_write_cnf()                                              #
+#                                                                              #
+# Write a prompt=no openssl.cnf carrying ONLY the SAN extension (the Subject   #
+# is passed via -subj, which is not subject to cnf variable expansion).        #
+# Returns ( $path, $have_san ).                                                #
+#------------------------------------------------------------------------------#
 sub _csr_write_cnf
 {
   my ( $san, $dir ) = @_;
@@ -15450,8 +21419,13 @@ sub _csr_write_cnf
   return ( $path, $have );
 }
 
-# Generate a fresh private key file (traditional PEM). Returns ( $path, $err ).
-# genrsa / ecparam are used (not genpkey) so this works on OpenSSL 1.0.2 - 3.x.
+#------------------------------------------------------------------------------#
+# function name: _csr_newkey()                                                 #
+#                                                                              #
+# Generate a fresh private key file (traditional PEM). Returns ( $path, $err   #
+# ). genrsa / ecparam are used (not genpkey) so this works on OpenSSL 1.0.2 -  #
+# 3.x.                                                                         #
+#------------------------------------------------------------------------------#
 sub _csr_newkey
 {
   my ( $alg, $bits, $curve, $dir ) = @_;
@@ -15472,16 +21446,18 @@ sub _csr_newkey
   return ( $kf, undef );
 }
 
-# Build the CSR from a key file + subject + SAN + digest. Returns ( $pem, $err ).
-# The subject is handed to openssl via -subj (slashes/plus/backslash escaped),
-# SAN via the generated cnf; neither path lets a field value inject a directive.
-# Ensure the Common Name is also present as a subjectAltName. Modern browsers
-# (Chrome 58+) ignore the CN and match the hostname only against the SAN, and the
-# CA/Browser Forum Baseline Requirements mandate it - so a CSR whose CN is not in
-# the SAN yields a cert Chrome rejects (ERR_CERT_COMMON_NAME_INVALID). The CN is
-# added as an IP entry when it is an IP literal, else as a DNS entry when it is a
-# valid hostname/wildcard; a CN that is neither (e.g. a human name on a client
-# cert) is left out. Deduplicated case-insensitively. Returns a new SAN arrayref.
+#------------------------------------------------------------------------------#
+# function name: _csr_san_with_cn()                                            #
+#                                                                              #
+# Ensure the Common Name is also present as a subjectAltName. Modern browsers  #
+# (Chrome 58+) ignore the CN and match the hostname only against the SAN, and  #
+# the CA/Browser Forum Baseline Requirements mandate it - so a CSR whose CN is #
+# not in the SAN yields a cert Chrome rejects (ERR_CERT_COMMON_NAME_INVALID).  #
+# The CN is added as an IP entry when it is an IP literal, else as a DNS entry #
+# when it is a valid hostname/wildcard; a CN that is neither (e.g. a human     #
+# name on a client cert) is left out. Deduplicated case-insensitively. Returns #
+# a new SAN arrayref.                                                          #
+#------------------------------------------------------------------------------#
 sub _csr_san_with_cn
 {
   my ( $cn, $san ) = @_;
@@ -15494,6 +21470,14 @@ sub _csr_san_with_cn
   return \@out;
 }
 
+#------------------------------------------------------------------------------#
+# function name: csr_build()                                                   #
+#                                                                              #
+# Build the CSR from a key file + subject + SAN + digest. Returns ( $pem, $err #
+# ). The subject is handed to openssl via -subj (slashes/plus/backslash        #
+# escaped), SAN via the generated cnf; neither path lets a field value inject  #
+# a directive.                                                                 #
+#------------------------------------------------------------------------------#
 sub csr_build
 {
   my ( $keyfile, $subj, $san, $digest, $passfile ) = @_;
@@ -15532,7 +21516,11 @@ sub csr_build
   return defined $pem ? ( $pem, undef ) : ( undef, $e );
 }
 
-# Screen 1: the primed CSR form (reached from the "New CSR" button).
+#------------------------------------------------------------------------------#
+# function name: csr_form_page()                                               #
+#                                                                              #
+# Screen 1: the primed CSR form (reached from the "New CSR" button).           #
+#------------------------------------------------------------------------------#
 sub csr_form_page
 {
   my ( $query, %opt ) = @_;
@@ -15741,7 +21729,11 @@ JS
   page_foot($query);          # buttons live in the form's action row above
 }
 
-# Screen 2: generate the CSR and show the result.
+#------------------------------------------------------------------------------#
+# function name: csr_generate_page()                                           #
+#                                                                              #
+# Screen 2: generate the CSR and show the result.                              #
+#------------------------------------------------------------------------------#
 sub csr_generate_page
 {
   my $query = shift;
@@ -15853,13 +21845,18 @@ sub csr_generate_page
   page_foot( $query, new_query => 1 );
 }
 
-# Re-render the "Generated CSR" result page without generating anything: the CSR
-# (public), its decoded summary, the "Email this request" composer and the new
-# private key's download panel. Shared by csr_generate_page (fresh generation)
-# and csr_result_page (the "back to the request" button in the e-mail flow), so
-# the user can return to the full result after e-mailing without minting a new
-# key. $key_tok is the download token of the already-stored key bundle (undef
-# when the request used an existing key); $cn_base names the .csr download.
+#------------------------------------------------------------------------------#
+# function name: _csr_result_render()                                          #
+#                                                                              #
+# Re-render the "Generated CSR" result page without generating anything: the   #
+# CSR (public), its decoded summary, the "Email this request" composer and the #
+# new private key's download panel. Shared by csr_generate_page (fresh         #
+# generation) and csr_result_page (the "back to the request" button in the     #
+# e-mail flow), so the user can return to the full result after e-mailing      #
+# without minting a new key. $key_tok is the download token of the             #
+# already-stored key bundle (undef when the request used an existing key);     #
+# $cn_base names the .csr download.                                            #
+#------------------------------------------------------------------------------#
 sub _csr_result_render
 {
   my ( $query, $csr_pem, $key_tok, $cn_base ) = @_;
@@ -15923,9 +21920,14 @@ JS
   print qq{</script>\n};
 }
 
-# "Back to the generated CSR" from the e-mail flow: re-render the result page
-# from the carried request (p_mail_csr) and key token (p_mail_keytok). Pure
-# re-render - nothing is generated, signed or sent - so it needs no write gate.
+#------------------------------------------------------------------------------#
+# function name: csr_result_page()                                             #
+#                                                                              #
+# "Back to the generated CSR" from the e-mail flow: re-render the result page  #
+# from the carried request (p_mail_csr) and key token (p_mail_keytok). Pure    #
+# re-render - nothing is generated, signed or sent - so it needs no write      #
+# gate.                                                                        #
+#------------------------------------------------------------------------------#
 sub csr_result_page
 {
   my $query = shift;
@@ -15952,11 +21954,16 @@ sub csr_result_page
   page_foot( $query, new_query => 1 );
 }
 
-# Render the "New private key" gated-download panel for an already-stored key
-# bundle token. Shared by the generate-result page and every step of the e-mail
-# flow, so a freshly generated key stays downloadable even after the request has
-# been e-mailed. The key itself is never in the HTML - only the opaque token,
-# which the server resolves to the 0600 bundle on a download POST (handle_download).
+#------------------------------------------------------------------------------#
+# function name: _csr_key_dl_section()                                         #
+#                                                                              #
+# Render the "New private key" gated-download panel for an already-stored key  #
+# bundle token. Shared by the generate-result page and every step of the       #
+# e-mail flow, so a freshly generated key stays downloadable even after the    #
+# request has been e-mailed. The key itself is never in the HTML - only the    #
+# opaque token, which the server resolves to the 0600 bundle on a download     #
+# POST (handle_download).                                                      #
+#------------------------------------------------------------------------------#
 sub _csr_key_dl_section
 {
   my ( $query, $tok ) = @_;
@@ -15986,11 +21993,16 @@ sub _csr_key_dl_section
   print ttl_countdown_html( conv_bundle_remaining($tok) );   # true time left, not a fresh 10:00
 }
 
-# Decide what the e-mail flow should do with a carried key-download token:
-# returns 'live' (bundle still holds a private key -> re-show the panel),
-# 'expired' (a well-formed token whose bundle is gone -> tell the user plainly),
-# or '' (no key was generated for this request -> show nothing). conv_bundle_load
-# validates the token shape and ownership and enforces the TTL.
+#------------------------------------------------------------------------------#
+# function name: _csr_key_tok_state()                                          #
+#                                                                              #
+# Decide what the e-mail flow should do with a carried key-download token:     #
+# returns 'live' (bundle still holds a private key -> re-show the panel),      #
+# 'expired' (a well-formed token whose bundle is gone -> tell the user         #
+# plainly), or '' (no key was generated for this request -> show nothing).     #
+# conv_bundle_load validates the token shape and ownership and enforces the    #
+# TTL.                                                                         #
+#------------------------------------------------------------------------------#
 sub _csr_key_tok_state
 {
   my $tok = shift;
@@ -16001,9 +22013,14 @@ sub _csr_key_tok_state
   return ( $tok =~ /\A[a-f0-9]{32}\z/ ) ? 'expired' : '';
 }
 
-# Re-show the generated private key's download panel (or an "expired" note) on an
-# e-mail-flow page, given the token carried in p_mail_keytok. No-op when no key
-# was generated. Keeps the key reachable through compose -> preview -> send.
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_key_panel()                                         #
+#                                                                              #
+# Re-show the generated private key's download panel (or an "expired" note) on #
+# an e-mail-flow page, given the token carried in p_mail_keytok. No-op when no #
+# key was generated. Keeps the key reachable through compose -> preview ->     #
+# send.                                                                        #
+#------------------------------------------------------------------------------#
 sub _csr_mail_key_panel
 {
   my ( $query, $tok ) = @_;
@@ -16018,11 +22035,15 @@ sub _csr_mail_key_panel
   print qq{</div>\n};
 }
 
-# Footer shared by every e-mail-flow page: a "back to the generated CSR" button
-# (re-renders the result page from the carried request + key token, nothing is
-# generated or sent) followed by the key-download panel. The button shows even
-# when no key was generated, since the full result page is still worth returning
-# to; the panel is a no-op without a live key token.
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_followups()                                         #
+#                                                                              #
+# Footer shared by every e-mail-flow page: a "back to the generated CSR"       #
+# button (re-renders the result page from the carried request + key token,     #
+# nothing is generated or sent) followed by the key-download panel. The button #
+# shows even when no key was generated, since the full result page is still    #
+# worth returning to; the panel is a no-op without a live key token.           #
+#------------------------------------------------------------------------------#
 sub _csr_mail_followups
 {
   my ( $query, $pem, $keytok ) = @_;
@@ -16053,9 +22074,13 @@ sub _csr_mail_followups
 # The SMTP_* settings are generic and reusable by any later mail feature.       #
 #==============================================================================#
 
-# Resolve host + port with the documented precedence: explicit SMTP_PORT wins
-# over a :port in SMTP_SERVER, which wins over the TLS-mode default (25 for
-# off/starttls, 465 for ssl). Returns ($host, $port).
+#------------------------------------------------------------------------------#
+# function name: _smtp_target()                                                #
+#                                                                              #
+# Resolve host + port with the documented precedence: explicit SMTP_PORT wins  #
+# over a :port in SMTP_SERVER, which wins over the TLS-mode default (25 for    #
+# off/starttls, 465 for ssl). Returns ($host, $port).                          #
+#------------------------------------------------------------------------------#
 sub _smtp_target
 {
   my $host = $SMTP_SERVER // '';
@@ -16068,17 +22093,25 @@ sub _smtp_target
   return ( $host, $port );
 }
 
-# Are the TLS modules for the configured mode present? off needs none;
-# starttls/ssl need IO::Socket::SSL (+ Net::SSLeay). Returns 1/0.
+#------------------------------------------------------------------------------#
+# function name: _smtp_tls_ok()                                                #
+#                                                                              #
+# Are the TLS modules for the configured mode present? off needs none;         #
+# starttls/ssl need IO::Socket::SSL (+ Net::SSLeay). Returns 1/0.              #
+#------------------------------------------------------------------------------#
 sub _smtp_tls_ok
 {
   return 1 if $SMTP_TLS eq 'off';
   return eval { require IO::Socket::SSL; require Net::SSLeay; 1 } ? 1 : 0;
 }
 
-# Pre-flight gate. Returns ($ok, $reason). Drives the UI (show / grey-out with
-# reason / hide) and guards the handler. Never "ok" when a mandatory key is
-# missing or the TLS modules for the configured mode are absent.
+#------------------------------------------------------------------------------#
+# function name: mail_enabled()                                                #
+#                                                                              #
+# Pre-flight gate. Returns ($ok, $reason). Drives the UI (show / grey-out with #
+# reason / hide) and guards the handler. Never "ok" when a mandatory key is    #
+# missing or the TLS modules for the configured mode are absent.               #
+#------------------------------------------------------------------------------#
 sub mail_enabled
 {
   return ( 0, 'disabled' ) unless $ALLOW_CSR_MAIL;
@@ -16092,8 +22125,12 @@ sub mail_enabled
   return ( 1, '' );
 }
 
-# Strip CR/LF/NUL from a value bound for a single header line - the core defence
-# against SMTP/MIME header injection through user input.
+#------------------------------------------------------------------------------#
+# function name: _hdr_clean()                                                  #
+#                                                                              #
+# Strip CR/LF/NUL from a value bound for a single header line - the core       #
+# defence against SMTP/MIME header injection through user input.               #
+#------------------------------------------------------------------------------#
 sub _hdr_clean
 {
   my $v = shift;
@@ -16103,8 +22140,13 @@ sub _hdr_clean
   return $v;
 }
 
-# Practical single-address check (not full RFC 5322): no whitespace or header
-# metacharacters, one '@', a dotted domain. Enough to reject injection and typos.
+#------------------------------------------------------------------------------#
+# function name: _addr_ok()                                                    #
+#                                                                              #
+# Practical single-address check (not full RFC 5322): no whitespace or header  #
+# metacharacters, one '@', a dotted domain. Enough to reject injection and     #
+# typos.                                                                       #
+#------------------------------------------------------------------------------#
 sub _addr_ok
 {
   my $a = shift;
@@ -16114,9 +22156,13 @@ sub _addr_ok
   return ( $a =~ /^[^@]+\@[^@]+\.[^@]+$/ ) ? 1 : 0;
 }
 
-# Split a comma/semicolon-separated recipient string and validate every address.
-# Returns the cleaned list in list context (empty if ANY address is invalid or
-# the field is empty), so one bad entry rejects the whole field.
+#------------------------------------------------------------------------------#
+# function name: _addr_list_ok()                                               #
+#                                                                              #
+# Split a comma/semicolon-separated recipient string and validate every        #
+# address. Returns the cleaned list in list context (empty if ANY address is   #
+# invalid or the field is empty), so one bad entry rejects the whole field.    #
+#------------------------------------------------------------------------------#
 sub _addr_list_ok
 {
   my $s = shift;
@@ -16127,9 +22173,13 @@ sub _addr_list_ok
   return @a;
 }
 
-# The AUTH LOGIN password: SMTP_PASSWORD_FILE (0600) wins over inline
-# SMTP_PASSWORD. Only a single trailing newline is stripped (the password may
-# legitimately contain spaces or other characters).
+#------------------------------------------------------------------------------#
+# function name: _smtp_password()                                              #
+#                                                                              #
+# The AUTH LOGIN password: SMTP_PASSWORD_FILE (0600) wins over inline          #
+# SMTP_PASSWORD. Only a single trailing newline is stripped (the password may  #
+# legitimately contain spaces or other characters).                            #
+#------------------------------------------------------------------------------#
 sub _smtp_password
 {
   if ( length( $SMTP_PASSWORD_FILE // '' ) && open my $fh, '<', $SMTP_PASSWORD_FILE )
@@ -16144,16 +22194,17 @@ sub _smtp_password
   return $SMTP_PASSWORD // '';
 }
 
-# Decode a CSR PEM into ($summary_text, $subject_dn, $cn, \@rows), where @rows is
-# a list of [label, value] pairs. Server-side only - the summary and attachment
-# are always derived from the PEM, never trusted from the client. Returns
-# ('','','',[]) when the PEM cannot be parsed.
-# S3: structural re-parse of the carried PEM - is it really a PKCS#10 request,
-# not arbitrary text between BEGIN/END markers? The base64 must decode to a DER
-# CertificationRequest: an outer SEQUENCE that spans the whole payload whose
-# first element (CertificationRequestInfo) is itself a SEQUENCE. When
-# Crypt::PKCS10 is present the full parse must also succeed. _tlv is the bounded
-# parser (never over-reads), so a hostile blob cannot stall this check.
+#------------------------------------------------------------------------------#
+# function name: _csr_pem_parses()                                             #
+#                                                                              #
+# S3: structural re-parse of the carried PEM - is it really a PKCS#10 request, #
+# not arbitrary text between BEGIN/END markers? The base64 must decode to a    #
+# DER CertificationRequest: an outer SEQUENCE that spans the whole payload     #
+# whose first element (CertificationRequestInfo) is itself a SEQUENCE. When    #
+# Crypt::PKCS10 is present the full parse must also succeed. _tlv is the       #
+# bounded parser (never over-reads), so a hostile blob cannot stall this       #
+# check.                                                                       #
+#------------------------------------------------------------------------------#
 sub _csr_pem_parses
 {
   my $pem = shift;
@@ -16176,6 +22227,14 @@ sub _csr_pem_parses
   return 1;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _csr_text_summary()                                           #
+#                                                                              #
+# Decode a CSR PEM into ($summary_text, $subject_dn, $cn, \@rows), where @rows #
+# is a list of [label, value] pairs. Server-side only - the summary and        #
+# attachment are always derived from the PEM, never trusted from the client.   #
+# Returns ('','','',[]) when the PEM cannot be parsed.                         #
+#------------------------------------------------------------------------------#
 sub _csr_text_summary
 {
   my $pem = shift;
@@ -16238,9 +22297,14 @@ sub _csr_text_summary
   return ( $text, $dn, $cn, \@rows );
 }
 
-# Default subject + body + attachment filename for a CSR PEM. The body is now the
-# cover note only - the decoded "Request details" are rendered separately (as a
-# styled table in the HTML part, and listed in the plain-text alternative).
+#------------------------------------------------------------------------------#
+# function name: _mail_defaults()                                              #
+#                                                                              #
+# Default subject + body + attachment filename for a CSR PEM. The body is now  #
+# the cover note only - the decoded "Request details" are rendered separately  #
+# (as a styled table in the HTML part, and listed in the plain-text            #
+# alternative).                                                                #
+#------------------------------------------------------------------------------#
 sub _mail_defaults
 {
   my $pem = shift;
@@ -16254,7 +22318,11 @@ sub _mail_defaults
   return ( $subject, $body, $att );
 }
 
-# RFC 2822 date in a locale-independent form (fixed English day/month names).
+#------------------------------------------------------------------------------#
+# function name: _mail_date()                                                  #
+#                                                                              #
+# RFC 2822 date in a locale-independent form (fixed English day/month names).  #
+#------------------------------------------------------------------------------#
 sub _mail_date
 {
   my @g = gmtime(time);
@@ -16264,6 +22332,12 @@ sub _mail_date
       $dn[ $g[6] ], $g[3], $mn[ $g[4] ], $g[5] + 1900, $g[2], $g[1], $g[0] );
 }
 
+#------------------------------------------------------------------------------#
+# function name: _mail_hostname()                                              #
+#                                                                              #
+# Host name the mail code identifies itself with: SERVER_NAME when it is a     #
+# plain host name, else the system host name, else 'localhost'.                #
+#------------------------------------------------------------------------------#
 sub _mail_hostname
 {
   my $h = $ENV{SERVER_NAME};
@@ -16272,7 +22346,11 @@ sub _mail_hostname
   return ( defined $hn && $hn =~ /^[\w.-]+$/ ) ? $hn : 'localhost';
 }
 
-# Decoded CSR rows as aligned plain text (for the text/plain alternative).
+#------------------------------------------------------------------------------#
+# function name: _csr_rows_text()                                              #
+#                                                                              #
+# Decoded CSR rows as aligned plain text (for the text/plain alternative).     #
+#------------------------------------------------------------------------------#
 sub _csr_rows_text
 {
   my $rows = shift || [];
@@ -16282,10 +22360,15 @@ sub _csr_rows_text
   return join( "\n", map { sprintf( '%-*s : %s', $w, $_->[0], $_->[1] ) } @$rows );
 }
 
-# The plain-text alternative: the cover note, then the decoded request details.
-# Returns UTF-8 BYTES. The body arrives as bytes (form input) and the summary as
-# characters (decoded from the CSR); each piece is encoded to bytes before being
-# joined, so a flag-on piece can never force a latin1 upgrade of a flag-off one.
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_text()                                              #
+#                                                                              #
+# The plain-text alternative: the cover note, then the decoded request         #
+# details. Returns UTF-8 BYTES. The body arrives as bytes (form input) and the #
+# summary as characters (decoded from the CSR); each piece is encoded to bytes #
+# before being joined, so a flag-on piece can never force a latin1 upgrade of  #
+# a flag-off one.                                                              #
+#------------------------------------------------------------------------------#
 sub _csr_mail_text
 {
   my ($m) = @_;
@@ -16299,8 +22382,12 @@ sub _csr_mail_text
   return $t;
 }
 
-# RFC 2047 encode a header value that is not pure ASCII (e.g. a Subject with an
-# umlaut), as a UTF-8 base64 encoded-word; pure-ASCII values pass through.
+#------------------------------------------------------------------------------#
+# function name: _mime_hdr_encode()                                            #
+#                                                                              #
+# RFC 2047 encode a header value that is not pure ASCII (e.g. a Subject with   #
+# an umlaut), as a UTF-8 base64 encoded-word; pure-ASCII values pass through.  #
+#------------------------------------------------------------------------------#
 sub _mime_hdr_encode
 {
   my $s = shift;
@@ -16311,9 +22398,13 @@ sub _mime_hdr_encode
   return '=?UTF-8?B?' . MIME::Base64::encode( $b, '' ) . '?=';
 }
 
-# The branded card (outer bg table + 760px white card), same look as
-# prime_trust.pl's summary e-mail. $logo_src is the logo <img src>: a data: URI
-# for the in-browser preview, or cid:ctblogo for the sent message.
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_card()                                              #
+#                                                                              #
+# The branded card (outer bg table + 760px white card), same look as           #
+# prime_trust.pl's summary e-mail. $logo_src is the logo <img src>: a data:    #
+# URI for the in-browser preview, or cid:ctblogo for the sent message.         #
+#------------------------------------------------------------------------------#
 sub _csr_mail_card
 {
   my ( $m, $logo_src ) = @_;
@@ -16377,7 +22468,11 @@ sub _csr_mail_card
        . qq{</table></td></tr></table>};
 }
 
-# Full HTML document wrapping the card (for the sent message).
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_html()                                              #
+#                                                                              #
+# Full HTML document wrapping the card (for the sent message).                 #
+#------------------------------------------------------------------------------#
 sub _csr_mail_html
 {
   my ( $m, $logo_src ) = @_;
@@ -16389,8 +22484,13 @@ sub _csr_mail_html
        . qq{</body></html>};
 }
 
-# Build the message: multipart/mixed [ multipart/related [ multipart/alternative
-# [ text/plain, text/html ], inline logo ], .csr attachment ]. Single CRLF string.
+#------------------------------------------------------------------------------#
+# function name: _mail_build()                                                 #
+#                                                                              #
+# Build the message: multipart/mixed [ multipart/related [                     #
+# multipart/alternative [ text/plain, text/html ], inline logo ], .csr         #
+# attachment ]. Single CRLF string.                                            #
+#------------------------------------------------------------------------------#
 sub _mail_build
 {
   my ($m) = @_;
@@ -16452,8 +22552,12 @@ sub _mail_build
   return $out;
 }
 
-# Connect per SMTP_TLS. No plaintext fallback: starttls/ssl that cannot be
-# established fail the send. Returns ($smtp, $err).
+#------------------------------------------------------------------------------#
+# function name: _smtp_connect()                                               #
+#                                                                              #
+# Connect per SMTP_TLS. No plaintext fallback: starttls/ssl that cannot be     #
+# established fail the send. Returns ($smtp, $err).                            #
+#------------------------------------------------------------------------------#
 sub _smtp_connect
 {
   my ( $host, $port ) = @_;
@@ -16482,8 +22586,12 @@ sub _smtp_connect
   return ( $smtp, '' );
 }
 
-# Send one assembled message. Returns ($ok, $err). Per-request connection -
-# opened and quit here, never cached across mod_perl requests.
+#------------------------------------------------------------------------------#
+# function name: smtp_send()                                                   #
+#                                                                              #
+# Send one assembled message. Returns ($ok, $err). Per-request connection -    #
+# opened and quit here, never cached across mod_perl requests.                 #
+#------------------------------------------------------------------------------#
 sub smtp_send
 {
   my ($m) = @_;
@@ -16508,10 +22616,14 @@ sub smtp_send
   return ( 1, '' );
 }
 
-# The mail spool directory: SPOOL_DIR when set, else a 'spool' dir alongside the
-# cache dirs (the parent of $CRL_CACHE) - e.g. /www/certcache/spool for the
-# default layout, a SIBLING of crl/cache/tmp, not nested under the CRL cache.
-# Returns '' when neither is known.
+#------------------------------------------------------------------------------#
+# function name: _spool_dir()                                                  #
+#                                                                              #
+# The mail spool directory: SPOOL_DIR when set, else a 'spool' dir alongside   #
+# the cache dirs (the parent of $CRL_CACHE) - e.g. /www/certcache/spool for    #
+# the default layout, a SIBLING of crl/cache/tmp, not nested under the CRL     #
+# cache. Returns '' when neither is known.                                     #
+#------------------------------------------------------------------------------#
 sub _spool_dir
 {
   return $SPOOL_DIR if length( $SPOOL_DIR // '' );
@@ -16520,7 +22632,11 @@ sub _spool_dir
   return length $root ? "$root/spool" : "$CRL_CACHE/spool";
 }
 
-# Where the send log lives: EMAIL_LOG when set, else <spool>/email.log.
+#------------------------------------------------------------------------------#
+# function name: _email_log_path()                                             #
+#                                                                              #
+# Where the send log lives: EMAIL_LOG when set, else <spool>/email.log.        #
+#------------------------------------------------------------------------------#
 sub _email_log_path
 {
   return $EMAIL_LOG if length( $EMAIL_LOG // '' );
@@ -16528,8 +22644,12 @@ sub _email_log_path
   return length $spool ? "$spool/email.log" : '';
 }
 
-# Append one TSV line per send attempt (path per _email_log_path). Best-effort
-# (never blocks a send).
+#------------------------------------------------------------------------------#
+# function name: email_log()                                                   #
+#                                                                              #
+# Append one TSV line per send attempt (path per _email_log_path). Best-effort #
+# (never blocks a send).                                                       #
+#------------------------------------------------------------------------------#
 sub email_log
 {
   my ( $m, $result, $detail ) = @_;
@@ -16559,7 +22679,11 @@ sub email_log
 
 # S3 helpers: open-relay controls for the CSR-mail composer. ------------------
 
-# A comma-separated config list -> cleaned, lower-cased entries.
+#------------------------------------------------------------------------------#
+# function name: _csv_list()                                                   #
+#                                                                              #
+# A comma-separated config list -> cleaned, lower-cased entries.               #
+#------------------------------------------------------------------------------#
 sub _csv_list
 {
   my $s = shift;
@@ -16567,13 +22691,21 @@ sub _csv_list
   return grep { length } map { my $t = lc $_; $t =~ s/^\s+|\s+$//g; $t } split /,/, $s;
 }
 
-# The configured sender (From) domains, if any.
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_sender_domains()                                    #
+#                                                                              #
+# The configured sender (From) domains, if any.                                #
+#------------------------------------------------------------------------------#
 sub _csr_mail_sender_domains { return _csv_list($CSR_MAIL_SENDER_DOMAINS); }
 
-# Recipient allow-list test. Empty allow-list -> every address permitted
-# (legacy). An entry may be a fixed address (local@domain), a bare domain
-# (acme.com) or a leading-@ domain (@acme.com); the address's domain is matched
-# for the domain forms, the whole address for the fixed form.
+#------------------------------------------------------------------------------#
+# function name: _rcpt_allowed()                                               #
+#                                                                              #
+# Recipient allow-list test. Empty allow-list -> every address permitted       #
+# (legacy). An entry may be a fixed address (local@domain), a bare domain      #
+# (acme.com) or a leading-@ domain (@acme.com); the address's domain is        #
+# matched for the domain forms, the whole address for the fixed form.          #
+#------------------------------------------------------------------------------#
 sub _rcpt_allowed
 {
   my $addr  = lc( shift // '' );
@@ -16590,7 +22722,11 @@ sub _rcpt_allowed
   return 0;
 }
 
-# Constant-time string compare (equal length hex MACs).
+#------------------------------------------------------------------------------#
+# function name: _const_eq()                                                   #
+#                                                                              #
+# Constant-time string compare (equal length hex MACs).                        #
+#------------------------------------------------------------------------------#
 sub _const_eq
 {
   my ( $a, $b ) = @_;
@@ -16604,6 +22740,14 @@ sub _const_eq
 # and cached per process. '' when there is no spool dir or no CSPRNG - in which
 # case the send token cannot be issued or verified, so sending is refused.
 our $CSR_MAIL_SECRET;
+
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_secret()                                            #
+#                                                                              #
+# The server-side HMAC key for the e-mail send tokens: read from, or created   #
+# 0600 in, the spool directory and cached per process. '' when no spool        #
+# directory is available.                                                      #
+#------------------------------------------------------------------------------#
 sub _csr_mail_secret
 {
   return $CSR_MAIL_SECRET if defined $CSR_MAIL_SECRET;
@@ -16626,7 +22770,11 @@ sub _csr_mail_secret
   return ( $CSR_MAIL_SECRET = $k );
 }
 
-# SHA-256 over the canonical field tuple a token is bound to.
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_field_hash()                                        #
+#                                                                              #
+# SHA-256 over the canonical field tuple a token is bound to.                  #
+#------------------------------------------------------------------------------#
 sub _csr_mail_field_hash
 {
   my $f = shift;
@@ -16637,8 +22785,12 @@ sub _csr_mail_field_hash
   return Digest::SHA::sha256_hex($data);
 }
 
-# Issue a send token bound to the previewed fields: "<issued>:<hmac>". '' when
-# no server secret is available.
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_issue_token()                                       #
+#                                                                              #
+# Issue a send token bound to the previewed fields: "<issued>:<hmac>". '' when #
+# no server secret is available.                                               #
+#------------------------------------------------------------------------------#
 sub _csr_mail_issue_token
 {
   my $f      = shift;
@@ -16650,8 +22802,12 @@ sub _csr_mail_issue_token
   return "$issued:$mac";
 }
 
-# Verify a send token against the submitted fields and claim it (single-use).
-# Returns ( 1, '' ) on success or ( 0, reason ).
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_check_token()                                       #
+#                                                                              #
+# Verify a send token against the submitted fields and claim it (single-use).  #
+# Returns ( 1, '' ) on success or ( 0, reason ).                               #
+#------------------------------------------------------------------------------#
 sub _csr_mail_check_token
 {
   my ( $tok, $f ) = @_;
@@ -16674,8 +22830,13 @@ sub _csr_mail_check_token
   return ( 1, '' );
 }
 
-# Atomically claim a token marker so a given preview can be sent only once.
-# O_EXCL create succeeds exactly once; a second send finds the marker and fails.
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_claim_token()                                       #
+#                                                                              #
+# Atomically claim a token marker so a given preview can be sent only once.    #
+# O_EXCL create succeeds exactly once; a second send finds the marker and      #
+# fails.                                                                       #
+#------------------------------------------------------------------------------#
 sub _csr_mail_claim_token
 {
   my ( $mac, $issued ) = @_;
@@ -16696,7 +22857,11 @@ sub _csr_mail_claim_token
   return 0;
 }
 
-# Drop token markers past the TTL (bounded housekeeping; best-effort).
+#------------------------------------------------------------------------------#
+# function name: _csr_mail_reap_tokens()                                       #
+#                                                                              #
+# Drop token markers past the TTL (bounded housekeeping; best-effort).         #
+#------------------------------------------------------------------------------#
 sub _csr_mail_reap_tokens
 {
   my $dir = shift;
@@ -16713,8 +22878,12 @@ sub _csr_mail_reap_tokens
   closedir $dh;
 }
 
-# Read + validate the carried CSR PEM from the request. Returns the cleaned PEM
-# or '' when it is missing / not a PKCS#10 request.
+#------------------------------------------------------------------------------#
+# function name: _mail_csr_param()                                             #
+#                                                                              #
+# Read + validate the carried CSR PEM from the request. Returns the cleaned    #
+# PEM or '' when it is missing / not a PKCS#10 request.                        #
+#------------------------------------------------------------------------------#
 sub _mail_csr_param
 {
   my $query = shift;
@@ -16725,8 +22894,12 @@ sub _mail_csr_param
   return $pem;
 }
 
-# Print the compose <form>. Plain POST, CSP-safe (no inline JS). Values come
-# from the submitted params when present, else from the per-CSR defaults.
+#------------------------------------------------------------------------------#
+# function name: _mail_compose_form()                                          #
+#                                                                              #
+# Print the compose <form>. Plain POST, CSP-safe (no inline JS). Values come   #
+# from the submitted params when present, else from the per-CSR defaults.      #
+#------------------------------------------------------------------------------#
 sub _mail_compose_form
 {
   my ( $query, $pem, $error, $keytok ) = @_;
@@ -16808,8 +22981,12 @@ sub _mail_compose_form
   print qq{</div>\n};
 }
 
-# Render the preview ("mockup") with the Confirm send gate. All values ride in
-# hidden fields so Confirm/Edit re-post them; nothing is sent until Confirm.
+#------------------------------------------------------------------------------#
+# function name: _mail_preview_page()                                          #
+#                                                                              #
+# Render the preview ("mockup") with the Confirm send gate. All values ride in #
+# hidden fields so Confirm/Edit re-post them; nothing is sent until Confirm.   #
+#------------------------------------------------------------------------------#
 sub _mail_preview_page
 {
   my ( $query, $pem, $f, $keytok ) = @_;   # $f: cleaned {from,to,cc,replyto,subject,body,att}
@@ -16882,8 +23059,12 @@ sub _mail_preview_page
   _csr_mail_followups( $query, $pem, $keytok );
 }
 
-# Collect + validate the compose fields into a message hash. Returns ($f, $err):
-# $f is undef when $err is set (re-render compose with the error).
+#------------------------------------------------------------------------------#
+# function name: _mail_collect()                                               #
+#                                                                              #
+# Collect + validate the compose fields into a message hash. Returns ($f,      #
+# $err): $f is undef when $err is set (re-render compose with the error).      #
+#------------------------------------------------------------------------------#
 sub _mail_collect
 {
   my ( $query, $pem ) = @_;
@@ -16968,8 +23149,12 @@ sub _mail_collect
   return ( $f, '' );
 }
 
-# Dispatch for the e-mail flow (reached via the p_mail param). Emits its own
-# page_head/page_foot and exits. Gated hard by mail_enabled().
+#------------------------------------------------------------------------------#
+# function name: csr_mail_page()                                               #
+#                                                                              #
+# Dispatch for the e-mail flow (reached via the p_mail param). Emits its own   #
+# page_head/page_foot and exits. Gated hard by mail_enabled().                 #
+#------------------------------------------------------------------------------#
 sub csr_mail_page
 {
   my $query = shift;
@@ -17082,7 +23267,11 @@ sub csr_mail_page
   page_foot( $query, new_query => 1 );
 }
 
-# Whitelist the p_mail step.
+#------------------------------------------------------------------------------#
+# function name: _norm_mail_step()                                             #
+#                                                                              #
+# Whitelist the p_mail step.                                                   #
+#------------------------------------------------------------------------------#
 sub _norm_mail_step
 {
   my $s = shift;
@@ -17109,6 +23298,13 @@ sub _norm_mail_step
 # while $ENABLE_SSH_KEY is on, so a server with the feature off never loads them.
 # Results are memoised for the life of the (possibly persistent) interpreter.
 our ($_SSH_HAVE, $_SSH_ARGON2);
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_have()                                                   #
+#                                                                              #
+# True when the SSH tools are enabled ($ENABLE_SSH_KEY) and the CryptX modules #
+# they need load. Memoised per process.                                        #
+#------------------------------------------------------------------------------#
 sub _ssh_have {
     return 0 unless $ENABLE_SSH_KEY;
     return $_SSH_HAVE if defined $_SSH_HAVE;
@@ -17121,8 +23317,13 @@ sub _ssh_have {
     } ? 1 : 0;
     return $_SSH_HAVE;
 }
-# Crypt::Argon2 is needed ONLY to ENCRYPT a PPK v3 (Argon2id KDF). PPK v3
-# unencrypted and every PPK v2 (incl. encrypted, SHA-1 KDF) need only CryptX.
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_have_argon2()                                            #
+#                                                                              #
+# Crypt::Argon2 is needed ONLY to ENCRYPT a PPK v3 (Argon2id KDF). PPK v3      #
+# unencrypted and every PPK v2 (incl. encrypted, SHA-1 KDF) need only CryptX.  #
+#------------------------------------------------------------------------------#
 sub _ssh_have_argon2 {
     return 0 unless $ENABLE_SSH_KEY;
     return $_SSH_ARGON2 if defined $_SSH_ARGON2;
@@ -17137,41 +23338,114 @@ our ($SSH_A2_MEM, $SSH_A2_PASS, $SSH_A2_PAR) = (8192, 16, 1);   # KiB, passes, l
 
 # SSH curve id <-> CryptX curve_name. Kept as self-contained subs (no file-scope
 # lexicals) so the test harness can extract the engine subs individually.
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_ssh2cx()                                                 #
+#                                                                              #
+# SSH curve id (nistp256 / nistp384 / nistp521) -> CryptX curve name.          #
+#------------------------------------------------------------------------------#
 sub _ssh_ssh2cx { my %m = ( nistp256=>'secp256r1', nistp384=>'secp384r1', nistp521=>'secp521r1' ); $m{ $_[0] } }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_cx2ssh()                                                 #
+#                                                                              #
+# CryptX curve name -> SSH curve id.                                           #
+#------------------------------------------------------------------------------#
 sub _ssh_cx2ssh { my %m = ( secp256r1=>'nistp256', secp384r1=>'nistp384', secp521r1=>'nistp521' ); $m{ $_[0] } }
 
+#------------------------------------------------------------------------------#
+# function name: _ssh_rand()                                                   #
+#                                                                              #
+# $n bytes from the CSPRNG; dies when no entropy source is available (fail     #
+# closed).                                                                     #
+#------------------------------------------------------------------------------#
 sub _ssh_rand {                                   # $n CSPRNG bytes, fail-closed
     my $n = shift;
     my $hex = conv_rand_token($n);
     die "entropy unavailable\n" unless defined $hex;
     return pack('H*', $hex);
 }
-# SSH wire string (RFC 4251)
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_str()                                                    #
+#                                                                              #
+# SSH wire string (RFC 4251)                                                   #
+#------------------------------------------------------------------------------#
 sub _ssh_str  { pack('N', length $_[0]) . $_[0] }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_mpint()                                                  #
+#                                                                              #
+# SSH-2 mpint from big-endian bytes: leading zero bytes dropped, one 0x00      #
+# prepended when the top bit is set.                                           #
+#------------------------------------------------------------------------------#
 sub _ssh_mpint {                                  # SSH-2 mpint from big-endian bytes
     my $b = shift;
     $b =~ s/^\x00+//;
     $b = "\x00" . $b if length($b) && ( ord(substr($b,0,1)) & 0x80 );
     _ssh_str($b);
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_h2b()                                                    #
+#                                                                              #
+# Hex string (optional 0x prefix, odd length padded) -> bytes.                 #
+#------------------------------------------------------------------------------#
 sub _ssh_h2b { my $h = shift; $h =~ s/^0x//i; $h = "0$h" if length($h) % 2; pack('H*',$h) }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_bfix()                                                   #
+#                                                                              #
+# Big-endian hex -> exactly $n bytes: left-padded with zero bytes or cut on    #
+# the left.                                                                    #
+#------------------------------------------------------------------------------#
 sub _ssh_bfix {                                   # big-endian hex -> exactly $n bytes
     my ($hx,$n) = @_; my $b = _ssh_h2b($hx);
     $b = ("\x00" x ($n - length $b)) . $b if length($b) < $n;
     $b = substr($b, -$n)                   if length($b) > $n;
     $b;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_wrap()                                                   #
+#                                                                              #
+# Base64 of $bin wrapped at $w columns, ending with a newline.                 #
+#------------------------------------------------------------------------------#
 sub _ssh_wrap {                                   # base64, wrapped at $w columns
     my ($bin,$w) = @_; require MIME::Base64;
     my $b = MIME::Base64::encode_base64($bin,''); $b =~ s/(.{$w})/$1\n/g;
     $b .= "\n" unless $b =~ /\n$/; $b;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_gs()                                                     #
+#                                                                              #
+# Read one SSH string from $$r at offset $$o and advance the offset.           #
+#------------------------------------------------------------------------------#
 sub _ssh_gs { my ($r,$o)=@_; my $l=unpack('N',substr($$r,$$o,4)); $$o+=4; my $s=substr($$r,$$o,$l); $$o+=$l; $s }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_hx()                                                     #
+#                                                                              #
+# Bytes -> hex, leading zero bytes dropped.                                    #
+#------------------------------------------------------------------------------#
 sub _ssh_hx { my $b=shift; $b=~s/^\x00+//; unpack('H*',$b) }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_gu32()                                                   #
+#                                                                              #
+# Read a uint32 from $$r at offset $$o and advance the offset.                 #
+#------------------------------------------------------------------------------#
 sub _ssh_gu32 { my ($r,$o)=@_; my $v=unpack('N',substr($$r,$$o,4)); $$o+=4; $v }
-# A uint64 read as an exact Math::BigInt (SSH serials/timestamps can exceed 2^53,
-# so a plain Perl NV would lose precision). Returns ( $bigint, $is_uint64_max ),
-# the latter flagging 0xFFFFFFFFFFFFFFFF, which certificates use for "no expiry".
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_gu64()                                                   #
+#                                                                              #
+# A uint64 read as an exact Math::BigInt (SSH serials/timestamps can exceed    #
+# 2^53, so a plain Perl NV would lose precision). Returns ( $bigint,           #
+# $is_uint64_max ), the latter flagging 0xFFFFFFFFFFFFFFFF, which certificates #
+# use for "no expiry".                                                         #
+#------------------------------------------------------------------------------#
 sub _ssh_gu64 {
     my ($r,$o)=@_; my ($hi,$lo)=unpack('N2',substr($$r,$$o,8)); $$o+=8;
     require Math::BigInt;
@@ -17180,6 +23454,13 @@ sub _ssh_gu64 {
 }
 
 # --- per-type blobs: (alg, pubblob, ppk_priv, openssh_priv_fields) -----------#
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_rsa_blobs()                                              #
+#                                                                              #
+# RSA: ( 'ssh-rsa', public blob, PPK private blob, OpenSSH private fields )    #
+# from a Crypt::PK::RSA key. PuTTY wants p to be the larger prime.             #
+#------------------------------------------------------------------------------#
 sub _ssh_rsa_blobs {
     my ($pk) = @_;
     require Math::BigInt;
@@ -17196,6 +23477,13 @@ sub _ssh_rsa_blobs {
     return ('ssh-rsa', $pub, $priv,
             $to->($N).$to->($e).$to->($d).$to->($iqmp).$to->($p).$to->($q));
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_ec_blobs()                                               #
+#                                                                              #
+# ECDSA: ( algorithm, public blob, PPK private blob, OpenSSH private fields )  #
+# for the SSH curve $sshcurve.                                                 #
+#------------------------------------------------------------------------------#
 sub _ssh_ec_blobs {
     my ($pk, $sshcurve) = @_;
     my $h  = $pk->key2hash;
@@ -17207,6 +23495,14 @@ sub _ssh_ec_blobs {
     return ($alg, $pub, _ssh_mpint($d),
             _ssh_str($sshcurve) . _ssh_str($point) . _ssh_mpint($d));
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_ed_blobs()                                               #
+#                                                                              #
+# Ed25519 / Ed448: ( algorithm, public blob, PPK private blob, OpenSSH private #
+# fields ). PuTTY stores the raw seed, OpenSSH the public key followed by      #
+# seed||public.                                                                #
+#------------------------------------------------------------------------------#
 sub _ssh_ed_blobs {
     my ($pk) = @_;
     # Ed25519 (32-byte) and Ed448 (57-byte) share the EdDSA layout: PuTTY stores
@@ -17218,9 +23514,14 @@ sub _ssh_ed_blobs {
     return ($alg, _ssh_str($alg) . _ssh_str($pub),
             _ssh_str($seed), _ssh_str($pub) . _ssh_str($seed . $pub));
 }
-# DSA (ssh-dss): public = string(id) + mpint(p,q,g,y); private = mpint(x).
-# OpenSSH openssh-key-v1 private fields are p,q,g,y,x. Confirmed against a real
-# puttygen ssh-dss sample.
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_dsa_blobs()                                              #
+#                                                                              #
+# DSA (ssh-dss): public = string(id) + mpint(p,q,g,y); private = mpint(x).     #
+# OpenSSH openssh-key-v1 private fields are p,q,g,y,x. Confirmed against a     #
+# real puttygen ssh-dss sample.                                                #
+#------------------------------------------------------------------------------#
 sub _ssh_dsa_blobs {
     my ($pk) = @_;
     my $h = $pk->key2hash;                         # p,q,g,x,y (hex)
@@ -17229,6 +23530,13 @@ sub _ssh_dsa_blobs {
     return ('ssh-dss', $pub, $to->($h->{x}),
             $to->($h->{p}) . $to->($h->{q}) . $to->($h->{g}) . $to->($h->{y}) . $to->($h->{x}));
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_blobs_for()                                              #
+#                                                                              #
+# Dispatch to the per-type blob builder for a CryptX key object; dies for an   #
+# unsupported key type or curve.                                               #
+#------------------------------------------------------------------------------#
 sub _ssh_blobs_for {
     my ($pk) = @_; my $c = ref $pk;
     return _ssh_rsa_blobs($pk) if $c eq 'Crypt::PK::RSA';
@@ -17243,13 +23551,27 @@ sub _ssh_blobs_for {
 }
 
 # --- OpenSSH public (authorized_keys line) -----------------------------------#
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_openssh_pub()                                            #
+#                                                                              #
+# authorized_keys line (algorithm, base64 blob, comment) from a public blob.   #
+#------------------------------------------------------------------------------#
 sub _ssh_openssh_pub {
     my ($blob,$c) = @_;
     require MIME::Base64;
     my $alg = substr($blob, 4, unpack('N', substr($blob,0,4)));
     join(' ', $alg, MIME::Base64::encode_base64($blob,''), $c) . "\n";
 }
+
 # --- OpenSSH private (openssh-key-v1, unencrypted) ---------------------------#
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_openssh_priv()                                           #
+#                                                                              #
+# Unencrypted openssh-key-v1 private key from the algorithm, the public blob,  #
+# the private fields and the comment.                                          #
+#------------------------------------------------------------------------------#
 sub _ssh_openssh_priv {
     my (%a) = @_;
     my $ci  = unpack('N', _ssh_rand(4));
@@ -17262,6 +23584,13 @@ sub _ssh_openssh_priv {
 }
 
 # --- PPK v2 (SHA-1 KDF, HMAC-SHA-1, zero IV) ---------------------------------#
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_ppk_v2()                                                 #
+#                                                                              #
+# PuTTY .ppk version 2 file: SHA-1 key derivation, HMAC-SHA-1, and AES-256-CBC #
+# with a zero IV when a passphrase is set.                                     #
+#------------------------------------------------------------------------------#
 sub _ssh_ppk_v2 {
     my (%a) = @_;
     require Crypt::Digest::SHA1; require Crypt::Mac::HMAC; require Crypt::Mode::CBC;
@@ -17283,7 +23612,15 @@ sub _ssh_ppk_v2 {
          . "Public-Lines: $pl\n"  . _ssh_wrap($a{pub},64)
          . "Private-Lines: $vl\n" . _ssh_wrap($stored,64) . "Private-MAC: $mac\n";
 }
+
 # --- PPK v3 (Argon2id KDF, HMAC-SHA-256; IV from the KDF block) ---------------#
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_ppk_v3()                                                 #
+#                                                                              #
+# PuTTY .ppk version 3 file: Argon2id key derivation, HMAC-SHA-256, and        #
+# AES-256-CBC with key and IV from the KDF output when a passphrase is set.    #
+#------------------------------------------------------------------------------#
 sub _ssh_ppk_v3 {
     my (%a) = @_;
     require Crypt::Mac::HMAC; require Crypt::Mode::CBC;
@@ -17313,12 +23650,32 @@ sub _ssh_ppk_v3 {
 }
 
 # --- PPK parsing (v2/v3) -> plaintext blobs, MAC-verified --------------------#
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_ppk_fld()                                                #
+#                                                                              #
+# Value of one "Key: value" header line of a .ppk file.                        #
+#------------------------------------------------------------------------------#
 sub _ssh_ppk_fld { my($t,$k)=@_; $t=~/^\Q$k\E:\s*(.*?)\s*$/m; $1 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_ppk_blk()                                                #
+#                                                                              #
+# Decode the base64 "<kind>-Lines" block of a .ppk file.                       #
+#------------------------------------------------------------------------------#
 sub _ssh_ppk_blk {
     my ($t,$kind,$after) = @_; require MIME::Base64;
     my ($b) = $t =~ /\Q$kind\E-Lines:\s*\d+\n(.*?)$after/s; $b =~ s/\s//g;
     MIME::Base64::decode_base64($b);
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_parse_ppk()                                              #
+#                                                                              #
+# Parse a PuTTY .ppk (v2 or v3): decrypt the private blob with the passphrase  #
+# and verify the MAC. Returns ( algorithm, public blob, private blob, comment  #
+# ) or dies with a user-facing message.                                        #
+#------------------------------------------------------------------------------#
 sub _ssh_parse_ppk {
     my ($text,$pass) = @_;
     require Crypt::Digest::SHA1; require Crypt::Mac::HMAC; require Crypt::Mode::CBC;
@@ -17352,6 +23709,13 @@ sub _ssh_parse_ppk {
     die "wrong passphrase, or the key file is corrupt\n" if lc($mac) ne lc($filemac//'');
     return ($alg,$pub,$priv,$cmt);
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_ppk_to_cryptx()                                          #
+#                                                                              #
+# Rebuild a CryptX key object from PPK public and private blobs, by assembling #
+# an openssh-key-v1 blob and importing that.                                   #
+#------------------------------------------------------------------------------#
 sub _ssh_ppk_to_cryptx {
     my ($alg,$pub,$priv) = @_;
     # Rebuild the key as an openssh-key-v1 private blob from the PPK fields and let
@@ -17403,9 +23767,20 @@ sub _ssh_ppk_to_cryptx {
     my $pk = $cls->new; $pk->import_key(\$ossh);
     return $pk;
 }
-# Parse any supported private key (PPK v2/v3, or OpenSSH/PEM) -> (CryptX, comment)
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_load_any()                                               #
+#                                                                              #
+# Parse any supported private key (PPK v2/v3, or OpenSSH/PEM) -> (CryptX,      #
+# comment)                                                                     #
+#------------------------------------------------------------------------------#
 sub _ssh_load_any {
     my ($data,$pass) = @_;
+    # One private key is a few kilobytes (RSA 16384-bit: about 13). The PEM
+    # readers of the key classes below are tried one after the other and take
+    # time that grows with the square of the input on text made of BEGIN lines,
+    # so anything larger is refused before they see it.
+    die "this is too large to be a single private key (limit 32 KiB)\n" if length($data) > 32768;
     if ($data =~ /PuTTY-User-Key-File-/) {
         my ($alg,$pub,$priv,$cmt) = _ssh_parse_ppk($data,$pass);
         return (_ssh_ppk_to_cryptx($alg,$pub,$priv), $cmt);
@@ -17424,8 +23799,12 @@ sub _ssh_load_any {
     die "could not read this key (unsupported format, encrypted OpenSSH key, or wrong passphrase)\n";
 }
 
-# Build all three output files from a CryptX key. Returns a hashref suitable for
-# a conv bundle: { priv, pub, ppk, base, pubtext, fp }.
+#------------------------------------------------------------------------------#
+# function name: _ssh_emit()                                                   #
+#                                                                              #
+# Build all three output files from a CryptX key. Returns a hashref suitable   #
+# for a conv bundle: { priv, pub, ppk, base, pubtext, fp }.                    #
+#------------------------------------------------------------------------------#
 sub _ssh_emit {
     my (%a) = @_;    # pk, comment, pass, ppkver
     my $pass = defined $a{pass} ? $a{pass} : '';
@@ -17477,7 +23856,12 @@ sub _ssh_emit {
 }
 
 # --- Decode: inspect an SSH key (public or private, OpenSSH or PuTTY) ---------#
-# Both fingerprints (SHA256 base64, MD5 hex) from an SSH public blob.
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_fp()                                                     #
+#                                                                              #
+# Both fingerprints (SHA256 base64, MD5 hex) from an SSH public blob.          #
+#------------------------------------------------------------------------------#
 sub _ssh_fp {
     my ($blob) = @_;
     require Crypt::Digest::SHA256; require Crypt::Digest::MD5; require MIME::Base64;
@@ -17487,16 +23871,24 @@ sub _ssh_fp {
     return ( "SHA256:$s", "MD5:$m" );
 }
 
-# Nominal key size in bits of a big-endian modulus/prime: byte count (after
-# dropping leading zero bytes, incl. the mpint sign byte) * 8. This matches how
-# puttygen, ssh-keygen and CryptX report RSA/DSA sizes - a 2048-bit key whose
-# modulus happens to have a clear top bit is still "2048-bit", not 2047.
+#------------------------------------------------------------------------------#
+# function name: _ssh_keybits()                                                #
+#                                                                              #
+# Nominal key size in bits of a big-endian modulus/prime: byte count (after    #
+# dropping leading zero bytes, incl. the mpint sign byte) * 8. This matches    #
+# how puttygen, ssh-keygen and CryptX report RSA/DSA sizes - a 2048-bit key    #
+# whose modulus happens to have a clear top bit is still "2048-bit", not 2047. #
+#------------------------------------------------------------------------------#
 sub _ssh_keybits {
     my $b = shift; $b =~ s/^\x00+//;
     return length($b) * 8;
 }
 
-# From an SSH public blob -> (ssh key-type, human "algorithm (size)" label).
+#------------------------------------------------------------------------------#
+# function name: _ssh_pub_info()                                               #
+#                                                                              #
+# From an SSH public blob -> (ssh key-type, human "algorithm (size)" label).   #
+#------------------------------------------------------------------------------#
 sub _ssh_pub_info {
     my ($blob) = @_;
     my $o = 0;
@@ -17527,9 +23919,14 @@ sub _ssh_pub_info {
     return ( $alg, $label );
 }
 
-# Peek inside an openssh-key-v1 PEM without decrypting: (cipher, kdf, publicblob).
-# Lets us show the public parameters of an encrypted (bcrypt) OpenSSH key, which
-# CryptX cannot import. Returns () if the text is not an openssh-key-v1 blob.
+#------------------------------------------------------------------------------#
+# function name: _ssh_openssh_v1_pub()                                         #
+#                                                                              #
+# Peek inside an openssh-key-v1 PEM without decrypting: (cipher, kdf,          #
+# publicblob). Lets us show the public parameters of an encrypted (bcrypt)     #
+# OpenSSH key, which CryptX cannot import. Returns () if the text is not an    #
+# openssh-key-v1 blob.                                                         #
+#------------------------------------------------------------------------------#
 sub _ssh_openssh_v1_pub {
     my ($pem) = @_;
     require MIME::Base64;
@@ -17550,9 +23947,14 @@ sub _ssh_openssh_v1_pub {
     return ( $cipher, $kdf, $pub0, $priv );           # $priv cleartext only if cipher=none
 }
 
-# The FIDO application string carried in an sk-* public blob (type, key material,
-# application). Returns undef for a non-sk blob. Used for both an authorized_keys
-# line and the cleartext public section of an openssh-key-v1 file.
+#------------------------------------------------------------------------------#
+# function name: _ssh_sk_app()                                                 #
+#                                                                              #
+# The FIDO application string carried in an sk-* public blob (type, key        #
+# material, application). Returns undef for a non-sk blob. Used for both an    #
+# authorized_keys line and the cleartext public section of an openssh-key-v1   #
+# file.                                                                        #
+#------------------------------------------------------------------------------#
 sub _ssh_sk_app {
     my ($pub) = @_;
     my $o = 0;
@@ -17564,10 +23966,14 @@ sub _ssh_sk_app {
     return ( defined $app && length $app ) ? $app : undef;
 }
 
-# Parse the sk authenticator flags from a CLEARTEXT openssh-key-v1 private
-# section (only cleartext when the key is unencrypted). The private serialization
-# is checkint*2, keytype, the public fields, application, uint8 flags, key-handle,
-# reserved. Returns a human-readable description, or undef.
+#------------------------------------------------------------------------------#
+# function name: _ssh_sk_flags()                                               #
+#                                                                              #
+# Parse the sk authenticator flags from a CLEARTEXT openssh-key-v1 private     #
+# section (only cleartext when the key is unencrypted). The private            #
+# serialization is checkint*2, keytype, the public fields, application, uint8  #
+# flags, key-handle, reserved. Returns a human-readable description, or undef. #
+#------------------------------------------------------------------------------#
 sub _ssh_sk_flags {
     my ($priv) = @_;
     return undef unless defined $priv && length $priv > 10;
@@ -17585,13 +23991,15 @@ sub _ssh_sk_flags {
     return sprintf( '0x%02x (%s)', $flags, ( @f ? join( '; ', @f ) : 'none set' ) );
 }
 
-# Inspect an SSH key given its text and an optional passphrase. Returns a
-# metadata hashref (see keys below) or dies with a user-facing message. Public
-# SSH key strength rating: key type + size -> (tier, security-bits, note).
-# Tiers: 'good' (recommended), 'legacy' (works, plan to replace),
-#        'weak' (avoid / effectively broken). Rates the KEY (type + size);
-# the signature algorithm (ssh-rsa SHA-1 vs rsa-sha2-*) is judged separately.
-# Security bits are the symmetric-equivalent strength (NIST SP 800-57).
+#------------------------------------------------------------------------------#
+# function name: _ssh_key_rating()                                             #
+#                                                                              #
+# SSH key strength rating: key type + size -> ( tier, security-bits, note ).   #
+# Tiers: 'good' (recommended), 'legacy' (works, plan to replace), 'weak'       #
+# (avoid / effectively broken). Rates the KEY (type + size); the signature     #
+# algorithm (ssh-rsa SHA-1 vs rsa-sha2-*) is judged separately. Security bits  #
+# are the symmetric-equivalent strength (NIST SP 800-57).                      #
+#------------------------------------------------------------------------------#
 sub _ssh_key_rating
 {
     my ( $type, $bits ) = @_;          # type: rsa|dsa|ecdsa|ed25519|ed448
@@ -17619,9 +24027,13 @@ sub _ssh_key_rating
     return ( 'weak', 0, 'Unrecognised key type' );
 }
 
-# Map a decoded key's SSH algorithm id + human size label to _ssh_key_rating.
-# The size label (e.g. "RSA (4096-bit)") carries the modulus bits for RSA/DSA;
-# EC and Ed sizes come from the algorithm id itself.
+#------------------------------------------------------------------------------#
+# function name: _ssh_rate_from_meta()                                         #
+#                                                                              #
+# Map a decoded key's SSH algorithm id + human size label to _ssh_key_rating.  #
+# The size label (e.g. "RSA (4096-bit)") carries the modulus bits for RSA/DSA; #
+# EC and Ed sizes come from the algorithm id itself.                           #
+#------------------------------------------------------------------------------#
 sub _ssh_rate_from_meta
 {
     my ( $alg, $size ) = @_;
@@ -17651,27 +24063,39 @@ sub _ssh_rate_from_meta
 # from ssh-audit (see tools/gen_ssh_audit_db.pl and COPYING.md).               #
 #===========================================================================#
 
-# Where the ratings table lives: $SSH_AUDIT_DB if set (default
-# /www/certcache/ssh_rating/ssh_audit_db.txt), else data/ssh_audit_db.txt beside
-# the running script.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_db_path()                                          #
+#                                                                              #
+# Where the ratings table lives: $SSH_AUDIT_DB if set (default                 #
+# /www/certcache/ssh_rating/ssh_audit_db.txt), else data/ssh_audit_db.txt      #
+# beside the running script.                                                   #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_db_path {
     return $SSH_AUDIT_DB if defined $SSH_AUDIT_DB && length $SSH_AUDIT_DB;
     ( my $dir = $0 ) =~ s{/[^/]*$}{}; $dir = '.' if $dir eq '';
     return "$dir/data/ssh_audit_db.txt";
 }
 
-# The DIRECTORY the ratings table lives in. The rwprobe checks directories (it
-# writes a test file inside), so it must be handed this, not the file path.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_db_dir()                                           #
+#                                                                              #
+# The DIRECTORY the ratings table lives in. The rwprobe checks directories (it #
+# writes a test file inside), so it must be handed this, not the file path.    #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_db_dir {
     ( my $d = _ssh_audit_db_path() ) =~ s{/[^/]+$}{};
     return length $d ? $d : '.';
 }
 
-# When the ratings table was generated, as epoch seconds: the "# generated:"
-# header gen_ssh_audit_db.pl writes on every successful fetch (ISO 8601, UTC).
-# This - not the file's mtime - is the age of the data: the table also ships in
-# the tarball and in the image, where the mtime is the install or build time.
-# Returns undef when the file or the header is missing or malformed.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_generated()                                        #
+#                                                                              #
+# When the ratings table was generated, as epoch seconds: the "# generated:"   #
+# header gen_ssh_audit_db.pl writes on every successful fetch (ISO 8601, UTC). #
+# This - not the file's mtime - is the age of the data: the table also ships   #
+# in the tarball and in the image, where the mtime is the install or build     #
+# time. Returns undef when the file or the header is missing or malformed.     #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_generated {
     my $path = @_ ? shift : _ssh_audit_db_path();
     open my $fh, '<', $path or return undef;
@@ -17695,6 +24119,15 @@ sub _ssh_audit_generated {
 # gen_ssh_audit_db.pl is picked up on the next request under mod_perl too (the
 # process outlives the weekly refresh), without re-reading it on every request.
 our ( %_SSH_AUDIT_DB, %_SSH_AUDIT_META, $_SSH_AUDIT_LOADED );
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_db()                                               #
+#                                                                              #
+# Load and cache the ratings table. Returns ( \%db, \%meta ):                  #
+# $db{category}{algname} = { tier, since, reason }, and %meta carries the      #
+# header provenance (generated, source, source-project). Re-read when the      #
+# mtime or size of the file changes.                                           #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_db {
     my $path = _ssh_audit_db_path();
     my @st   = stat $path;
@@ -17718,8 +24151,12 @@ sub _ssh_audit_db {
     return ( \%_SSH_AUDIT_DB, \%_SSH_AUDIT_META );
 }
 
-# Is $port allowed by $SSH_AUDIT_PORTS ("22,2200-2299"): exact ports and N-M
-# ranges, comma-separated, OR-matched.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_port_ok()                                          #
+#                                                                              #
+# Is $port allowed by $SSH_AUDIT_PORTS ("22,2200-2299"): exact ports and N-M   #
+# ranges, comma-separated, OR-matched.                                         #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_port_ok {
     my $port = shift;
     return 0 unless defined $port && $port =~ /\A\d+\z/ && $port >= 1 && $port <= 65535;
@@ -17730,7 +24167,11 @@ sub _ssh_audit_port_ok {
     return 0;
 }
 
-# CIDR membership for an IPv4/IPv6 address given as a packed in_addr/in6_addr.
+#------------------------------------------------------------------------------#
+# function name: _ssh_in_cidr()                                                #
+#                                                                              #
+# CIDR membership for an IPv4/IPv6 address given as a packed in_addr/in6_addr. #
+#------------------------------------------------------------------------------#
 sub _ssh_in_cidr {
     my ( $packed, $cidr ) = @_;
     my ( $net, $bits ) = split m{/}, $cidr, 2;
@@ -17749,13 +24190,17 @@ sub _ssh_in_cidr {
 
 # Hardcoded special ranges that are never a legitimate SSH target. RFC1918 and
 # IPv6 ULA are deliberately NOT here - on an internal host they are the targets.
-my @SSH_AUDIT_BLOCK = qw(
+our @SSH_AUDIT_BLOCK = qw(
     0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 224.0.0.0/4 240.0.0.0/4 255.255.255.255/32
     ::/128 ::1/128 fe80::/10 ff00::/8 2001:db8::/32 64:ff9b::/96
 );
 
-# Validate a packed address: returns an error string if it must not be probed,
-# or undef if allowed.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_ip_blocked()                                       #
+#                                                                              #
+# Validate a packed address: returns an error string if it must not be probed, #
+# or undef if allowed.                                                         #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_ip_blocked {
     my ( $packed, $human ) = @_;
     require Socket;
@@ -17779,8 +24224,12 @@ sub _ssh_audit_ip_blocked {
     return undef;
 }
 
-# Resolve a host (FQDN or IP literal) to a single validated, packed address +
-# its printable form. Returns ( $packed, $family, $printable, $err ).
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_resolve()                                          #
+#                                                                              #
+# Resolve a host (FQDN or IP literal) to a single validated, packed address +  #
+# its printable form. Returns ( $packed, $family, $printable, $err ).          #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_resolve {
     my $host = shift;
     require Socket;
@@ -17800,8 +24249,12 @@ sub _ssh_audit_resolve {
     return ( undef, undef, undef, "no usable address for '$host'" );
 }
 
-# Read exactly $n bytes from $sock before $deadline (epoch seconds). Returns the
-# bytes, or undef on timeout/EOF.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_read()                                             #
+#                                                                              #
+# Read exactly $n bytes from $sock before $deadline (epoch seconds). Returns   #
+# the bytes, or undef on timeout/EOF.                                          #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_read {
     my ( $sel, $sock, $n, $deadline ) = @_;
     my $buf = '';
@@ -17817,7 +24270,12 @@ sub _ssh_audit_read {
     return $buf;
 }
 
-# Read the SSH identification line (up to a few preamble lines) before deadline.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_read_banner()                                      #
+#                                                                              #
+# Read the SSH identification line (up to a few preamble lines) before         #
+# deadline.                                                                    #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_read_banner {
     my ( $sel, $sock, $deadline ) = @_;
     my $line = '';
@@ -17838,7 +24296,11 @@ sub _ssh_audit_read_banner {
     return undef;
 }
 
-# Parse one SSHv2 binary packet (pre-encryption framing). Returns the payload.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_v2_packet()                                        #
+#                                                                              #
+# Parse one SSHv2 binary packet (pre-encryption framing). Returns the payload. #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_v2_packet {
     my ( $sel, $sock, $deadline ) = @_;
     my $hdr = _ssh_audit_read( $sel, $sock, 4, $deadline ) or return undef;
@@ -17849,7 +24311,11 @@ sub _ssh_audit_v2_packet {
     return substr( $rest, 1, $plen - $pad - 1 );
 }
 
-# The probe. Returns a result hashref (see keys below) or { err => ... }.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_probe()                                            #
+#                                                                              #
+# The probe. Returns a result hashref (see keys below) or { err => ... }.      #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_probe {
     my ( $packed, $family, $port ) = @_;
     unless ( eval { require IO::Socket::IP; require IO::Select; require Socket; 1 } ) {
@@ -17918,11 +24384,21 @@ sub _ssh_audit_probe {
     }
     return \%r;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_uniq()                                             #
+#                                                                              #
+# The non-empty names of a list, first occurrence only.                        #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_uniq { my %s; grep { length && !$s{$_}++ } @_; }
 
-# Parse a KEXINIT payload into { kex, hostkey, enc, mac } name lists. The enc
-# and mac lists merge the client->server and server->client directions (a server
-# almost always offers the same set both ways) and de-duplicate.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_parse_kexinit()                                    #
+#                                                                              #
+# Parse a KEXINIT payload into { kex, hostkey, enc, mac } name lists. The enc  #
+# and mac lists merge the client->server and server->client directions (a      #
+# server almost always offers the same set both ways) and de-duplicate.        #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_parse_kexinit {
     my $kex = shift;
     my $o = 17;                                 # skip type(1) + cookie(16)
@@ -17940,7 +24416,11 @@ sub _ssh_audit_parse_kexinit {
     };
 }
 
-# SSHv1 SMSG_PUBLIC_KEY: pull the supported-cipher mask and host-key size.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_v1()                                               #
+#                                                                              #
+# SSHv1 SMSG_PUBLIC_KEY: pull the supported-cipher mask and host-key size.     #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_v1 {
     my ( $sock, $sel, $deadline, $r ) = @_;
     syswrite $sock, "SSH-1.5-decode_cer_audit\n";
@@ -17972,15 +24452,20 @@ sub _ssh_audit_v1 {
 }
 
 # --- SSHv2 host-key grab -----------------------------------------------------#
-# The KEXINIT only lists host-key ALGORITHMS, not the key, so the key size comes
-# from a minimal key exchange driven far enough for the server to send
-# KEXDH_REPLY (msg 31), whose first field is the host key K_S - exactly what
-# ssh-keyscan reads. No signature is verified and the exchange is never
-# completed; we send a throwaway client public value (a random in-range DH 'e', a
-# random curve25519 point, or an ephemeral ECDH point) only so the server emits
-# the host key. Returns a label like "2048-bit RSA" / "256-bit Ed25519", or ''
-# for a KEX method we do not drive.
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_wstr()                                                   #
+#                                                                              #
+# SSH wire string: uint32 length + bytes (undef counts as empty).              #
+#------------------------------------------------------------------------------#
 sub _ssh_wstr { my $s = defined $_[0] ? $_[0] : ''; return pack( 'N', length $s ) . $s; }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_v2_wire()                                                #
+#                                                                              #
+# Frame a payload as an unencrypted SSH-2 binary packet: packet length,        #
+# padding length, payload, random padding.                                     #
+#------------------------------------------------------------------------------#
 sub _ssh_v2_wire {
     my $payload = shift;
     my $pad = 8 - ( ( 5 + length $payload ) % 8 );
@@ -17988,6 +24473,12 @@ sub _ssh_v2_wire {
     my $pktlen = 1 + length($payload) + $pad;
     return pack( 'N', $pktlen ) . chr($pad) . $payload . ( pack 'C*', map { int rand 256 } 1 .. $pad );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_mpbits()                                                 #
+#                                                                              #
+# Bit length of an mpint.                                                      #
+#------------------------------------------------------------------------------#
 sub _ssh_mpbits {
     my $mp = shift; $mp =~ s/^\x00+//;
     return 0 unless length $mp;
@@ -17995,6 +24486,13 @@ sub _ssh_mpbits {
     while ($top) { $bits++; $top >>= 1; }
     return $bits;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_hostkey_label()                                          #
+#                                                                              #
+# Label for a host-key blob: "2048-bit RSA", "256-bit ECDSA (nistp256)",       #
+# "256-bit Ed25519"; the bare key type for anything else.                      #
+#------------------------------------------------------------------------------#
 sub _ssh_hostkey_label {
     my $ks = shift; my $o = 0;
     my $rd = sub {
@@ -18015,6 +24513,19 @@ sub _ssh_hostkey_label {
     elsif ( $type eq 'ssh-ed448' ) { return '448-bit Ed448'; }
     return $type;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_v2_hostkey()                                       #
+#                                                                              #
+# The KEXINIT only lists host-key ALGORITHMS, not the key, so the key size     #
+# comes from a minimal key exchange driven far enough for the server to send   #
+# KEXDH_REPLY (msg 31), whose first field is the host key K_S - exactly what   #
+# ssh-keyscan reads. No signature is verified and the exchange is never        #
+# completed; we send a throwaway client public value (a random in-range DH     #
+# 'e', a random curve25519 point, or an ephemeral ECDH point) only so the      #
+# server emits the host key. Returns a label like "2048-bit RSA" / "256-bit    #
+# Ed25519", or '' for a KEX method we do not drive.                            #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_v2_hostkey {
     my ( $sock, $sel, $deadline, $srv_kex, $srv_hostkey ) = @_;
     return '' unless $srv_kex && @$srv_kex && $srv_hostkey && @$srv_hostkey;
@@ -18082,8 +24593,12 @@ sub _ssh_audit_v2_hostkey {
     return _ssh_hostkey_label( substr( $reply, $o, $kl ) );
 }
 
-# 1 when $n is a well-formed SSH algorithm name (RFC 4251 s6): 1..64 printable
-# US-ASCII characters, no comma or whitespace, at most one '@'.
+#------------------------------------------------------------------------------#
+# function name: _ssh_alg_name_ok()                                            #
+#                                                                              #
+# 1 when $n is a well-formed SSH algorithm name (RFC 4251 s6): 1..64 printable #
+# US-ASCII characters, no comma or whitespace, at most one '@'.                #
+#------------------------------------------------------------------------------#
 sub _ssh_alg_name_ok
 {
     my $n = shift;
@@ -18093,12 +24608,17 @@ sub _ssh_alg_name_ok
     return 1;
 }
 
-# Rate a list of algorithm names in a category -> ( \@rows, $worst_tier, $unrated ).
-# Each row: { name, tier, reason }. Tiers good / legacy / weak come from the
-# ratings table. A name that is NOT in the table is 'unrated' - it is shown
-# neutrally and counted, never presented as "good": the table cannot vouch for
-# an algorithm it does not know. Negotiation markers that are not algorithms
-# (ext-info-*, kex-strict-*) are 'info'. Neither changes the worst tier.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_rate()                                             #
+#                                                                              #
+# Rate a list of algorithm names in a category -> ( \@rows, $worst_tier,       #
+# $unrated ). Each row: { name, tier, reason }. Tiers good / legacy / weak     #
+# come from the ratings table. A name that is NOT in the table is 'unrated' -  #
+# it is shown neutrally and counted, never presented as "good": the table      #
+# cannot vouch for an algorithm it does not know. Negotiation markers that are #
+# not algorithms (ext-info-*, kex-strict-*) are 'info'. Neither changes the    #
+# worst tier.                                                                  #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_rate {
     my ( $cat, $names ) = @_;
     my ( $db ) = _ssh_audit_db();
@@ -18125,21 +24645,34 @@ sub _ssh_audit_rate {
     return ( \@rows, $worst // 'good', $unrated );
 }
 
-# CSS class for a rating tier (good / legacy / weak; anything else is neutral).
-# One place for the tier colours of the SSH cipher test, Key-tools and Cert-tools.
+#------------------------------------------------------------------------------#
+# function name: _tier_class()                                                 #
+#                                                                              #
+# CSS class for a rating tier (good / legacy / weak; anything else is          #
+# neutral). One place for the tier colours of the SSH cipher test, Key-tools   #
+# and Cert-tools.                                                              #
+#------------------------------------------------------------------------------#
 sub _tier_class {
     my $t = lc( shift // '' );
     return $t eq 'good' ? 'tier-good' : $t eq 'legacy' ? 'tier-legacy' : $t eq 'weak' ? 'tier-weak' : 'tier-none';
 }
 
-# A coloured tier badge (good / legacy / weak), shared by the result page and
-# the ratings list.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_badge()                                            #
+#                                                                              #
+# A coloured tier badge (good / legacy / weak), shared by the result page and  #
+# the ratings list.                                                            #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_badge {
     my $tier = shift;
     return qq{<span class="} . _tier_class($tier) . qq{">} . esc($tier) . qq{</span>};
 }
 
-# The SSH cipher test input form.
+#------------------------------------------------------------------------------#
+# function name: _form_ssh_audit()                                             #
+#                                                                              #
+# The SSH cipher test input form.                                              #
+#------------------------------------------------------------------------------#
 sub _form_ssh_audit {
     my $query = shift;
     print qq{<div class="tool-section">\n<h2 class="tool-section-title">SSH cipher test</h2>\n};
@@ -18164,7 +24697,11 @@ sub _form_ssh_audit {
     print qq{</form>\n</div>\n};
 }
 
-# Render one rated section (host-key / kex / cipher / MAC) as a table.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_section()                                          #
+#                                                                              #
+# Render one rated section (host-key / kex / cipher / MAC) as a table.         #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_section {
     my ( $title, $cat, $names ) = @_;
     return '' unless $names && @$names;
@@ -18189,13 +24726,18 @@ sub _ssh_audit_section {
     return $h;
 }
 
-# ssh-audit-style grouped advisories. Instead of (or beside) the per-algorithm
-# good/legacy/weak rating, these group the SERVER'S OFFERED algorithms by the
-# weakness they share and explain it with a solution and references. They are
-# advisory: the "Result" roll-up is still driven by the per-algorithm tiers, so
-# a note never changes the verdict on its own (some notes, e.g. NIST curves or
-# encrypt-and-MAC, cover algorithms the ratings table still counts as good).
-# Descriptions are our own wording; the references are the standard public ones.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_issue_defs()                                       #
+#                                                                              #
+# ssh-audit-style grouped advisories. Instead of (or beside) the per-algorithm #
+# good/legacy/weak rating, these group the SERVER'S OFFERED algorithms by the  #
+# weakness they share and explain it with a solution and references. They are  #
+# advisory: the "Result" roll-up is still driven by the per-algorithm tiers,   #
+# so a note never changes the verdict on its own (some notes, e.g. NIST curves #
+# or encrypt-and-MAC, cover algorithms the ratings table still counts as       #
+# good). Descriptions are our own wording; the references are the standard     #
+# public ones.                                                                 #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_issue_defs {
     return (
         {   id    => 'nistp', sev => 'warn',
@@ -18290,9 +24832,13 @@ sub _ssh_audit_issue_defs {
     );
 }
 
-# Match the offered algorithms in $res against the issue definitions. Returns a
-# list of { title, sev, desc, sol, refs, affected => [names] } for the issues
-# that actually apply, preserving definition order.
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_issues()                                           #
+#                                                                              #
+# Match the offered algorithms in $res against the issue definitions. Returns  #
+# a list of { title, sev, desc, sol, refs, affected => [names] } for the       #
+# issues that actually apply, preserving definition order.                     #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_issues {
     my $res = shift;
     my @out;
@@ -18313,12 +24859,17 @@ sub _ssh_audit_issues {
     return @out;
 }
 
-# Render a grouped-advisory "Security notes" section (ssh-audit-style). Shared by
-# the SSH cipher test and the online TLS/SSL check so both read identically and
-# cannot drift. $intro is the lead-in sentence; each issue is
-# { sev (weak/warn), title, desc, affected => [names], sol, refs => [[text,url]] }.
-# $aff_label names the affected list ("algorithms" for SSH, "protocols / suites"
-# for TLS). All text is HTML-escaped; reference links open in a new tab.
+#------------------------------------------------------------------------------#
+# function name: _issue_notes_section()                                        #
+#                                                                              #
+# Render a grouped-advisory "Security notes" section (ssh-audit-style). Shared #
+# by the SSH cipher test and the online TLS/SSL check so both read identically #
+# and cannot drift. $intro is the lead-in sentence; each issue is { sev        #
+# (weak/warn), title, desc, affected => [names], sol, refs => [[text,url]] }.  #
+# $aff_label names the affected list ("algorithms" for SSH, "protocols /       #
+# suites" for TLS). All text is HTML-escaped; reference links open in a new    #
+# tab.                                                                         #
+#------------------------------------------------------------------------------#
 sub _issue_notes_section {
     my ( $intro, $aff_label, @issues ) = @_;
     return '' unless @issues;
@@ -18346,7 +24897,11 @@ sub _issue_notes_section {
     return $h;
 }
 
-# Render the SSH grouped advisories (thin wrapper over the shared renderer).
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_issue_section()                                    #
+#                                                                              #
+# Render the SSH grouped advisories (thin wrapper over the shared renderer).   #
+#------------------------------------------------------------------------------#
 sub _ssh_audit_issue_section {
     my @issues = @_;
     return _issue_notes_section(
@@ -18356,42 +24911,53 @@ sub _ssh_audit_issue_section {
         'algorithms', @issues );
 }
 
-# Run the audit and render the result.
+#------------------------------------------------------------------------------#
+# function name: ssh_audit_page()                                              #
+#                                                                              #
+# Run the audit and render the result.                                         #
+#------------------------------------------------------------------------------#
 sub ssh_audit_page {
     my $query = shift;
     page_head( $query, no_store => 1 );
-    print _result_header( $query, 'SSH cipher test' );
-    print qq{<div class="tool-section">\n<h2 class="tool-section-title">Scan result</h2>\n};
-    my $fail = sub {
-        print qq{<div class="cert-error">} . esc( $_[0] ) . qq{</div>\n</div>\n};
-        page_foot( $query, new_query => 1 );
-    };
-    return $fail->('This tool is available over HTTPS only.') unless is_https($query);
-    return $fail->('SSH cipher test is disabled.') unless $SSH_AUDIT_ENABLE;
+    # Three kinds of answer, as in the other tools: the tool cannot run here
+    # (no form), the input was empty or refused (the form again with a banner),
+    # or the test ran (a result page, also when the connection failed).
+    return _tool_unavailable( $query, 'sshaudit', 'This tool is available over HTTPS only.' ) unless is_https($query);
+    return _tool_unavailable( $query, 'sshaudit', 'SSH cipher test is disabled.' ) unless $SSH_AUDIT_ENABLE;
+    my $again = sub { return _tool_form_again( $query, 'sshaudit', 'error', '&#9888; ' . esc( $_[0] ) ); };
     # M1: the probe makes the server open an outbound SSH connection to a
     # caller-named host, so - exactly like the online certificate check and the
     # CRL/OCSP/AIA fetches - it runs only for a same-origin POST. A cross-site
     # GET or POST (e.g. an <img>/<form> on another page aimed at ?p_sshaudit=1)
     # must not be able to drive an intranet browser into scanning internal hosts.
-    return $fail->( 'This request did not originate from the form on this site, '
-                  . 'so no connection was made. Please run the test again from the form.' )
+    return $again->( 'This request did not originate from the form on this site, '
+                   . 'so no connection was made. Please run the test again from the form.' )
         unless $REQ_WRITE_OK;
 
     my $host = $query->param('p_ssh_host'); $host = '' unless defined $host;
     $host =~ s/^\s+|\s+$//g;
     my $port = $query->param('p_ssh_port'); $port = '22' unless defined $port && length $port;
     $port =~ s/\s+//g;
-    return $fail->('Please enter a host or IP address.') unless length $host;
-    return $fail->("Port '$port' is not permitted (allowed: " . ( $SSH_AUDIT_PORTS // '22' ) . ').')
+    return _tool_form_again( $query, 'sshaudit', 'warn', 'No input was provided &ndash; add your input below and try again.' )
+        unless length $host;
+    return $again->("Port '$port' is not permitted (allowed: " . ( $SSH_AUDIT_PORTS // '22' ) . ').')
         unless _ssh_audit_port_ok($port);
-    return $fail->('Invalid host.') if $host =~ /[^A-Za-z0-9.:\-\[\]]/;
+    return $again->('Invalid host.') if $host =~ /[^A-Za-z0-9.:\-\[\]]/;
     $host =~ s/^\[|\]$//g;                         # bare IPv6 brackets
     if ( !_looks_like_ip($host) )                  # a name must fit the DNS limits
     {
       my $why = _dns_name_problem($host);
-      return $fail->( "Invalid host ($why; a host name has at most $DNS_MAX_NAME "
-                    . "characters, $DNS_MAX_LABEL per label)." ) if length $why;
+      return $again->( "Invalid host ($why; a host name has at most $DNS_MAX_NAME "
+                     . "characters, $DNS_MAX_LABEL per label)." ) if length $why;
     }
+
+    # the input is usable: from here on this is a result page
+    print _result_header( $query, 'SSH cipher test' );
+    print qq{<div class="tool-section">\n<h2 class="tool-section-title">Scan result</h2>\n};
+    my $fail = sub {
+        print qq{<div class="cert-error">} . esc( $_[0] ) . qq{</div>\n</div>\n};
+        page_foot( $query, new_query => 1 );
+    };
 
     my ( $packed, $family, $ip, $err ) = _ssh_audit_resolve($host);
     return $fail->($err) if $err;
@@ -18520,7 +25086,12 @@ sub ssh_audit_page {
     page_foot( $query, new_query => 1 );
 }
 
-# The complete ratings list, grouped by category (the "View rating list" button).
+#------------------------------------------------------------------------------#
+# function name: ssh_audit_ratings_page()                                      #
+#                                                                              #
+# The complete ratings list, grouped by category (the "View rating list"       #
+# button).                                                                     #
+#------------------------------------------------------------------------------#
 sub ssh_audit_ratings_page {
     my $query = shift;
     page_head( $query, no_store => 1 );
@@ -18553,9 +25124,15 @@ sub ssh_audit_ratings_page {
     page_foot( $query, new_query => 1 );
 }
 
-# parameters (type, size, fingerprints, comment) are derived from the always-
-# cleartext public blob, so an encrypted key still yields them without the pass;
-# the passphrase only verifies the PuTTY MAC and unlocks the private half.
+#------------------------------------------------------------------------------#
+# function name: _ssh_decode_meta()                                            #
+#                                                                              #
+# Inspect an SSH key given its text and an optional passphrase. Returns a      #
+# metadata hashref or dies with a user-facing message. The public parameters   #
+# (type, size, fingerprints, comment) are derived from the always-cleartext    #
+# public blob, so an encrypted key still yields them without the passphrase;   #
+# the passphrase only verifies the PuTTY MAC and unlocks the private half.     #
+#------------------------------------------------------------------------------#
 sub _ssh_decode_meta {
     my ( $data, $pass ) = @_;
     $pass = '' unless defined $pass;
@@ -18619,9 +25196,9 @@ sub _ssh_decode_meta {
     # algorithm is inside it. puttygen's "public key for pasting" and ssh.com use
     # this. Headers (Comment, Subject, ...) precede the body; a trailing backslash
     # continues a header line.
-    if ( $data =~ /----[ ]*BEGIN SSH2 PUBLIC KEY[ ]*----(.*?)----[ ]*END SSH2 PUBLIC KEY[ ]*----/s ) {
+    if ( defined( my $ssh2 = _ssh2_first_body($data) ) ) {
         require MIME::Base64;
-        ( my $body = $1 ) =~ s/\r//g;
+        ( my $body = $ssh2 ) =~ s/\r//g;
         $body =~ s/\\\n//g;                        # join continued header lines
         my ( $cmt, @b64 );
         for my $ln ( split /\n/, $body ) {
@@ -18753,11 +25330,14 @@ sub _ssh_decode_meta {
         }
     }
 
-    chomp( my $why = $@ || '' );
     die "could not read this key (unsupported format, or wrong passphrase)\n";
 }
 
-# The SSH Key-tools form (rendered inside the shared tool-page frame).
+#------------------------------------------------------------------------------#
+# function name: _form_sshkey()                                                #
+#                                                                              #
+# The SSH Key-tools form (rendered inside the shared tool-page frame).         #
+#------------------------------------------------------------------------------#
 sub _form_sshkey
 {
   my $query = shift;
@@ -18955,20 +25535,32 @@ SSHJS
   print qq{</div>\n};
 }
 
-# A small styled error page for the SSH Key-tools, with a link back to the form.
+#------------------------------------------------------------------------------#
+# function name: _sshkey_err()                                                 #
+#                                                                              #
+# Answer an SSH Key-tools submission that could not be processed, like the     #
+# other tools: $kind "empty" shows the forms again with the "No input" banner, #
+# "unavail" the tool-unavailable page, anything else the forms again with $msg #
+# in an error banner.                                                          #
+#------------------------------------------------------------------------------#
 sub _sshkey_err
 {
-  my ( $query, $msg ) = @_;
+  my ( $query, $msg, $kind ) = @_;
   $msg =~ s/\s+$//;
+  $kind //= '';
   page_head( $query, no_store => 1 );
-  print _result_header( $query, 'SSH Key-tools' );
-  print qq{<div class="tool-section"><div class="cert-error">} . esc($msg) . qq{</div>\n}
-      . qq{<p class="rev-detail"><a class="btn" href="} . _tool_url('sshkey')
-      . qq{">Back to SSH Key-tools</a></p></div>\n};
-  page_foot( $query, new_query => 1 );
+  return _tool_unavailable( $query, 'sshkey', $msg ) if $kind eq 'unavail';
+  return _tool_form_again( $query, 'sshkey', 'warn', 'No input was provided &ndash; add your input below and try again.' )
+      if $kind eq 'empty';
+  return _tool_form_again( $query, 'sshkey', 'error', '&#9888; ' . esc( ucfirst $msg ) );
 }
 
-# Process a generate or convert submission and render the results + download panel.
+#------------------------------------------------------------------------------#
+# function name: sshkey_result_page()                                          #
+#                                                                              #
+# Process a generate or convert submission and render the results + download   #
+# panel.                                                                       #
+#------------------------------------------------------------------------------#
 sub sshkey_result_page
 {
   my $query = shift;
@@ -18977,7 +25569,7 @@ sub sshkey_result_page
     return _sshkey_err( $query,
         $ENABLE_SSH_KEY
           ? 'SSH Key-tools require HTTPS and the CryptX modules, which are not available.'
-          : 'SSH Key-tools are disabled on this server ($ENABLE_SSH_KEY is off).' );
+          : 'SSH Key-tools are disabled on this server ($ENABLE_SSH_KEY is off).', 'unavail' );
   }
 
   my $is_conv = defined $query->param('p_sshkey_conv');
@@ -19019,7 +25611,7 @@ sub sshkey_result_page
       }
       else { return _sshkey_err( $query, 'The decoded key has expired - decode it again, then convert.' ); }
     }
-    unless ( length $data ) { return _sshkey_err( $query, 'No key provided - upload a file or paste a key.' ); }
+    unless ( length $data ) { return _sshkey_err( $query, 'No key provided - upload a file or paste a key.', 'empty' ); }
     my $inpass = $query->param('p_sshkey_inpass'); $inpass = '' unless defined $inpass;
     $inpass = substr( $inpass, 0, 128 );
     my $srccmt;
@@ -19193,13 +25785,15 @@ sub sshkey_result_page
   page_foot( $query, new_query => 1 );
 }
 
-# Process a "Decode key" submission: inspect the uploaded/pasted key and render a
-# read-only metadata view (type, size, comment, fingerprints, public key), plus a
-# "Convert this key" hand-off when the private half is in hand.
-# Render one decoded key as a self-contained result box. $title is the green
-# title-bar heading (generic "SSH key decoded"[ #N]); the key type is shown on
-# the "Key type" row, not in the title, so multiple keys of differing types read
-# cleanly. $idx makes the public-key element id unique for the copy button.
+#------------------------------------------------------------------------------#
+# function name: _sshkey_result_section()                                      #
+#                                                                              #
+# Render one decoded key as a self-contained result box. $title is the green   #
+# title-bar heading (generic "SSH key decoded"[ #N]); the key type is shown on #
+# the "Key type" row, not in the title, so multiple keys of differing types    #
+# read cleanly. $idx makes the public-key element id unique for the copy       #
+# button.                                                                      #
+#------------------------------------------------------------------------------#
 sub _sshkey_result_section
 {
   my ( $query, $meta, $tok, $title, $idx ) = @_;
@@ -19289,6 +25883,13 @@ sub _sshkey_result_section
   print qq{</div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: sshkey_decode_page()                                          #
+#                                                                              #
+# Process a "Decode key" submission: inspect the uploaded/pasted key and       #
+# render a read-only metadata view (type, size, comment, fingerprints, public  #
+# key), plus a "Convert this key" hand-off when the private half is in hand.   #
+#------------------------------------------------------------------------------#
 sub sshkey_decode_page
 {
   my $query = shift;
@@ -19297,7 +25898,7 @@ sub sshkey_decode_page
     return _sshkey_err( $query,
         $ENABLE_SSH_KEY
           ? 'SSH Key-tools require HTTPS and the CryptX modules, which are not available.'
-          : 'SSH Key-tools are disabled on this server ($ENABLE_SSH_KEY is off).' );
+          : 'SSH Key-tools are disabled on this server ($ENABLE_SSH_KEY is off).', 'unavail' );
   }
 
   my $data = '';
@@ -19308,7 +25909,7 @@ sub sshkey_decode_page
     my $txt = $query->param('p_sshkey_dtext');
     $data = $txt if defined $txt && length $txt;
   }
-  return _sshkey_err( $query, 'No key provided - upload a file or paste a key.' ) unless length $data;
+  return _sshkey_err( $query, 'No key provided - upload a file or paste a key.', 'empty' ) unless length $data;
 
   my $pass = $query->param('p_sshkey_dpass'); $pass = '' unless defined $pass;
   $pass = substr( $pass, 0, 128 );
@@ -19323,11 +25924,8 @@ sub sshkey_decode_page
   }
   else
   {
-    my $rest = $data;
-    while ( $rest =~ s/(----[ ]*BEGIN SSH2 PUBLIC KEY[ ]*----.*?----[ ]*END SSH2 PUBLIC KEY[ ]*----)//s )
-    {
-      push @chunks, $1;
-    }
+    my ( $blk, $rest ) = _ssh2_blocks($data);
+    push @chunks, @$blk;
     for my $ln ( split /\r?\n/, $rest )
     {
       next if $ln =~ /^\s*$/ || $ln =~ /^\s*#/;
@@ -19339,6 +25937,10 @@ sub sshkey_decode_page
   my $single = ( @chunks == 1 );
 
   my ( @items, @errs );
+  # the same bound as the Decode box: each key costs a parse and a place on the page
+  my $over = ( $MAX_BLOCKS > 0 && @chunks > $MAX_BLOCKS ) ? @chunks - $MAX_BLOCKS : 0;
+  splice @chunks, $MAX_BLOCKS if $over;
+  push @errs, "$over more keys in the input were not decoded (the limit is $MAX_BLOCKS per request)" if $over;
   for my $chunk ( @chunks )
   {
     my ( $meta, $err );
@@ -19434,9 +26036,13 @@ COPYJS
 # key is involved; nothing is uploaded or stored.                             #
 #----------------------------------------------------------------------------#
 
-# cert-type -> ( base public-key type, number of per-type public-key fields ).
-# The fields right after the nonce are exactly the plain public key's
-# parameters, so the plain key blob is rebuilt as base-type + those raw bytes.
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_base()                                              #
+#                                                                              #
+# cert-type -> ( base public-key type, number of per-type public-key fields ). #
+# The fields right after the nonce are exactly the plain public key's          #
+# parameters, so the plain key blob is rebuilt as base-type + those raw bytes. #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_base {
     my %m = (
         'ssh-rsa-cert-v01@openssh.com'                => [ 'ssh-rsa', 2 ],
@@ -19452,12 +26058,16 @@ sub _ssh_cert_base {
     return $m{ $_[0] // '' };
 }
 
-# A packed sequence of (name:string, data:string) pairs (critical options /
-# extensions). Critical options carry a wrapped-string payload in data;
-# extensions usually carry an empty data. Returns a list of
-# [ name, inner-string-or-undef, raw-data-string ]. $inner is the unwrapped
-# string payload when data is exactly one SSH string; otherwise undef and the
-# raw data bytes are kept so the caller can show them as hex.
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_pairs()                                             #
+#                                                                              #
+# A packed sequence of (name:string, data:string) pairs (critical options /    #
+# extensions). Critical options carry a wrapped-string payload in data;        #
+# extensions usually carry an empty data. Returns a list of                    #
+# [ name, inner-string-or-undef, raw-data-string ]. $inner is the unwrapped    #
+# string payload when data is exactly one SSH string; otherwise undef and the  #
+# raw data bytes are kept so the caller can show them as hex.                  #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_pairs {
     my $b = shift; my @o; my $o = 0;
     while ( $o < length $b ) {
@@ -19476,19 +26086,35 @@ sub _ssh_cert_pairs {
 # The option/extension names OpenSSH itself defines (PROTOCOL.certkeys). Anything
 # else is "unknown": an unknown *critical option* makes the certificate rejected,
 # an unknown *extension* is ignored. Used to flag such entries on the result page.
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_known_crit()                                        #
+#                                                                              #
+# The critical-option names OpenSSH defines, as a lookup set.                  #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_known_crit {
     return { map { $_ => 1 } qw( force-command source-address verify-required ) };
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_known_ext()                                         #
+#                                                                              #
+# The extension names OpenSSH defines, as a lookup set.                        #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_known_ext {
     return { map { $_ => 1 }
         qw( permit-X11-forwarding permit-agent-forwarding permit-port-forwarding
             permit-pty permit-user-rc no-touch-required ) };
 }
 
-# One result-table row for a critical option / extension. $o = [ name, inner,
-# data ]. A name not in $known is flagged (an unknown critical option => the
-# certificate is rejected; an unknown extension => ignored) and its raw data is
-# shown as hex so it can still be inspected. $is_crit selects the wording.
+#------------------------------------------------------------------------------#
+# function name: _sshcert_opt_row()                                            #
+#                                                                              #
+# One result-table row for a critical option / extension. $o = [ name, inner,  #
+# data ]. A name not in $known is flagged (an unknown critical option => the   #
+# certificate is rejected; an unknown extension => ignored) and its raw data   #
+# is shown as hex so it can still be inspected. $is_crit selects the wording.  #
+#------------------------------------------------------------------------------#
 sub _sshcert_opt_row {
     my ( $o, $known, $is_crit ) = @_;
     my ( $name, $inner, $data ) = @$o;
@@ -19511,12 +26137,12 @@ sub _sshcert_opt_row {
     return qq{<tr><th><code>} . esc($name) . qq{</code></th><td>$val</td></tr>\n};
 }
 
-# A plain SSH public blob -> display details, used for BOTH the certified
-# subject key and the CA key. Returns a hashref: alg, label (type + size),
-# fp256/fpmd5, publine (authorized_keys form), params (ordered [label,value]
-# pairs of the actual key parameters) and rate ([tier,bits,note]).
-# Add one trusted-CA public key (from base64) to @$out, after a sanity check
-# that the blob's own type matches the declared type. PUBLIC keys only.
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_add_ca()                                            #
+#                                                                              #
+# Add one trusted-CA public key (from base64) to @$out, after a sanity check   #
+# that the blob's own type matches the declared type. PUBLIC keys only.        #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_add_ca {
     my ( $b64, $comment, $out, $declared ) = @_;
     return unless defined $b64 && length $b64;
@@ -19531,17 +26157,66 @@ sub _ssh_cert_add_ca {
                   comment => ( defined $comment && length $comment ? $comment : undef ) };
 }
 
-# Parse pasted/uploaded trusted CA public keys (Tier-1 trust check). Accepts
-# authorized_keys-style lines, TrustedUserCAKeys lines, known_hosts
-# @cert-authority lines (the marker, host pattern and any options are ignored),
-# and RFC 4716 blocks. PUBLIC keys only. Returns a list of
-# { blob, fp256, type, comment }.
+#------------------------------------------------------------------------------#
+# function name: _ssh2_blocks()                                                #
+#                                                                              #
+# Split text into its RFC 4716 blocks (---- BEGIN SSH2 PUBLIC KEY ---- to the  #
+# next ---- END SSH2 PUBLIC KEY ----) and the text around them. Returns        #
+# ( \@blocks, $rest ). One forward scan: a BEGIN.*?END pattern applied with    #
+# s///, or restarted at every BEGIN, takes time that grows with the square of  #
+# the input on a flood of BEGIN lines or of small blocks.                      #
+#------------------------------------------------------------------------------#
+sub _ssh2_blocks
+{
+  my $text = shift;
+  return ( [], '' ) unless defined $text;
+  my ( @blk, $rest, $done );
+  ( $rest, $done ) = ( '', 0 );
+  while ( $text =~ /----[ \t]*BEGIN SSH2 PUBLIC KEY[ \t]*----/g )
+  {
+    my $start = $-[0];
+    last unless $text =~ /----[ \t]*END SSH2 PUBLIC KEY[ \t]*----/g;
+    push @blk, substr( $text, $start, pos($text) - $start );
+    $rest .= substr( $text, $done, $start - $done );
+    $done = pos($text);
+  }
+  $rest .= substr( $text, $done );
+  return ( \@blk, $rest );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh2_first_body()                                            #
+#                                                                              #
+# The inside of the first RFC 4716 block in $text (headers and base64, without #
+# the BEGIN / END lines), or undef when there is no complete block.            #
+#------------------------------------------------------------------------------#
+sub _ssh2_first_body
+{
+  my ($blk) = _ssh2_blocks(shift);
+  return undef unless @$blk;
+  my $body = $blk->[0];
+  $body =~ s/\A----[ \t]*BEGIN SSH2 PUBLIC KEY[ \t]*----//;
+  $body =~ s/----[ \t]*END SSH2 PUBLIC KEY[ \t]*----\z//;
+  return $body;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_parse_ca_keys()                                     #
+#                                                                              #
+# Parse pasted/uploaded trusted CA public keys (Tier-1 trust check). Accepts   #
+# authorized_keys-style lines, TrustedUserCAKeys lines, known_hosts            #
+# @cert-authority lines (the marker, host pattern and any options are          #
+# ignored), and RFC 4716 blocks. PUBLIC keys only. Returns a list of { blob,   #
+# fp256, type, comment }.                                                      #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_parse_ca_keys {
     my ( $text ) = @_;
     return () unless defined $text && length $text;
     my @out;
-    while ( $text =~ s/----\s*BEGIN SSH2 PUBLIC KEY\s*----(.*?)----\s*END SSH2 PUBLIC KEY\s*----//s ) {
-        my $body = $1; my @b64;
+    ( my $blk, $text ) = _ssh2_blocks($text);
+    for my $one (@$blk) {
+        my $body = _ssh2_first_body($one) // '';
+        my @b64;
         for my $ln ( split /\r?\n/, $body ) {
             next if $ln =~ /:/ || $ln =~ /\\\s*$/;
             $ln =~ s/\s+//g; push @b64, $ln if length $ln;
@@ -19556,6 +26231,14 @@ sub _ssh_cert_parse_ca_keys {
     return @out;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_pubparams()                                         #
+#                                                                              #
+# A plain SSH public blob -> display details, used for BOTH the certified      #
+# subject key and the CA key. Returns a hashref: alg, label (type + size),     #
+# fp256/fpmd5, publine (authorized_keys form), params (ordered [label,value]   #
+# pairs of the actual key parameters) and rate ([tier,bits,note]).             #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_pubparams {
     my $blob = shift;
     my %r;
@@ -19608,15 +26291,19 @@ sub _ssh_cert_pubparams {
     return \%r;
 }
 
-# Decode certificate text (one cert) -> a metadata hashref, or die with a
-# user-facing message. Accepts an authorized_keys-style "<type> <base64> [cmt]"
-# line, an RFC 4716 block, or a bare base64 blob.
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_decode()                                            #
+#                                                                              #
+# Decode certificate text (one cert) -> a metadata hashref, or die with a      #
+# user-facing message. Accepts an authorized_keys-style "<type> <base64>       #
+# [cmt]" line, an RFC 4716 block, or a bare base64 blob.                       #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_decode {
     my ( $text ) = @_;
     require MIME::Base64;
     my ( $b64, $comment );
-    if ( $text =~ /----\s*BEGIN SSH2 PUBLIC KEY\s*----(.*?)----\s*END SSH2 PUBLIC KEY\s*----/s ) {
-        my $body = $1; my @lines;
+    if ( defined( my $ssh2 = _ssh2_first_body($text) ) ) {
+        my $body = $ssh2; my @lines;
         for my $ln ( split /\r?\n/, $body ) {
             next if $ln =~ /:/;              # RFC 4716 header
             next if $ln =~ /\\\s*$/;         # header continuation
@@ -19668,9 +26355,13 @@ sub _ssh_cert_decode {
     return \%c;
 }
 
-# Verify the certificate signature against the embedded CA key. Proves only that
-# this CA key signed the certificate, NOT that the CA is trusted. Returns
-# ( 'valid' | 'failed' | 'unsupported', $ca_alg ).
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_verify()                                            #
+#                                                                              #
+# Verify the certificate signature against the embedded CA key. Proves only    #
+# that this CA key signed the certificate, NOT that the CA is trusted. Returns #
+# ( 'valid' | 'failed' | 'unsupported', $ca_alg ).                             #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_verify {
     my $c = shift;
     my $ca_alg = $c->{ca_alg} // '';
@@ -19717,15 +26408,23 @@ sub _ssh_cert_verify {
     return ( $ok ? 'valid' : 'failed', $ca_alg );
 }
 
-# Rate a host/CA signature-algorithm name against the ssh-audit 'key' table.
-# Returns ( tier, reason ) or () when the name is not listed.
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_sigalg_rate()                                       #
+#                                                                              #
+# Rate a host/CA signature-algorithm name against the ssh-audit 'key' table.   #
+# Returns ( tier, reason ) or () when the name is not listed.                  #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_sigalg_rate {
     my ( $db ) = _ssh_audit_db();
     my $row = $db->{key}{ $_[0] // '' } or return ();
     return ( $row->{tier}, $row->{reason} );
 }
 
-# Validity status against the current time: 'valid' | 'notyet' | 'expired'.
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_validity()                                          #
+#                                                                              #
+# Validity status against the current time: 'valid' | 'notyet' | 'expired'.    #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_validity {
     my $c = shift; my $now = time;
     my $va = $c->{va_max} ? undef : ( $c->{valid_after}  ? $c->{valid_after}->numify  : 0 );
@@ -19735,7 +26434,11 @@ sub _ssh_cert_validity {
     return 'valid';
 }
 
-# A UTC timestamp string from an epoch number (certificate times are UTC).
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_utc()                                               #
+#                                                                              #
+# A UTC timestamp string from an epoch number (certificate times are UTC).     #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_utc {
     my $t = shift; return '(unreadable)' unless defined $t;
     my @g = gmtime($t); return '(out of range)' unless @g;
@@ -19743,7 +26446,11 @@ sub _ssh_cert_utc {
         $g[5]+1900, $g[4]+1, @g[3,2,1,0];
 }
 
-# Tier colour + label HTML (shared with the key tiles' palette).
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_tier_html()                                         #
+#                                                                              #
+# Tier colour + label HTML (shared with the key tiles' palette).               #
+#------------------------------------------------------------------------------#
 sub _ssh_cert_tier_html {
     my ( $tier, $extra ) = @_;
     my $h = qq{<span class="} . _tier_class($tier) . qq{">} . esc( ucfirst $tier ) . qq{</span>};
@@ -19751,7 +26458,11 @@ sub _ssh_cert_tier_html {
     return $h;
 }
 
-# Render one decoded certificate.
+#------------------------------------------------------------------------------#
+# function name: _sshcert_result_section()                                     #
+#                                                                              #
+# Render one decoded certificate.                                              #
+#------------------------------------------------------------------------------#
 sub _sshcert_result_section {
     my ( $query, $c, $title, $idx, $trusted ) = @_;
     $idx = 1 unless defined $idx && $idx;
@@ -19896,7 +26607,11 @@ sub _sshcert_result_section {
     print qq{</div>\n};
 }
 
-# One public-key detail block (shared by subject key and CA key).
+#------------------------------------------------------------------------------#
+# function name: _sshcert_pubkey_block()                                       #
+#                                                                              #
+# One public-key detail block (shared by subject key and CA key).              #
+#------------------------------------------------------------------------------#
 sub _sshcert_pubkey_block {
     my ( $heading, $k, $pubid, $note ) = @_;
     print qq{<h3 class="tool-subhead">} . esc($heading) . qq{</h3>\n};
@@ -19924,10 +26639,15 @@ sub _sshcert_pubkey_block {
         . qq{data-target="$pubid">Copy public key</button></div>\n};
 }
 
-# Render the trusted CA public key(s) the user provided, using the SAME layout as
-# the SSH Key-tools "SSH key decoded" section (Format / Key type / Algorithm /
-# Rating / Comment / Contains / Encryption / fingerprints / authorized_keys). Each
-# key is annotated with whether it signs a certificate loaded in the same request.
+#------------------------------------------------------------------------------#
+# function name: _sshcert_ca_section()                                         #
+#                                                                              #
+# Render the trusted CA public key(s) the user provided, using the SAME layout #
+# as the SSH Key-tools "SSH key decoded" section (Format / Key type /          #
+# Algorithm / Rating / Comment / Contains / Encryption / fingerprints /        #
+# authorized_keys). Each key is annotated with whether it signs a certificate  #
+# loaded in the same request.                                                  #
+#------------------------------------------------------------------------------#
 sub _sshcert_ca_section
 {
     my ( $query, $trusted, $items ) = @_;
@@ -19961,6 +26681,13 @@ sub _sshcert_ca_section
     }
 }
 
+#------------------------------------------------------------------------------#
+# function name: sshcert_decode_page()                                         #
+#                                                                              #
+# Full page for an SSH Cert-tools submission: decode the certificate(s),       #
+# verify the signature, match the optional trusted CA keys and render the      #
+# result.                                                                      #
+#------------------------------------------------------------------------------#
 sub sshcert_decode_page
 {
     my $query = shift;
@@ -19969,7 +26696,7 @@ sub sshcert_decode_page
         return _sshcert_err( $query,
             $ENABLE_SSH_KEY
               ? 'SSH Cert-tools require HTTPS and the CryptX modules, which are not available.'
-              : 'SSH Cert-tools are disabled on this server ($ENABLE_SSH_KEY is off).' );
+              : 'SSH Cert-tools are disabled on this server ($ENABLE_SSH_KEY is off).', 'unavail' );
     }
 
     # Certificate input is now optional: a CA key may be loaded on its own just
@@ -20013,7 +26740,7 @@ sub sshcert_decode_page
 
     my $have_cert = length $data ? 1 : 0;
     return _sshcert_err( $query,
-        'Nothing to show - upload or paste a certificate, a CA key, or both.' )
+        'Nothing to show - upload or paste a certificate, a CA key, or both.', 'empty' )
         unless $have_cert || $trusted || $ca_warn;
 
     # Decode the certificate(s), if any. authorized_keys-style lines split per
@@ -20024,9 +26751,8 @@ sub sshcert_decode_page
         my @chunks;
         if ( $data =~ /----\s*BEGIN SSH2 PUBLIC KEY\s*----/ )
         {
-            my $rest = $data;
-            while ( $rest =~ s/(----[ ]*BEGIN SSH2 PUBLIC KEY[ ]*----.*?----[ ]*END SSH2 PUBLIC KEY[ ]*----)//s )
-            { push @chunks, $1; }
+            my ($blk) = _ssh2_blocks($data);
+            push @chunks, @$blk;
         }
         else
         {
@@ -20038,6 +26764,11 @@ sub sshcert_decode_page
         }
         @chunks = ( $data ) unless @chunks;
         $single = ( @chunks == 1 );
+        # the same bound as the Decode box: each certificate costs a parse, a
+        # signature check and a place on the page
+        my $over = ( $MAX_BLOCKS > 0 && @chunks > $MAX_BLOCKS ) ? @chunks - $MAX_BLOCKS : 0;
+        splice @chunks, $MAX_BLOCKS if $over;
+        push @errs, "$over more certificates in the input were not decoded (the limit is $MAX_BLOCKS per request)" if $over;
         for my $chunk ( @chunks )
         {
             my ( $c, $err );
@@ -20111,20 +26842,31 @@ COPYJS
     page_foot( $query, new_query => 1 );
 }
 
-# Error page for the SSH Cert-tools tile.
+#------------------------------------------------------------------------------#
+# function name: _sshcert_err()                                                #
+#                                                                              #
+# Answer an SSH Cert-tools submission that could not be processed, like the    #
+# other tools: $kind "empty" shows the form again with the "No input" banner,  #
+# "unavail" the tool-unavailable page, anything else the form again with $msg  #
+# in an error banner.                                                          #
+#------------------------------------------------------------------------------#
 sub _sshcert_err
 {
-    my ( $query, $msg ) = @_;
+    my ( $query, $msg, $kind ) = @_;
     $msg =~ s/\s+$//;
+    $kind //= '';
     page_head( $query, no_store => 1 );
-    print _result_header( $query, 'SSH Cert-tools' );
-    print qq{<div class="tool-section"><div class="cert-error">} . esc($msg) . qq{</div>\n}
-        . qq{<p class="rev-detail"><a class="btn" href="} . _tool_url('sshcert')
-        . qq{">Back to SSH Cert-tools</a></p></div>\n};
-    page_foot( $query, new_query => 1 );
+    return _tool_unavailable( $query, 'sshcert', $msg ) if $kind eq 'unavail';
+    return _tool_form_again( $query, 'sshcert', 'warn', 'No input was provided &ndash; add your input below and try again.' )
+        if $kind eq 'empty';
+    return _tool_form_again( $query, 'sshcert', 'error', '&#9888; ' . esc( ucfirst $msg ) );
 }
 
-# The empty ?tool=sshcert form (green input box).
+#------------------------------------------------------------------------------#
+# function name: _form_sshcert()                                               #
+#                                                                              #
+# The empty ?tool=sshcert form (green input box).                              #
+#------------------------------------------------------------------------------#
 sub _form_sshcert
 {
     my $query = shift;
@@ -20158,6 +26900,7 @@ sub _form_sshcert
     # checked against this set (public keys only).
     print qq{<div class="file-row"><label for="p_sshcert_cafile">Trusted CA key (optional): </label>}
         . qq{<input type="file" name="p_sshcert_cafile" id="p_sshcert_cafile"></div>\n};
+    print _upload_limit_hint('certificate and CA key together');
     print qq{<p class="file-hint"><strong>Optional.</strong> One or more trusted CA <strong>public</strong> keys }
         . qq{&ndash; an <code>authorized_keys</code> / <code>TrustedUserCAKeys</code> line, a known_hosts }
         . qq{<code>\@cert-authority</code> line, or an RFC 4716 block. If given, the certificate's signing CA }
@@ -20174,9 +26917,21 @@ sub _form_sshcert
     print qq{</div>\n};
 }
 
-# Overwrite a scalar's buffer in place with NULs (best-effort; see caller).
+#------------------------------------------------------------------------------#
+# function name: _ssh_wipe()                                                   #
+#                                                                              #
+# Overwrite a scalar's buffer in place with NULs (best-effort; see caller).    #
+#------------------------------------------------------------------------------#
 sub _ssh_wipe { return unless defined $_[0] && length $_[0]; substr( $_[0], 0 ) = "\0" x length $_[0]; }
 
+#------------------------------------------------------------------------------#
+# function name: handle_download()                                             #
+#                                                                              #
+# Serve a conversion download (param 'dl') from a token bundle: key,           #
+# certificate, chain, PKCS#12, keystore or SSH key in the requested format.    #
+# HTTPS and "Allow conversion" only. Returns 1 when it handled the request,    #
+# else 0.                                                                      #
+#------------------------------------------------------------------------------#
 sub handle_download
 {
   my $query = shift;
@@ -20344,14 +27099,13 @@ sub handle_download
 }
 
 #------------------------------------------------------------------------------#
-# render the conversion / download panel from normalised components            #
-#   $c = { key=>traditional PEM, cert=>leaf PEM, inter=>[PEM..],               #
-#          root=>PEM|undef, cn=>common name }                                  #
+# function name: conv_disabled_notice()                                        #
+#                                                                              #
+# Shown on the results page when a private key was decoded over HTTPS but      #
+# "Allow conversion" was not ticked: explain how to enable downloads WITHOUT   #
+# putting the key back into the page (re-exposing it is exactly what F-01      #
+# avoids, so there is no retroactive "enable" button).                         #
 #------------------------------------------------------------------------------#
-# Shown on the results page when a private key was decoded over HTTPS but
-# "Allow conversion" was not ticked: explain how to enable downloads WITHOUT
-# putting the key back into the page (re-exposing it is exactly what F-01
-# avoids, so there is no retroactive "enable" button).
 sub conv_disabled_notice
 {
   $POST_CONTROLS_CONTENT = 1;
@@ -20367,6 +27121,13 @@ sub conv_disabled_notice
     . qq{</div>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: conversion_panel()                                            #
+#                                                                              #
+# render the conversion / download panel from normalised components            #
+#   $c = { key=>traditional PEM, cert=>leaf PEM, inter=>[PEM..],               #
+#          root=>PEM|undef, cn=>common name }                                  #
+#------------------------------------------------------------------------------#
 sub conversion_panel
 {
   my ( $query, $c, $src_alias ) = @_;
@@ -20544,7 +27305,11 @@ sub conversion_panel
   print ttl_countdown_html( conv_bundle_remaining($cv_token) );   # true time left, not a fresh 10:00
 }
 
-# gather normalised components from a decoded PFX
+#------------------------------------------------------------------------------#
+# function name: pfx_components()                                              #
+#                                                                              #
+# gather normalised components from a decoded PFX                              #
+#------------------------------------------------------------------------------#
 sub pfx_components
 {
   my ( $der, $pass ) = @_;
@@ -20585,7 +27350,11 @@ sub pfx_components
   return cache_complete_components( { key => $key_trad, cert => $leaf, inter => \@inter, root => $root, cn => $cn } );
 }
 
-# gather normalised components from pasted PEM blocks (+ passphrase)
+#------------------------------------------------------------------------------#
+# function name: pem_components()                                              #
+#                                                                              #
+# gather normalised components from pasted PEM blocks (+ passphrase)           #
+#------------------------------------------------------------------------------#
 sub pem_components
 {
   my ( $blocks, $pass ) = @_;      # $blocks: arrayref of full PEM strings
@@ -20639,14 +27408,30 @@ our %SIGALG = (
   '2A8648CE3D040304'   => [ 'ECC', 'SHA512' ],
 );
 
+#------------------------------------------------------------------------------#
+# function name: ca_enabled()                                                  #
+#                                                                              #
+# True when the CA cache is configured and CryptX is available.                #
+#------------------------------------------------------------------------------#
 sub ca_enabled { return ( length $CA_CACHE && $HAVE_PK ) ? 1 : 0; }
 
+#------------------------------------------------------------------------------#
+# function name: cert_pem_from_der()                                           #
+#                                                                              #
+# Certificate DER -> PEM.                                                      #
+#------------------------------------------------------------------------------#
 sub cert_pem_from_der
 {
   my $der = shift;
   return "-----BEGIN CERTIFICATE-----\n" . MIME::Base64::encode_base64($der)
        . "-----END CERTIFICATE-----\n";
 }
+
+#------------------------------------------------------------------------------#
+# function name: cert_der_from_pem()                                           #
+#                                                                              #
+# First CERTIFICATE block of a PEM text -> DER, or undef.                      #
+#------------------------------------------------------------------------------#
 sub cert_der_from_pem
 {
   my $pem = shift;
@@ -20654,7 +27439,12 @@ sub cert_der_from_pem
   return undef unless $b;
   return MIME::Base64::decode_base64($b);
 }
-# DER bytes of any single PEM block (used for the traditional key -> DER)
+
+#------------------------------------------------------------------------------#
+# function name: pem_body_der()                                                #
+#                                                                              #
+# DER bytes of any single PEM block (used for the traditional key -> DER)      #
+#------------------------------------------------------------------------------#
 sub pem_body_der
 {
   my $pem = shift;
@@ -20662,8 +27452,20 @@ sub pem_body_der
   return undef unless defined $b;
   return MIME::Base64::decode_base64($b);
 }
+
+#------------------------------------------------------------------------------#
+# function name: _fp()                                                         #
+#                                                                              #
+# SHA-256 fingerprint (lower-case hex) of a byte string.                       #
+#------------------------------------------------------------------------------#
 sub _fp { require Digest::SHA; return Digest::SHA::sha256_hex( $_[0] ); }
 
+#------------------------------------------------------------------------------#
+# function name: _self_signed()                                                #
+#                                                                              #
+# True when a decoded certificate (Crypt::X509 object) has identical subject   #
+# and issuer DNs.                                                              #
+#------------------------------------------------------------------------------#
 sub _self_signed
 {
   my $d = shift;
@@ -20673,7 +27475,11 @@ sub _self_signed
   return ( length $sdn && $sdn eq $idn ) ? 1 : 0;
 }
 
-# split a certificate DER into (tbsCertificate DER, sigAlg OID hex, signature)
+#------------------------------------------------------------------------------#
+# function name: cert_sig_parts()                                              #
+#                                                                              #
+# split a certificate DER into (tbsCertificate DER, sigAlg OID hex, signature) #
+#------------------------------------------------------------------------------#
 sub cert_sig_parts
 {
   my $d = shift;
@@ -20691,9 +27497,13 @@ sub cert_sig_parts
   return ( $tbs, $oid, $sig );
 }
 
-# CryptX public key + type ('RSA'|'ECC') from a certificate DER
-# Import the SPKI as a PEM "PUBLIC KEY" block: older CryptX releases do not
-# reliably auto-detect a raw DER SubjectPublicKeyInfo, but handle PEM robustly.
+#------------------------------------------------------------------------------#
+# function name: cert_pubkey()                                                 #
+#                                                                              #
+# CryptX public key + type ('RSA'|'ECC') from a certificate DER Import the     #
+# SPKI as a PEM "PUBLIC KEY" block: older CryptX releases do not reliably      #
+# auto-detect a raw DER SubjectPublicKeyInfo, but handle PEM robustly.         #
+#------------------------------------------------------------------------------#
 sub cert_pubkey
 {
   my $der = shift;
@@ -20722,6 +27532,13 @@ our %CERT_SIGNED_MEMO;      # (child_fp:issuer_fp) -> 0|1, reset per request (L2
 # full ASN.1 decode, which dominated the cost of a deep chain (a 20-level chain
 # was ~18 s, almost all of it in Convert::ASN1). Reset per request.
 our %REQ_SUBJ_SKI;
+
+#------------------------------------------------------------------------------#
+# function name: _cert_subj_ski()                                              #
+#                                                                              #
+# ( subject DN, subject key identifier hex ) of a certificate DER. Memoised    #
+# per request.                                                                 #
+#------------------------------------------------------------------------------#
 sub _cert_subj_ski
 {
   my $der = shift;
@@ -20737,6 +27554,13 @@ sub _cert_subj_ski
   $REQ_SUBJ_SKI{$fp} = [ $sub, $ski ];
   return ( $sub, $ski );
 }
+
+#------------------------------------------------------------------------------#
+# function name: cert_signed_by()                                              #
+#                                                                              #
+# True when the public key of $issuer_der verifies the signature on            #
+# $child_der. Memoised per (child, issuer) pair.                               #
+#------------------------------------------------------------------------------#
 sub cert_signed_by
 {
   my ( $child_der, $issuer_der ) = @_;
@@ -20789,9 +27613,14 @@ sub cert_signed_by
       cert_signed_by_openssl( $child_der, $issuer_der, $tbs, $sig, $hash );
 }
 
-# openssl signature-verification fallback.  Writes the issuer public key (PEM),
-# the tbsCertificate bytes and the signature to short-lived 0600 temp files and
-# runs `openssl dgst -<hash> -verify pub -signature sig tbs`.  No key material.
+#------------------------------------------------------------------------------#
+# function name: cert_signed_by_openssl()                                      #
+#                                                                              #
+# openssl signature-verification fallback.  Writes the issuer public key       #
+# (PEM), the tbsCertificate bytes and the signature to short-lived 0600 temp   #
+# files and runs `openssl dgst -<hash> -verify pub -signature sig tbs`.  No    #
+# key material.                                                                #
+#------------------------------------------------------------------------------#
 sub cert_signed_by_openssl
 {
   my ( $child_der, $issuer_der, $tbs, $sig, $hash ) = @_;
@@ -20829,11 +27658,1169 @@ sub cert_signed_by_openssl
   return $ok;
 }
 
-# Put BasicConstraints display components into a stable, canonical order (the
-# DER/RFC 5280 SEQUENCE order: cA, then pathLenConstraint, then anything else).
-# Crypt::X509 yields them in hash-key order, which Perl randomises per hash
-# instance, so without this the same certificate can render the two fields in
-# either order. Stable sort, so same-rank items keep their incoming order.
+#------------------------------------------------------------------------------#
+# Decode box: bare public keys, DH / EC parameters, OCSP responses and the     #
+# OpenSSL trust settings of a TRUSTED CERTIFICATE.                             #
+#------------------------------------------------------------------------------#
+# SubjectPublicKeyInfo algorithm OID -> key type.
+our %SPKI_ALG = (
+  '1.2.840.113549.1.1.1'  => 'RSA',     '1.2.840.113549.1.1.10' => 'RSA-PSS',
+  '1.2.840.10045.2.1'     => 'EC',      '1.2.840.10040.4.1'     => 'DSA',
+  '1.3.101.112'           => 'Ed25519', '1.3.101.113'           => 'Ed448',
+  '1.3.101.110'           => 'X25519',  '1.3.101.111'           => 'X448',
+  '1.2.840.113549.1.3.1'  => 'DH',      '1.2.840.10046.2.1'     => 'DH (X9.42)',
+);
+# Well-known Diffie-Hellman groups, keyed by the SHA-256 of the prime p (its
+# minimal big-endian bytes): [ name, description ]. Values from OpenSSL's
+# built-in groups; the RFC 2409 primes from the RFC's formula, which reproduces
+# the RFC 3526 primes exactly.
+our %DH_KNOWN_GROUP = (
+  '9cd3b7f336872f46c09428d1bbc19877a4d440512cda8d1c1cf0cd6e33698966' => [ 'ffdhe2048', 'RFC 7919 - the named TLS group; a safe prime' ],
+  '0eaf67db3a839156d5013494a5318a772b5697d270d721f37f092efc69ea5a17' => [ 'ffdhe3072', 'RFC 7919 - the named TLS group; a safe prime' ],
+  '4648414224ac881b3d0dc59b466f96d06a558278776807797ecf1f66ff397b3e' => [ 'ffdhe4096', 'RFC 7919 - the named TLS group; a safe prime' ],
+  '227ac9066b3ddd9e193670cda2388fa884f65ba0cf98b742d1fe77a6687c79c7' => [ 'ffdhe6144', 'RFC 7919 - the named TLS group; a safe prime' ],
+  '770b14efaf6f049929c523113b3fa99a8d11dab1b18af3609590122075d19833' => [ 'ffdhe8192', 'RFC 7919 - the named TLS group; a safe prime' ],
+  '64fcc83ec403930bf18393dbc883ccaa1fbb08ac876f77f7aa99748ca945019b' => [ 'MODP group 5 (1536-bit)',  'RFC 3526; a safe prime' ],
+  'd66436f79bbd6b2e38c0ffbd079be904d2641415e2e67140e09448be9a60890e' => [ 'MODP group 14 (2048-bit)', 'RFC 3526; a safe prime' ],
+  '48cf8b092fbce4359d9871abf74f98e25b6163379eaa15cd9087e800c6d1c55c' => [ 'MODP group 15 (3072-bit)', 'RFC 3526; a safe prime' ],
+  '4ee95187682bcb230ad26a95205f6920e84708f6251b3894329b09ec23919e33' => [ 'MODP group 16 (4096-bit)', 'RFC 3526; a safe prime' ],
+  'd1bfe6d0925ce7e4da262b62861514a7755e35831e429f343e7b864848657efd' => [ 'MODP group 17 (6144-bit)', 'RFC 3526; a safe prime' ],
+  '39ab4feab950a3128fb71accb9fc3965d857012e081998a85996e3ea8b3c3bcf' => [ 'MODP group 18 (8192-bit)', 'RFC 3526; a safe prime' ],
+  'b52ba6a3026520a6c49d37e4587601801bee500123b3259b6bf03e7cecc3e63d' => [ 'Oakley group 1 (768-bit)',  'RFC 2409; a safe prime' ],
+  '3f35a3f5f6c4376a744acad409bb22f8d897f949d2311d885adaa890981b67a0' => [ 'Oakley group 2 (1024-bit)', 'RFC 2409; a safe prime, and the most widely used 1024-bit group, so the likeliest target of precomputation (Logjam)' ],
+  '44c55cfee5c075927cf682da5b681bdecbd5c3eb0784c14f5dce7610f0ef133d' => [ 'RFC 5114 group 22 (1024-bit, 160-bit subgroup)', 'RFC 5114; not a safe prime' ],
+  'bfe545862ca102ad1eeddb5fbfa5bf855ac4995c56a8b408ce3fe099dce93a9d' => [ 'RFC 5114 group 23 (2048-bit, 224-bit subgroup)', 'RFC 5114; not a safe prime' ],
+  '0b7835722cb619827610c2549fdda5587421686c4409a13865e76225522ddcc9' => [ 'RFC 5114 group 24 (2048-bit, 256-bit subgroup)', 'RFC 5114; not a safe prime' ],
+);
+# OCSPResponse responseStatus, and the CRLReason codes of a revoked status.
+our %OCSP_RESP_STATUS = (
+  0 => 'successful', 1 => 'malformedRequest', 2 => 'internalError', 3 => 'tryLater',
+  5 => 'sigRequired', 6 => 'unauthorized',
+);
+our %OCSP_REASON = (
+  0 => 'unspecified', 1 => 'keyCompromise', 2 => 'cACompromise', 3 => 'affiliationChanged',
+  4 => 'superseded', 5 => 'cessationOfOperation', 6 => 'certificateHold',
+  8 => 'removeFromCRL', 9 => 'privilegeWithdrawn', 10 => 'aACompromise',
+);
+# Hash algorithm OIDs of an OCSP CertID -> [ display name, Digest::SHA function ].
+our %OCSP_CERTID_HASH = (
+  '1.3.14.3.2.26'          => [ 'SHA-1',   'sha1' ],
+  '2.16.840.1.101.3.4.2.1' => [ 'SHA-256', 'sha256' ],
+  '2.16.840.1.101.3.4.2.2' => [ 'SHA-384', 'sha384' ],
+  '2.16.840.1.101.3.4.2.3' => [ 'SHA-512', 'sha512' ],
+);
+
+#------------------------------------------------------------------------------#
+# function name: _der_items()                                                  #
+#                                                                              #
+# List the TLVs inside the DER string $d between $o and $end (the whole string #
+# by default): one hashref per item with its tag (t), offset (o), header and   #
+# content length (h, l), total length (tot) and content bytes (c). Stops at    #
+# the first malformed item, and after 4096 items: no structure read here has   #
+# more, and a megabyte of two-byte items would otherwise cost one hash each.   #
+#------------------------------------------------------------------------------#
+sub _der_items
+{
+  my ( $d, $o, $end ) = @_;
+  $o   = 0          unless defined $o;
+  $end = length $d  unless defined $end;
+  my @it;
+  while ( $o < $end && @it < 4096 )
+  {
+    my ( $t, $h, $l, $tot ) = _tlv( $d, $o );
+    last if !$t || $o + $tot > $end;
+    push @it, { t => $t, o => $o, h => $h, l => $l, tot => $tot, c => substr( $d, $o + $h, $l ) };
+    $o += $tot;
+  }
+  return @it;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _int_hex()                                                    #
+#                                                                              #
+# A DER INTEGER's content as lower-case hex without leading zeros ('0' for     #
+# zero).                                                                       #
+#------------------------------------------------------------------------------#
+sub _int_hex
+{
+  my $h = lc unpack( 'H*', shift // '' );
+  $h =~ s/^0+//;
+  return length $h ? $h : '0';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _hex_bits()                                                   #
+#                                                                              #
+# Bit length of a number given as hex.                                         #
+#------------------------------------------------------------------------------#
+sub _hex_bits
+{
+  ( my $h = shift // '' ) =~ s/^0+//;
+  return 0 unless length $h;
+  return ( length($h) - 1 ) * 4 + length( sprintf '%b', hex substr( $h, 0, 1 ) );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _curve_names()                                                #
+#                                                                              #
+# Names of the named curve whose DER-encoded OID (tag, length and value, as    #
+# upper-case hex) is $hex: ( friendly name, bit size, the alias names ), or () #
+# for a curve %EC_CURVE does not know.                                         #
+#------------------------------------------------------------------------------#
+sub _curve_names
+{
+  my $hex = uc( shift // '' );
+  my @alias = sort grep { $EC_CURVE{$_}[0] eq $hex } keys %EC_CURVE;
+  return () unless @alias;
+  my ($info) = grep { defined } map { $EC_CURVE_INFO{$_} } @alias;
+  my ( $fn, $bits ) = $info ? @$info : ( $alias[0], $EC_CURVE{ $alias[0] }[1] * 8 );
+  $fn = "NIST $fn" if $fn =~ /^P-\d+$/;
+  return ( $fn, $bits, @alias );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _spki_info()                                                  #
+#                                                                              #
+# Parse a DER SubjectPublicKeyInfo. Returns a hashref with the algorithm OID   #
+# and type, the key size in bits and the public values (RSA n / e, EC curve    #
+# and point, DSA p / q / g / y, the raw Ed / X key), plus the subjectPublicKey #
+# bytes (for OCSP key hashes) and the SPKI itself; undef when $spki is not an  #
+# SPKI.                                                                        #
+#------------------------------------------------------------------------------#
+sub _spki_info
+{
+  my $spki = shift;
+  return undef unless defined $spki && length $spki;
+  my ($s) = _der_items($spki);
+  return undef unless $s && $s->{t} == 0x30 && $s->{tot} == length $spki;
+  my @top = _der_items( $s->{c} );
+  return undef unless @top == 2 && $top[0]{t} == 0x30 && $top[1]{t} == 0x03 && $top[1]{l} >= 1;
+  my @alg = _der_items( $top[0]{c} );
+  return undef unless @alg && $alg[0]{t} == 0x06;
+  my %k = ( spki => $spki, oid => _der_oid( $alg[0]{c} ) );
+  $k{type} = $SPKI_ALG{ $k{oid} } // 'unknown';
+  my $par = $alg[1];
+  my $key = substr( $top[1]{c}, 1 );          # skip the unused-bits octet
+  $k{subject_key} = $key;
+  if ( $k{type} eq 'RSA' || $k{type} eq 'RSA-PSS' )
+  {
+    my ($seq) = _der_items($key);
+    my @i = $seq && $seq->{t} == 0x30 ? _der_items( $seq->{c} ) : ();
+    return { %k, err => 'malformed RSA key' } unless @i >= 2 && $i[0]{t} == 0x02 && $i[1]{t} == 0x02;
+    @k{qw(n e)} = ( _int_hex( $i[0]{c} ), _int_hex( $i[1]{c} ) );
+    $k{bits} = _hex_bits( $k{n} );
+  }
+  elsif ( $k{type} eq 'EC' )
+  {
+    if ( $par && $par->{t} == 0x06 )
+    {
+      $k{curve_oid} = _der_oid( $par->{c} );
+      my $hex = uc unpack( 'H*', substr( $top[0]{c}, $par->{o}, $par->{tot} ) );
+      my ( $fn, $bits, @alias ) = _curve_names($hex);
+      @k{qw(curve bits curve_alias)} = ( $fn, $bits, \@alias ) if defined $fn;
+    }
+    elsif ( $par && $par->{t} == 0x30 )
+    {
+      $k{explicit} = 1;
+      my @e = _der_items( $par->{c} );                      # version, fieldID, curve, base, order, cofactor
+      my @f = ( $e[1] && $e[1]{t} == 0x30 ) ? _der_items( $e[1]{c} ) : ();
+      $k{bits} = _hex_bits( _int_hex( $f[1]{c} ) ) if @f >= 2 && $f[1]{t} == 0x02;
+    }
+    elsif ( $par && $par->{t} == 0x05 ) { $k{implicit_ca} = 1; }
+    my $pt = unpack 'H*', $key;
+    if ( $pt =~ /^04([0-9a-f]+)$/ && length($1) % 4 == 0 )
+    {
+      my $l = length($1) / 2;
+      @k{qw(x y)} = ( substr( $1, 0, $l ), substr( $1, $l ) );
+      $k{bits} //= $l * 4;
+    }
+    elsif ( $pt =~ /^0[23][0-9a-f]+$/ ) { $k{compressed} = $pt; }
+  }
+  elsif ( $k{type} eq 'DSA' )
+  {
+    my @p = ( $par && $par->{t} == 0x30 ) ? _der_items( $par->{c} ) : ();
+    @k{qw(p q g)} = map { _int_hex( $_->{c} ) } @p[ 0 .. 2 ] if @p >= 3;
+    my ($y) = _der_items($key);
+    $k{y} = _int_hex( $y->{c} ) if $y && $y->{t} == 0x02;
+    $k{bits} = _hex_bits( $k{p} ) if defined $k{p};
+  }
+  elsif ( $k{type} =~ /^(?:Ed|X)(25519|448)$/ )
+  {
+    $k{pub}  = unpack 'H*', $key;
+    $k{bits} = $1 == 448 ? 448 : 255;
+  }
+  return \%k;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pkcs1_pub_to_spki()                                          #
+#                                                                              #
+# Wrap a PKCS#1 RSAPublicKey (-----BEGIN RSA PUBLIC KEY-----) into the         #
+# standard SubjectPublicKeyInfo, so it gets the same fingerprints as the key   #
+# in a certificate.                                                            #
+#------------------------------------------------------------------------------#
+sub _pkcs1_pub_to_spki
+{
+  my $pkcs1 = shift;
+  my $bits  = "\x00" . $pkcs1;
+  my $body  = pack( 'H*', '300D06092A864886F70D0101010500' ) . "\x03" . pack( 'H*', _der_len( length $bits ) ) . $bits;
+  return "\x30" . pack( 'H*', _der_len( length $body ) ) . $body;
+}
+
+#------------------------------------------------------------------------------#
+# function name: extract_pubkey_blocks()                                       #
+#                                                                              #
+# Find every PUBLIC KEY and RSA PUBLIC KEY block in the input. Returns [       #
+# label, DER ] pairs (linear scan, like extract_blocks).                       #
+#------------------------------------------------------------------------------#
+sub extract_pubkey_blocks
+{
+  my $text = shift;
+  return () unless defined $text;
+  my @blocks;
+  while ( $text =~ /-----BEGIN ((?:RSA )?PUBLIC KEY)-----/g )
+  {
+    my $label = $1;
+    my $body_start = pos($text);
+    my $end = "-----END $label-----";
+    my $ei = index( $text, $end, $body_start );
+    last if $ei < 0;
+    my $der = eval { MIME::Base64::decode_base64( substr( $text, $body_start, $ei - $body_start ) ) };
+    push @blocks, [ $label, $der ];
+    pos($text) = $ei + length($end);
+  }
+  return @blocks;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pubkey_block_spki()                                          #
+#                                                                              #
+# The SPKI DER of a public-key block: the block itself for PUBLIC KEY, the     #
+# wrapped PKCS#1 key for RSA PUBLIC KEY.                                       #
+#------------------------------------------------------------------------------#
+sub _pubkey_block_spki
+{
+  my ( $label, $der ) = @_;
+  return undef unless defined $der && length $der;
+  return $label eq 'RSA PUBLIC KEY' ? _pkcs1_pub_to_spki($der) : $der;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pubkey_warnings()                                            #
+#                                                                              #
+# Security warnings for a parsed public key (_spki_info): RSA below 2048 bits  #
+# or with an invalid exponent, DSA, explicit or small EC curves, an unknown    #
+# curve.                                                                       #
+#------------------------------------------------------------------------------#
+sub _pubkey_warnings
+{
+  my $k = shift;
+  my @w;
+  if ( $k->{type} =~ /^RSA/ )
+  {
+    push @w, "weak RSA key ($k->{bits} bits < 2048)" if $k->{bits} && $k->{bits} < 2048;
+    push @w, 'invalid RSA public exponent (' . $k->{e} . ')'
+        if defined $k->{e} && ( $k->{e} eq '1' || $k->{e} =~ /[02468ace]$/ );
+  }
+  elsif ( $k->{type} eq 'DSA' )
+  {
+    push @w, "weak DSA key ($k->{bits} bits < 2048)" if $k->{bits} && $k->{bits} < 2048;
+    push @w, 'DSA key - DSA is no longer approved for new signatures (FIPS 186-5)';
+  }
+  elsif ( $k->{type} eq 'EC' )
+  {
+    push @w, 'explicit EC curve parameters - not allowed in certificates (RFC 5480) and the basis '
+           . 'of the CVE-2020-0601 spoofing attack; use a named curve' if $k->{explicit};
+    push @w, 'unknown named curve (' . $k->{curve_oid} . ')' if $k->{curve_oid} && !$k->{curve};
+    push @w, _ec_size_warning( $k->{curve}, $k->{bits} ) if $k->{curve} && $k->{bits} && $k->{bits} < 256;
+    # an uncompressed point is 04 || X || Y, each coordinate as long as the field
+    push @w, 'the public point does not have the length of this curve - the key is malformed'
+        if $k->{curve} && $k->{bits} && defined $k->{x} && length( $k->{x} ) != 2 * int( ( $k->{bits} + 7 ) / 8 );
+  }
+  elsif ( defined $k->{pub} )
+  {
+    my %len = ( Ed25519 => 32, X25519 => 32, Ed448 => 57, X448 => 56 );
+    push @w, "the public key is not $len{ $k->{type} } bytes long - the key is malformed"
+        if $len{ $k->{type} } && length( $k->{pub} ) != 2 * $len{ $k->{type} };
+  }
+  return @w;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ec_size_warning()                                            #
+#                                                                              #
+# Warning for a named curve below 256 bits: below 224 bits it gives less than  #
+# 112-bit security; a 224-bit curve gives 112 bits, the floor NIST SP 800-57   #
+# allows until 2030.                                                           #
+#------------------------------------------------------------------------------#
+sub _ec_size_warning
+{
+  my ( $name, $bits ) = @_;
+  return "weak EC curve ($name, $bits bits) - below 112-bit security; use P-256 or larger" if $bits < 224;
+  return "small EC curve ($name) - about 112-bit security, the minimum still allowed and below the 128-bit level; use P-256 or larger";
+}
+
+#------------------------------------------------------------------------------#
+# function name: _warn_lines()                                                 #
+#                                                                              #
+# One line per warning, each with the warning sign, in the red of the          #
+# certificate box's warnings: the value of a "Security warnings" row.          #
+#------------------------------------------------------------------------------#
+sub _warn_lines
+{
+  return '<span class="st-failed">' . join( '<br>', map { '&#9888; ' . esc($_) } @_ ) . '</span>';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pubkey_headline()                                            #
+#                                                                              #
+# Headline of a parsed public key for the box title and the PDF: "RSA          #
+# 2048-bit", "EC NIST P-256", "Ed25519".                                       #
+#------------------------------------------------------------------------------#
+sub _pubkey_headline
+{
+  my $k = shift;
+  return "$k->{type} $k->{bits}-bit" if $k->{type} =~ /^(?:RSA|RSA-PSS|DSA)$/ && $k->{bits};
+  return 'EC ' . ( $k->{curve} // ( $k->{explicit} ? 'explicit curve' : 'unknown curve' ) ) if $k->{type} eq 'EC';
+  return $k->{type} eq 'unknown' ? 'unknown algorithm' : $k->{type};
+}
+
+#------------------------------------------------------------------------------#
+# function name: decode_pubkey()                                               #
+#                                                                              #
+# Render one bare public key (PUBLIC KEY / RSA PUBLIC KEY block, or an         #
+# uploaded DER SPKI) as a "Public key #n" box in the layout of the private-key #
+# box: type, format, size and public values, the SPKI SHA-256 and pin, and     #
+# security warnings.                                                           #
+#------------------------------------------------------------------------------#
+sub decode_pubkey
+{
+  my ( $label, $der, $n ) = @_;
+  my $spki = _pubkey_block_spki( $label, $der );
+  my $k = _spki_info($spki);
+  if ( !$k || $k->{err} )
+  {
+    return qq{<div class="cert-error">Public key #$n: }
+         . esc( $k && $k->{err} ? $k->{err} : 'not a valid public key (no DER SubjectPublicKeyInfo / RSAPublicKey)' )
+         . qq{.</div>\n};
+  }
+  require Digest::SHA;
+  my $head = _pubkey_headline($k);
+  push @PDF_KEY_ROWS, { type => $head, kind => 'public' };
+  my $fmt = $label eq 'RSA PUBLIC KEY' ? 'PKCS#1 RSAPublicKey (-----BEGIN RSA PUBLIC KEY-----)'
+          : $label eq 'PUBLIC KEY'     ? 'SubjectPublicKeyInfo (-----BEGIN PUBLIC KEY-----)'
+          :                              'SubjectPublicKeyInfo (binary DER file)';
+  my $out = qq{<div class="tool-section">\n}
+          . qq{<h2 class="tool-section-title"><span class="cert-index">Public key #$n</span>}
+          . qq{<span class="cn">} . esc($head) . qq{</span></h2>\n<table class="kv">\n};
+  $out .= row_text( 'Type', ( $k->{type} eq 'unknown' ? 'public key' : "$k->{type} public key" ) );
+  $out .= row_text( 'Format', $fmt );
+  $out .= row_text( 'Algorithm OID', $k->{oid} ) if $k->{type} eq 'unknown';
+  if ( $k->{type} =~ /^RSA/ )
+  {
+    $out .= row_text( 'Key size', "$k->{bits} bits" );
+    my $edec = length $k->{e} <= 8 ? ' (' . hex( $k->{e} ) . ')' : '';
+    $out .= row_text( 'Public exponent', '0x' . ( length( $k->{e} ) % 2 ? '0' : '' ) . $k->{e} . $edec );
+    $out .= row( 'Modulus', '<span class="v-mono">' . esc( $k->{n} ) . '</span>' );
+  }
+  elsif ( $k->{type} eq 'EC' )
+  {
+    my $cv = $k->{curve}
+        ? $k->{curve} . ' (' . join( ' / ', @{ $k->{curve_alias} } ) . ', ' . $k->{curve_oid} . ')'
+        : $k->{explicit} ? 'explicit parameters (no named curve)'
+        : $k->{implicit_ca} ? 'implicitCA (inherited from the issuer)'
+        : 'unknown (' . ( $k->{curve_oid} // '?' ) . ')';
+    $out .= row_text( 'Curve', $cv );
+    $out .= row_text( 'Field size', "$k->{bits} bits" ) if $k->{bits};
+    $out .= row( 'Public point X', '<span class="v-mono">' . esc( $k->{x} ) . '</span>' ) if defined $k->{x};
+    $out .= row( 'Public point Y', '<span class="v-mono">' . esc( $k->{y} ) . '</span>' ) if defined $k->{y};
+    $out .= row( 'Public point (compressed)', '<span class="v-mono">' . esc( $k->{compressed} ) . '</span>' ) if defined $k->{compressed};
+  }
+  elsif ( $k->{type} eq 'DSA' )
+  {
+    $out .= row_text( 'Prime size', "$k->{bits} bits" ) if $k->{bits};
+    for my $f ( [ 'Prime p', 'p' ], [ 'Subprime q', 'q' ], [ 'Generator g', 'g' ], [ 'Public value y', 'y' ] )
+    {
+      $out .= row( $f->[0], '<span class="v-mono">' . esc( $k->{ $f->[1] } ) . '</span>' ) if defined $k->{ $f->[1] };
+    }
+  }
+  elsif ( defined $k->{pub} )
+  {
+    $out .= row( 'Public key', '<span class="v-mono">' . esc( $k->{pub} ) . '</span>' );
+    $out .= row_text( 'Use', $k->{type} =~ /^Ed/ ? 'signatures (EdDSA)' : 'key agreement only (it cannot verify signatures)' );
+  }
+  $out .= row_text( 'SPKI SHA-256', uc Digest::SHA::sha256_hex($spki) );
+  $out .= row_copy( 'SPKI pin (pin-sha256)', MIME::Base64::encode_base64( Digest::SHA::sha256($spki), '' ) );
+  $PDF_KEY_ROWS[-1]{pin} = MIME::Base64::encode_base64( Digest::SHA::sha256($spki), '' ) if @PDF_KEY_ROWS;
+  my @w = _pubkey_warnings($k);
+  $out .= row( 'Security warnings', _warn_lines(@w) ) if @w;
+  $out .= "</table>\n</div>\n";
+  return $out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _cert_aux_parse()                                             #
+#                                                                              #
+# Parse the X509_CERT_AUX structure OpenSSL appends to the certificate in a    #
+# TRUSTED CERTIFICATE block: the trusted and rejected purpose OIDs, the alias  #
+# and the key ID. Returns a hashref, or undef when $aux is not such a          #
+# structure.                                                                   #
+#------------------------------------------------------------------------------#
+sub _cert_aux_parse
+{
+  my $aux = shift;
+  my ($s) = _der_items( $aux // '' );
+  return undef unless $s && $s->{t} == 0x30;
+  my %a = ( trust => [], reject => [] );
+  for my $it ( _der_items( $s->{c} ) )
+  {
+    if    ( $it->{t} == 0x30 ) { push @{ $a{trust} },  map { _der_oid( $_->{c} ) } grep { $_->{t} == 0x06 } _der_items( $it->{c} ); }
+    elsif ( $it->{t} == 0xA0 ) { push @{ $a{reject} }, map { _der_oid( $_->{c} ) } grep { $_->{t} == 0x06 } _der_items( $it->{c} ); }
+    elsif ( $it->{t} == 0x0C ) { $a{alias} = $it->{c}; }
+    elsif ( $it->{t} == 0x04 ) { $a{keyid} = uc join ':', unpack '(H2)*', $it->{c}; }
+  }
+  return \%a;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _aux_purposes()                                               #
+#                                                                              #
+# Readable list of purpose OIDs from a TRUSTED CERTIFICATE ("TLS Web Server    #
+# Authentication, ..." and the short names in grey), or "none".                #
+#------------------------------------------------------------------------------#
+sub _aux_purposes
+{
+  my ( $oids, $cls ) = @_;
+  return '<span class="muted">none</span>' unless $oids && @$oids;
+  my @o = @$oids;
+  my $more = @o > 40 ? @o - 40 : 0;                 # a real list has a handful of purposes
+  splice @o, 40 if $more;
+  my @long  = map { $EKU_NAME{$_} ? $EKU_NAME{$_}[1] : $_ } @o;
+  my @short = map { $EKU_NAME{$_} ? $EKU_NAME{$_}[0] : $_ } @o;
+  my $l = esc( join ', ', @long );
+  $l = qq{<span class="$cls">$l</span>} if $cls;
+  return $l . ' <span class="muted">(' . esc( join ', ', @short ) . ')</span>'
+       . ( $more ? qq{ <span class="muted">and $more more</span>} : '' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _cert_aux_rows()                                              #
+#                                                                              #
+# Table rows for the OpenSSL trust settings of a certificate read from a       #
+# TRUSTED CERTIFICATE block (trusted and rejected uses, alias, key ID), and    #
+# the note that goes below the table.                                          #
+#------------------------------------------------------------------------------#
+sub _cert_aux_rows
+{
+  my $a = shift;
+  my $rows = row( 'Trusted uses (OpenSSL)', _aux_purposes( $a->{trust} ) )
+           . row( 'Rejected uses (OpenSSL)', _aux_purposes( $a->{reject}, 'st-failed' ) );
+  $rows .= row_text( 'Alias (OpenSSL)', $a->{alias} ) if defined $a->{alias};
+  $rows .= row_text( 'Key ID (OpenSSL)', $a->{keyid} ) if defined $a->{keyid};
+  my $note = qq{<p class="rev-detail muted">Read from a <code>-----BEGIN TRUSTED CERTIFICATE-----</code> block: }
+           . qq{the trust settings are OpenSSL&rsquo;s own additions after the certificate. They are not part }
+           . qq{of the signed certificate, only OpenSSL reads them, and this tool&rsquo;s trust verification }
+           . qq{does not use them.</p>\n};
+  return ( $rows, $note );
+}
+
+#------------------------------------------------------------------------------#
+# function name: extract_param_blocks()                                        #
+#                                                                              #
+# Find every DH PARAMETERS, X9.42 DH PARAMETERS and EC PARAMETERS block in the #
+# input. Returns [ label, DER ] pairs.                                         #
+#------------------------------------------------------------------------------#
+sub extract_param_blocks
+{
+  my $text = shift;
+  return () unless defined $text;
+  my @blocks;
+  while ( $text =~ /-----BEGIN ((?:X9\.42 )?DH PARAMETERS|EC PARAMETERS)-----/g )
+  {
+    my $label = $1;
+    my $body_start = pos($text);
+    my $end = "-----END $label-----";
+    my $ei = index( $text, $end, $body_start );
+    last if $ei < 0;
+    my $der = eval { MIME::Base64::decode_base64( substr( $text, $body_start, $ei - $body_start ) ) };
+    push @blocks, [ $label, $der ];
+    pos($text) = $ei + length($end);
+  }
+  return @blocks;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _dh_safe_prime_check()                                        #
+#                                                                              #
+# Safe-prime check of PKCS#3 DH parameters with `openssl dhparam -check`.      #
+# Returns ( 'yes' | 'no' | undef, detail ): undef when OpenSSL is missing, the #
+# prime is larger than 4096 bits (the check would take too long) or the output #
+# is not understood.                                                           #
+#------------------------------------------------------------------------------#
+sub _dh_safe_prime_check
+{
+  my ( $der, $bits ) = @_;
+  return ( undef, 'not checked (OpenSSL not available)' ) unless $HAVE_OPENSSL;
+  return ( undef, 'not checked (larger than 4096 bits)' ) if $bits > 4096;
+  my ( $out, $err, $rc ) = openssl_exec( [qw(dhparam -inform DER -check -noout)], $der );
+  my $t = join "\n", grep { defined } $out, $err;
+  return ( 'no', 'p is not a safe prime' )            if $t =~ /not a safe prime|p value is not prime|q value is not/i;
+  return ( 'no', 'the generator is not suitable' )    if $t =~ /not a (?:suitable )?generator|unable to check the generator/i;
+  return ( 'yes', '' )                                if $t =~ /appear to be ok/i;
+  return ( undef, 'not checked (OpenSSL could not read the parameters)' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: decode_dhparams()                                             #
+#                                                                              #
+# Render one DH PARAMETERS (PKCS#3) or X9.42 DH PARAMETERS block: prime size,  #
+# generator, the known group it is (RFC 7919 / 3526 / 2409 / 5114), the        #
+# safe-prime check for an unknown prime, the subgroup order of X9.42           #
+# parameters, and security warnings.                                           #
+#------------------------------------------------------------------------------#
+sub decode_dhparams
+{
+  my ( $label, $der, $n ) = @_;
+  my $x942 = $label =~ /X9\.42/ ? 1 : 0;
+  my ($s) = _der_items( $der // '' );
+  my @i = ( $s && $s->{t} == 0x30 ) ? _der_items( $s->{c} ) : ();
+  return qq{<div class="cert-error">DH parameters #$n: not valid DH parameters.</div>\n}
+      unless @i >= 2 && $i[0]{t} == 0x02 && $i[1]{t} == 0x02 && ( !$x942 || ( @i >= 3 && $i[2]{t} == 0x02 ) );
+  require Digest::SHA;
+  my $p = _int_hex( $i[0]{c} );
+  my $g = _int_hex( $i[1]{c} );
+  my $q = $x942 ? _int_hex( $i[2]{c} ) : undef;
+  my $bits = _hex_bits($p);
+  # The arithmetic below (q | p-1, g against p-1, the primality test) is done
+  # with Math::BigInt and openssl; its cost grows with the square of the size,
+  # so it is limited to primes of up to 16384 bits (twice the largest group in
+  # use). A larger "prime" is shown with its size only.
+  my $huge = $bits > 16384 ? 1 : 0;
+  ( my $pb = $i[0]{c} ) =~ s/^\x00+//;
+  my $known = $DH_KNOWN_GROUP{ Digest::SHA::sha256_hex($pb) };
+  my $title = $known ? $known->[0] : "$bits-bit";
+  my $gtxt  = length $g <= 8 ? hex($g) : "0x$g";
+  my @w;
+  my $out = qq{<div class="tool-section">\n}
+          . qq{<h2 class="tool-section-title"><span class="cert-index">DH parameters #$n</span>}
+          . qq{<span class="cn">} . esc($title) . qq{</span></h2>\n<table class="kv">\n};
+  $out .= row_text( 'Type', $x942 ? 'Diffie-Hellman parameters (X9.42 / RFC 3279, -----BEGIN X9.42 DH PARAMETERS-----)'
+                                  : 'Diffie-Hellman parameters (PKCS#3, -----BEGIN DH PARAMETERS-----)' );
+  $out .= row_text( 'Prime size', "$bits bits" );
+  $out .= row( 'Generator', length $g <= 8 ? '<span class="v-mono">' . esc($gtxt) . '</span>' : '<span class="v-mono">' . esc($g) . '</span>' );
+  $out .= row( 'Known group', $known
+      ? '<span class="st-success">' . esc( $known->[0] ) . '</span> <span class="rev-detail">(' . esc( $known->[1] ) . ')</span>'
+      : '<span class="muted">none &ndash; custom parameters</span>' );
+  if ($huge)
+  {
+    $out .= row( 'Checks', '<span class="muted">not done: the prime is larger than 16384 bits</span>' );
+  }
+  elsif ($x942)
+  {
+    require Math::BigInt;
+    my $qb = _hex_bits($q);
+    my $div = eval { ( Math::BigInt->from_hex($p) - 1 ) % Math::BigInt->from_hex($q) == 0 } ? 1 : 0;
+    $out .= row( 'Subgroup order q', esc("$qb bits") . ( $div ? '' : ' &ndash; <span class="st-failed">q does not divide p&minus;1</span>' ) );
+    push @w, 'q does not divide p-1 - the parameters are inconsistent' unless $div;
+  }
+  elsif ( !$known )
+  {
+    my ( $safe, $why ) = _dh_safe_prime_check( $der, $bits );
+    $out .= row( 'Safe prime',
+        !defined $safe ? '<span class="muted">' . esc($why) . '</span>'
+      : $safe eq 'yes' ? '<span class="st-success">yes</span> <span class="rev-detail">(<code>openssl dhparam -check</code>)</span>'
+      :                  '<span class="st-failed">no</span> &ndash; ' . esc($why) );
+    push @w, "$why - an unsafe prime can allow small-subgroup attacks" if defined $safe && $safe eq 'no';
+  }
+  $out .= row_text( 'Private value length', _int_hex( $i[2]{c} ) =~ /^[0-9a-f]{1,8}$/ ? hex( _int_hex( $i[2]{c} ) ) . ' bits' : '?' )
+      if !$x942 && @i >= 3 && $i[2]{t} == 0x02;
+  $out .= row( 'Prime p', $huge ? '<span class="muted">not shown (' . esc($bits) . ' bits)</span>' : '<span class="v-mono">' . esc($p) . '</span>' );
+  if    ( $bits <= 768 )  { push @w, "broken DH group ($bits bits) - discrete logarithms of this size have been computed (512-bit routinely, 768-bit in 2016); use ffdhe2048 or larger"; }
+  elsif ( $bits <= 1024 ) { push @w, "weak DH group ($bits bits) - within reach of a one-time precomputation by a state-level attacker (Logjam); use ffdhe2048 or larger"; }
+  elsif ( $bits < 2048 )  { push @w, "weak DH group ($bits bits < 2048) - below the 112-bit security that 2048 bits give; use ffdhe2048 or larger"; }
+  push @w, 'RFC 5114 group - a small subgroup instead of a safe prime, and published without the seeds that would show how it was generated; RFC 8247 says not to use it'
+      if $known && $known->[0] =~ /^RFC 5114/;
+  if ( !$huge )
+  {
+    require Math::BigInt;
+    my ( $bp, $bg ) = map { Math::BigInt->from_hex($_) } $p, $g;
+    push @w, 'invalid generator (g must be at least 2 and at most p-2)' if $bg < 2 || $bg > $bp - 2;
+  }
+  $out .= row( 'Security warnings', _warn_lines(@w) ) if @w;
+  $out .= "</table>\n</div>\n";
+  return $out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: decode_ecparams()                                             #
+#                                                                              #
+# Render one EC PARAMETERS block: the encoding (named curve, explicit          #
+# parameters or implicitCA), the curve with its names and OID, the field size, #
+# and security warnings.                                                       #
+#------------------------------------------------------------------------------#
+sub decode_ecparams
+{
+  my ( $der, $n ) = @_;
+  my ($s) = _der_items( $der // '' );
+  return qq{<div class="cert-error">EC parameters #$n: not valid EC parameters.</div>\n}
+      unless $s && $s->{tot} == length $der && ( $s->{t} == 0x06 || $s->{t} == 0x30 || $s->{t} == 0x05 );
+  my ( $title, @rows, @w );
+  if ( $s->{t} == 0x06 )
+  {
+    my $oid = _der_oid( $s->{c} );
+    my ( $fn, $bits, @alias ) = _curve_names( uc unpack( 'H*', $der ) );
+    $title = $fn // "unknown curve $oid";
+    push @rows, row_text( 'Encoding', 'named curve' ),
+                row_text( 'Curve', $fn ? join( ' / ', @alias, $fn ) . " ($oid)" : "unknown ($oid)" );
+    push @rows, row_text( 'Field size', "$bits bits" ) if $bits;
+    push @w, "unknown named curve ($oid)" unless $fn;
+    push @w, _ec_size_warning( $fn, $bits ) if $fn && $bits && $bits < 256;
+  }
+  elsif ( $s->{t} == 0x30 )
+  {
+    my @e = _der_items( $s->{c} );
+    my @f = ( $e[1] && $e[1]{t} == 0x30 ) ? _der_items( $e[1]{c} ) : ();
+    my $ftype = ( @f && $f[0]{t} == 0x06 ) ? _der_oid( $f[0]{c} ) : '';
+    my $bits = ( @f >= 2 && $f[1]{t} == 0x02 ) ? _hex_bits( _int_hex( $f[1]{c} ) ) : 0;
+    $title = 'explicit parameters' . ( $bits ? " ($bits-bit)" : '' );
+    push @rows, row_text( 'Encoding', 'explicit parameters' ),
+                row_text( 'Field type', $ftype eq '1.2.840.10045.1.1' ? 'prime field' : $ftype eq '1.2.840.10045.1.2' ? 'characteristic-two field' : ( $ftype || '?' ) );
+    push @rows, row_text( 'Field size', "$bits bits" ) if $bits;
+    push @w, 'explicit EC curve parameters - not allowed in certificates (RFC 5480) and the basis '
+           . 'of the CVE-2020-0601 spoofing attack; use a named curve '
+           . '(openssl ecparam -name prime256v1 -param_enc named_curve)';
+  }
+  else
+  {
+    $title = 'implicitCA';
+    push @rows, row_text( 'Encoding', 'implicitCA (the curve is inherited from the issuer)' );
+  }
+  my $out = qq{<div class="tool-section">\n}
+          . qq{<h2 class="tool-section-title"><span class="cert-index">EC parameters #$n</span>}
+          . qq{<span class="cn">} . esc($title) . qq{</span></h2>\n<table class="kv">\n}
+          . row_text( 'Type', 'Elliptic-curve parameters (-----BEGIN EC PARAMETERS-----)' ) . join( '', @rows );
+  $out .= row( 'Security warnings', _warn_lines(@w) ) if @w;
+  $out .= "</table>\n</div>\n";
+  return $out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: extract_ocsp_blocks()                                         #
+#                                                                              #
+# Find every OCSP RESPONSE block in the input. Returns the DER of each.        #
+#------------------------------------------------------------------------------#
+sub extract_ocsp_blocks
+{
+  my $text = shift;
+  return () unless defined $text;
+  my @blocks;
+  while ( $text =~ /-----BEGIN OCSP RESPONSE-----/g )
+  {
+    my $body_start = pos($text);
+    my $end = '-----END OCSP RESPONSE-----';
+    my $ei = index( $text, $end, $body_start );
+    last if $ei < 0;
+    push @blocks, eval { MIME::Base64::decode_base64( substr( $text, $body_start, $ei - $body_start ) ) };
+    pos($text) = $ei + length($end);
+  }
+  return @blocks;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _der_time()                                                   #
+#                                                                              #
+# GeneralizedTime / UTCTime content -> epoch seconds (UTC), or undef.          #
+#------------------------------------------------------------------------------#
+sub _der_time
+{
+  my ( $s, $utc ) = @_;
+  return undef unless defined $s;
+  my ( $y, $mo, $d, $h, $mi, $se ) = $utc
+      ? $s =~ /^(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?/
+      : $s =~ /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?/;
+  return undef unless defined $mi;
+  $y += $y < 50 ? 2000 : 1900 if $utc;
+  require Time::Local;
+  return eval { Time::Local::timegm( $se // 0, $mi, $h, $d, $mo - 1, $y - 1900 ) };
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ocsp_exts()                                                  #
+#                                                                              #
+# Read the extensions of an OCSP response or single response ([1] EXPLICIT     #
+# Extensions): returns a hashref OID -> [ critical, value bytes ].             #
+#------------------------------------------------------------------------------#
+sub _ocsp_exts
+{
+  my $c = shift;
+  my %x;
+  my ($seq) = _der_items( $c // '' );
+  return \%x unless $seq && $seq->{t} == 0x30;
+  for my $e ( _der_items( $seq->{c} ) )
+  {
+    my @f = _der_items( $e->{c} );
+    next unless @f >= 2 && $f[0]{t} == 0x06;
+    my $crit = ( @f == 3 && $f[1]{t} == 0x01 && $f[1]{c} ne "\x00" ) ? 1 : 0;
+    $x{ _der_oid( $f[0]{c} ) } = [ $crit, $f[-1]{c} ];
+  }
+  return \%x;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ocsp_resp_parse()                                            #
+#                                                                              #
+# Parse a DER OCSPResponse (RFC 6960). Returns a hashref: status code; for a   #
+# successful basic response the tbsResponseData bytes, the responder ID (name  #
+# DER or key hash), producedAt, the single responses (cert ID, status, times,  #
+# reason), the nonce and other extension OIDs, the signature algorithm OID and #
+# value, and the embedded certificates. undef when $der is not an OCSP         #
+# response.                                                                    #
+#------------------------------------------------------------------------------#
+sub _ocsp_resp_parse
+{
+  my $der = shift;
+  my ($top) = _der_items( $der // '' );
+  return undef unless $top && $top->{t} == 0x30 && $top->{tot} == length $der;
+  my @o = _der_items( $top->{c} );
+  return undef unless @o && $o[0]{t} == 0x0A && $o[0]{l} == 1;
+  my %r = ( status => ord $o[0]{c} );
+  return \%r unless $r{status} == 0;
+  return { %r, err => 'no response bytes' } unless @o >= 2 && $o[1]{t} == 0xA0;
+  my ($rb) = _der_items( $o[1]{c} );
+  my @rbf = $rb && $rb->{t} == 0x30 ? _der_items( $rb->{c} ) : ();
+  return { %r, err => 'malformed response bytes' } unless @rbf == 2 && $rbf[0]{t} == 0x06 && $rbf[1]{t} == 0x04;
+  $r{type} = _der_oid( $rbf[0]{c} );
+  return { %r, err => "unsupported response type $r{type}" } unless $r{type} eq '1.3.6.1.5.5.7.48.1.1';
+  my ($basic) = _der_items( $rbf[1]{c} );
+  my @b = $basic && $basic->{t} == 0x30 ? _der_items( $basic->{c} ) : ();
+  return { %r, err => 'malformed basic response' } unless @b >= 3 && $b[0]{t} == 0x30 && $b[1]{t} == 0x30 && $b[2]{t} == 0x03;
+  $r{tbs} = substr( $basic->{c}, $b[0]{o}, $b[0]{tot} );
+  my ($sa) = _der_items( $b[1]{c} );
+  $r{sig_oid_hex} = uc unpack 'H*', $sa->{c} if $sa && $sa->{t} == 0x06;
+  $r{sig_oid}     = _der_oid( $sa->{c} ) if $sa && $sa->{t} == 0x06;
+  $r{sig}         = substr( $b[2]{c}, 1 );
+  $r{certs} = [];
+  if ( @b >= 4 && $b[3]{t} == 0xA0 )
+  {
+    my ($cs) = _der_items( $b[3]{c} );
+    push @{ $r{certs} }, map { substr( $cs->{c}, $_->{o}, $_->{tot} ) } grep { $_->{t} == 0x30 } _der_items( $cs->{c} )
+        if $cs && $cs->{t} == 0x30;
+  }
+  my @t = _der_items( $b[0]{c} );
+  shift @t if @t && $t[0]{t} == 0xA0;                          # version (v1 default)
+  my $rid = shift @t;
+  return { %r, err => 'malformed response data' } unless $rid && @t >= 2;
+  if    ( $rid->{t} == 0xA1 ) { $r{rid_name} = $rid->{c}; }
+  elsif ( $rid->{t} == 0xA2 ) { my ($kh) = _der_items( $rid->{c} ); $r{rid_key} = $kh->{c} if $kh && $kh->{t} == 0x04; }
+  my $pa = shift @t;
+  $r{produced} = _der_time( $pa->{c} ) if $pa->{t} == 0x18;
+  my $rs = shift @t;
+  for my $sr ( $rs && $rs->{t} == 0x30 ? _der_items( $rs->{c} ) : () )
+  {
+    my @f = _der_items( $sr->{c} );
+    next unless @f >= 3 && $f[0]{t} == 0x30;
+    my @cid = _der_items( $f[0]{c} );
+    next unless @cid == 4;
+    my ($halg) = _der_items( $cid[0]{c} );
+    next unless $halg && $halg->{t} == 0x06;
+    my %s = ( hash_oid => _der_oid( $halg->{c} ), name_hash => $cid[1]{c}, key_hash => $cid[2]{c},
+              serial => uc _int_hex( $cid[3]{c} ) );
+    if    ( $f[1]{t} == 0x80 ) { $s{status} = 'good'; }
+    elsif ( $f[1]{t} == 0x82 ) { $s{status} = 'unknown'; }
+    elsif ( $f[1]{t} == 0xA1 )
+    {
+      $s{status} = 'revoked';
+      my @ri = _der_items( $f[1]{c} );
+      $s{rev_time} = _der_time( $ri[0]{c} ) if @ri && $ri[0]{t} == 0x18;
+      if ( @ri >= 2 && $ri[1]{t} == 0xA0 ) { my ($e) = _der_items( $ri[1]{c} ); $s{reason} = ord $e->{c} if $e && $e->{t} == 0x0A && length $e->{c}; }
+    }
+    else { $s{status} = 'invalid'; }                             # not one of the three CertStatus choices
+    $s{this} = _der_time( $f[2]{c} ) if $f[2]{t} == 0x18;
+    for my $x ( @f[ 3 .. $#f ] )
+    {
+      if    ( $x->{t} == 0xA0 ) { my ($gt) = _der_items( $x->{c} ); $s{next} = _der_time( $gt->{c} ) if $gt && $gt->{t} == 0x18; }
+      elsif ( $x->{t} == 0xA1 ) { $s{exts} = _ocsp_exts( $x->{c} ); }
+    }
+    push @{ $r{single} }, \%s;
+  }
+  for my $x (@t) { $r{exts} = _ocsp_exts( $x->{c} ) if $x->{t} == 0xA1; }
+  if ( $r{exts} && ( my $nx = $r{exts}{'1.3.6.1.5.5.7.48.1.2'} ) )
+  {
+    my ($inner) = _der_items( $nx->[1] );
+    $r{nonce} = uc unpack 'H*', ( $inner && $inner->{t} == 0x04 && $inner->{tot} == length $nx->[1] ) ? $inner->{c} : $nx->[1];
+  }
+  return \%r;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _is_ocsp_resp_der()                                           #
+#                                                                              #
+# True when $der looks like a DER OCSPResponse (SEQUENCE { ENUMERATED, [0] ... #
+# }). Used to recognise an uploaded binary response.                           #
+#------------------------------------------------------------------------------#
+sub _is_ocsp_resp_der
+{
+  my $r = eval { _ocsp_resp_parse( shift ) };
+  return ( $r && !$r->{err} && ( $r->{status} != 0 || $r->{tbs} ) ) ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _cert_ocsp_parts()                                            #
+#                                                                              #
+# Parts of a certificate needed for OCSP matching: its serial (hex), the DER   #
+# of its issuer and subject names, and the subjectPublicKey bytes (the input   #
+# to the CertID key hash). Returns a hashref, or undef.                        #
+#------------------------------------------------------------------------------#
+sub _cert_ocsp_parts
+{
+  my $der = shift;
+  my ($c) = _der_items( $der // '' );
+  return undef unless $c && $c->{t} == 0x30;
+  my ($tbs) = _der_items( $c->{c} );
+  return undef unless $tbs && $tbs->{t} == 0x30;
+  my @f = _der_items( $tbs->{c} );
+  shift @f if @f && $f[0]{t} == 0xA0;
+  return undef unless @f >= 6;
+  my $spki = substr( $tbs->{c}, $f[5]{o}, $f[5]{tot} );
+  my $k = _spki_info($spki);
+  return {
+    serial  => uc _int_hex( $f[0]{c} ),
+    issuer  => substr( $tbs->{c}, $f[2]{o}, $f[2]{tot} ),
+    subject => substr( $tbs->{c}, $f[4]{o}, $f[4]{tot} ),
+    pubkey  => $k ? $k->{subject_key} : undef,
+    der     => $der,
+  };
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ocsp_hash()                                                  #
+#                                                                              #
+# Hash $data with the CertID hash function named by $fn (sha1, sha256, ...),   #
+# or undef for an unknown one.                                                 #
+#------------------------------------------------------------------------------#
+sub _ocsp_hash
+{
+  my ( $fn, $data ) = @_;
+  return undef unless defined $fn && defined $data;
+  require Digest::SHA;
+  my $f = Digest::SHA->can($fn) or return undef;
+  return $f->($data);
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ocsp_sig_ok()                                                #
+#                                                                              #
+# Verify the signature of an OCSP response with the public key of certificate  #
+# $signer_der (RSA PKCS#1 v1.5 or ECDSA, the %SIGALG set). Returns 1 / 0, or   #
+# undef when the algorithm cannot be checked.                                  #
+#------------------------------------------------------------------------------#
+sub _ocsp_sig_ok
+{
+  my ( $r, $signer_der ) = @_;
+  my $alg = $SIGALG{ $r->{sig_oid_hex} // '' } or return undef;
+  my ( $pk, $pktype ) = cert_pubkey($signer_der);
+  return undef unless $pk;
+  return 0 unless $pktype eq $alg->[0];
+  my $ok = eval {
+      $alg->[0] eq 'RSA' ? $pk->verify_message( $r->{sig}, $r->{tbs}, $alg->[1], 'v1.5' )
+                         : $pk->verify_message( $r->{sig}, $r->{tbs}, $alg->[1] );
+  };
+  return $@ ? undef : ( $ok ? 1 : 0 );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ocsp_signer_check()                                          #
+#                                                                              #
+# Check who signed an OCSP response (RFC 6960, section 4.2.2.2). The issuer is #
+# the certificate the CertID names: its key and its subject hash to the key    #
+# hash and the name hash. It is looked for in the input, the CA cache and the  #
+# customer roots, then among the certificates embedded in the response. The    #
+# signer must be that CA, or a delegated responder (embedded or in the input)  #
+# that holds the OCSP-signing EKU, was valid when the response was produced    #
+# and was issued by that CA. $subject is the input certificate the response    #
+# is about, if any: the CA must really have signed it, and a CA certificate    #
+# that only the response itself supplies counts only then. Returns a hashref:  #
+# verdict (valid / failed / unchecked / unauthorized), a one-line detail, and  #
+# the signer description.                                                      #
+#------------------------------------------------------------------------------#
+sub _ocsp_signer_check
+{
+  my ( $r, $cert_meta, $subject ) = @_;
+  my $s0 = $r->{single} && $r->{single}[0];
+  return { verdict => 'unchecked', detail => 'no single response to identify the issuer' } unless $s0;
+  my $hf = $OCSP_CERTID_HASH{ $s0->{hash_oid} } ? $OCSP_CERTID_HASH{ $s0->{hash_oid} }[1] : undef;
+  return { verdict => 'unchecked', detail => 'unknown CertID hash algorithm' } unless $hf;
+  my @input = grep { defined } ( ( map { $_->{der} } @{ $cert_meta || [] } ), @REQ_CERT_DERS );
+  my @local = ( @input, ( map { $_->{der} } @{ ca_cache_list() } ), @{ customer_trust_ders() } );
+  my %emb   = map { _fp($_) => 1 } @{ $r->{certs} };
+  my ( $issuer, $issuer_emb, %seen );
+  SRC: for my $src ( [ \@local, 0 ], [ $r->{certs}, 1 ] )
+  {
+    for my $d ( @{ $src->[0] } )
+    {
+      next if !defined $d || $seen{ _fp($d) }++;
+      my $p = _cert_ocsp_parts($d) or next;
+      my ( $kh, $nh ) = ( _ocsp_hash( $hf, $p->{pubkey} ), _ocsp_hash( $hf, $p->{subject} ) );
+      next unless defined $kh && $kh eq $s0->{key_hash} && defined $nh && $nh eq $s0->{name_hash};
+      ( $issuer, $issuer_emb ) = ( $p, $src->[1] );
+      last SRC;
+    }
+  }
+  my $label = sub { my $p = shift; my $dn = _dn_string( $p->{subject} ); return length $dn ? $dn : '(no subject)'; };
+  my $idx = sub {
+    my $der = shift;
+    for my $m ( @{ $cert_meta || [] } ) { return " &ndash; Certificate #$m->{idx} in this input" if _fp( $m->{der} ) eq _fp($der); }
+    return ', embedded in the response' if $emb{ _fp($der) };
+    return '';
+  };
+  # The response is about an input certificate: the CA the CertID names must be
+  # the one that signed it. Serial and issuer name alone can be imitated by a
+  # CA certificate of the same name with another key. 'unknown' when the
+  # certificate's own signature algorithm cannot be checked here.
+  my $tie = '';
+  if ( $issuer && $subject )
+  {
+    my ( undef, $soid ) = cert_sig_parts( $subject->{der} );
+    $tie = !$SIGALG{ $soid // '' } ? 'unknown' : cert_signed_by( $subject->{der}, $issuer->{der} ) ? 'ok' : 'no';
+    return { verdict => 'unauthorized', signer => 'CA <span class="v-mono">' . esc( $label->($issuer) ) . '</span>' . $idx->( $issuer->{der} ),
+             detail => "the CA key the response names did not sign Certificate #$subject->{idx}, so the response is not about that certificate" }
+        if $tie eq 'no';
+  }
+  # A CA certificate that only the response supplies proves nothing by itself.
+  my $anchored = ( $issuer && ( !$issuer_emb || $tie eq 'ok' ) ) ? 1 : 0;
+  my $loose    = 'the signature matches a CA certificate carried in the response itself, and nothing in the input ties that certificate '
+               . 'to a certificate you gave &ndash; add the checked certificate or its CA to verify';
+  my $rid_is = sub {
+    my $p = shift;
+    return defined $r->{rid_name} ? ( $p->{subject} eq $r->{rid_name} )
+         : defined $r->{rid_key}  ? ( ( _ocsp_hash( 'sha1', $p->{pubkey} ) // '' ) eq $r->{rid_key} )
+         :                          0;
+  };
+  # delegated responder: a certificate that matches the responder ID, carried in
+  # the response or given in the input
+  my %dseen;
+  for my $cd ( @{ $r->{certs} }, @input )
+  {
+    next if !defined $cd || $dseen{ _fp($cd) }++;
+    my $p = _cert_ocsp_parts($cd) or next;
+    next unless $rid_is->($p);
+    next if $issuer && defined $p->{pubkey} && $p->{pubkey} eq ( $issuer->{pubkey} // '' );   # the CA's own certificate
+    my $where = $emb{ _fp($cd) } ? 'embedded in the response' : 'from this input';
+    my $sig   = 'delegated responder <span class="v-mono">' . esc( $label->($p) ) . "</span>, $where";
+    my $ok = _ocsp_sig_ok( $r, $cd );
+    return { verdict => 'unchecked', signer => $sig, detail => 'the signature algorithm is not supported for verification' } unless defined $ok;
+    return { verdict => 'failed', signer => $sig, detail => 'the response signature does not match the responder certificate' } unless $ok;
+    my $d   = eval { Crypt::X509->new( cert => $cd ) };
+    my $eku = $d && !$d->error ? ( $d->ExtKeyUsage || [] ) : [];
+    my $has = grep { $_ eq 'OCSPSigning' || $_ eq '1.3.6.1.5.5.7.3.9' } @$eku;
+    return { verdict => 'unauthorized', signer => $sig,
+             detail => 'the responder certificate lacks the OCSP Signing EKU, so clients reject this response' } unless $has;
+    my ( $nb, $na ) = $d && !$d->error ? ( $d->not_before, $d->not_after ) : ();
+    my $at = $r->{produced} // time;
+    return { verdict => 'unauthorized', signer => $sig,
+             detail => 'the responder certificate was not valid when the response was produced, so clients reject this response' }
+        if defined $nb && defined $na && ( $at < $nb || $at > $na );
+    return { verdict => 'unchecked', signer => $sig,
+             detail => 'signature matches the responder certificate; its issuer (the CA) is not in the input or cache, so the delegation was not checked' }
+        unless $issuer;
+    return { verdict => 'unauthorized', signer => $sig,
+             detail => 'the responder certificate was not issued by the CA of the checked certificate' }
+        unless cert_signed_by( $cd, $issuer->{der} );
+    return { verdict => 'unchecked', signer => $sig . ' (OCSP Signing, issued by ' . esc( $label->($issuer) ) . ')', detail => $loose } unless $anchored;
+    return { verdict => 'valid', signer => $sig . ' (OCSP Signing, issued by ' . esc( $label->($issuer) ) . ')',
+             detail => 'the response signature matches the authorised responder' };
+  }
+  return { verdict => 'unchecked', detail => 'the issuing CA certificate is not in the input or the CA cache &ndash; add it to verify the signature' }
+      unless $issuer;
+  # The responder ID names someone other than the CA, and that certificate is
+  # not available: the CA key cannot have made the signature.
+  return { verdict => 'unchecked',
+           detail => 'the response was signed by a delegated responder whose certificate is neither in the response nor in the input &ndash; add it to verify the signature' }
+      if ( defined $r->{rid_name} || defined $r->{rid_key} ) && !$rid_is->($issuer);
+  my $ok = _ocsp_sig_ok( $r, $issuer->{der} );
+  my $sig = 'the issuing CA itself (<span class="v-mono">' . esc( $label->($issuer) ) . '</span>' . $idx->( $issuer->{der} ) . ')';
+  return { verdict => 'unchecked', signer => $sig, detail => 'the signature algorithm is not supported for verification' } unless defined $ok;
+  return { verdict => 'failed', signer => $sig, detail => 'the response signature does not match the issuer&rsquo;s key' } unless $ok;
+  return { verdict => 'unchecked', signer => $sig, detail => $loose } unless $anchored;
+  return { verdict => 'valid', signer => $sig, detail => 'the response signature matches the issuer&rsquo;s key' };
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ocsp_match_cert()                                            #
+#                                                                              #
+# Which input certificate a single OCSP response is about: same serial and the #
+# same issuer-name hash. $parts may hold the _cert_ocsp_parts of each          #
+# @$cert_meta entry (same order), so a response with many entries parses the   #
+# certificates once. Returns the matching @$cert_meta entry, or undef.         #
+#------------------------------------------------------------------------------#
+sub _ocsp_match_cert
+{
+  my ( $s, $cert_meta, $parts ) = @_;
+  my $hf = $OCSP_CERTID_HASH{ $s->{hash_oid} } ? $OCSP_CERTID_HASH{ $s->{hash_oid} }[1] : return undef;
+  my $i = -1;
+  for my $m ( @{ $cert_meta || [] } )
+  {
+    $i++;
+    my $p = $parts ? $parts->[$i] : _cert_ocsp_parts( $m->{der} );
+    next unless $p && $p->{serial} eq $s->{serial};
+    my $nh = _ocsp_hash( $hf, $p->{issuer} );
+    return $m if defined $nh && $nh eq $s->{name_hash};
+  }
+  return undef;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ocsp_freshness()                                             #
+#                                                                              #
+# The freshness of a single response against the clock (5-minute skew, as for  #
+# stapled responses): ( css class, text ).                                     #
+#------------------------------------------------------------------------------#
+sub _ocsp_freshness
+{
+  my ( $s, $now ) = @_;
+  return ( 'st-failed', 'thisUpdate is in the future (clock skew or an invalid response)' )
+      if defined $s->{this} && $now + 300 < $s->{this};
+  if ( defined $s->{next} )
+  {
+    if ( $now - 300 > $s->{next} )
+    {
+      my $ago = int( ( $now - $s->{next} ) / 86400 );
+      return ( 'st-failed', 'stale &ndash; past nextUpdate' . ( $ago > 0 ? " by $ago day" . ( $ago == 1 ? '' : 's' ) : '' ) );
+    }
+    my $left = $s->{next} - $now;
+    my $txt = $left >= 86400 ? int( $left / 86400 ) . ' day' . ( int( $left / 86400 ) == 1 ? '' : 's' )
+            : $left >= 3600  ? int( $left / 3600 ) . ' h'
+            : $left >= 60    ? int( $left / 60 ) . ' min' : 'less than a minute';
+    return ( 'st-success', "current</span> <span class=\"rev-detail\">(valid for another $txt)" );
+  }
+  return ( 'rev-unknown', 'no nextUpdate &ndash; newer information may be available at any time' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ocsp_status_html()                                           #
+#                                                                              #
+# Status of a single response as HTML (good / revoked with time and reason /   #
+# unknown).                                                                    #
+#------------------------------------------------------------------------------#
+sub _ocsp_status_html
+{
+  my $s = shift;
+  return '<span class="st-success">good</span>' if $s->{status} eq 'good';
+  return '<span class="rev-unknown">unknown</span> <span class="rev-detail">(the responder does not know this certificate)</span>'
+      if $s->{status} eq 'unknown';
+  return '<span class="st-failed">invalid</span> <span class="rev-detail">(the status is none of good, revoked or unknown)</span>'
+      if $s->{status} ne 'revoked';
+  my @d;
+  push @d, gmtime( $s->{rev_time} ) . ' GMT' if defined $s->{rev_time};
+  push @d, 'reason: ' . ( $OCSP_REASON{ $s->{reason} } // $s->{reason} ) if defined $s->{reason};
+  return '<span class="st-failed">revoked</span>' . ( @d ? ' &ndash; ' . esc( join ', ', @d ) : '' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: decode_ocsp_resp()                                            #
+#                                                                              #
+# Render one OCSP response as an "OCSP response #n" box: status, responder,    #
+# producedAt, each single response (certificate status, the matching input     #
+# certificate, cert ID, this / next update, freshness), nonce, signature       #
+# algorithm, signer and verification.                                          #
+#------------------------------------------------------------------------------#
+sub decode_ocsp_resp
+{
+  my ( $der, $n, $cert_meta ) = @_;
+  my $r = eval { _ocsp_resp_parse($der) };
+  return qq{<div class="cert-error">OCSP response #$n: not a valid DER OCSPResponse (RFC 6960).</div>\n} unless $r;
+  my $now = time;
+  my $st  = $OCSP_RESP_STATUS{ $r->{status} } // "unknown ($r->{status})";
+  my @s   = @{ $r->{single} || [] };
+  my @parts = map { _cert_ocsp_parts( $_->{der} ) } @{ $cert_meta || [] };     # parsed once for all entries
+  my $m0  = @s ? _ocsp_match_cert( $s[0], $cert_meta, \@parts ) : undef;
+  my $title = $r->{status} != 0 ? $st
+            : @s == 1 ? ( $s[0]{status} // '?' ) . ( $m0 && defined $m0->{cn} ? " \x{2013} $m0->{cn}" : '' )
+            : scalar(@s) . ' certificates';
+  my $out = qq{<div class="tool-section">\n}
+          . qq{<h2 class="tool-section-title"><span class="cert-index">OCSP response #$n</span>}
+          . qq{<span class="cn">} . esc($title) . qq{</span></h2>\n<table class="kv">\n};
+  $out .= row( 'Response status', ( $r->{status} == 0 ? '<span class="st-success">' : '<span class="st-failed">' )
+             . esc($st) . '</span> <span class="rev-detail">(' . $r->{status} . ')</span>' );
+  if ( $r->{status} != 0 || $r->{err} )
+  {
+    $out .= row( 'Note', esc( $r->{err} ? "the response could not be read: $r->{err}"
+                                        : 'an unsuccessful response carries no certificate status and no signature' ) );
+    return $out . "</table>\n</div>\n";
+  }
+  $out .= row_text( 'Response type', 'Basic OCSP response (1.3.6.1.5.5.7.48.1.1)' );
+  $out .= row_text( 'Responder ID', defined $r->{rid_name} ? 'by name: ' . _dn_string( $r->{rid_name} )
+                                  : defined $r->{rid_key}  ? 'by key hash: ' . uc unpack( 'H*', $r->{rid_key} ) : '?' );
+  $out .= row_text( 'Produced at', defined $r->{produced} ? gmtime( $r->{produced} ) . ' GMT' : 'n/a' );
+  my $cid = sub {
+    my $s = shift;
+    my $hn = $OCSP_CERTID_HASH{ $s->{hash_oid} } ? $OCSP_CERTID_HASH{ $s->{hash_oid} }[0] : $s->{hash_oid};
+    return "$hn, issuer name hash " . uc( unpack 'H*', $s->{name_hash} ) . ', issuer key hash ' . uc( unpack 'H*', $s->{key_hash} );
+  };
+  if ( @s == 1 )
+  {
+    my $s = $s[0];
+    $out .= row( 'Certificate status', _ocsp_status_html($s) );
+    $out .= row( 'For certificate', 'serial <span class="v-mono">' . esc( $s->{serial} ) . '</span>'
+        . ( $m0 ? ' &ndash; matches <strong>Certificate #' . $m0->{idx} . '</strong> (' . esc( $m0->{cn} // '' ) . ') in this input'
+                : ' <span class="muted">&ndash; no certificate in this input matches</span>' ) );
+    $out .= row_text( 'Certificate ID', $cid->($s) );
+    $out .= row_text( 'This update', defined $s->{this} ? gmtime( $s->{this} ) . ' GMT' : 'n/a' );
+    $out .= row_text( 'Next update', defined $s->{next} ? gmtime( $s->{next} ) . ' GMT' : 'not given' );
+    my ( $fc, $ft ) = _ocsp_freshness( $s, $now );
+    $out .= row( 'Freshness', qq{<span class="$fc">$ft</span>} );
+  }
+  elsif (@s)
+  {
+    my $tbl = '<table class="list"><thead><tr><th>Serial</th><th>Status</th><th>This update</th><th>Next update</th><th>In this input</th></tr></thead><tbody>';
+    my $max = 100;                                   # rows shown; a response for more certificates is rare
+    for my $s ( @s > $max ? @s[ 0 .. $max - 1 ] : @s )
+    {
+      my $m = _ocsp_match_cert( $s, $cert_meta, \@parts );
+      my ( $fc, $ft ) = _ocsp_freshness( $s, $now );
+      $tbl .= '<tr><td><span class="v-mono">' . esc( $s->{serial} ) . '</span></td><td>' . _ocsp_status_html($s) . '</td>'
+            . '<td class="dt">' . ( defined $s->{this} ? esc( gmtime( $s->{this} ) . ' GMT' ) : '' ) . '</td>'
+            . '<td class="dt">' . ( defined $s->{next} ? esc( gmtime( $s->{next} ) . ' GMT' ) : 'not given' ) . qq{ <span class="$fc">} . ( $fc eq 'st-success' ? 'current' : 'stale' ) . '</span></td>'
+            . '<td>' . ( $m ? 'Certificate #' . $m->{idx} . ' (' . esc( $m->{cn} // '' ) . ')' : '<span class="muted">no</span>' ) . '</td></tr>';
+    }
+    $out .= row( 'Certificates (' . scalar(@s) . ( @s >= 4096 ? ' or more' : '' ) . ')', $tbl . '</tbody></table>'
+         . ( @s > $max ? qq{<span class="muted">The first $max entries are shown.</span>} : '' ) );
+  }
+  else { $out .= row( 'Certificate status', '<span class="rev-unknown">no single response in the response</span>' ); }
+  $out .= row_text( 'Nonce', $r->{nonce} ) if defined $r->{nonce};
+  if ( $r->{exts} )
+  {
+    my @other = grep { $_ ne '1.3.6.1.5.5.7.48.1.2' } sort keys %{ $r->{exts} };
+    $out .= row_text( 'Other extensions', join ', ', @other ) if @other;
+  }
+  my $sn = $SIGALG{ $r->{sig_oid_hex} // '' };
+  $out .= row_text( 'Signature algorithm', $sn ? ( $sn->[0] eq 'RSA' ? lc( $sn->[1] ) . 'WithRSAEncryption' : 'ecdsa-with-' . $sn->[1] )
+                                               : ( $r->{sig_oid} // '?' ) );
+  $out .= row_text( 'Embedded certificates', scalar @{ $r->{certs} } ) if @{ $r->{certs} };
+  my $v = eval { _ocsp_signer_check( $r, $cert_meta, $m0 ) } || { verdict => 'unchecked', detail => 'the signer could not be determined' };
+  $out .= row( 'Signed by', $v->{signer} ) if $v->{signer};
+  my %vh = ( valid        => '<span class="tier-good">VALID</span>',
+             failed       => '<span class="tier-weak">FAILED</span>',
+             unauthorized => '<span class="tier-weak">NOT AUTHORISED</span>',
+             unchecked    => '<span class="muted">not checked</span>' );
+  $out .= row( 'Verification', $vh{ $v->{verdict} } . ' &ndash; ' . $v->{detail} );
+  $out .= row( 'Security warnings', _warn_lines( 'response signed with SHA-1 - chosen-prefix collisions are practical, and the CA/Browser Forum '
+             . 'Baseline Requirements no longer allow SHA-1 for the OCSP responses of public CAs (ballot SC-053, 2022)' ) )
+      if $sn && $sn->[1] eq 'SHA1';
+  $out .= "</table>\n</div>\n";
+  return $out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _bc_canonical_order()                                         #
+#                                                                              #
+# Put BasicConstraints display components into a stable, canonical order (the  #
+# DER/RFC 5280 SEQUENCE order: cA, then pathLenConstraint, then anything       #
+# else). Crypt::X509 yields them in hash-key order, which Perl randomises per  #
+# hash instance, so without this the same certificate can render the two       #
+# fields in either order. Stable sort, so same-rank items keep their incoming  #
+# order.                                                                       #
+#------------------------------------------------------------------------------#
 sub _bc_canonical_order
 {
   return map  { $_->[1] }
@@ -20841,11 +28828,15 @@ sub _bc_canonical_order
          map  { [ ( /^\s*cA\b/i ? 0 : /pathlen/i ? 1 : 2 ), $_ ] } @_;
 }
 
-# Reliable CA detection from the basicConstraints cA BOOLEAN in the DER. This is
-# the authoritative CA marker per RFC 5280 and is present even when KeyUsage is
-# absent (many enterprise roots, e.g. "... Root CA", carry CA:TRUE but no
-# KeyUsage). Reading the actual cA boolean also avoids the Crypt::X509
-# BasicConstraints accessor, which reports truthy even for CA:FALSE leaves.
+#------------------------------------------------------------------------------#
+# function name: _bc_is_ca()                                                   #
+#                                                                              #
+# Reliable CA detection from the basicConstraints cA BOOLEAN in the DER. This  #
+# is the authoritative CA marker per RFC 5280 and is present even when         #
+# KeyUsage is absent (many enterprise roots, e.g. "... Root CA", carry CA:TRUE #
+# but no KeyUsage). Reading the actual cA boolean also avoids the Crypt::X509  #
+# BasicConstraints accessor, which reports truthy even for CA:FALSE leaves.    #
+#------------------------------------------------------------------------------#
 sub _bc_is_ca
 {
   my $der  = shift;
@@ -20877,6 +28868,12 @@ sub _bc_is_ca
   return ( ord( substr( $extn, $sh + $bh, 1 ) ) != 0 ) ? 1 : 0;   # cA TRUE?
 }
 
+#------------------------------------------------------------------------------#
+# function name: cert_is_ca()                                                  #
+#                                                                              #
+# True when a certificate is a CA: basicConstraints cA:TRUE (RFC 5280          #
+# 4.2.1.9). keyCertSign without cA:TRUE does not count.                        #
+#------------------------------------------------------------------------------#
 sub cert_is_ca
 {
   my $der = shift;
@@ -20897,6 +28894,13 @@ sub cert_is_ca
 # process; a cap heuristic only (trust is decided separately against the bundles).
 our %CA_BUNDLE_FP;
 our $CA_BUNDLE_FP_LOADED = 0;
+
+#------------------------------------------------------------------------------#
+# function name: ca_bundle_fps()                                               #
+#                                                                              #
+# Fingerprints of every anchor in the trust stores, as a hashref. Built once   #
+# per process.                                                                 #
+#------------------------------------------------------------------------------#
 sub ca_bundle_fps
 {
   return \%CA_BUNDLE_FP if $CA_BUNDLE_FP_LOADED;
@@ -20909,7 +28913,11 @@ sub ca_bundle_fps
   return \%CA_BUNDLE_FP;
 }
 
-# store a CA certificate in the cache (deduplicated by SHA-256 fingerprint)
+#------------------------------------------------------------------------------#
+# function name: ca_cache_harvest()                                            #
+#                                                                              #
+# store a CA certificate in the cache (deduplicated by SHA-256 fingerprint)    #
+#------------------------------------------------------------------------------#
 sub ca_cache_harvest
 {
   my $der = shift;
@@ -20964,7 +28972,11 @@ sub ca_cache_harvest
   };
 }
 
-# lazily load the cached CA certificates (once per request)
+#------------------------------------------------------------------------------#
+# function name: ca_cache_list()                                               #
+#                                                                              #
+# lazily load the cached CA certificates (once per request)                    #
+#------------------------------------------------------------------------------#
 sub ca_cache_list
 {
   return \@CA_CACHE_CERTS if $CA_CACHE_LOADED;
@@ -21003,10 +29015,14 @@ sub ca_cache_list
   return \@CA_CACHE_CERTS;
 }
 
-# find the verified issuer DER of $child_der among @$known, then the cache
-# Return ALL certificates in the pool that cryptographically signed the child,
-# in pool order. (More than one is the cross-signing case: a self-signed root
-# and one or more cross-signed siblings share the same issuing key.)
+#------------------------------------------------------------------------------#
+# function name: find_issuer_candidates()                                      #
+#                                                                              #
+# find the verified issuer DER of $child_der among @$known, then the cache     #
+# Return ALL certificates in the pool that cryptographically signed the child, #
+# in pool order. (More than one is the cross-signing case: a self-signed root  #
+# and one or more cross-signed siblings share the same issuing key.)           #
+#------------------------------------------------------------------------------#
 sub find_issuer_candidates
 {
   my ( $child_der, $known ) = @_;
@@ -21040,13 +29056,17 @@ sub find_issuer_candidates
   return @matched;
 }
 
-# M5: tell a forged/corrupt signature apart from a merely unknown root. A DN or
-# AKI match identifies the certificate's *intended* issuer; if such a candidate
-# is in the pool but NONE of them actually signed the child, the signature does
-# not verify (tampering or a mismatched key) - a hard failure, not an internal
-# CA. Unlike find_issuer_candidates(), the match here is by name only, so the
-# unverified case is detectable. Returns 1 only when a name-match exists and no
-# candidate verifies.
+#------------------------------------------------------------------------------#
+# function name: _issuer_present_but_unverified()                              #
+#                                                                              #
+# M5: tell a forged/corrupt signature apart from a merely unknown root. A DN   #
+# or AKI match identifies the certificate's *intended* issuer; if such a       #
+# candidate is in the pool but NONE of them actually signed the child, the     #
+# signature does not verify (tampering or a mismatched key) - a hard failure,  #
+# not an internal CA. Unlike find_issuer_candidates(), the match here is by    #
+# name only, so the unverified case is detectable. Returns 1 only when a       #
+# name-match exists and no candidate verifies.                                 #
+#------------------------------------------------------------------------------#
 sub _issuer_present_but_unverified
 {
   my ( $child_der, $known ) = @_;
@@ -21076,9 +29096,13 @@ sub _issuer_present_but_unverified
   return $name_match ? 1 : 0;        # name-matched candidate(s) exist, none signs
 }
 
-# Single best issuer for chain/diagram building (no trust store in play): prefer
-# a self-signed root so the chain terminates at an anchor rather than detouring
-# up a legacy cross-sign.
+#------------------------------------------------------------------------------#
+# function name: find_issuer_der()                                             #
+#                                                                              #
+# Single best issuer for chain/diagram building (no trust store in play):      #
+# prefer a self-signed root so the chain terminates at an anchor rather than   #
+# detouring up a legacy cross-sign.                                            #
+#------------------------------------------------------------------------------#
 sub find_issuer_der
 {
   my ( $child_der, $known ) = @_;
@@ -21102,9 +29126,13 @@ sub find_issuer_der
   return $matched[0];
 }
 
-# S6: bounded upward walk - does following this certificate's issuers reach a
-# trust-store anchor? First-issuer at each hop; loop-guarded and depth-capped.
-# Used only to order display candidates, never to decide trust.
+#------------------------------------------------------------------------------#
+# function name: _issuer_reaches_anchor()                                      #
+#                                                                              #
+# S6: bounded upward walk - does following this certificate's issuers reach a  #
+# trust-store anchor? First-issuer at each hop; loop-guarded and depth-capped. #
+# Used only to order display candidates, never to decide trust.                #
+#------------------------------------------------------------------------------#
 sub _issuer_reaches_anchor
 {
   my ( $der, $known ) = @_;
@@ -21126,7 +29154,11 @@ sub _issuer_reaches_anchor
   return 0;
 }
 
-# walk from the leaf up, returning (\@ordered_ca_ders, \@is_from_cache)
+#------------------------------------------------------------------------------#
+# function name: resolve_chain()                                               #
+#                                                                              #
+# walk from the leaf up, returning (\@ordered_ca_ders, \@is_from_cache)        #
+#------------------------------------------------------------------------------#
 sub resolve_chain
 {
   my ( $leaf_der, $known ) = @_;
@@ -21149,10 +29181,14 @@ sub resolve_chain
   return ( \@chain, \@fromcache );
 }
 
-# Parse the bytes returned from a caIssuers URL into a list of certificate DERs.
-# The object is usually a single DER certificate or a PKCS#7 ('.p7c') bundle;
-# normalize_blob() turns either (and PEM) into certificate PEM, from which the
-# DERs are extracted. Returns () on anything unparseable.
+#------------------------------------------------------------------------------#
+# function name: _aia_parse_certs()                                            #
+#                                                                              #
+# Parse the bytes returned from a caIssuers URL into a list of certificate     #
+# DERs. The object is usually a single DER certificate or a PKCS#7 ('.p7c')    #
+# bundle; normalize_blob() turns either (and PEM) into certificate PEM, from   #
+# which the DERs are extracted. Returns () on anything unparseable.            #
+#------------------------------------------------------------------------------#
 sub _aia_parse_certs
 {
   my $raw = shift;
@@ -21169,9 +29205,13 @@ sub _aia_parse_certs
   return @ders;
 }
 
-# Fetch one caIssuers URL (http/https) and return its certificate DER(s), or ().
-# Reuses the CRL/OCSP network path: SSRF vetting + proxy routing + the CRL
-# timeout and size cap. Redirects are followed manually and re-validated.
+#------------------------------------------------------------------------------#
+# function name: _aia_fetch_one()                                              #
+#                                                                              #
+# Fetch one caIssuers URL (http/https) and return its certificate DER(s), or   #
+# (). Reuses the CRL/OCSP network path: SSRF vetting + proxy routing + the CRL #
+# timeout and size cap. Redirects are followed manually and re-validated.      #
+#------------------------------------------------------------------------------#
 sub _aia_fetch_one
 {
   my ( $url, $no_proxy ) = @_;
@@ -21193,12 +29233,17 @@ sub _aia_fetch_one
   return _aia_parse_certs($body);
 }
 
-# AIA chasing: walk from $leaf_der toward a root and, wherever the issuer is not
-# already available (served or in the CA cache), fetch it from the current
-# certificate's caIssuers URL, harvest it into the CA cache, and record it as
-# AIA-fetched (%AIA_FETCHED) so the chain view can mark its provenance. The
-# subsequent complete_meta_with_cache() then resolves the now-cached issuers.
-# Bounded by a hop cap and a loop guard; a no-op unless the feature is enabled.
+#------------------------------------------------------------------------------#
+# function name: aia_fetch_chain()                                             #
+#                                                                              #
+# AIA chasing: walk from $leaf_der toward a root and, wherever the issuer is   #
+# not already available (served or in the CA cache), fetch it from the current #
+# certificate's caIssuers URL, harvest it into the CA cache, and record it as  #
+# AIA-fetched (%AIA_FETCHED) so the chain view can mark its provenance. The    #
+# subsequent complete_meta_with_cache() then resolves the now-cached issuers.  #
+# Bounded by a hop cap and a loop guard; a no-op unless the feature is         #
+# enabled.                                                                     #
+#------------------------------------------------------------------------------#
 sub aia_fetch_chain
 {
   my ( $leaf_der, $known, $no_proxy ) = @_;
@@ -21249,10 +29294,15 @@ sub aia_fetch_chain
   }
 }
 
-# Opt-in pre-pass for both chain-completion paths: AIA-chase each served leaf so
-# the issuing CA certificates are harvested into the cache before the cache-based
-# resolution runs. A no-op unless the feature is enabled and requested this
-# request. Routing follows PROXY/LOCAL_NETWORK (no per-target proxy override).
+#------------------------------------------------------------------------------#
+# function name: aia_complete_into_cache()                                     #
+#                                                                              #
+# Opt-in pre-pass for both chain-completion paths: AIA-chase each served leaf  #
+# so the issuing CA certificates are harvested into the cache before the       #
+# cache-based resolution runs. A no-op unless the feature is enabled and       #
+# requested this request. Routing follows PROXY/LOCAL_NETWORK (no per-target   #
+# proxy override).                                                             #
+#------------------------------------------------------------------------------#
 sub aia_complete_into_cache
 {
   my $leaves = shift;
@@ -21261,7 +29311,11 @@ sub aia_complete_into_cache
   for my $d (@served) { aia_fetch_chain( $d, [@served], 0 ); }
 }
 
-# extend chain metadata with cache-completed CA certificates (for the diagram)
+#------------------------------------------------------------------------------#
+# function name: complete_meta_with_cache()                                    #
+#                                                                              #
+# extend chain metadata with cache-completed CA certificates (for the diagram) #
+#------------------------------------------------------------------------------#
 sub complete_meta_with_cache
 {
   my $metas = shift;
@@ -21300,9 +29354,14 @@ sub complete_meta_with_cache
   return [ @$metas, @add ];
 }
 
-# Given a list of certificate DERs, return the EXTRA CA DERs from the cache that
-# complete their chains, each as [ der, 1 ] (1 = came from cache).  The input
-# DERs themselves are not returned.  Used to decode certificates in chain order.
+#------------------------------------------------------------------------------#
+# function name: cache_completion_ders()                                       #
+#                                                                              #
+# Given a list of certificate DERs, return the EXTRA CA DERs from the cache    #
+# that complete their chains, each as [ der, 1 ] (1 = came from cache).  The   #
+# input DERs themselves are not returned.  Used to decode certificates in      #
+# chain order.                                                                 #
+#------------------------------------------------------------------------------#
 sub cache_completion_ders
 {
   my $known = shift;                               # arrayref of DER
@@ -21365,10 +29424,14 @@ sub cache_completion_ders
   return @add;
 }
 
-# Order [ der, cached ] pairs as a chain: leaf -> intermediate(s) -> root.
-# Certificates that are not part of any chain keep their original relative
-# order and follow the chain(s).  Matching uses the normalised DN key so
-# different DN-string formats still link.
+#------------------------------------------------------------------------------#
+# function name: order_cert_pairs()                                            #
+#                                                                              #
+# Order [ der, cached ] pairs as a chain: leaf -> intermediate(s) -> root.     #
+# Certificates that are not part of any chain keep their original relative     #
+# order and follow the chain(s).  Matching uses the normalised DN key so       #
+# different DN-string formats still link.                                      #
+#------------------------------------------------------------------------------#
 sub order_cert_pairs
 {
   my $pairs = shift;                               # arrayref of [ der, cached ]
@@ -21412,8 +29475,12 @@ sub order_cert_pairs
   return [ map { [ $_->{der}, $_->{cached} ] } @ordered ];
 }
 
-# complete a conversion component set (key/cert/inter/root) from the cache;
-# sets ->{from_cache} when any intermediate or root came from the cache
+#------------------------------------------------------------------------------#
+# function name: cache_complete_components()                                   #
+#                                                                              #
+# complete a conversion component set (key/cert/inter/root) from the cache;    #
+# sets ->{from_cache} when any intermediate or root came from the cache        #
+#------------------------------------------------------------------------------#
 sub cache_complete_components
 {
   my $c = shift;
@@ -21439,15 +29506,23 @@ sub cache_complete_components
   return $c;
 }
 
-# run openssl capturing stdout, stderr and exit code (optional stdin).
-# Delegates to openssl_exec so it is mod_perl-safe (see openssl_exec).
+#------------------------------------------------------------------------------#
+# function name: openssl_capture()                                             #
+#                                                                              #
+# run openssl capturing stdout, stderr and exit code (optional stdin).         #
+# Delegates to openssl_exec so it is mod_perl-safe (see openssl_exec).         #
+#------------------------------------------------------------------------------#
 sub openssl_capture
 {
   my ( $args, $stdin ) = @_;
   return openssl_exec( $args, $stdin );
 }
 
-# an LWP::UserAgent honouring the proxy settings (for the OCSP POST)
+#------------------------------------------------------------------------------#
+# function name: proxied_ua()                                                  #
+#                                                                              #
+# an LWP::UserAgent honouring the proxy settings (for the OCSP POST)           #
+#------------------------------------------------------------------------------#
 sub proxied_ua
 {
   require LWP::UserAgent;
@@ -21460,11 +29535,14 @@ sub proxied_ua
   return wantarray ? ( $ua, $route ) : $ua;
 }
 
-# OCSP check for a certificate DER -> (status, detail)
-#   status: good | revoked | unknown | none (no responder) | error
-# Is an OCSP attempt outcome worth a single retry? Transient only: the responder
-# was unreachable, or answered with a soft status (tryLater / internalError). A
-# signature/verify failure or a hard status (unauthorized/...) will not change.
+#------------------------------------------------------------------------------#
+# function name: _ocsp_transient()                                             #
+#                                                                              #
+# Is an OCSP attempt outcome worth a single retry? Transient only: the         #
+# responder was unreachable, or answered with a soft status (tryLater /        #
+# internalError). A signature/verify failure or a hard status                  #
+# (unauthorized/...) will not change.                                          #
+#------------------------------------------------------------------------------#
 sub _ocsp_transient
 {
   my ( $kind, $info ) = @_;
@@ -21473,9 +29551,13 @@ sub _ocsp_transient
   return 0;
 }
 
-# Map an attempt outcome ( $kind, $info ) to the ( status, detail ) the renderer
-# shows. Transient conditions that still fail after the retry are a 'warning'
-# (amber), distinct from a 'verify' failure (which stays 'unknown').
+#------------------------------------------------------------------------------#
+# function name: _ocsp_outcome()                                               #
+#                                                                              #
+# Map an attempt outcome ( $kind, $info ) to the ( status, detail ) the        #
+# renderer shows. Transient conditions that still fail after the retry are a   #
+# 'warning' (amber), distinct from a 'verify' failure (which stays 'unknown'). #
+#------------------------------------------------------------------------------#
 sub _ocsp_outcome
 {
   my ( $kind, $info, $retried ) = @_;
@@ -21498,8 +29580,12 @@ sub _ocsp_outcome
   return ( 'unknown', $info );   # verify / anything else
 }
 
-# Memoising wrapper: OCSP is primed before CRL and then re-read by the OCSP
-# section, so each certificate is queried at most once per request.
+#------------------------------------------------------------------------------#
+# function name: ocsp_check()                                                  #
+#                                                                              #
+# Memoising wrapper: OCSP is primed before CRL and then re-read by the OCSP    #
+# section, so each certificate is queried at most once per request.            #
+#------------------------------------------------------------------------------#
 sub ocsp_check
 {
   my ( $cert_der, $known ) = @_;
@@ -21510,6 +29596,14 @@ sub ocsp_check
   return @r;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _ocsp_do()                                                    #
+#                                                                              #
+# OCSP check for a certificate DER -> (status, detail)                         #
+#   status: good | revoked | unknown | none (no responder) | error             #
+#                                                                              #
+# $known lists the certificate DERs available as the issuer.                   #
+#------------------------------------------------------------------------------#
 sub _ocsp_do
 {
   my ( $cert_der, $known ) = @_;
@@ -21696,11 +29790,14 @@ sub _ocsp_do
   return ( 'error', $detail );
 }
 
-# render an "OCSP revocation" section for the non-root certs in the chain
-# Pre-run OCSP for the chain's non-root certs, populating %OCSP_MEM, so the small
-# OCSP requests get the request budget before CRL (which runs inside decode_one
-# and can be slow/large). The OCSP section then re-reads the memo. Real OCSP time
-# is accounted here; the section's reads are memo hits.
+#------------------------------------------------------------------------------#
+# function name: ocsp_prime()                                                  #
+#                                                                              #
+# Pre-run OCSP for the chain's non-root certs, populating %OCSP_MEM, so the    #
+# small OCSP requests get the request budget before CRL (which runs inside     #
+# decode_one and can be slow/large). The OCSP section then re-reads the memo.  #
+# Real OCSP time is accounted here; the section's reads are memo hits.         #
+#------------------------------------------------------------------------------#
 sub ocsp_prime
 {
   my ($ders) = @_;
@@ -21718,7 +29815,12 @@ sub ocsp_prime
   }
 }
 
-# Prime OCSP once per request, before the first CRL check, when OCSP is wanted.
+#------------------------------------------------------------------------------#
+# function name: _ocsp_prime_once()                                            #
+#                                                                              #
+# Prime OCSP once per request, before the first CRL check, when OCSP is        #
+# wanted.                                                                      #
+#------------------------------------------------------------------------------#
 sub _ocsp_prime_once
 {
   return if $OCSP_PRIMED || !$OCSP_PRIME_WANTED;
@@ -21726,6 +29828,11 @@ sub _ocsp_prime_once
   ocsp_prime( \@REQ_CERT_DERS );
 }
 
+#------------------------------------------------------------------------------#
+# function name: ocsp_section()                                                #
+#                                                                              #
+# render an "OCSP revocation" section for the non-root certs in the chain      #
+#------------------------------------------------------------------------------#
 sub ocsp_section
 {
   my $meta = shift;
@@ -21768,8 +29875,12 @@ sub ocsp_section
        . qq{</div>\n};
 }
 
-# render a small timing summary for the revocation checks performed this
-# request. Returns '' when neither a CRL nor an OCSP check actually ran.
+#------------------------------------------------------------------------------#
+# function name: revocation_timing_html()                                      #
+#                                                                              #
+# render a small timing summary for the revocation checks performed this       #
+# request. Returns '' when neither a CRL nor an OCSP check actually ran.       #
+#------------------------------------------------------------------------------#
 sub revocation_timing_html
 {
   return '' unless $CRL_COUNT || $OCSP_COUNT;
@@ -21789,6 +29900,12 @@ sub revocation_timing_html
        . qq{ &middot; total } . esc($total) . qq{</p>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: _fmt_secs()                                                   #
+#                                                                              #
+# A duration for display: milliseconds below one second, else seconds with two #
+# decimals.                                                                    #
+#------------------------------------------------------------------------------#
 sub _fmt_secs
 {
   my $s = shift || 0;
@@ -21811,6 +29928,14 @@ sub _fmt_secs
 # directory that is owned-and-writable by us or group/world-writable - which is
 # exactly the symptom of a wrong migration (trust dir left web-owned).
 our %TRUST_DIR_WARNED;
+
+#------------------------------------------------------------------------------#
+# function name: _trust_path_safe()                                            #
+#                                                                              #
+# L1: may a trust-anchor path be loaded? A group- or world-writable directory  #
+# is refused (fail closed); one that the web user owns and can write only      #
+# triggers a warning. Returns 1 when the store may be loaded.                  #
+#------------------------------------------------------------------------------#
 sub _trust_path_safe
 {
   my $path = shift;
@@ -21843,6 +29968,12 @@ sub _trust_path_safe
   return 1;
 }
 
+#------------------------------------------------------------------------------#
+# function name: trust_stores()                                                #
+#                                                                              #
+# The available trust stores in display order, each { key, label, path }: the  #
+# optional configured bundle, the vendor stores and the customer directory.    #
+#------------------------------------------------------------------------------#
 sub trust_stores
 {
   my @s;
@@ -21878,6 +30009,13 @@ sub trust_stores
 # Trust anchors of one store as a list of DER, memoised by path for the request
 # (each store is read once however many leaves are verified against it).
 our %TRUST_DER_CACHE;
+
+#------------------------------------------------------------------------------#
+# function name: trust_store_ders()                                            #
+#                                                                              #
+# Anchor DERs of one trust store (a PEM bundle or a directory of PEM files).   #
+# Cached per path.                                                             #
+#------------------------------------------------------------------------------#
 sub trust_store_ders
 {
   my $path = shift;
@@ -21915,9 +30053,14 @@ sub trust_store_ders
   return \@d;
 }
 
-# Anchor DERs of the customer trust dir (empty list ref when unconfigured). Used
-# both as a trust store and as an extra chain-completion source, so an uploaded
-# chain ending at a customer root completes to that root in the diagram.
+#------------------------------------------------------------------------------#
+# function name: customer_trust_ders()                                         #
+#                                                                              #
+# Anchor DERs of the customer trust dir (empty list ref when unconfigured).    #
+# Used both as a trust store and as an extra chain-completion source, so an    #
+# uploaded chain ending at a customer root completes to that root in the       #
+# diagram.                                                                     #
+#------------------------------------------------------------------------------#
 sub customer_trust_ders
 {
   return []
@@ -21958,6 +30101,11 @@ our %CT_DISTRUST = (
 # chrome_distrust.tsv, so a stale built-in date cannot silently mislabel a cert.
 our $CT_DISTRUST_ASOF = '2026-11';
 
+#------------------------------------------------------------------------------#
+# function name: _ymd()                                                        #
+#                                                                              #
+# Epoch seconds -> 'YYYY-MM-DD' (UTC).                                         #
+#------------------------------------------------------------------------------#
 sub _ymd { my @t = gmtime( $_[0] ); sprintf( '%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3] ) }
 
 # Authoritative Chrome SCTNotAfter data (sha256_hex -> epoch seconds, and the
@@ -21970,12 +30118,26 @@ sub _ymd { my @t = gmtime( $_[0] ); sprintf( '%04d-%02d-%02d', $t[5] + 1900, $t[
 our %CHROME_SCT_NA;
 our %CHROME_SCT_VER;                      # fp -> major version string, e.g. '153'
 our $CHROME_SCT_LOADED = 0;
+
+#------------------------------------------------------------------------------#
+# function name: _chrome_distrust_file()                                       #
+#                                                                              #
+# Path of the primed Chrome distrust list: $CHROME_DISTRUST, else              #
+# chrome_distrust.tsv in $TRUSTED_CA_DIR, else ''.                             #
+#------------------------------------------------------------------------------#
 sub _chrome_distrust_file
 {
   return $CHROME_DISTRUST if defined $CHROME_DISTRUST && length $CHROME_DISTRUST;
   return "$TRUSTED_CA_DIR/chrome_distrust.tsv" if length $TRUSTED_CA_DIR;
   return '';
 }
+
+#------------------------------------------------------------------------------#
+# function name: load_chrome_distrust()                                        #
+#                                                                              #
+# Load the primed Chrome distrust list (per-anchor SCTNotAfter dates and full  #
+# distrusts) once per process.                                                 #
+#------------------------------------------------------------------------------#
 sub load_chrome_distrust
 {
   return if $CHROME_SCT_LOADED;          # once per mod_perl process
@@ -21996,11 +30158,15 @@ sub load_chrome_distrust
   close $fh;
 }
 
-# Effective distrust entry for an anchor: the curated %CT_DISTRUST{$cn} record,
-# but with its 'sct' (SCTNotAfter) date replaced by the authoritative primed
-# value when this anchor's fingerprint is in chrome_distrust.tsv. The curated
-# CN list still gates WHICH roots we warn about (so routine lifecycle
-# constraints on healthy roots are not surfaced as noise).
+#------------------------------------------------------------------------------#
+# function name: _distrust_entry()                                             #
+#                                                                              #
+# Effective distrust entry for an anchor: the curated %CT_DISTRUST{$cn}        #
+# record, but with its 'sct' (SCTNotAfter) date replaced by the authoritative  #
+# primed value when this anchor's fingerprint is in chrome_distrust.tsv. The   #
+# curated CN list still gates WHICH roots we warn about (so routine lifecycle  #
+# constraints on healthy roots are not surfaced as noise).                     #
+#------------------------------------------------------------------------------#
 sub _distrust_entry
 {
   my ( $cn, $fp ) = @_;
@@ -22019,15 +30185,20 @@ sub _distrust_entry
   return \%e;
 }
 
-# ( CN, today 'YYYY-MM-DD', leaf earliest SCT epoch?, anchor fp? ) -> a hashref
-# classifying the browser distrust of a chain anchor:
-#   msg     prose note ('' if not constrained)
-#   active  1 if THIS certificate is actually distrusted now (not just a warning)
-#   stores  { <store key> => 1 } the stores the active distrust applies to
-#           (SCTNotAfter is Chrome-only; a reached full-distrust date is
-#           Chrome + Mozilla). Empty unless active.
-#   label   cell label for an affected store, e.g. 'DISTRUSTED (Chrome 153+)'
-# The SCTNotAfter constraint is gated to Chrome 153+, hence that label suffix.
+#------------------------------------------------------------------------------#
+# function name: _distrust_info()                                              #
+#                                                                              #
+# ( CN, today 'YYYY-MM-DD', leaf earliest SCT epoch?, anchor fp? ) -> a        #
+# hashref classifying the browser distrust of a chain anchor:                  #
+#   msg     prose note ('' if not constrained)                                 #
+#   active  1 if THIS certificate is actually distrusted now (not just a       #
+#           warning)                                                           #
+#   stores  { <store key> => 1 } the stores the active distrust applies to     #
+#           (SCTNotAfter is Chrome-only; a reached full-distrust date is       #
+#           Chrome + Mozilla). Empty unless active.                            #
+#   label   cell label for an affected store, e.g. 'DISTRUSTED (Chrome 153+)'  #
+# The SCTNotAfter constraint is gated to Chrome 153+, hence that label suffix. #
+#------------------------------------------------------------------------------#
 sub _distrust_info
 {
   my ( $cn, $today, $sct_epoch, $fp ) = @_;
@@ -22073,8 +30244,11 @@ sub _distrust_info
   return $none;
 }
 
-# backward-compatible string form
-# subject CN of a certificate DER (for the distrust lookup)
+#------------------------------------------------------------------------------#
+# function name: _cn_of_der()                                                  #
+#                                                                              #
+# subject CN of a certificate DER (for the distrust lookup)                    #
+#------------------------------------------------------------------------------#
 sub _cn_of_der
 {
   my $der = shift;
@@ -22087,8 +30261,12 @@ sub _cn_of_der
   return '';
 }
 
-# distrust classification for the first constrained anchor in the built chain
-# (hashref as _distrust_info; the all-clear hashref when none is constrained)
+#------------------------------------------------------------------------------#
+# function name: chain_distrust_info()                                         #
+#                                                                              #
+# distrust classification for the first constrained anchor in the built chain  #
+# (hashref as _distrust_info; the all-clear hashref when none is constrained)  #
+#------------------------------------------------------------------------------#
 sub chain_distrust_info
 {
   my ( $chain, $sct_epoch ) = @_;
@@ -22096,27 +30274,27 @@ sub chain_distrust_info
   my $today = _ymd( time );
   for my $der (@$chain)
   {
-    my $i = _distrust_info( _cn_of_der($der), $today, $sct_epoch, _fp($der) );
-    return $i if length $i->{msg};
+    my $cn = _cn_of_der($der);
+    my $i  = _distrust_info( $cn, $today, $sct_epoch, _fp($der) );
+    if ( length $i->{msg} ) { $i->{cn} = $cn; return $i; }
   }
   return { msg => '', active => 0, stores => {} };
 }
 
-# backward-compatible string form (first distrust note in the chain, or '')
-# Build the trust chain from $leaf_der toward an anchor in ONE store and decide
-# membership. $trusted_der is that store's anchor list (from trust_store_ders).
-# Returns ( reached_bool, \@chain ). Issuer selection prefers a trusted candidate,
-# then a cross-sign that keeps climbing, over a self-signed dead-end (the
-# USERTrust and Let's Encrypt "Root YR" cases). Pure Perl - no "openssl verify".
-# F6: depth-first climb from $cur toward a trust anchor, trying EVERY signing
-# candidate and backtracking when a path dead-ends. This is what makes a planted
-# look-alike issuer harmless: a CA with the real intermediate's subject+key but
-# issued by an unrelated root signs the same child, so it is a candidate, but its
-# path ends at an untrusted root; the genuine candidate's path still reaches the
-# real anchor, so the walk returns reached=1. $seen prevents loops within a path.
-# $allow_spki is false for the leaf (a cert merely carrying an anchor's key is not
-# trusted) and true for issuers, which are only reached through a verified sig.
-# Returns (reached_bool, \@chain_from_cur_up).
+#------------------------------------------------------------------------------#
+# function name: _trust_climb()                                                #
+#                                                                              #
+# F6: depth-first climb from $cur toward a trust anchor, trying EVERY signing  #
+# candidate and backtracking when a path dead-ends. This is what makes a       #
+# planted look-alike issuer harmless: a CA with the real intermediate's        #
+# subject+key but issued by an unrelated root signs the same child, so it is a #
+# candidate, but its path ends at an untrusted root; the genuine candidate's   #
+# path still reaches the real anchor, so the walk returns reached=1. $seen     #
+# prevents loops within a path. $allow_spki is false for the leaf (a cert      #
+# merely carrying an anchor's key is not trusted) and true for issuers, which  #
+# are only reached through a verified sig. Returns (reached_bool,              #
+# \@chain_from_cur_up).                                                        #
+#------------------------------------------------------------------------------#
 sub _trust_climb
 {
   my ( $cur, $pool, $trusted_fp, $trusted_spki, $self_signed_der, $seen, $depth, $allow_spki, $budget, $below, $accept ) = @_;
@@ -22169,7 +30347,11 @@ sub _trust_climb
 # _tlv() reader, same as the extension decoders above.                          #
 #------------------------------------------------------------------------------#
 
-# tbsCertificate issuer + subject Name SEQUENCE bytes (raw DER), or ().
+#------------------------------------------------------------------------------#
+# function name: _tbs_names()                                                  #
+#                                                                              #
+# tbsCertificate issuer + subject Name SEQUENCE bytes (raw DER), or ().        #
+#------------------------------------------------------------------------------#
 sub _tbs_names
 {
   my $d = shift;
@@ -22188,8 +30370,13 @@ sub _tbs_names
   return ( $issuer, $subject );
 }
 
-# A Name SEQUENCE (raw DER) -> ordered, normalised RDN strings for subtree
-# comparison. Reuses _dn_string so a constraint base and a subject format alike.
+#------------------------------------------------------------------------------#
+# function name: _dn_rdns()                                                    #
+#                                                                              #
+# A Name SEQUENCE (raw DER) -> ordered, normalised RDN strings for subtree     #
+# comparison. Reuses _dn_string so a constraint base and a subject format      #
+# alike.                                                                       #
+#------------------------------------------------------------------------------#
 sub _dn_rdns
 {
   # S5: canonical RDN list taken from the DER RDNSequence, NOT from the printed
@@ -22234,7 +30421,11 @@ sub _dn_rdns
   return @rdns;
 }
 
-# subject==issuer (a self-issued cert is exempt from the path-length count).
+#------------------------------------------------------------------------------#
+# function name: _cert_self_issued()                                           #
+#                                                                              #
+# subject==issuer (a self-issued cert is exempt from the path-length count).   #
+#------------------------------------------------------------------------------#
 sub _cert_self_issued
 {
   my $der = shift;
@@ -22243,8 +30434,12 @@ sub _cert_self_issued
   return ( _dn_string($iss) eq _dn_string($subj) ) ? 1 : 0;
 }
 
-# subjectAltName names grouped by type (2.5.29.17). dns/email/uri lower-cased,
-# ip raw bytes (4 or 16), dn as RDN lists.
+#------------------------------------------------------------------------------#
+# function name: _cert_san()                                                   #
+#                                                                              #
+# subjectAltName names grouped by type (2.5.29.17). dns/email/uri lower-cased, #
+# ip raw bytes (4 or 16), dn as RDN lists.                                     #
+#------------------------------------------------------------------------------#
 sub _cert_san
 {
   my ( $der, $keepcase ) = @_;   # $keepcase: leave dns/email/uri in their original case
@@ -22268,11 +30463,16 @@ sub _cert_san
   return \%n;
 }
 
-# subjectAltName (2.5.29.17) -> list of human-readable display strings, decoded
-# straight from the DER. Crypt::X509 renders iPAddress as its raw 4/16 bytes and
-# directoryName/otherName as "HASH(0x..)"; here every GeneralName type is
-# formatted properly (IP as dotted/colon text, directoryName as a DN string,
-# a Microsoft UPN otherName as "UPN:<principal>"). _tlv is bounded (S1).
+#------------------------------------------------------------------------------#
+# function name: _san_display()                                                #
+#                                                                              #
+# subjectAltName (2.5.29.17) -> list of human-readable display strings,        #
+# decoded straight from the DER. Crypt::X509 renders iPAddress as its raw 4/16 #
+# bytes and directoryName/otherName as "HASH(0x..)"; here every GeneralName    #
+# type is formatted properly (IP as dotted/colon text, directoryName as a DN   #
+# string, a Microsoft UPN otherName as "UPN:<principal>"). _tlv is bounded     #
+# (S1).                                                                        #
+#------------------------------------------------------------------------------#
 sub _san_display
 {
   my $der = shift;
@@ -22281,10 +30481,15 @@ sub _san_display
   return _general_names_display($val);
 }
 
-# The subjectAltName of a PKCS#10 CSR, decoded from the DER (so iPAddress,
-# directoryName and otherName render properly here too - Crypt::PKCS10 has the
-# same raw-IP / HASH() limitation as Crypt::X509). The SAN lives in the
-# extensionRequest attribute (1.2.840.113549.1.9.14) of certificationRequestInfo.
+#------------------------------------------------------------------------------#
+# function name: _csr_san_display()                                            #
+#                                                                              #
+# The subjectAltName of a PKCS#10 CSR, decoded from the DER (so iPAddress,     #
+# directoryName and otherName render properly here too - Crypt::PKCS10 has the #
+# same raw-IP / HASH() limitation as Crypt::X509). The SAN lives in the        #
+# extensionRequest attribute (1.2.840.113549.1.9.14) of                        #
+# certificationRequestInfo.                                                    #
+#------------------------------------------------------------------------------#
 sub _csr_san_display
 {
   my $der  = shift;
@@ -22295,7 +30500,11 @@ sub _csr_san_display
   return _general_names_display($val);
 }
 
-# GeneralNames (SEQUENCE OF GeneralName) DER -> list of display strings.
+#------------------------------------------------------------------------------#
+# function name: _general_names_display()                                      #
+#                                                                              #
+# GeneralNames (SEQUENCE OF GeneralName) DER -> list of display strings.       #
+#------------------------------------------------------------------------------#
 sub _general_names_display
 {
   my $val = shift;
@@ -22320,9 +30529,13 @@ sub _general_names_display
   return @out;
 }
 
-# OtherName content ( SEQUENCE { type-id OID, [0] EXPLICIT value } ) -> a label.
-# A Microsoft UPN (1.3.6.1.4.1.311.20.2.3) is shown as "UPN:<principal>"; any
-# other otherName as "otherName(<oid>):<value>".
+#------------------------------------------------------------------------------#
+# function name: _othername_display()                                          #
+#                                                                              #
+# OtherName content ( SEQUENCE { type-id OID, [0] EXPLICIT value } ) -> a      #
+# label. A Microsoft UPN (1.3.6.1.4.1.311.20.2.3) is shown as                  #
+# "UPN:<principal>"; any other otherName as "otherName(<oid>):<value>".        #
+#------------------------------------------------------------------------------#
 sub _othername_display
 {
   my $d = shift;
@@ -22338,9 +30551,14 @@ sub _othername_display
   return length $sval ? "otherName($oid):$sval" : "otherName($oid)";
 }
 
-# extnValue (OCTET STRING content) of the extension whose OID DER hex is
-# $oid_hex, searched within an Extensions SEQUENCE body (the concatenated
-# Extension SEQUENCEs). Returns undef when absent. The critical flag is skipped.
+#------------------------------------------------------------------------------#
+# function name: _ext_value_in()                                               #
+#                                                                              #
+# extnValue (OCTET STRING content) of the extension whose OID DER hex is       #
+# $oid_hex, searched within an Extensions SEQUENCE body (the concatenated      #
+# Extension SEQUENCEs). Returns undef when absent. The critical flag is        #
+# skipped.                                                                     #
+#------------------------------------------------------------------------------#
 sub _ext_value_in
 {
   my ( $exts, $oid_hex ) = @_;
@@ -22365,10 +30583,14 @@ sub _ext_value_in
   return undef;
 }
 
-# The Extensions SEQUENCE body carried in a CSR's extensionRequest attribute
-# (1.2.840.113549.1.9.14), navigated straight from the DER. Returns undef when
-# the CSR has no such attribute. _tlv is bounded (S1), so a malformed CSR cannot
-# over-read here.
+#------------------------------------------------------------------------------#
+# function name: _csr_extensions_der()                                         #
+#                                                                              #
+# The Extensions SEQUENCE body carried in a CSR's extensionRequest attribute   #
+# (1.2.840.113549.1.9.14), navigated straight from the DER. Returns undef when #
+# the CSR has no such attribute. _tlv is bounded (S1), so a malformed CSR      #
+# cannot over-read here.                                                       #
+#------------------------------------------------------------------------------#
 sub _csr_extensions_der
 {
   my $der = shift;
@@ -22410,7 +30632,11 @@ sub _csr_extensions_der
   return undef;
 }
 
-# iPAddress constraint bytes (addr+mask) -> [ network, mask ].
+#------------------------------------------------------------------------------#
+# function name: _nc_ip_pair()                                                 #
+#                                                                              #
+# iPAddress constraint bytes (addr+mask) -> [ network, mask ].                 #
+#------------------------------------------------------------------------------#
 sub _nc_ip_pair
 {
   my $d = shift;
@@ -22420,8 +30646,13 @@ sub _nc_ip_pair
   return [ $d, '' ];
 }
 
-# NameConstraints (2.5.29.30) -> { present, cn, permitted=>{dns,email,uri,ip,dn},
-# excluded=>{...} } with comparable bases (ip = [net,mask], dn = RDN list).
+#------------------------------------------------------------------------------#
+# function name: _nc_struct()                                                  #
+#                                                                              #
+# NameConstraints (2.5.29.30) -> { present, cn,                                #
+# permitted=>{dns,email,uri,ip,dn}, excluded=>{...} } with comparable bases    #
+# (ip = [net,mask], dn = RDN list).                                            #
+#------------------------------------------------------------------------------#
 sub _nc_struct
 {
   my ( $der, $cn ) = @_;
@@ -22462,6 +30693,11 @@ sub _nc_struct
   return \%r;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _nc_nonempty()                                                #
+#                                                                              #
+# True when a name-constraints subtree set holds at least one base.            #
+#------------------------------------------------------------------------------#
 sub _nc_nonempty
 {
   my $h = shift;
@@ -22469,10 +30705,16 @@ sub _nc_nonempty
   return 0;
 }
 
-# keyUsage (2.5.29.15) must decode to a non-empty BIT STRING. Returns 1 when the
-# extension is present but its value is not one, so a malformed critical keyUsage
-# is treated as unprocessable (6.1.3(f)) instead of silently as "KeyUsage absent"
-# - which would otherwise drop the keyCertSign requirement on a CA certificate.
+#------------------------------------------------------------------------------#
+# function name: _ku_malformed()                                               #
+#                                                                              #
+# keyUsage (2.5.29.15) must decode to a non-empty BIT STRING. Returns 1 when   #
+# the extension is present but its value is not one, so a malformed critical   #
+# keyUsage is treated as unprocessable (6.1.3(f)) instead of silently as       #
+# "KeyUsage absent"                                                            #
+# - which would otherwise drop the keyCertSign requirement on a CA             #
+#   certificate.                                                               #
+#------------------------------------------------------------------------------#
 sub _ku_malformed
 {
   my $der = shift;
@@ -22482,7 +30724,11 @@ sub _ku_malformed
   return ( $t == 0x03 && $len >= 2 ) ? 0 : 1;            # BIT STRING: unused-bits + data
 }
 
-# basicConstraints pathLenConstraint INTEGER (2.5.29.19), or undef.
+#------------------------------------------------------------------------------#
+# function name: _bc_pathlen()                                                 #
+#                                                                              #
+# basicConstraints pathLenConstraint INTEGER (2.5.29.19), or undef.            #
+#------------------------------------------------------------------------------#
 sub _bc_pathlen
 {
   my $der = shift;
@@ -22500,6 +30746,13 @@ sub _bc_pathlen
 }
 
 #--- GeneralName subtree matchers --------------------------------------------#
+
+#------------------------------------------------------------------------------#
+# function name: _nc_host_match()                                              #
+#                                                                              #
+# True when the host name $h equals the base $b or lies under it (a leading    #
+# dot on the base is optional).                                                #
+#------------------------------------------------------------------------------#
 sub _nc_host_match                                        # hostname under a base?
 {
   my ( $h, $b ) = @_;
@@ -22508,6 +30761,13 @@ sub _nc_host_match                                        # hostname under a bas
   return 1 if $h eq $b;
   return ( length($h) > length($b) && substr( $h, -( length($b) + 1 ) ) eq ".$b" );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _nc_email_match()                                             #
+#                                                                              #
+# rfc822Name constraint: an exact mailbox, or the mailbox's host under the     #
+# base.                                                                        #
+#------------------------------------------------------------------------------#
 sub _nc_email_match
 {
   my ( $e, $b ) = @_;
@@ -22516,6 +30776,12 @@ sub _nc_email_match
   my ($host) = $e =~ /\@(.+)\z/; return 0 unless defined $host;
   return _nc_host_match( $host, $b );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _nc_uri_match()                                               #
+#                                                                              #
+# URI constraint: the URI's host under the base.                               #
+#------------------------------------------------------------------------------#
 sub _nc_uri_match
 {
   my ( $u, $b ) = @_;
@@ -22523,6 +30789,12 @@ sub _nc_uri_match
   $host = lc $u unless defined $host;
   return _nc_host_match( $host, $b );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _nc_dn_prefix()                                               #
+#                                                                              #
+# directoryName constraint: the base RDNs are a prefix of the subject RDNs.    #
+#------------------------------------------------------------------------------#
 sub _nc_dn_prefix                                         # base RDNs prefix subject?
 {
   my ( $subj, $base ) = @_;
@@ -22530,6 +30802,12 @@ sub _nc_dn_prefix                                         # base RDNs prefix sub
   for my $i ( 0 .. $#$base ) { return 0 unless $subj->[$i] eq $base->[$i]; }
   return 1;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _nc_ip_match()                                                #
+#                                                                              #
+# iPAddress constraint: the address lies inside the network/mask pair.         #
+#------------------------------------------------------------------------------#
 sub _nc_ip_match
 {
   my ( $ip, $pair ) = @_;
@@ -22542,6 +30820,12 @@ sub _nc_ip_match
   }
   return 1;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _nc_ip_disp()                                                 #
+#                                                                              #
+# Packed IPv4 / IPv6 address as text (hex for any other length).               #
+#------------------------------------------------------------------------------#
 sub _nc_ip_disp
 {
   my $b = shift;
@@ -22569,6 +30853,13 @@ sub _nc_ip_disp
   }
   return unpack( 'H*', $b );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _nc_name_disp()                                               #
+#                                                                              #
+# A constrained name with its type prefix (DNS:, email:, URI:, IP:) for        #
+# display.                                                                     #
+#------------------------------------------------------------------------------#
 sub _nc_name_disp
 {
   my ( $T, $nm ) = @_;
@@ -22579,19 +30870,36 @@ sub _nc_name_disp
   return 'DirName:' . join( ', ', @$nm ) if $T eq 'dn';
   return $nm;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _nc_base_disp()                                               #
+#                                                                              #
+# A constraint base for display; an IP base as address/prefix length.          #
+#------------------------------------------------------------------------------#
 sub _nc_base_disp
 {
   my ( $T, $b ) = @_;
   return 'IP:' . _nc_ip_disp( $b->[0] ) . '/' . _nc_mask_bits( $b->[1] ) if $T eq 'ip';
   return _nc_name_disp( $T, $b );
 }
+
+#------------------------------------------------------------------------------#
+# function name: _nc_mask_bits()                                               #
+#                                                                              #
+# Number of set bits in a packed netmask.                                      #
+#------------------------------------------------------------------------------#
 sub _nc_mask_bits { return unpack( '%32b*', $_[0] ); }
 
-# Validate a leaf..anchor chain ([0]=leaf, [-1]=anchor). Returns
-# { ok, checks => [...] }. Never dies; a parse hiccup in a NON-critical input
-# leaves that check "ok", but a *critical* extension that cannot be processed
-# (unknown OID, or a known one whose value did not parse) fails closed via the
-# critical-extensions check (caution by default, REJECT under STRICT_CRITICAL_EXT).
+#------------------------------------------------------------------------------#
+# function name: rfc5280_validate()                                            #
+#                                                                              #
+# Validate a leaf..anchor chain ([0]=leaf, [-1]=anchor). Returns { ok, checks  #
+# => [...] }. Never dies; a parse hiccup in a NON-critical input leaves that   #
+# check "ok", but a *critical* extension that cannot be processed (unknown     #
+# OID, or a known one whose value did not parse) fails closed via the          #
+# critical-extensions check (caution by default, REJECT under                  #
+# STRICT_CRITICAL_EXT).                                                        #
+#------------------------------------------------------------------------------#
 sub rfc5280_validate
 {
   my $chain = shift;
@@ -22909,6 +31217,19 @@ sub rfc5280_validate
   return { ok => $overall, checks => \@checks };
 }
 
+#------------------------------------------------------------------------------#
+# function name: verify_trust_store()                                          #
+#                                                                              #
+# Build the trust chain from $leaf_der toward an anchor in ONE store and       #
+# decide membership. $trusted_der is that store's anchor list (from            #
+# trust_store_ders). Returns ( reached_bool, \@chain ). Issuer selection       #
+# prefers a trusted candidate, then a cross-sign that keeps climbing, over a   #
+# self-signed dead-end (the USERTrust and Let's Encrypt "Root YR" cases). Pure #
+# Perl - no "openssl verify".                                                  #
+#                                                                              #
+# The third return value is the RFC 5280 path-validation result for the chain  #
+# that was built.                                                              #
+#------------------------------------------------------------------------------#
 sub verify_trust_store
 {
   my ( $leaf_der, $others, $trusted_der ) = @_;
@@ -22960,8 +31281,13 @@ sub verify_trust_store
   return ( $reached, $chain, $vinfo );
 }
 
-# Validity over a set of chain DERs: '', 'expired' or 'not yet valid' (store-
-# independent - the dates are a property of the certificates, not the anchors).
+#------------------------------------------------------------------------------#
+# function name: chain_validity()                                              #
+#                                                                              #
+# Validity over a set of chain DERs: '', 'expired' or 'not yet valid' (store-  #
+# independent - the dates are a property of the certificates, not the          #
+# anchors).                                                                    #
+#------------------------------------------------------------------------------#
 sub chain_validity
 {
   my $ders = shift;
@@ -22982,9 +31308,6 @@ sub chain_validity
   return '';
 }
 
-# render a "Trust verification" section: for each end-entity leaf, a table of
-# TRUSTED / UNTRUSTED against EVERY available trust store, plus one validity and
-# one browser-distrust note. Gated by the "Validate trust" checkbox.
 # Combined validation verdict (C4): fold the chain-trust result together with the
 # leaf checks decode_one recorded for this certificate (identity, purpose,
 # revocation, CT policy, validity) into one "Overall assessment" box, so a reader
@@ -22992,22 +31315,30 @@ sub chain_validity
 # Each present dimension is scored fail (0) / caution (1) / ok (2); the overall
 # verdict is the worst score among the dimensions that were actually evaluated.
 # Display only - it summarises the other panels and changes no verdict itself.
-# Combine the CRL and OCSP revocation signals for one leaf into a single verdict
-# for the Overall assessment. The point is to stop treating "no revocation
-# endpoint published" (a certificate property - increasingly normal as CAs move
-# revocation out of client-fetched CRL/OCSP into browser-pushed sets) as a
-# caution, and to fold BOTH sources so a good OCSP answer is not hidden behind an
-# absent CRL. A 'revoked' from either source is authoritative; a 'good' from
-# either source clears it. Pure function (no I/O), so it is unit-testable.
-#   crl       : 'good'|'revoked'|'unknown'|undef   (CRL result, if the check ran)
-#   crl_dp    : bool - the certificate publishes a CRL distribution point
-#   ocsp      : 'good'|'revoked'|'unknown'|'warning'|'error'|'none'|undef
-#   ocsp_ep   : bool - the certificate publishes an OCSP responder URL
-#   staple    : 'revoked'|undef - a handshake-stapled "revoked" bound to the leaf
-#               (online tool). A staple is unauthenticated, so it can only lower
-#               the verdict; a stapled "good" is never passed in or honoured
-#   muststaple: bool - RFC 7633 must-staple is set
-# returns one of: 'good' | 'revoked' | 'not_published' | 'unchecked'
+
+#------------------------------------------------------------------------------#
+# function name: _combine_revocation()                                         #
+#                                                                              #
+# Combine the CRL and OCSP revocation signals for one leaf into a single       #
+# verdict for the Overall assessment. The point is to stop treating "no        #
+# revocation endpoint published" (a certificate property - increasingly normal #
+# as CAs move revocation out of client-fetched CRL/OCSP into browser-pushed    #
+# sets) as a caution, and to fold BOTH sources so a good OCSP answer is not    #
+# hidden behind an absent CRL. A 'revoked' from either source is               #
+# authoritative; a 'good' from either source clears it. Pure function (no      #
+# I/O), so it is unit-testable.                                                #
+#   crl       : 'good'|'revoked'|'unknown'|undef   (CRL result, if the check   #
+#               ran)                                                           #
+#   crl_dp    : bool - the certificate publishes a CRL distribution point      #
+#   ocsp      : 'good'|'revoked'|'unknown'|'warning'|'error'|'none'|undef      #
+#   ocsp_ep   : bool - the certificate publishes an OCSP responder URL         #
+#   staple    : 'revoked'|undef - a handshake-stapled "revoked" bound to the   #
+#               leaf (online tool). A staple is unauthenticated, so it can     #
+#               only lower the verdict; a stapled "good" is never passed in or #
+#               honoured                                                       #
+#   muststaple: bool - RFC 7633 must-staple is set                             #
+# returns one of: 'good' | 'revoked' | 'not_published' | 'unchecked'           #
+#------------------------------------------------------------------------------#
 sub _combine_revocation
 {
   my (%a) = @_;
@@ -23024,13 +31355,18 @@ sub _combine_revocation
   return 'not_published';
 }
 
-# Compute the combined-verdict MODEL (no markup) so the HTML box and the PDF
-# report render the same thing. Returns undef when nothing was evaluated, else
-#   { worst => 0|1|2,                       # 0 fail, 1 caution, 2 ok
-#     label => 'VALID - all checks passed' | 'VALID WITH CAUTIONS' | 'NOT VALID',
-#     dims  => [ [ 'Trust', score, 'detail' ], ... ] }
-# with each dimension's detail as plain text (no HTML entities), reusable in both
-# renderers.
+#------------------------------------------------------------------------------#
+# function name: _combined_verdict_model()                                     #
+#                                                                              #
+# Compute the combined-verdict MODEL (no markup) so the HTML box and the PDF   #
+# report render the same thing. Returns undef when nothing was evaluated, else #
+#   { worst => 0|1|2,                    (0 fail, 1 caution, 2 ok)             #
+#     label => 'VALID - all checks passed' | 'VALID WITH CAUTIONS' |           #
+#              'NOT VALID',                                                    #
+#     dims  => [ [ 'Trust', score, 'detail' ], ... ] }                         #
+# with each dimension's detail as plain text (no HTML entities), reusable in   #
+# both renderers.                                                              #
+#------------------------------------------------------------------------------#
 sub _combined_verdict_model
 {
   my ( $der, $results, $validity ) = @_;
@@ -23143,8 +31479,13 @@ sub _combined_verdict_model
   return { worst => $worst, label => $label, dims => \@dims };
 }
 
-# Render a combined-verdict MODEL as the HTML "Overall assessment" box. Takes the
-# model (or undef) so trust_section can capture the same model for report_pdf.
+#------------------------------------------------------------------------------#
+# function name: _combined_verdict_html()                                      #
+#                                                                              #
+# Render a combined-verdict MODEL as the HTML "Overall assessment" box. Takes  #
+# the model (or undef) so trust_section can capture the same model for         #
+# report_pdf.                                                                  #
+#------------------------------------------------------------------------------#
 sub _combined_verdict_html
 {
   my ($m) = @_;
@@ -23169,6 +31510,13 @@ sub _combined_verdict_html
        . qq{</td></tr>\n</table>\n};
 }
 
+#------------------------------------------------------------------------------#
+# function name: trust_section()                                               #
+#                                                                              #
+# render a "Trust verification" section: for each end-entity leaf, a table of  #
+# TRUSTED / UNTRUSTED against EVERY available trust store, plus one validity   #
+# and one browser-distrust note. Gated by the "Validate trust" checkbox.       #
+#------------------------------------------------------------------------------#
 sub trust_section
 {
   my $meta = shift;
@@ -23233,20 +31581,103 @@ sub trust_section
       # 'off' distrust hits Chrome+Mozilla; dinfo->{stores} says which, and the row
       # below also checks that THIS store's browser is among them.
       my $sdi = chain_distrust_info( $chain, $sct_epoch );
+      # Where this store's path ends: the name of its anchor. The path stops at
+      # the first certificate whose key the store holds as a root, so it can end
+      # at a certificate of the input that is not self-signed (a cross-
+      # certificate) while the list of certificates above goes on to another
+      # root. 'anchor_key' marks that case: the store's root is a different
+      # certificate with the same name and key.
+      # 'cross' is a certificate of the input that the store passes over: it has
+      # the key of the store's root but is another certificate (issued by an
+      # older CA), so the store ends at its root and never uses that certificate
+      # or what is above it.
+      my ( $acn, $akey, $cross ) = ( '', 0, undef );
+      if ( $reached && $chain && @$chain )
+      {
+        my $top = $chain->[-1];
+        $acn  = _cn_of_der($top);
+        $akey = ( grep { _fp($_) eq _fp($top) } @{ trust_store_ders( $st->{path} ) } ) ? 0 : 1;
+        if ( !$akey )
+        {
+          my $tk = _spki_fp($top);
+          ($cross) = grep { $_ != $leaf && !$_->{selfsigned} && _fp( $_->{der} ) ne _fp($top)
+                            && length $tk && _spki_fp( $_->{der} ) eq $tk } @c;
+        }
+      }
       # A defined $vinfo with reached=0 means a signature path reached an anchor
       # but RFC 5280 path validation rejected it (REJECTED, not UNTRUSTED).
       push @results, { key => $st->{key}, label => $st->{label}, reached => $reached,
                        rejected => ( !$reached && $vinfo ) ? 1 : 0, vinfo => $vinfo,
-                       chain => $chain, dinfo => $sdi };
+                       chain => $chain, dinfo => $sdi, anchor_cn => $acn, anchor_key => $akey, cross => $cross };
     }
     my $validity = chain_validity( [ values %allchain ] );
     # The distrust note and the multi-purpose advisory speak for whichever store
     # actually hit a distrust-listed root (if any), so a genuinely-distrusted path
     # is still explained while a cert that validates cleanly everywhere stays quiet.
-    my ($da)   = grep { $_->{dinfo}{active} } @results;
-    my ($dany) = grep { length( $_->{dinfo}{msg} // '' ) } @results;
+    # Only a store that REACHED an anchor counts while there is one: a store that
+    # trusts nothing here (an empty or unrelated customer store) still climbs the
+    # input and the CA cache as far as they go, and that walk may end at a legacy
+    # root no trusting store uses - the served chain holds a cross-certificate to
+    # it. Its distrust must not be reported as this certificate's (the row of each
+    # store says TRUSTED); it is mentioned as a path that is not used instead.
+    my @reached = grep { $_->{reached} } @results;
+    my @judged  = @reached ? @reached : @results;
+    my ($da)   = grep { $_->{dinfo}{active} } @judged;
+    my ($dany) = grep { length( $_->{dinfo}{msg} // '' ) } @judged;
     my $dinfo  = $da ? $da->{dinfo} : ( $dany ? $dany->{dinfo} : { active => 0, stores => {}, msg => '' } );
     my $dnote    = $dinfo->{msg};
+    # $sidenote: { head => text, points => [ [ lead, text ], ... ] }
+    my $sidenote;
+    if ( @reached && !length $dnote )
+    {
+      my ($side) = grep { !$_->{reached} && length( $_->{dinfo}{msg} // '' ) && length( $_->{dinfo}{cn} // '' ) } @results;
+      if ($side)
+      {
+        my $root = $side->{dinfo}{cn};
+        my %an   = map { $_->{anchor_cn} => 1 } grep { length( $_->{anchor_cn} // '' ) } @reached;
+        my $an   = join( ' / ', map { qq{"$_"} } sort keys %an );
+        my ($x)  = map { $_->{cross} } grep { $_->{cross} } @reached;
+        my $msg  = $side->{dinfo}{msg}
+                 . ( $side->{dinfo}{builtin}
+                     ? qq{ (built-in distrust date, as of $CT_DISTRUST_ASOF; prime chrome_distrust.tsv for the authoritative value)} : '' );
+        if ($x)
+        {
+          my $xn  = ( defined $x->{idx} ? "certificate #$x->{idx}" : 'the certificate' ) . qq{ "$x->{cn}"};
+          my $xi  = length( $x->{issuer_cn} // '' ) ? qq{"$x->{issuer_cn}"} : 'another CA';
+          my $xs  = defined $x->{idx} ? "certificate #$x->{idx}" : 'the cross-certificate';
+          $sidenote = {
+            head   => 'The input contains a cross-certificate. Browsers ignore it and the chain above it.',
+            points => [
+              [ 'The chain as supplied',
+                ucfirst($xn) . qq{ is not the self-signed root of that name. It is a cross-certificate issued by $xi, }
+                . qq{so the supplied chain (completed from the CA cache where needed) ends at "$root".} ],
+              [ 'What a browser does',
+                qq{It has the self-signed root $an in its own store, ends the chain there and ignores $xs and }
+                . q{everything above it. The rows above say where each store ends.} ],
+              [ 'Who uses the supplied chain',
+                qq{Only a client that does not have the self-signed root $an. On that path this applies: $msg.} ],
+              [ 'What to do',
+                qq{Nothing for current browsers. Keep $xs in the bundle if clients without the self-signed root }
+                . q{have to be served; otherwise it can be left out.} ],
+            ] };
+        }
+        else
+        {
+          $sidenote = {
+            head   => qq{The certificates in the input lead on to "$root". The stores above do not use that path.},
+            points => [
+              [ 'The chain as supplied',
+                qq{Completed from the CA cache where needed, the certificates in the input lead on to "$root".} ],
+              [ 'What the stores do',
+                q{Each store that trusts this certificate ends the chain at a root of its own}
+                . ( length $an ? " ($an)" : '' ) . q{ and ignores what the input holds above it. The rows above say }
+                . q{where each store ends.} ],
+              [ 'Who uses the supplied chain',
+                qq{Only a client that does not have that root. On that path this applies: $msg.} ],
+            ] };
+        }
+      }
+    }
     # Provenance: when the verdict used the built-in fallback date rather than the
     # primed chrome_distrust.tsv, say so (a stale fallback must not pass silently).
     $dnote .= qq{ (built-in distrust date, as of $CT_DISTRUST_ASOF; prime chrome_distrust.tsv for the authoritative value)}
@@ -23269,7 +31700,7 @@ sub trust_section
         next unless $r->{reached} && $r->{chain} && @{ $r->{chain} };
         $roots_seen{ _fp( $r->{chain}[-1] ) } = 1;
       }
-      my $has_distrust_path = grep { length( $_->{dinfo}{msg} // '' ) } @results;
+      my $has_distrust_path = grep { length( $_->{dinfo}{msg} // '' ) } @judged;
       $forknote = 'This certificate has more than one trust path, ending at '
                 . 'different roots (see the chain diagram), and their browser-trust '
                 . 'status differs. Which result a client gets depends on the path it '
@@ -23314,11 +31745,30 @@ sub trust_section
                     : ( $r->{dinfo}{active} && $r->{dinfo}{stores}{ $r->{key} } ) ? 'distrusted'
                     :                    'trusted';
       my $extra = ( $text eq 'REJECTED' ) ? qq{ <span class="rev-detail">&mdash; path invalid</span>} : '';
+      # the anchor this store's path ends at (not for a chain-wide EXPIRED etc.)
+      # Where a client with this store really ends the chain - not always where
+      # the list of certificates above ends: a store that has a root with the key
+      # of a cross-certificate in the input stops at its root and ignores the
+      # cross-certificate and what is above it. (Not for a chain-wide EXPIRED.)
+      $r->{anchor_txt} = '';
+      if ( !length $validity && $r->{reached} && length( $r->{anchor_cn} // '' ) )
+      {
+        my $x  = $r->{cross};
+        my $xn = $x ? ( defined $x->{idx} ? "cross-certificate #$x->{idx}" : 'the cross-certificate of that name' ) : '';
+        my $how = $r->{anchor_key}
+                ? qq{chain ends at "$r->{anchor_cn}" of the input: this store has a root with its key}
+                : qq{chain ends at this store's own root "$r->{anchor_cn}"}
+                  . ( $x ? qq{; $xn in the input and the chain above it are ignored} : '' );
+        # for the PDF table: short, the column is narrow
+        $r->{anchor_txt} = $r->{anchor_cn}
+                         . ( $r->{anchor_key} ? ' (by key)' : $x ? ' (own root; skips #' . ( $x->{idx} // '?' ) . '+)' : ' (own root)' );
+        $extra .= qq{<br><span class="rev-detail">} . esc($how) . qq{</span>};
+      }
       $rows .= row( esc( $r->{label} ),
           qq{<span class="$cl">} . esc($text) . qq{</span>} . $extra );
     }
     # capture a plain-text model of this table for the PDF report (report_pdf)
-    @PDF_TRUST_ROWS = map { [ $_->{label}, $_->{verdict} // 'UNKNOWN' ] } @results;
+    @PDF_TRUST_ROWS = map { [ $_->{label}, $_->{verdict} // 'UNKNOWN', $_->{anchor_txt} // '' ] } @results;
     my $notes = '';
     $notes .= qq{<div class="conv-caution">Chain validity: } . esc($validity) . qq{.</div>}
         if length $validity;
@@ -23328,6 +31778,18 @@ sub trust_section
         if length $mpnote;
     $notes .= qq{<div class="conv-caution">&#9888; } . esc($forknote) . qq{</div>}
         if length $forknote;
+    $notes .= qq{<div class="conv-caution conv-caution--warn"><strong>&#9888; } . esc( $sidenote->{head} ) . qq{</strong><ul>}
+            . join( '', map { '<li><strong>' . esc( $_->[0] ) . ':</strong> ' . esc( $_->[1] ) . '</li>' } @{ $sidenote->{points} } )
+            . qq{</ul></div>}
+        if $sidenote;
+    # the same notes for the PDF report, as [ text, 'bad' | 'info' ]
+    @PDF_TRUST_NOTES = (
+        ( length $validity ? [ "Chain validity: $validity.", 'bad' ] : () ),
+        ( length $dnote    ? [ "Browser distrust: $dnote.",  'bad' ] : () ),
+        ( length $mpnote   ? [ $mpnote,   'bad' ]  : () ),
+        ( length $forknote ? [ $forknote, 'bad' ]  : () ),
+        ( $sidenote ? ( [ $sidenote->{head}, 'warn' ],
+                        map { [ "- $_->[0]: $_->[1]", 'warn' ] } @{ $sidenote->{points} } ) : () ) );
 
     # Path validation (RFC 5280): one panel per leaf over the path that was built.
     # Prefer a failing result (so a rejection is explained); else the passing one.
@@ -23587,6 +32049,17 @@ if ( defined $query->param('p_jwk')
      || _norm_tool( scalar $query->param('tool') ) eq 'jwk' )
 { jwk_decode_page($query); %CRL_MEM = (); exit 0; }
 
+# JWT / JWS decoder tile (?tool=jwt or a p_jwt submission). Own page, own exit.
+if ( defined $query->param('p_jwt')
+     || _norm_tool( scalar $query->param('tool') ) eq 'jwt' )
+{ jwt_decode_page($query); %CRL_MEM = (); exit 0; }
+
+# OpenPGP keys & signatures tile (?tool=pgp or a p_pgp submission). Own page,
+# own exit.
+if ( defined $query->param('p_pgp')
+     || _norm_tool( scalar $query->param('tool') ) eq 'pgp' )
+{ pgp_decode_page($query); %CRL_MEM = (); exit 0; }
+
 # SSH Key-tools: a generate or convert submission renders its own results page
 # (with the download panel) and exits. The empty ?tool=sshkey form is rendered
 # by the shared tool-page frame via _form_sshkey, like the other tile forms.
@@ -23686,15 +32159,11 @@ if ( defined $pfx_name && length $pfx_name )
   {
     print qq{<div class="cert-error">PKCS#12 / PFX files are only processed over }
         . qq{HTTPS. This connection is not secure.</div>\n};
-    print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
-        . esc($ProgName) . qq{">New query</a></p>\n};
   }
   elsif ( !$HAVE_PKCS12 )
   {
     print qq{<div class="cert-error">PKCS#12 decoding unavailable &ndash; Perl }
         . qq{module <code>Crypt::OpenSSL::PKCS12</code> is not installed.</div>\n};
-    print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
-        . esc($ProgName) . qq{">New query</a></p>\n};
   }
   else
   {
@@ -23707,8 +32176,6 @@ if ( defined $pfx_name && length $pfx_name )
     {
       print qq{<div class="cert-error">The uploaded file is empty or could not be }
           . qq{read.</div>\n};
-      print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
-          . esc($ProgName) . qq{">New query</a></p>\n};
     }
     else
     {
@@ -23767,8 +32234,6 @@ elsif ( length( $query->param('p_jks') // '' ) )
     print qq{<div class="cert-error">Java KeyStore import is unavailable &ndash; }
         . qq{neither <code>keytool</code> (set <code>\$KEYTOOL</code>) nor the }
         . qq{pure-Perl engine (CryptX) is available.</div>\n};
-    print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
-        . esc($ProgName) . qq{">New query</a></p>\n};
   }
   elsif ( !is_https($query) )
   {
@@ -23777,8 +32242,6 @@ elsif ( length( $query->param('p_jks') // '' ) )
     print qq{<div class="cert-error">A keystore and its store password must be }
         . qq{sent over HTTPS. This connection is not secure, so the keystore was }
         . qq{not processed.</div>\n};
-    print qq{<p class="action-row"><a class="btn" href="/cgi-bin/}
-        . esc($ProgName) . qq{">New query</a></p>\n};
   }
   else
   {
@@ -23893,17 +32356,24 @@ elsif ( length( $query->param('p_host') // '' ) )
   # "Check a live server": fetch and decode a live server's chain.          #
   #-----------------------------------------------------------------------#
   page_head( $query, no_store => 1 );
-  print _result_header( $query, 'Check a live server' );
+  # Three kinds of answer, as in the other tools: the tool cannot run here (an
+  # error banner, no form), the input was refused or the server could not be
+  # reached (the form again, prefilled, with an error banner and no "New query"
+  # - the form is on the page), or a result page with its header and both
+  # buttons at the top and at the bottom.
+  my $foot_new = 1;
 
   if ( !$ENABLE_ONLINE_CHECK )
   {
-    print qq{<div class="cert-error">The online certificate check is disabled on }
-        . qq{this server (<code>\$ENABLE_ONLINE_CHECK</code> is off).</div>\n};
+    print _tool_topnav( $query, 'online' );
+    print page_banner( 'error', '&#9888; The online certificate check is disabled on '
+        . 'this server (<code>$ENABLE_ONLINE_CHECK</code> is off).' );
   }
   elsif ( !$HAVE_OPENSSL )
   {
-    print qq{<div class="cert-error">The online check needs the <code>openssl</code> }
-        . qq{binary, which was not found.</div>\n};
+    print _tool_topnav( $query, 'online' );
+    print page_banner( 'error', '&#9888; The online check needs the <code>openssl</code> '
+        . 'binary, which was not found.' );
   }
   elsif ( !_same_origin_post($query) )
   {
@@ -23911,7 +32381,9 @@ elsif ( length( $query->param('p_host') // '' ) )
     # runs only for a same-origin POST (the form submits POST). A cross-origin
     # request, or a GET carrying ?p_host=..., just re-shows the form - the server
     # never connects out on someone else's behalf.
+    print _tool_topnav( $query, 'online' );
     _form_online($query);
+    $foot_new = 0;
   }
   else
   {
@@ -23938,8 +32410,10 @@ elsif ( length( $query->param('p_host') // '' ) )
 
     if ( defined $perr )
     {
-      print qq{<div class="cert-error">} . esc($perr) . qq{</div>\n};
+      print _tool_topnav( $query, 'online' );
+      print page_banner( 'error', '&#9888; ' . esc( ucfirst $perr ) );
       _form_online($query);   # re-show the form, prefilled, so input isn't lost
+      $foot_new = 0;
     }
     else
     {
@@ -23952,12 +32426,14 @@ elsif ( length( $query->param('p_host') // '' ) )
           if $info && defined $info->{fetch_time} && $info->{fetch_time} > 0;
       if ( defined $err )
       {
-        print qq{<div class="cert-error">}
-            . esc("Could not fetch $host:$port") . qq{ &ndash; } . esc($err) . qq{</div>\n};
+        print _tool_topnav( $query, 'online' );
+        print page_banner( 'error', '&#9888; ' . esc("Could not fetch $host:$port") . ' &ndash; ' . esc($err) );
         _form_online($query);   # re-show the form, prefilled, so input isn't lost
+        $foot_new = 0;
       }
       else
       {
+        print _result_header( $query, 'Check a live server' );
         print intercept_banner($ders);           # red banner if a proxy-minted cert
         $CHECK_HOST = $host;                     # drive the per-cert hostname match
         _pdf_rows_reset();                       # fresh for this online check
@@ -24065,7 +32541,7 @@ elsif ( length( $query->param('p_host') // '' ) )
     }
   }
 
-  page_foot( $query, new_query => 1 );
+  page_foot( $query, new_query => $foot_new );
 }
 elsif ( defined $cert_in && length $cert_in )
 {
@@ -24075,9 +32551,12 @@ elsif ( defined $cert_in && length $cert_in )
   my $do_crl     = _net_crl_wanted($query);
   my $password   = $query->param('p_pass');
   my $https      = is_https($query);
-  my @blocks     = extract_blocks($cert_in);       # certificates + CSRs
+  my @blocks     = extract_blocks($cert_in);       # certificates + CSRs (+ TRUSTED CERTIFICATE)
   my @key_blocks = extract_key_blocks($cert_in);   # private keys
   my @crl_blocks = extract_crl_blocks($cert_in);   # X.509 CRLs
+  my @pub_blocks = extract_pubkey_blocks($cert_in);   # PUBLIC KEY / RSA PUBLIC KEY
+  my @par_blocks = extract_param_blocks($cert_in);    # DH / X9.42 DH / EC PARAMETERS
+  my @ocsp_blocks = extract_ocsp_blocks($cert_in);    # OCSP RESPONSE
 
   # no-store header whenever private-key material is involved
   page_head( $query, no_store => ( @key_blocks ? 1 : 0 ) );
@@ -24102,30 +32581,57 @@ elsif ( defined $cert_in && length $cert_in )
   # chain sort. Refuse the whole request rather than decode a flood.
   my $too_many = 0;
   {
-    my $n = scalar(@blocks) + scalar(@key_blocks) + scalar(@crl_blocks);
+    my $n = scalar(@blocks) + scalar(@key_blocks) + scalar(@crl_blocks)
+          + scalar(@pub_blocks) + scalar(@par_blocks) + scalar(@ocsp_blocks);
     if ( $MAX_BLOCKS > 0 && $n > $MAX_BLOCKS )
     {
       $too_many = 1;
-      @blocks = @key_blocks = @crl_blocks = ();
+      @blocks = @key_blocks = @crl_blocks = @pub_blocks = @par_blocks = @ocsp_blocks = ();
       print qq{<div class="cert-error">Too many PEM blocks in the input }
           . qq{($n found; the limit is $MAX_BLOCKS per request). Please split }
           . qq{the input and submit fewer certificates at a time.</div>\n};
     }
   }
 
-  if ( !$too_many && !@blocks && !@key_blocks && !@crl_blocks )
+  my $nothing = !@blocks && !@key_blocks && !@crl_blocks && !@pub_blocks && !@par_blocks && !@ocsp_blocks;
+  if ( !$too_many && $nothing )
   {
     # Friendly hint for the common "wrong ecosystem" paste: an OpenSSH key is not
     # X.509, so it never matches a PEM/DER extractor and would otherwise get only
     # the generic "no PEM block" notice.
     if ( _looks_like_ssh_key($cert_in) )
     {
+      # like the OpenPGP / JWT / JWK hints: point to the tile when it is there
+      # (SSH Key-tools is HTTPS-only and needs CryptX), else say what to do
       print qq{<div class="login-notice">This looks like an }
-          . qq{<strong>OpenSSH</strong> key, which this tool does not decode. It }
-          . qq{handles X.509 / PKI formats &ndash; certificates, PKCS#10 CSRs, }
-          . qq{X.509 CRLs and PKCS#1/PKCS#8 private keys &ndash; not SSH keys. If }
-          . qq{you need the key in a PKCS#8 / PEM form, convert it first with }
-          . qq{<code>ssh-keygen</code>.</div>\n};
+          . qq{<strong>OpenSSH</strong> key. }
+          . ( ( $https && _ssh_have() )
+              ? qq{Use the <a href="} . _tool_url('sshkey') . qq{">SSH Key-tools</a> tile to inspect or convert it }
+              : qq{The SSH Key-tools are not available here }
+                . ( $https ? '' : '(they are offered over HTTPS only) ' )
+            )
+          . qq{&ndash; this box decodes PEM/DER X.509 objects. To get the key in a PKCS#8 / PEM form, }
+          . qq{convert it with <code>ssh-keygen</code>.</div>\n};
+    }
+    elsif ( _looks_like_pgp($cert_in) )
+    {
+      print qq{<div class="login-notice">This looks like an }
+          . qq{<strong>OpenPGP</strong> (GnuPG / PGP) key. }
+          . ( _pgp_have()
+              ? qq{Use the <a href="} . _tool_url('pgp') . qq{">OpenPGP keys &amp; signatures</a> tile to inspect it }
+              : qq{The OpenPGP tool is not enabled on this server }
+            )
+          . qq{&ndash; this box decodes PEM/DER X.509 objects.</div>\n};
+    }
+    elsif ( _looks_like_jwt($cert_in) )
+    {
+      print qq{<div class="login-notice">This looks like a }
+          . qq{<strong>JWT / JWS</strong> (JSON Web Token). }
+          . ( _jwt_have()
+              ? qq{Use the <a href="} . _tool_url('jwt') . qq{">JWT / JWS decoder</a> tile to inspect it }
+              : qq{The JWT / JWS decoder is not enabled on this server }
+            )
+          . qq{&ndash; this box decodes PEM/DER X.509 objects.</div>\n};
     }
     elsif ( $HAVE_JSON && _looks_like_jwk($cert_in) )
     {
@@ -24139,17 +32645,24 @@ elsif ( defined $cert_in && length $cert_in )
       print qq{<div class="login-notice">No PEM block found in the input. }
           . qq{A block must be delimited by }
           . qq{<code>-----BEGIN CERTIFICATE-----</code>, }
+          . qq{<code>-----BEGIN TRUSTED CERTIFICATE-----</code>, }
           . qq{<code>-----BEGIN CERTIFICATE REQUEST-----</code>, }
-          . qq{<code>-----BEGIN X509 CRL-----</code> or }
-          . qq{<code>-----BEGIN PRIVATE KEY-----</code> and the matching }
-          . qq{<code>END</code> marker.</div>\n};
+          . qq{<code>-----BEGIN X509 CRL-----</code>, }
+          . qq{<code>-----BEGIN PRIVATE KEY-----</code>, }
+          . qq{<code>-----BEGIN PUBLIC KEY-----</code>, }
+          . qq{<code>-----BEGIN DH PARAMETERS-----</code>, }
+          . qq{<code>-----BEGIN EC PARAMETERS-----</code> or }
+          . qq{<code>-----BEGIN OCSP RESPONSE-----</code> and the matching }
+          . qq{<code>END</code> marker. A binary DER file (certificate, CRL, key, }
+          . qq{parameters or OCSP response) can be uploaded as a file.</div>\n};
     }
   }
   my @cert_meta;
   _pdf_rows_reset();   # fresh for this decode
-  if ( @blocks || @key_blocks || @crl_blocks )
+  if ( !$nothing )
   {
-    my $count = scalar(@blocks) + scalar(@key_blocks) + scalar(@crl_blocks);
+    my $count = scalar(@blocks) + scalar(@key_blocks) + scalar(@crl_blocks)
+              + scalar(@pub_blocks) + scalar(@par_blocks) + scalar(@ocsp_blocks);
     if ( $REQ_TOOL eq 'cisco' )
     {
       my $nc = scalar(@blocks);
@@ -24237,17 +32750,33 @@ elsif ( defined $cert_in && length $cert_in )
       }
     }
 
+    # --- public keys (not HTTPS-gated: public material only) ---
+    my $pub_n = 0;
+    print decode_pubkey( $_->[0], $_->[1], ++$pub_n ) for @pub_blocks;
+
+    # --- DH / EC parameters ---
+    my ( $dh_n, $ec_n ) = ( 0, 0 );
+    for my $pb ( @par_blocks )
+    {
+      print $pb->[0] =~ /^EC/ ? decode_ecparams( $pb->[1], ++$ec_n )
+                              : decode_dhparams( $pb->[0], $pb->[1], ++$dh_n );
+    }
+
     # --- CRLs ---
     my $crl_n = 0;
     for my $cpem ( @crl_blocks )
     {
       print decode_crl( $cpem, ++$crl_n );
     }
+
+    # --- OCSP responses: matched against, and verified with, the certificates above ---
+    my $ocsp_n = 0;
+    print decode_ocsp_resp( $_, ++$ocsp_n, \@cert_meta ) for @ocsp_blocks;
   }
 
-  # Key / request match: do the pasted certificate, key and/or CSR share a
-  # public key? (Shown only when at least two of those kinds are present.)
-  print match_check_section( \@blocks, \@key_blocks, $https ) unless $too_many;
+  # Key / request match: do the pasted certificate, key, public key and/or CSR
+  # share a public key? (Shown only when at least two of those kinds are present.)
+  print match_check_section( \@blocks, \@key_blocks, $https, \@pub_blocks ) unless $too_many;
 
   # @cert_meta already holds the input + cache-completed certificates in chain
   # order (decoded above), so no second completion pass is needed here.

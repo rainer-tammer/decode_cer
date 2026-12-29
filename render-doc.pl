@@ -1,4 +1,28 @@
 #!/usr/bin/perl
+#------------------------------------------------------------------------------#
+# Author : Rainer Tammer                                                       #
+# e-mail : tammer@tammer.net                                                   #
+# File   : render-doc.pl                                                       #
+# Purpose: - render a Markdown document to a self-contained HTML page          #
+#          - write a plain-text (ASCII) rendering next to it                   #
+# See CHANGELOG.md for the release history.                                    #
+#                                                                              #
+# Copyright (C) 2026 by Rainer Tammer.                                         #
+#                                                                              #
+# This program is free software: you can redistribute it and/or modify it      #
+# under the terms of the GNU General Public License as published by the Free   #
+# Software Foundation, either version 3 of the License, or (at your option)    #
+# any later version.                                                           #
+#                                                                              #
+# This program is distributed in the hope that it will be useful, but WITHOUT  #
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or        #
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for    #
+# more details.                                                                #
+#                                                                              #
+# You should have received a copy of the GNU General Public License along with #
+# this program.  If not, see <https://www.gnu.org/licenses/>.                  #
+#------------------------------------------------------------------------------#
+
 # render-doc.pl -- render a Markdown document to HTML and plain text (ASCII).
 #
 # Perl port of render-doc.py. Core modules only (Text::Wrap); runs on modern
@@ -13,9 +37,6 @@
 # --version sets the sidebar/hero version (otherwise read from $VERSION in a
 # sibling decode_cer.mpl). --brand sets the name shown
 # in the sidebar, mobile bar and footer (default 'perlmods').
-#
-# Copyright (C) 2026  Rainer Tammer
-# Licensed under the GNU GPL v3 or later (see the LICENSE file).
 
 use strict;
 use warnings;
@@ -41,6 +62,14 @@ our $FAVICON_LINK = do {
 };
 
 # ---- HTML escaping (matches Python html.escape(quote=True)) ---------------
+
+#------------------------------------------------------------------------------#
+# function name: esc()                                                         #
+#                                                                              #
+# HTML-escape a string like Python's html.escape(quote=True), but leave an     #
+# existing HTML entity intact, so that &ndash; written in the Markdown stays   #
+# an en dash.                                                                  #
+#------------------------------------------------------------------------------#
 sub esc {
     my $s = shift;
     $s = '' unless defined $s;
@@ -71,6 +100,11 @@ while (@av) {
 }
 @ARGV = @rest;
 
+#------------------------------------------------------------------------------#
+# function name: usage()                                                       #
+#                                                                              #
+# Print an error and the usage line to STDERR and exit 2.                      #
+#------------------------------------------------------------------------------#
 sub usage {
     my $msg = shift;
     print STDERR
@@ -80,6 +114,11 @@ sub usage {
     exit 2;
 }
 
+#------------------------------------------------------------------------------#
+# function name: help()                                                        #
+#                                                                              #
+# Print the help text and exit 0.                                              #
+#------------------------------------------------------------------------------#
 sub help {
     print
       "render-doc.pl -- render a Markdown document to HTML and plain text (ASCII).\n\n",
@@ -112,6 +151,12 @@ usage("input file not found: $README_IN") unless -e $README_IN;
 my $BRAND = (defined $CLI_BRAND && $CLI_BRAND ne '') ? $CLI_BRAND : 'perlmods';
 
 # ---- UTF-8 file I/O -------------------------------------------------------
+
+#------------------------------------------------------------------------------#
+# function name: slurp()                                                       #
+#                                                                              #
+# Read a whole file as UTF-8; dies when it cannot be opened.                   #
+#------------------------------------------------------------------------------#
 sub slurp {
     my $p = shift;
     open my $fh, '<:encoding(UTF-8)', $p or die "render-doc.pl: cannot open $p: $!\n";
@@ -120,6 +165,12 @@ sub slurp {
     close $fh;
     return defined $d ? $d : '';
 }
+
+#------------------------------------------------------------------------------#
+# function name: spew()                                                        #
+#                                                                              #
+# Write a string to a file as UTF-8; dies when it cannot be written.           #
+#------------------------------------------------------------------------------#
 sub spew {
     my ($p, $data) = @_;
     open my $fh, '>:encoding(UTF-8)', $p or die "render-doc.pl: cannot write $p: $!\n";
@@ -428,6 +479,8 @@ my $STYLE = <<'CSS';
     border-bottom:1px solid var(--border);
   }
   section:last-of-type{border-bottom:none;}
+  /* the part of the intro below the hero: no kicker, no heading, less air */
+  section.doc-intro{padding:30px 0 6px;}
 
   .section-kicker{
     font-family:var(--font-mono);
@@ -680,7 +733,21 @@ CSS
 my $style = $STYLE;
 
 # ---- basename + license detection ----------------------------------------
+
+#------------------------------------------------------------------------------#
+# function name: bname()                                                       #
+#                                                                              #
+# File-name part of a path.                                                    #
+#------------------------------------------------------------------------------#
 sub bname { my $p = shift; $p =~ s{.*/}{}; return $p; }
+
+#------------------------------------------------------------------------------#
+# function name: looks_like_license()                                          #
+#                                                                              #
+# True when the input is a licence text rather than a document: a file named   #
+# LICENSE* without an extension, or any file that is not .md, .markdown, .html #
+# or .htm.                                                                     #
+#------------------------------------------------------------------------------#
 sub looks_like_license {
     my $path = shift;
     my $base = bname($path);
@@ -739,6 +806,14 @@ my @ASCII_ENT = (
   ['&lt;','<'], ['&gt;','>'], ['&quot;','"'],
   ['&#39;',"'"], ['&apos;',"'"], ['&amp;','&'],
 );
+
+#------------------------------------------------------------------------------#
+# function name: ascii_inline()                                                #
+#                                                                              #
+# Inline Markdown -> plain text for the text twin: code-span backticks, image  #
+# and link markup are removed; a link to another page keeps its URL in         #
+# parentheses.                                                                 #
+#------------------------------------------------------------------------------#
 sub ascii_inline {
     my $s = shift;
     $s = '' unless defined $s;
@@ -752,6 +827,12 @@ sub ascii_inline {
     return $s;
 }
 
+#------------------------------------------------------------------------------#
+# function name: _is_block_start()                                             #
+#                                                                              #
+# True when a line starts a Markdown block (code fence, heading, list item,    #
+# numbered item, quote or horizontal rule), which ends the current paragraph.  #
+#------------------------------------------------------------------------------#
 sub _is_block_start {
     my $s = shift;
     return 1 if $s =~ /^(```|\#{1,6}\s|\s*[-*]\s|\s*\d+\.\s|>\s)/;
@@ -760,6 +841,13 @@ sub _is_block_start {
 }
 
 # ---- Markdown -> plain text (ASCII), used for every document --------------
+
+#------------------------------------------------------------------------------#
+# function name: md_to_text()                                                  #
+#                                                                              #
+# Render Markdown as plain ASCII text wrapped at $width columns (default 80):  #
+# the plain-text twin written next to each HTML file.                          #
+#------------------------------------------------------------------------------#
 sub md_to_text {
     my ($md, $width) = @_;
     $width = 80 unless defined $width;
@@ -971,13 +1059,22 @@ sub md_to_text {
     return $text . "\n";
 }
 
+#------------------------------------------------------------------------------#
+# function name: _strip_pipes()                                                #
+#                                                                              #
+# Trim a Markdown table row and remove its leading and trailing pipe.          #
+#------------------------------------------------------------------------------#
 sub _strip_pipes { my $s = shift; $s =~ s/^\s+//; $s =~ s/\s+$//; $s =~ s/^\|//; $s =~ s/\|$//; return $s; }
 
-# Split one markdown table row (already _strip_pipes'd) into cells. A '|' only
-# separates columns when it is NOT inside an inline `code span` and NOT
-# backslash-escaped (\|), so a cell may legitimately contain a literal pipe -
-# e.g. the footer example "decode_cer vX.Y.Z | openssl vX.Y.Z" - without
-# spilling into a phantom extra column. A naive split /\|/ cannot do this.
+#------------------------------------------------------------------------------#
+# function name: _split_row()                                                  #
+#                                                                              #
+# Split one markdown table row (already _strip_pipes'd) into cells. A '|' only #
+# separates columns when it is NOT inside an inline `code span` and NOT        #
+# backslash-escaped (\|), so a cell may legitimately contain a literal pipe -  #
+# e.g. the footer example "decode_cer vX.Y.Z | openssl vX.Y.Z" - without       #
+# spilling into a phantom extra column. A naive split /\|/ cannot do this.     #
+#------------------------------------------------------------------------------#
 sub _split_row {
     my $s = shift;
     my @cells;
@@ -993,6 +1090,12 @@ sub _split_row {
     push @cells, $buf;
     return @cells;
 }
+
+#------------------------------------------------------------------------------#
+# function name: _ljust()                                                      #
+#                                                                              #
+# Left-justify a string to $w columns with spaces.                             #
+#------------------------------------------------------------------------------#
 sub _ljust { my ($s,$w) = @_; $s = '' unless defined $s; return $s . (' ' x ($w - length($s) > 0 ? $w - length($s) : 0)); }
 
 # ---- split README into top-level (##) sections ---------------------------
@@ -1015,6 +1118,13 @@ if (defined $cur_title) { push @sections, [ $cur_title, [@cur_body] ]; }
 else { @intro = @cur_body; }
 
 # ---- GitHub-compatible heading slug --------------------------------------
+
+#------------------------------------------------------------------------------#
+# function name: slug()                                                        #
+#                                                                              #
+# GitHub-compatible anchor for a heading: lower case, punctuation removed,     #
+# spaces turned into hyphens.                                                  #
+#------------------------------------------------------------------------------#
 sub slug {
     my $t = shift;
     $t = lc $t;
@@ -1024,9 +1134,15 @@ sub slug {
 }
 
 # ---- railroad (syntax) diagram SVG loader --------------------------------
-# A ```railroad fence names a pre-generated, self-styled SVG committed under
-# tools/syntax-cache/<name>.svg (built by tools/gen-syntax-diagrams.py). Returns
-# the SVG text, or '' if none is cached (render falls back to a text placeholder).
+
+#------------------------------------------------------------------------------#
+# function name: railroad_svg()                                                #
+#                                                                              #
+# A ```railroad fence names a pre-generated, self-styled SVG committed under   #
+# tools/syntax-cache/<name>.svg (built by tools/gen-syntax-diagrams.py).       #
+# Returns the SVG text, or '' if none is cached (render falls back to a text   #
+# placeholder).                                                                #
+#------------------------------------------------------------------------------#
 sub railroad_svg {
     my ($name) = @_;
     (my $safe = defined $name ? $name : '') =~ s/[^A-Za-z0-9_.-]//g;
@@ -1039,6 +1155,13 @@ sub railroad_svg {
 }
 
 # ---- inline markdown -> HTML ---------------------------------------------
+
+#------------------------------------------------------------------------------#
+# function name: inline()                                                      #
+#                                                                              #
+# Inline Markdown -> HTML: code spans, links, images, bold and italics; all    #
+# other text is HTML-escaped.                                                  #
+#------------------------------------------------------------------------------#
 sub inline {
     my $text = shift;
     $text = '' unless defined $text;
@@ -1081,6 +1204,15 @@ sub inline {
 
 # ---- block renderer: body lines -> HTML ----------------------------------
 my $uses_mermaid = 0;
+
+#------------------------------------------------------------------------------#
+# function name: render_body()                                                 #
+#                                                                              #
+# Render the Markdown lines of one section as HTML: headings, paragraphs,      #
+# nested lists, tables, block quotes, rules and fenced code. A mermaid fence   #
+# becomes a diagram block (and loads the mermaid script), a railroad fence the #
+# cached SVG.                                                                  #
+#------------------------------------------------------------------------------#
 sub render_body {
     my $body = shift;
     my @out;
@@ -1265,6 +1397,13 @@ sub render_body {
 }
 
 # ---- sidebar nav from document structure ---------------------------------
+
+#------------------------------------------------------------------------------#
+# function name: nav_html()                                                    #
+#                                                                              #
+# Sidebar navigation built from the document's sections and their              #
+# sub-headings.                                                                #
+#------------------------------------------------------------------------------#
 sub nav_html {
     my @parts;
     for my $s (@sections) {
@@ -1303,15 +1442,46 @@ my @sec_html;
 # ---- hero: title / eyebrow / lede from the intro --------------------------
 my $h1 = '';
 my @lede_lines;
-for my $ln (@intro) {
-    if ($h1 eq '' && $ln =~ /^# (.*)$/) { $h1 = $1; $h1 =~ s/^\s+//; $h1 =~ s/\s+$//; next; }
+my $lede_end = -1;                 # index in @intro of the last line the hero used
+for my $i (0 .. $#intro) {
+    my $ln = $intro[$i];
+    if ($h1 eq '' && $ln =~ /^# (.*)$/) { $h1 = $1; $h1 =~ s/^\s+//; $h1 =~ s/\s+$//; $lede_end = $i; next; }
     if ($h1 ne '') {
-        if ($ln =~ /^\s*$/) { last if @lede_lines; next; }
+        if ($ln =~ /^\s*$/) { last if @lede_lines; $lede_end = $i; next; }
         last if $ln =~ /^#/;
         (my $t = $ln) =~ s/^\s+//; $t =~ s/\s+$//;
         push @lede_lines, $t;
+        $lede_end = $i;
     }
 }
+
+# ---- the rest of the intro --------------------------------------------------
+# The hero takes the title and the first paragraph. Whatever else stands before
+# the first "##" heading - further paragraphs, a note in a blockquote, a list, a
+# code block - belongs to the document and is rendered at the top of the
+# content, ahead of the numbered sections. (It used to be left out of the HTML;
+# the plain-text rendering always had it.) Two things are not repeated there:
+# a one-line "Author: ..." paragraph, which the page footer already carries,
+# and a horizontal rule that only separates the intro from the first section.
+my @intro_rest = @intro[ $lede_end + 1 .. $#intro ];
+{
+    my @keep; my @para;
+    my $flush = sub {
+        push @keep, @para unless @para == 1 && $para[0] =~ /^\s*Author:\s/;
+        @para = ();
+    };
+    for my $ln (@intro_rest) {
+        if ($ln =~ /^\s*$/) { $flush->(); push @keep, $ln; }
+        else                { push @para, $ln; }
+    }
+    $flush->();
+    @intro_rest = @keep;
+    pop   @intro_rest while @intro_rest && $intro_rest[-1] =~ /^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})?\s*$/;
+    shift @intro_rest while @intro_rest && $intro_rest[0]  =~ /^\s*$/;
+}
+my $intro_html = (grep { /\S/ } @intro_rest)
+    ? "<section class=\"doc-intro\">\n" . render_body(\@intro_rest) . "\n</section>\n"
+    : '';
 my $is_app_doc = ($h1 =~ /^fetchconfig-web/i) ? 1 : 0;
 my ($hero_title_plain, $eyebrow);
 if ($is_app_doc) {
@@ -1329,6 +1499,13 @@ my $lede = @lede_lines ? inline(join(' ', @lede_lines))
          : "A Perl tool.";
 
 # ---- version string (CLI --version, or $VERSION from sibling decode_cer.mpl) --
+
+#------------------------------------------------------------------------------#
+# function name: script_version()                                              #
+#                                                                              #
+# $VERSION read from the decode_cer.mpl next to this script, or '?' when it    #
+# cannot be read. Used when no --version is given.                             #
+#------------------------------------------------------------------------------#
 sub script_version {
     require File::Basename; require File::Spec;
     my $dir = File::Basename::dirname(File::Spec->rel2abs(__FILE__));
@@ -1435,6 +1612,7 @@ $nav
 
     <div class="content">
 
+$intro_html
 $sections_html
 
     </div>

@@ -4,7 +4,8 @@ A self-contained Apache/Perl **certificate toolbox**: decode, inspect, match,
 convert and validate X.509 certificates, PKCS#10 CSRs, CRLs and RSA/EC/DSA keys
 — open PKCS#12 and Java keystores, verify a chain's trust across every root
 store, look up revocation via CRL and OCSP, fetch a live server's chain, and
-inspect JSON Web Keys (JWK / JWKS) — all on one page.
+inspect JSON Web Keys and Tokens (JWK / JWKS / JWT) and OpenPGP keys and
+signatures — all on one page.
 
 Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
 
@@ -151,8 +152,9 @@ per-verdict rules and the "membership is not a browser verdict" note.
 
 - **Tile-based landing screen.** The home page opens on a responsive grid of
   tool tiles, Decode PEM / DER, Generate CSR, PKCS#12/PFX, Java KeyStore,
-  Check a live server, CMS/PKCS#7, Cisco config, SSH Key-tools, SSH Cert-tools,
-  Trust Store Viewer, Cached CA Viewer, JWK/JWKS and Glossary (only
+  Check a live server, CMS/PKCS#7, Cisco config, SSH Key-tools, SSH cipher test,
+  SSH Cert-tools, Trust Store Viewer, Cached CA Viewer, JWK/JWKS, JWT / JWS,
+  OpenPGP keys & signatures, Reference data and Glossary (only
   the ones the deployment supports are shown), each
   with a short description and a *Run tool* button. Picking a tile opens just
   that tool's form, selected server-side via `?tool=<id>` (no extra client-side
@@ -171,7 +173,9 @@ per-verdict rules and the "membership is not a browser verdict" note.
   text before decoding. Binary DER must be **uploaded as a file** (it cannot be
   pasted into the text box). A passphrase-encrypted PKCS#8 DER private key is
   accepted too: it is wrapped as an `ENCRYPTED PRIVATE KEY` block and decoded
-  with the passphrase field, over HTTPS.
+  with the passphrase field, over HTTPS. A binary OCSP response, public key
+  (SPKI or PKCS#1) or DH / EC parameter file is recognised in Perl and wrapped
+  as its PEM block.
 - The whole request (pasted text + uploaded files) is posted in one body,
   capped by `$MAX_POST` (default **4 MiB**) and decoded server-side in a single
   response: there is no client-side batching, so a very large certificate list
@@ -262,6 +266,29 @@ per-verdict rules and the "membership is not a browser verdict" note.
   verdict against the configured trust store is unchanged. When the leaf carries
   embedded SCTs, the **earliest SCT** is compared against the `SCTNotAfter`
   cutoff for a precise *before/after* verdict.
+- **Where each store really ends the chain.** Every row of the trust table
+  says where a client with that store ends ("chain ends at this store's own
+  root ..."), because that need not be where the list of certificates ends. A
+  bundle can hold a **cross-certificate**: a certificate with the name and key
+  of a new root, issued by an older root (Sectigo's *Public Server
+  Authentication Root R46* issued by *USERTrust RSA*). Read from bottom to top
+  such a bundle leads to the older root, but a browser that has the new root
+  ends there and ignores the cross-certificate and everything above it. The
+  page says so in three places:
+  - the **row** of each store: its own root, and "cross-certificate #n in the
+    input and the chain above it are ignored";
+  - an amber **caution** under the table: the chain as supplied, what a browser
+    does, who uses the supplied chain (with the verdict that applies there,
+    such as Chrome's `SCTNotAfter`), and what to do. The red browser-distrust
+    warning is shown only when a store that trusts the certificate is affected;
+  - the **chain diagram**: the stores' own root is drawn beside the
+    cross-certificate (thick border, with the stores that hold it), the way up
+    from the cross-certificate is dashed and labelled "only for clients without
+    the root", and the text chain lists both paths.
+
+  Both bundles are valid; Sectigo publishes the chain with and without the
+  cross-certificate. The notes under the trust table and a "Chain ends at"
+  column are in the PDF report too.
 - **Embedded SCT timestamps** (RFC 6962 Certificate Transparency): leaf
   certificates show each embedded Signed Certificate Timestamp with
   **millisecond precision** (`YYYY-MM-DD HH:MM:SS.mmm UTC`), so several SCTs
@@ -351,21 +378,70 @@ per-verdict rules and the "membership is not a browser verdict" note.
   algorithm/size, signature algorithm, requested extensions (SAN, key usage,
   …) and a self-signature check.
 - **Private keys** (`PRIVATE KEY`, `RSA/EC/DSA PRIVATE KEY`,
-  `ENCRYPTED PRIVATE KEY`).
+  `ENCRYPTED PRIVATE KEY`): RSA, EC, DSA, and in PKCS#8 also **Ed25519, Ed448,
+  X25519 and X448**.
   - **Reports** — type, key size / curve, and **public parameters only** (RSA
-    modulus + exponent, EC public point, DSA p/q/g/y) plus a public-key SHA-256.
-    Encrypted keys are decoded with the passphrase field.
+    modulus + exponent, EC public point, DSA p/q/g/y, the Ed / X public key)
+    plus a public-key SHA-256. Encrypted keys are decoded with the passphrase
+    field.
   - **Safety** — **processed over HTTPS only**; the private scalar is never
     displayed; PEM and PFX inputs are never mixed.
   - **Passphrase fields** — native masked `type=password` inputs; to stop the
     browser offering to save them, a small script moves each value into a hidden
     field on submit and neutralises the password input. With JavaScript disabled
     the field still submits and masks — only the browser's save prompt reappears.
-- **Key / request matcher.** When a certificate, a private key and/or a PKCS#10
-  CSR are pasted together, a **Key / request match** section reports whether they
-  share a public key (comparing the SubjectPublicKeyInfo SHA-256), answering
-  "is this the right key/CSR for this certificate?". It covers cert↔key,
-  cert↔CSR and key↔CSR; key rows appear over HTTPS only.
+- **Public keys** (`PUBLIC KEY` = SubjectPublicKeyInfo, `RSA PUBLIC KEY` =
+  PKCS#1, or a binary DER file): RSA, RSA-PSS, EC (named curve, explicit
+  parameters), DSA, Ed25519, Ed448, X25519, X448. A **Public key #n** box in the
+  layout of the private-key box shows the type, format, size and public values,
+  the SPKI SHA-256 and the SPKI pin (copy button), with security warnings for
+  RSA / DSA below 2048 bits, an invalid RSA exponent, DSA as such, explicit EC
+  parameters, curves below 256 bits (weak below 224) and a key whose length does
+  not fit its type. Not HTTPS-gated: the input is public.
+- **TRUSTED CERTIFICATE** (`-----BEGIN TRUSTED CERTIFICATE-----`, OpenSSL's
+  certificate + trust settings, e.g. from `openssl x509 -trustout` or a
+  distribution's `ca-bundle.trust.crt`): the certificate is decoded and checked
+  like any other, and its box adds the OpenSSL **trusted uses**, **rejected
+  uses**, alias and key ID, with a note that only OpenSSL reads them.
+- **DH and EC parameters** (`DH PARAMETERS`, `X9.42 DH PARAMETERS`,
+  `EC PARAMETERS`, e.g. Apache / nginx / Postfix / OpenVPN `dhparam.pem`):
+  prime size, generator and the **known group** it is (RFC 7919 ffdhe2048 –
+  8192, RFC 3526 MODP groups, RFC 2409 Oakley groups 1 and 2, RFC 5114), a
+  **safe-prime check** with `openssl dhparam -check` for an unknown prime of up
+  to 4096 bits, the subgroup order of X9.42 parameters (checked to divide p−1),
+  the generator (2 to p−2), the named curve or explicit EC parameters. Warnings
+  for groups of up to 768 bits (broken), up to 1024 bits (Logjam) and below 2048
+  bits, unsafe primes, the RFC 5114 groups and explicit curves. A "prime" of
+  more than 16384 bits is shown with its size only.
+- **Saved OCSP responses** (`-----BEGIN OCSP RESPONSE-----` or a binary DER
+  file, e.g. from `openssl ocsp -respout`): response status, responder ID,
+  producedAt, the certificate status of each single response (good / revoked
+  with time and reason / unknown), the cert ID, this / next update with a
+  **freshness** verdict, the nonce and other extensions (the first 100 entries
+  of a response for many certificates). Each response is matched to the
+  certificates of the same input (serial and issuer-name hash), and its
+  **signature is verified** with CryptX as RFC 6960 (section 4.2.2.2) asks:
+  against the issuing CA, which is the certificate whose key and name hash to
+  the CertID (looked for in the input, the CA cache and the customer roots, then
+  in the response), or against a delegated responder certificate, carried in the
+  response or given in the input, which must hold the OCSP Signing EKU, be valid
+  when the response was produced and be issued by that CA. The CA must really
+  have signed the certificate the response is about: a response from a CA of the
+  same name with another key is shown as *NOT AUTHORISED*, and a CA certificate
+  that only the response itself supplies does not make a response *VALID*
+  unless it is tied to a certificate you gave. A SHA-1 signature is flagged.
+- **Key / request matcher.** When a certificate, a private key, a public key
+  and/or a PKCS#10 CSR are pasted together, a **Key / request match** section
+  reports whether they share a public key (comparing the SubjectPublicKeyInfo
+  SHA-256), answering "is this the right key/CSR for this certificate?". It
+  covers cert↔key, cert↔CSR, key↔CSR and every public key against the
+  certificates, private keys and CSRs; private-key rows appear over HTTPS only.
+  A match shows its evidence: the **SPKI pin** (base64 of that SHA-256) the two
+  objects have in common. The certificate, private-key, public-key and request
+  boxes each show the same value as *SPKI pin (pin-sha256)*, so the match can
+  be read off the page, and the section prints the two `openssl` commands that
+  give the pin of a certificate and of a key for a check outside the tool. A
+  PFX shows the pin in its *Key matches certificate* row.
 - **Copy-to-clipboard buttons** on the fingerprints (MD5/SHA-1/SHA-256) and the
   SPKI pin, with a plain-`execCommand` fallback and a brief "copied" flash;
   hidden when printing.
@@ -664,6 +740,25 @@ per-verdict rules and the "membership is not a browser verdict" note.
     reason** (base64url where standard base64 is required, a non-base64 character,
     or a truncated DER structure) rather than a generic error.
 
+- **JWT / JWS decoder** — paste one or more JSON Web Tokens (compact or JSON
+  serialization). Shows the header with the algorithm rated, the claims with
+  their meaning and times read against the clock, and **verifies the
+  signature** (HS / RS / PS / ES / EdDSA) with a JWK / JWKS, a PEM public key, a
+  certificate, the token's own `x5c`, or — over HTTPS only — an HMAC secret.
+  Security notes for `alg: none`, a missing or far-off `exp`, short HMAC
+  secrets, small RSA keys, `jku` / `x5u` and unknown `crit`. Nothing is fetched
+  or stored, and there is no PDF report. *On by default (`ENABLE_JWT`); see
+  [JWT / JWS decoder](#jwt--jws-decoder).*
+- **OpenPGP keys & signatures** — paste or upload an OpenPGP / GnuPG public key
+  (v4 or v6, armoured or binary). Shows the algorithm and size, fingerprint and
+  key ID, user IDs, subkeys, expiry, usage and preferences; **verifies every
+  self-signature** with CryptX (no `gpg` needed), rates the key, hashes and
+  cipher preferences, groups weaknesses into security notes and always shows the
+  packet structure. Optionally **verifies a detached or cleartext signature**
+  made with the key (v4 and v6). Optional PDF report. Secret keys are refused.
+  *On by default (`ENABLE_OPENPGP`); see
+  [OpenPGP keys & signatures](#openpgp-keys--signatures).*
+
 - **Viewer summary index.** Both lists would otherwise re-decode every
   certificate (hundreds) on each view. Instead a compact per-row summary is
   cached: a per-process memo backed by an on-disk index under the cache volume
@@ -792,7 +887,10 @@ under `help/` (served next to this page), handy for printing:
 [JWK / JWKS](08-jwk-jwks-decode.a3.pdf) ·
 [Cipher rating](09-cipher-rating.a3.pdf) ·
 [CRL priming](10-crl-priming.a3.pdf) ·
-[Cisco extraction](11-cisco-extraction.a3.pdf).
+[Cisco extraction](11-cisco-extraction.a3.pdf) ·
+[OpenPGP key decode](12-openpgp-key-decode.a3.pdf) ·
+[JWT / JWS decode](13-jwt-jws-decode.a3.pdf) ·
+[OpenPGP signature verification](14-openpgp-signature-verify.a3.pdf).
 They are generated from this file by `make help-pdf`; see `help-pdf.md`.
 
 **Input pipeline.** Pasted text and uploaded files are normalised to PEM, split
@@ -806,15 +904,24 @@ flowchart TD
   CIN["Cisco IOS / ASA config<br/>(Cisco config tile)"] -->|"_cisco_to_pem(): unpack<br/>embedded hex-DER certificates"| IN
   IN["Paste text and/or upload files"] --> NB["normalize_blob()"]
   NB -->|"PEM text"| SP["split into PEM blocks"]
+  NB -->|"OCSP response, SPKI / PKCS#1 key,<br/>DH or EC parameters (DER)"| DK["_der_kind(): wrap as PEM"]
   NB -->|"binary DER / PKCS#7"| OS["openssl -> PEM"]
   NB -->|"encrypted PKCS#8 DER"| EK["wrap as ENCRYPTED PRIVATE KEY"]
+  DK --> SP
   OS --> SP
   EK --> SP
   SP --> TY{"block type?"}
-  TY -->|"CERTIFICATE"| DC["decode_one()"]
+  TY -->|"CERTIFICATE /<br/>TRUSTED CERTIFICATE"| DC["decode_one()<br/>(+ OpenSSL trust settings)"]
   TY -->|"CERTIFICATE REQUEST"| CSR["decode_csr()"]
-  TY -->|"PRIVATE KEY"| PK["decode_key() - HTTPS only"]
+  TY -->|"PRIVATE KEY"| PK["decode_key() - HTTPS only<br/>(RSA, EC, DSA, Ed25519 / Ed448, X25519 / X448)"]
+  TY -->|"PUBLIC KEY /<br/>RSA PUBLIC KEY"| PUB["decode_pubkey()"]
+  TY -->|"DH / X9.42 DH /<br/>EC PARAMETERS"| PAR["decode_dhparams() /<br/>decode_ecparams()"]
   TY -->|"X509 CRL"| CRLB["decode_crl()"]
+  TY -->|"OCSP RESPONSE"| OCR["decode_ocsp_resp():<br/>match + signature check"]
+  DC --> MT["Key / request match<br/>(certificates, private keys, public keys, CSRs)"]
+  PK --> MT
+  PUB --> MT
+  CSR --> MT
 ```
 
 **Chain building & cache completion.** Every decoded CA is harvested into the
@@ -1913,6 +2020,273 @@ instead.
 
 ---
 
+## JWT / JWS decoder
+
+The **JWT / JWS** tile (`ENABLE_JWT`, on by default; needs JSON::PP and CryptX)
+decodes JSON Web Tokens and other JWS objects (RFC 7519 / RFC 7515) the way you
+need them when an OAuth 2.0 / OpenID Connect login or an API call fails: what
+is in the token, whether it is still valid, and whether its signature matches
+the issuer's key. Nothing is fetched (`jku` and `x5u` are shown, never
+followed), nothing is stored, and there is no PDF report: a token that has not
+expired is a bearer credential, so prefer pasting an expired one.
+
+**Input.** One or more tokens in compact form (`header.payload.signature`), one
+per line (at most 20 per request); an `Authorization: Bearer` prefix is dropped.
+The JSON serialization works too (flattened, or general with several signatures,
+each shown as one token). An encrypted token (JWE, five parts) shows its header
+only. A token is untrusted input: every header and claim value is shown as text,
+and a value of another JSON type than expected (an array as `alg`, say) is shown
+as JSON and not interpreted.
+
+**Verification key (optional).** A JWK or JWKS (the key is picked by `kid`), a
+PEM public key or a certificate, uploaded or pasted. Public keys only: a private
+JWK or PEM key is refused, and a symmetric JWK (`kty` `oct`) is pointed to the
+secret field. Over **HTTPS only**, an **HMAC secret** field (up to 256
+characters) checks HS256 / HS384 / HS512 tokens; the secret is never shown or
+stored (the field is not offered over plain HTTP). Without a key the token is decoded and its signature marked
+*not checked*; when the token carries an `x5c` chain or a `jwk` header, that key
+is used, with a note that a key inside the token proves nothing by itself.
+
+**What it shows.** Per token:
+
+- **Assessment:** *VALID*, *EXPIRED*, *NOT YET VALID*, *FAILED*, *NOT CHECKED*
+  or *UNSECURED*, with the signature, algorithm, time and lifetime behind it.
+- **Header:** the algorithm (described and rated: `none` is weak, the registered
+  HS / RS / PS / ES / EdDSA algorithms are good), `typ`, `cty`, `kid` (found or
+  not found in the keys given), `jku` / `x5u` (not fetched), `x5c`, `crit`, and
+  the header JSON.
+- **Claims:** every claim with its value and meaning (`iss`, `sub`, `aud`,
+  `exp`, `nbf`, `iat`, `jti` and the common OpenID Connect, OAuth and Entra ID
+  claims); the times as date and as "in 42 min" / "3 days ago", with 60 seconds
+  of clock skew allowed for `exp` and `nbf`. A time claim must be a NumericDate
+  (seconds since 1970, RFC 7519); a numeric string is read too, anything else is
+  marked and does not count.
+- **Signature:** algorithm, size, the key used (with its RFC 7638 thumbprint)
+  and the verification result. Supported: HS256 / 384 / 512, RS256 / 384 / 512,
+  PS256 / 384 / 512, ES256 / 384 / 512, ES256K and EdDSA (Ed25519, Ed448).
+- **Security notes:** `alg: none`, also in another spelling (`None`, `NONE`: a
+  known way past a verifier that blocks only the exact word), no `exp`, a time
+  claim that is not a NumericDate, a lifetime over 24 hours, an expired or
+  not-yet-valid token, an HMAC secret shorter than the hash (RFC 7518, section
+  3.2), an RSA key below 2048 bits, a token `alg` that differs from the key's
+  `alg`, `jku` / `x5u` in the header, a `crit` list, and a key taken from the
+  token itself.
+
+An `x5c` chain is decoded below the tokens and trust-checked like a pasted
+certificate (at most `MAX_BLOCKS` certificates). Pasting a JWT into the main **Decode** box shows a pointer to this
+tile. *(Printable A3:* [JWT / JWS decode](13-jwt-jws-decode.a3.pdf).*)*
+
+```mermaid
+flowchart TD
+  IN["Token(s): compact, one per line,<br/>or JSON serialization"] --> SPL{"split"}
+  SPL -->|"5 parts"| JWE["JWE: header only"]
+  SPL -->|"3 parts / JSON"| HD["decode header + payload<br/>(base64url JSON)"]
+  HD --> CL["claims: meaning, exp / nbf / iat<br/>(NumericDate) against the clock (60 s skew)"]
+  HD --> ALG{"alg"}
+  ALG -->|"none (any spelling)"| UNS["UNSECURED"]
+  ALG -->|"HS256/384/512"| SEC{"HMAC secret given<br/>(HTTPS only)?"}
+  SEC -->|"no"| NC["NOT CHECKED"]
+  SEC -->|"yes"| HM["HMAC compare"]
+  ALG -->|"RS / PS / ES / EdDSA"| KEY{"key given?<br/>(JWKS by kid, PEM, certificate)"}
+  KEY -->|"no"| OWN{"x5c / jwk<br/>in the header?"}
+  OWN -->|"no"| NC
+  OWN -->|"yes"| VER
+  KEY -->|"yes"| FIT["key type fits alg?"]
+  FIT --> VER["verify with CryptX"]
+  HM --> RES
+  VER --> RES{"signature valid?"}
+  RES -->|"no"| FAIL["FAILED"]
+  RES -->|"yes"| TIME{"time"}
+  TIME -->|"exp passed"| EXP["EXPIRED"]
+  TIME -->|"nbf ahead"| NYV["NOT YET VALID"]
+  TIME -->|"ok"| VALID["VALID"]
+  CL --> NOTES["security notes"]
+  RES --> NOTES
+```
+
+To inspect a JWK or JWKS itself (type, thumbprint, `x5c`), use the *JWK / JWKS*
+tile.
+
+---
+
+## OpenPGP keys & signatures
+
+The **OpenPGP keys & signatures** tile (`ENABLE_OPENPGP`, on by default; needs CryptX)
+reads an **OpenPGP public key**, as exported by GnuPG (`gpg --armor --export
+<key-id>`), Sequoia, OpenPGP.js or PGP, and shows what is in it: the primary key,
+the user IDs, the subkeys and the signatures that bind them. It is written in
+Perl with CryptX, so it does not need `gpg` on the server; the GnuPG 1.4 that
+ships on some systems would not read ECC or v6 keys anyway. It is not HTTPS-gated:
+it handles public keys only, works offline and contacts no key server.
+
+**Input.** Paste one or more ASCII-armoured keys (`-----BEGIN PGP PUBLIC KEY
+BLOCK-----`) or upload an `.asc`, `.gpg`, `.pgp` or `.key` file, armoured or
+binary. Several keys in one input are shown one after the other (at most 50 per
+request; `PGP_MAX_KEY_COUNT` sets this limit, 1 to 250). Key versions **4** (RFC 4880) and **6** (RFC 9580) are read in full;
+v3 keys are shown and rated weak, and v5 (LibrePGP) keys are shown with their
+signatures marked *not checked*. A **secret-key** block (`PRIVATE KEY BLOCK`, or
+a binary secret-key packet) is **refused** without being processed or stored; the
+page says how to export the public key instead. An armour checksum that does not
+match, or a binary file that ends inside a packet, is reported and the readable
+part is still shown.
+
+**What it shows.**
+
+- **Assessment:** one line with the worst finding (*GOOD*, *LEGACY &ndash; plan
+  to replace this key*, *WEAK &ndash; replace this key*, *EXPIRED*, *REVOKED* or
+  *NOT VALID*) and the ratings behind it: primary key, self-signatures,
+  encryption and signing subkeys, cipher preferences and status.
+- **Primary key:** format, key version, algorithm and size (RSA, DSA, ElGamal,
+  ECDSA / ECDH on the NIST and brainpool curves, EdDSA, Ed25519 / Ed448,
+  X25519 / X448), security rating, **fingerprint** (v4: SHA-1, v6: SHA-256) and
+  **long key ID**, creation and expiry time, status and usage (from the key-flags
+  subpacket, or inferred from the algorithm when an old key has none).
+- **User IDs** with their self-signature (verified, algorithm and hash, type),
+  creation, expiry and status (valid / revoked / invalid), and which one is
+  primary.
+- **Subkeys** with key ID and fingerprint, algorithm, usage, creation and
+  expiry, binding signature and, for a signing subkey, the **back-signature**
+  (primary-key binding, 0x19) that proves the subkey's holder agreed to the
+  binding.
+- **Preferences:** symmetric ciphers, hashes, compression, AEAD modes and the
+  features subpacket (MDC / SEIPDv2).
+- **Certifications by other keys** (the web of trust): signer, type, date and
+  algorithm. They are listed, not verified, because the signers' keys are not in
+  the input.
+- **Security notes:** each weakness grouped with an explanation, the affected
+  keys or signatures, a solution and references &ndash; for example a key below
+  112-bit security (RSA or DSA under 2048 bits), SHA-1 or MD5 self-signatures,
+  self-signatures that do not verify, a signing subkey without a valid
+  back-signature, cipher preferences without AES, legacy DSA / ElGamal keys, an
+  obsolete v3 key, or a key with no expiry, key flags or features.
+- **Packet structure:** every packet with its offset, tag, length and content,
+  and for each signature its type, algorithm, issuer and result.
+
+**Self-signature verification.** Every self-signature (direct key, user-ID
+certification, subkey binding, back-signature and revocations) is verified with
+the primary key: the hash is computed as RFC 4880 / RFC 9580 define it, compared
+with the signature's two-octet hash prefix, and the public-key signature is then
+checked with CryptX (RSA, DSA, ECDSA, EdDSA, Ed25519, Ed448). A user ID or subkey
+whose binding does not verify is not counted as part of the key, and a
+revocation counts only when it verifies. An unknown subpacket marked critical
+makes a signature invalid, as RFC 9580 requires. The effective expiry, usage and
+preferences come from the direct-key signature (v6) or the primary user ID's
+self-signature (v4).
+
+**Rating.** Key sizes follow the same 112 / 128-bit model as the other tools:
+RSA of 3072 bits or more and all ECC keys are *good*, RSA 2048 and DSA / ElGamal
+of 2048 bits or more are *legacy*, anything below 2048 bits is *weak*. SHA-1,
+MD5 and RIPEMD-160 self-signatures are *weak*, SHA-224 is *legacy*. Cipher
+preferences without any AES are *weak*.
+
+Pasting an OpenPGP key into the main **Decode** box shows a pointer to this tile.
+*(Printable A3:* [OpenPGP key decode](12-openpgp-key-decode.a3.pdf).*)*
+
+```mermaid
+flowchart TD
+  IN["OpenPGP key<br/>(paste or upload, armoured or binary)"] --> AR{"ASCII armour?"}
+  AR -->|"yes"| DA["de-armour each block<br/>(CRC-24 checked when present)"]
+  AR -->|"no"| PK
+  DA --> TY{"block type"}
+  TY -->|"PRIVATE KEY BLOCK"| SEC["refused: secret key<br/>(not processed or stored)"]
+  TY -->|"MESSAGE / SIGNATURE"| NK["error: not a public key"]
+  TY -->|"PUBLIC KEY BLOCK"| PK["split into packets<br/>(old and new framing)"]
+  PK --> SK{"secret-key packet?"}
+  SK -->|"yes"| SEC
+  SK -->|"no"| GR["group into keys: primary key,<br/>user IDs, subkeys, signatures"]
+  GR --> FP["fingerprint + key ID<br/>(v4 SHA-1, v6 SHA-256)"]
+  GR --> VER["verify self-signatures<br/>(hash prefix, then CryptX)"]
+  VER --> BIND["bindings: direct key, user-ID certifications,<br/>subkey binding + back-signature, revocations"]
+  BIND --> EFF["effective expiry, usage,<br/>preferences and status"]
+  FP --> RATE
+  EFF --> RATE["rate key sizes, hashes<br/>and cipher preferences"]
+  RATE --> OUT["assessment + security notes<br/>+ packet structure"]
+  OUT --> PDF["optional PDF report"]
+```
+
+**Verifying signatures.** The optional second part of the form takes an
+OpenPGP **signature** and checks it against the key(s) above:
+
+- a **detached signature** (`file.asc` armoured, or `file.sig` binary) together
+  with the **signed file**, which is hashed and discarded, never stored, and
+  counts toward the `$MAX_POST` upload limit (4 MiB by default);
+- a **cleartext-signed message** (`-----BEGIN PGP SIGNED MESSAGE-----`, e.g.
+  `SHA256SUMS.asc` or a Debian `InRelease`), which carries its own text: the
+  dash-escaping is removed and trailing spaces are dropped, as RFC 9580 defines.
+
+Binary (0x00) and text (0x01) signatures of versions 4 and 6 are verified; a
+text signature is hashed with CR LF line endings, so the file's line endings do
+not matter. The signing key or subkey is found by the issuer fingerprint (or key
+ID) among the keys given. At most 20 signatures per request are checked. Each
+signature gets its own section, shown before the keys: an assessment (*VALID*, *FAILED*, *NOT VALID*, *EXPIRED*, *WEAK* or *NOT
+CHECKED*), the signature kind, version, creation time, algorithm and hash
+(rated), issuer, the key or subkey that signed and whether it may sign, the
+verification result, the signed data (file name, size, SHA-256, or the signed
+text) and security notes. Besides the signature itself, the key must have been
+able to sign at that time: the Sign key flag, a valid subkey binding and
+back-signature, not expired at the signature time, and not revoked (a key
+retired or superseded later still counts for older signatures); for a subkey
+the primary key must not have expired either. A signature made with SHA-1, MD5
+or RIPEMD-160, or with a key below 112-bit security (RSA under 2048 bits), is
+*WEAK*; a signature with a passed expiry time is *EXPIRED*. An inline-signed or
+encrypted `PGP MESSAGE` is named and refused; a signature whose key is not given
+is shown as *not checked* with its issuer.
+
+What RFC 9580 tells a verifier to refuse is refused, also when the signature
+value itself is correct:
+
+- a **cleartext message with a header line other than `Hash:`** before the text
+  (section 7.1) is *NOT VALID*: such a line is not covered by the signature, yet
+  a reader takes it for signed text (the weakness behind the cleartext signature
+  forgeries reported against GnuPG in December 2025). A text line that starts
+  with `-` without dash-escaping is noted;
+- a signature whose **version does not fit the key** (section 5.2.5: a version 6
+  key makes version 6 signatures, and only it), one **without a creation time**
+  in its hashed area (5.2.3.11), and one with an **unknown critical subpacket**;
+- a **hash shorter than the key requires** (sections 5.2.3.2 to 5.2.3.5): at
+  least the size of q for DSA and of the curve for ECDSA (512 bits for P-521),
+  256 bits for Ed25519 and 512 bits for Ed448.
+
+These rules apply to the keys' self-signatures as well.
+*(Printable A3:* [OpenPGP signature verification](14-openpgp-signature-verify.a3.pdf).*)*
+
+```mermaid
+flowchart TD
+  SIN["Signature: detached (.asc / .sig)<br/>or cleartext-signed message"] --> CT{"cleartext?"}
+  CT -->|"yes"| HDR{"only Hash: headers<br/>before the text?"}
+  HDR -->|"no"| NV
+  HDR -->|"yes"| CAN["signed text: dash-escaping removed,<br/>trailing spaces dropped, CR LF"]
+  CT -->|"no"| DF{"signed file given?"}
+  DF -->|"no"| NC["NOT CHECKED"]
+  DF -->|"yes"| TM{"type 0x01 (text)?"}
+  TM -->|"yes"| CRLF["line endings -> CR LF"]
+  TM -->|"no"| BIN["file bytes"]
+  CAN --> FK
+  CRLF --> FK
+  BIN --> FK
+  FK{"signer among the keys?<br/>(issuer fingerprint / key ID)"} -->|"no"| NC
+  FK -->|"yes"| WF{"well-formed? version fits the key,<br/>creation time hashed,<br/>hash long enough for the key"}
+  WF -->|"no"| FAIL
+  WF -->|"yes"| HV["hash: (v6 salt) + data + hashed part + trailer;<br/>compare the 2-byte prefix"]
+  HV --> PV["verify with CryptX"]
+  PV -->|"no"| FAIL["FAILED"]
+  PV -->|"yes"| KC{"key could sign then?<br/>Sign flag, binding + back-signature,<br/>not expired, not revoked"}
+  KC -->|"no"| NV["NOT VALID"]
+  KC -->|"yes"| HC{"hash and key strength"}
+  HC -->|"SHA-1 / MD5 / RIPEMD-160,<br/>or key below 112-bit"| WEAK["WEAK"]
+  HC -->|"otherwise"| OK["VALID"]
+```
+
+**PDF report.** With *Generate PDF report* ticked, an **Export PDF** button at
+the end of the result downloads the whole decode (signatures, assessment, keys,
+user IDs, subkeys, preferences, certifications, security notes and packets) as
+`openpgp-report-<key-id>.pdf`.
+
+To decode an X.509 certificate, CSR or key, use *Decode*; an SSH key or OpenSSH
+certificate goes to *SSH Key-tools* / *SSH Cert-tools*.
+
+---
+
 ## Cisco configuration extraction
 
 The **Cisco config** tile unpacks the certificates stored as hex DER in a Cisco
@@ -2035,6 +2409,20 @@ Perl 5 with the following modules.
   `Digest::SHA` (core). Loaded only when the feature is enabled.
 - `Crypt::Argon2` — **only** for **PuTTY PPK v3 encryption** (Argon2id KDF). Without it
   the tool still runs and an encrypted v3 request degrades to a v2-encrypted `.ppk`.
+
+**Optional – JWT / JWS decoder (`ENABLE_JWT`, on by default):**
+- `JSON::PP` (core since Perl 5.14) and `CryptX` (`Crypt::PK::RSA`,
+  `Crypt::PK::ECC`, `Crypt::Mac::HMAC`; `Crypt::PK::Ed25519` / `Crypt::PK::Ed448`
+  for EdDSA tokens). Without them the tile is hidden; an EdDSA token whose class
+  is missing is shown as *not checked*.
+
+**Optional – OpenPGP keys & signatures (`ENABLE_OPENPGP`, on by default):**
+- `CryptX` (`Crypt::Digest` with SHA-1 / SHA-2 / SHA-3 / MD5 / RIPEMD-160 for
+  fingerprints and signature hashes, and `Crypt::PK::RSA`, `Crypt::PK::DSA`,
+  `Crypt::PK::ECC`, `Crypt::PK::Ed25519`, `Crypt::PK::Ed448` for the signature
+  checks); `MIME::Base64` (core). Loaded only when the tile is used. Without
+  `Crypt::Digest` the tile is hidden; a signature whose algorithm module is
+  missing is shown as *not checked*. No `gpg` binary is used.
 
 **Optional – CRL revocation check:**
 - `LWP::UserAgent`
@@ -2178,7 +2566,13 @@ core or comes from a CPAN distribution (generated with `perlmods.pl`). This is a
 **static** scan, so it does **not** list the modules the **SSH Key-tools**
 (`ENABLE_SSH_KEY`) load lazily at request time: `Crypt::PK::Ed25519`,
 `Crypt::PK::Ed448`, `Crypt::Mac::HMAC` (all CryptX) and **`Crypt::Argon2`** (PPK
-v3 encryption). Install those too when you enable that feature.
+v3 encryption). Install those too when you enable that feature. The **OpenPGP keys
+& signatures** tool (`ENABLE_OPENPGP`) likewise loads `Crypt::Digest::SHA1`,
+`Crypt::Digest::SHA256`, `Crypt::Digest::MD5`, `Crypt::PK::Ed25519` and
+`Crypt::PK::Ed448` (all CryptX) only when used. The **JWT / JWS** decoder
+(`ENABLE_JWT`) loads `Crypt::PK::Ed25519` / `Crypt::PK::Ed448` for EdDSA tokens,
+and the Decode box loads them together with `Crypt::PK::X25519` and
+`Crypt::PK::X448` when it decodes a private key.
 
 ```
 MODULE                  CORE     ADDED    DISTRIBUTION
@@ -2366,9 +2760,24 @@ file-placement guide shown below. Copy the files by hand:
    ```
 
    The favicon and the title-bar logo are both **inlined** in the page (the
-   favicon as a `data:` URI), so there is no image file to deploy and no
-   `css/decode_cer.svg` request. `decode_cer.svg` ships only as the **logo
-   master** used to regenerate the e-mail PNGs (see below); it is not served.
+   favicon as a `data:` URI), so the tool's pages and the help pages need no
+   image file and make no `css/decode_cer.svg` request. `decode_cer.svg` ships
+   only as the **logo master** used to regenerate the e-mail PNGs (see below);
+   it is not served.
+
+   Also copy **`favicon.ico`** to the top of the DocumentRoot:
+
+   ```sh
+   cp favicon.ico /path/to/docroot/
+   ```
+
+   A browser asks for `/favicon.ico` whenever what it shows is not one of those
+   HTML pages: a PDF it displays itself (the A3 diagram PDFs under `help/`), or
+   an error page made by Apache (404, 413). Scanners and monitoring probes
+   request it unasked. Without the file each such request leaves a `File does
+   not exist: .../favicon.ico` line in the Apache error log. The file is the
+   same lock logo in 16, 32, 48 and 64 pixels. The container image has it in
+   place.
 
    Adjust `$URL_BASE` / `$CSS_BASE` in the script to match your layout. The
    package also ships `decode_cer-50.png` / `decode_cer-100.png` (the same lock
@@ -2505,7 +2914,14 @@ current value, the compiled-in **default**, the allowed values/type, and whether
 the value came from the config or the default — handy for confirming what the
 running instance actually uses (for example that `CRL_CACHE` matches the primer).
 Secret values are redacted (passwords shown as `***`, proxy `user:pass@` stripped
-to `***@`) and nothing can be changed through it. When the flag is off, `?config`
+to `***@`) and nothing can be changed through it. Below the variables, a
+**Request size limits** table shows the two limits on the request body that are
+not config keys: `$CGI::POST_MAX`, a variable of the Perl module CGI.pm that the
+tool sets from `MAX_POST`, and Apache's `LimitRequestBody`, which is set in the
+web server configuration. Apache passes its value to the tool under mod_perl
+only; there it is shown, with a warning when it is lower than `MAX_POST` (Apache
+then refuses a larger request with its own error page). Under plain CGI the row
+reads *not readable*. When the flag is off, `?config`
 shows only a short "disabled" notice. Enable it only where exposing the
 (non-secret) configuration to whoever can reach the page is acceptable.
 
@@ -2576,6 +2992,8 @@ not):
 | `$ENABLE_AIA_FETCH` | `0`                          | `1` offers an opt-in **"Fetch missing issuers via AIA (caIssuers)"** checkbox. When ticked, a missing intermediate is fetched from the certificate's AIA caIssuers URL (a DER cert or PKCS#7 `.p7c`), harvested into the CA cache and used to complete the chain (marked *Fetched via AIA*). **Off by default** — it makes outbound connections; the fetch follows the same proxy/SSRF rules, `$CRL_TIMEOUT` and `$CRL_MAX` as the CRL/OCSP lookups, with a hop cap, the per-certificate URL cap and the per-request fetch cap and wall-clock budget below. Gated to a same-origin POST. Needs the CA cache and `LWP::UserAgent` |
 | `$ENABLE_ONLINE_CHECK` | `0`                       | `1` shows the **Check a live server** form (online certificate check). **Off by default.** Needs `openssl`; non-local targets use `$PROXY` when set (via a built-in Perl `CONNECT` tunnel, so OpenSSL < 1.1.0 works). Read-only, no private keys |
 | `$ENABLE_SSH_KEY` | `1`                            | The **SSH Key-tools** form (decode / generate / convert SSH keys in OpenSSH and PuTTY `.ppk` format). **On by default**, **HTTPS-only**; set `0` to hide it. Entirely CryptX — no `ssh-keygen`/`puttygen`; the CryptX modules load only on first use. Default generated type is **RSA 4096**. PPK **v3** encryption additionally needs `Crypt::Argon2` (without it an encrypted v3 request degrades to v2). Private key material is held server-side only as ciphertext and streamed with `no-store` |
+| `$ENABLE_JWT`    | `1`                             | The **JWT / JWS** decoder tile (header, claims and their times, algorithm rating, signature verification with a JWK / JWKS, a PEM public key, a certificate, the token's own `x5c`, or an HMAC secret). **On by default**; set `0` to hide it and refuse the handler. The HMAC secret field is offered and used **over HTTPS only** and never shown; `jku` / `x5u` are never fetched; nothing is stored and there is no PDF report (a valid token is a credential). Needs **JSON::PP** and **CryptX** |
+| `$ENABLE_OPENPGP` | `1`                            | The **OpenPGP keys & signatures** tile (read an OpenPGP / GnuPG public key, verify its self-signatures, rate algorithms, hashes and preferences, verify detached and cleartext signatures, optional PDF report). **On by default**; set `0` to hide it and refuse the handler. Public keys only — a secret-key block is refused; entirely local, no key-server lookups, not HTTPS-gated. Needs **CryptX** |
 | `$ENABLE_PROXY`  | `1`                             | Master switch. The proxy is used iff this is true **and** `$PROXY` is non-empty; set `0` to disable a configured proxy quickly |
 | `$ENFORCE_EKU`   | `1`                             | `1` = an EKU-nested path whose leaf is left with **no** usable standard (PKIX `id-kp`) purpose is **REJECTED**; `0` = caution only. A leaf that keeps a usable purpose while carrying an extra standard one its issuer omits is a caution, never a reject; vendor EKUs (Microsoft, Intel AMT, …) are out of nesting scope |
 | `$FONTS_BASE`    | `/fonts`                        | Absolute URL path where the IBM Plex `.woff2`/`.woff` are served (not joined under `$URL_BASE`, since fonts may sit at the server root or beside the tool). The app emits the `@font-face` rules from it; the static CSS has none. `''` disables local web fonts entirely (system stack, no `/fonts` requests). The package ships the fonts under `fonts/` (OFL-1.1); deploy them under this path to use them |
@@ -2586,7 +3004,7 @@ not):
 | `$JS_BASE`       | `/js`                           | Mermaid sub-path, under `$URL_BASE` (`mermaid.min.js`) |
 | `$KEYTOOL`       | `''` (auto-discover)            | `keytool` binary (JDK/JRE) for Java KeyStore (`.jks`/`.jceks`) import and output. `''` auto-discovers (`$PATH`, then Linux `/usr/lib/jvm/*`, Oracle `/usr/java/*`, AIX `/usr/java*`); an explicit absolute path wins. JKS features are hidden when none is found |
 | `$LOCAL_NETWORK` | `''`                            | Internal hosts/subnets reached **directly** (never via the proxy) and the only private addresses reachable directly. Hostname globs (`*.acme.com`), single IPs, CIDRs (`192.168.0.0/16`, `fc00::/7`). See *Forward proxy and the local network* |
-| `$MAX_BLOCKS`    | `64`                            | Max number of PEM blocks accepted per request (independent of the byte cap); a larger input is refused. `0` disables |
+| `$MAX_BLOCKS`    | `64`                            | Max number of PEM blocks accepted per request (independent of the byte cap); a larger input is refused. Also the number of `x5c` certificates of a JWT and of SSH keys or SSH certificates decoded per request (the rest is reported, not decoded). `0` disables |
 | `$MAX_POST`      | `4194304` (4 MiB)               | Max request-body size (`$CGI::POST_MAX`): caps a PFX upload and the total size of a pasted/uploaded certificate list |
 | `@menu` (`MENU`) | New query                       | Top-right menu; up to 5 entries. Default is just the **New query** self-link. Config key **`MENU`** is one line of `label => url` (or `->`) entries separated by `;` (quotes optional); `@self` expands to this script's own URL. Omit `MENU` to keep the default; `MENU =` (empty) removes the menu. e.g. `MENU = Home => https://www.acme.com ; RZ-Tools => /rz.html ; New query => @self` |
 | `$MICROSOFT_CA`  | `''`                            | PEM bundle of the **Microsoft** root store (`prime_trust.pl`). When `''`, falls back to `$TRUSTED_CA_DIR/microsoft_trust.pem`. Validated as its own row when present |
@@ -2599,6 +3017,7 @@ not):
 | `$OPENSSL_VER`   | `''` (auto-detect)              | Normally the version is auto-detected from `openssl version` and drives the capability model (provider env, `-legacy`, export encryption). Set this (`1`, `3`, `3.5.9`) **only** to override a misreporting/patched build; a value disagreeing with the detected major version is honoured but logged |
 | `$PERSIST_FORM_STATE` | `1`                        | Remember form option toggles (checkboxes, selects) in the browser between queries via **localStorage** — never a cookie, never sent to the server. A value is stored only once the user toggles a control, so server-side form defaults are untouched until then. `0` = never remember |
 | `$PFX_EXPORT_LEGACY` | `0`                         | `1` builds the **download** PFX with the old RC2-40/3DES + SHA-1-MAC scheme (adds `-legacy`; 3.x only, ignored on 1.0.2) for ancient consumers (legacy Windows import, old keytool). 3.x otherwise emits AES-256/PBKDF2/SHA-256-MAC. *Reading* old PFX is unaffected, that is handled by the legacy provider |
+| `$PGP_MAX_KEY_COUNT` | `50`                         | Number of OpenPGP keys the **OpenPGP keys & signatures** tool reads from one request, `1` to `250`. The keys beyond it are counted in a note on the page and not shown. A value outside the range is brought into it (`0` reads one key, `500` reads 250). The packet limit of 2000 per input applies independently |
 | `$PRIMER_EMAIL_TO` | `''`                          | Default summary recipient (`to=`) for the CLI mailers `prime_trust.pl` **and** `gen_ssh_audit_db.pl`, so a scheduled run can be a bare `--run --email` (with `from=`/`smtp=` from `SMTP_ENVELOPE_FROM`/`SMTP_SERVER`). Not used by the web app |
 | `$PRIMER_EMAIL_FROM` | `''`                        | `From:` **header** for those CLI summaries, independent of the envelope sender. `''` = use `SMTP_ENVELOPE_FROM` for both header and envelope. The envelope `MAIL FROM` is always `SMTP_ENVELOPE_FROM`; a `header_from=` on `--email` overrides this per run. Not used by the web app |
 | `$PROXY`         | `''`                            | Forward proxy URL (`''` = direct). Used by CRL, OCSP and the online check |
@@ -2652,11 +3071,13 @@ current tool's blank form and **Tools** returns to the tile picker. A tool whose
 prerequisites are missing — or, for the HTTPS-only tools, a request made over
 plain HTTP — is hidden from the grid rather than shown disabled.
 
-The tiles, in the order they appear:
+The tiles, in the order they appear (X.509 files first, then the other key and
+token formats, the live checks that connect to a server, and the reference
+pages):
 
 - **Decode PEM / DER** — paste or upload one or more PEM/DER **certificates,
-  PKCS#10 CSRs, CRLs or private keys** and press **Decode**; chains are built and
-  verified. Tick **Check revocation via CRL** before decoding to add revocation
+  PKCS#10 CSRs, CRLs, private or public keys, DH / EC parameters or OCSP
+  responses** and press **Decode**; chains are built and verified. Tick **Check revocation via CRL** before decoding to add revocation
   status (requires the optional CRL modules and network/proxy access). With more
   than one certificate decoded, press **Analyze chain** to render the chain
   diagram. See *Validation &amp; check flows* and *Certificate structure view*.
@@ -2666,33 +3087,48 @@ The tiles, in the order they appear:
   and the public parameters of its key (HTTPS only).
 - **Java KeyStore** — list every certificate in a `.jks`/`.jceks` keystore, or
   extract a private key to PEM/PFX (HTTPS only).
-- **Check a live server** — connect to a `host:port` and inspect the live TLS
-  chain, cipher and key exchange. See *Cipher-suite rating (online check)*.
 - **CMS / PKCS#7** — inspect a CMS / PKCS#7 message (SignedData / EnvelopedData):
   type, algorithms, signers, recipients and embedded certificates.
 - **Cisco config** — extract the certificates embedded in a Cisco IOS / IOS-XE /
   ASA configuration and decode them, with PEM/DER download. See *Cisco
   configuration extraction*.
+- **JWK / JWKS** — inspect a JSON Web Key or key set: type, curve/size, use, kid,
+  RFC 7638 thumbprint and any embedded `x5c` certificate chain.
+- **JWT / JWS** — decode a JSON Web Token: header, claims and their times, the
+  algorithm rating, and signature verification with a JWK / JWKS, a public key,
+  a certificate or an HMAC secret. See *JWT / JWS decoder*.
+- **OpenPGP keys & signatures** — inspect an OpenPGP / GnuPG public key
+  (algorithm, fingerprint, user IDs, subkeys, expiry, preferences, verified
+  self-signatures, a security rating) and verify detached or cleartext
+  signatures made with it; optional PDF report. See *OpenPGP keys & signatures*.
 - **SSH Key-tools** — decode, generate or convert SSH keys (RSA / ECDSA /
   Ed25519) in OpenSSH and PuTTY (`.ppk`) format (HTTPS only). See *SSH Key-tools*.
-- **SSH cipher test** — connect to an SSH server and rate the host-key,
-  key-exchange, cipher and MAC algorithms it offers, for SSHv2 and SSHv1 (HTTPS
-  only). See *SSH cipher test (server audit)*.
 - **SSH Cert-tools** — decode an OpenSSH certificate (`*-cert-v01@openssh.com`):
   the certified subject key, serial, role, principals, validity window, critical
   options and extensions, the signing CA, a security rating and signature
   verification (HTTPS only). See *SSH Cert-tools*.
+- **Check a live server** — connect to a `host:port` and inspect the live TLS
+  chain, cipher and key exchange. See *Cipher-suite rating (online check)*.
+- **SSH cipher test** — connect to an SSH server and rate the host-key,
+  key-exchange, cipher and MAC algorithms it offers, for SSHv2 and SSHv1 (HTTPS
+  only). See *SSH cipher test (server audit)*.
 - **Trust Store Viewer** — browse the public root stores (Mozilla / Chrome /
   Microsoft / Apple, distrusted entries included) and your enterprise CAs.
 - **Cached CA Viewer** — browse the harvested intermediates and roots used to
   complete chains (shown when the CA cache is enabled).
-- **JWK / JWKS** — inspect a JSON Web Key or key set: type, curve/size, use, kid,
-  RFC 7638 thumbprint and any embedded `x5c` certificate chain.
 - **Reference data** — the health of the reference data the refresh scripts
   download (CT log list, Mozilla TLS policy, trust and distrust stores, SSH
   algorithm ratings): what is present, its version and how fresh it is.
 - **Glossary** — plain-language definitions of the abbreviations and wider
   PKI/TLS terms this tool uses.
+
+**Sample files.** The package's `test-cert/` directory holds throwaway test
+material for trying the newer functions: public keys, a TRUSTED CERTIFICATE,
+DH and EC parameters and OCSP responses for the Decode box (`test-cert/decode/`),
+tokens and a JWKS for the JWT / JWS decoder (`test-cert/jwt/`), and OpenPGP keys
+with detached and cleartext signatures (`test-cert/openpgp/`).
+`test-cert/README.md` (also there as `README.html` and as plain-text `README`)
+lists each file and the result it should give.
 
 ---
 
@@ -2955,6 +3391,19 @@ pull the new container image). Two points touch an existing setup:
 
 The service-identity result changed without a switch: a certificate that carries
 the host name only in the Common Name (no SAN) now reads *does NOT match*.
+
+### From 1.4.8 to 1.4.9
+
+Replace the scripts and `decode_cer.css` (or pull the new container image). Two
+config keys for new tiles were added, both on by default: **`ENABLE_OPENPGP`** shows the new
+**OpenPGP keys & signatures** tile and **`ENABLE_JWT`** the new **JWT / JWS**
+tile. They need CryptX (and JSON::PP for JWT), which the SSH and JWK tools
+already use; nothing has to be set to get them. Add `ENABLE_OPENPGP = 0` or
+`ENABLE_JWT = 0` to your config only if you want a tile hidden. A third new key,
+**`PGP_MAX_KEY_COUNT`** (default `50`, range 1 to 250), sets how many OpenPGP
+keys one request may hold; it is optional as well. The Decode box
+reads the new block types (public keys, TRUSTED CERTIFICATE, DH / EC parameters,
+OCSP responses) without any setting.
 
 
 ## OpenSSL 1.0.x and 3.x (providers, legacy PKCS#12)
@@ -3610,8 +4059,12 @@ header, zebra rows and a matching footer — rendered reliably across clients
   `Content-Disposition` header. Cache and temp files are created with
   `O_EXCL`/`File::Temp` (fresh file, no symlink following) at mode `0600` and
   renamed into place; stray conversion temp files are reaped on a TTL. Input
-  size is bounded by `$MAX_POST`, the number of PEM blocks per request by
-  `$MAX_BLOCKS`, CRLs by `$CRL_MAX`, and the CA cache by `$CA_CACHE_MAX`. Keep
+  size is bounded by `$MAX_POST`, the number of PEM blocks, SSH keys and SSH
+  certificates per request by `$MAX_BLOCKS`, OpenPGP keys by
+  `$PGP_MAX_KEY_COUNT` (OpenPGP signatures and JWTs by 20), CRLs by `$CRL_MAX`, and the CA cache by `$CA_CACHE_MAX`. The
+  text splitters make one forward pass over the input, so a request of the
+  maximum size made of BEGIN lines or blank lines costs about a second
+  (`t/112-input-scaling.t`). Keep
   `$CA_CACHE`, `$CRL_CACHE` and `$CONV_TMP` on private, web-user-owned
   directories (`0700`) and run the CGI with least filesystem privilege.
 - **Trust anchors vs. the completion cache.** `$CA_CACHE` is web-writable by
@@ -3712,15 +4165,25 @@ and web-security terms that help place them in context. Grouped alphabetically.
   responder URL.
 - **AKI** — Authority Key Identifier. Identifies the public key of the CA that
   signed this certificate; pairs with the SKI to link a certificate to its issuer.
+- **ASCII armour** — The text form of OpenPGP data: the binary packets in base64
+  between `-----BEGIN PGP ...-----` and `-----END PGP ...-----` lines, optionally
+  with header lines and a CRC-24 checksum line (RFC 9580).
 - **ASN.1** — Abstract Syntax Notation One. The structure-definition language
   X.509 is written in; DER is one way to encode it.
 
 ### B
 
+- **Back-signature** — In OpenPGP, the primary-key binding signature (type 0x19)
+  that a signing subkey makes over its primary key. It proves that the holder of
+  the subkey agreed to the binding, so nobody can attach another person's signing
+  key to their own key.
 - **BasicConstraints (`cA`)** — The extension that marks whether a certificate may
   act as a CA (`cA:TRUE`) and, via `pathLenConstraint`, how many CAs may sit below
   it in a path.
 
+- **Bearer token** — A token that grants access to whoever presents it, such as a
+  JWT sent in an `Authorization: Bearer` header. A leaked one can be used by
+  anyone until it expires.
 - **BER** — Basic Encoding Rules. The looser superset of DER; the CMS decoder
   normalises BER input to DER before it parses the message.
 
@@ -3734,6 +4197,13 @@ and web-security terms that help place them in context. Grouped alphabetically.
   publicly trusted certificates.
 - **CCADB** — Common CA Database. The shared root-program database behind the
   Mozilla and Microsoft trust lists.
+- **Claim** — A name / value pair in the payload of a JWT, such as `iss` (issuer),
+  `sub` (subject), `aud` (audience) or `exp` (expiry time). RFC 7519 registers the
+  common ones; the JWT / JWS tile explains them and reads the times against the
+  clock.
+- **Cleartext signature** — An OpenPGP signed message that keeps its text readable
+  (`-----BEGIN PGP SIGNED MESSAGE-----`), as in `SHA256SUMS.asc` files. The
+  signature covers the text with trailing spaces removed and CR LF line endings.
 - **CMS** — Cryptographic Message Syntax. The IETF successor to PKCS#7 for signed
   and enveloped data.
 - **CN** — Common Name. The subject's primary name field (for TLS historically the
@@ -3750,6 +4220,13 @@ and web-security terms that help place them in context. Grouped alphabetically.
 
 - **DER** — Distinguished Encoding Rules. The binary encoding of an X.509
   structure; PEM is its base64 wrapping.
+- **Detached signature** — A signature kept in a file of its own (`file.asc` /
+  `file.sig`), apart from the file it signs. Verifying it needs the signature, the
+  file and the signer's public key.
+- **DH / DHE** — Diffie-Hellman key agreement over a prime-number group, described
+  by DH parameters (prime p and generator g); DHE is its ephemeral use in TLS. The
+  named groups of RFC 7919 (ffdhe2048 and larger) are the safe choice; groups
+  below 2048 bits are within reach of precomputation (Logjam).
 - **DN** — Distinguished Name. The ordered set of RDNs naming a subject or issuer
   (e.g. `CN=…, O=…, C=…`).
 - **DSA** — Digital Signature Algorithm. The legacy DSS signature algorithm;
@@ -3768,12 +4245,18 @@ and web-security terms that help place them in context. Grouped alphabetically.
 - **EKU** — Extended Key Usage. Restricts the purposes a certificate may serve
   (e.g. TLS server or client authentication).
 
+- **ElGamal** — A public-key algorithm based on discrete logarithms, used in
+  OpenPGP for encryption subkeys, typically paired with a DSA primary key in older
+  GnuPG keys. RFC 9580 deprecates it for new keys.
 ### F
 
 - **FIDO** — The authentication standards (FIDO U2F / WebAuthn / CTAP) behind
   hardware security keys. In SSH they appear as the OpenSSH `sk-*` key types
   (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`) whose
   private half never leaves the authenticator.
+- **Fingerprint** — A hash that identifies a key or certificate. This tool shows
+  SHA-256 over the DER for X.509, SHA-256 over the public key blob for SSH keys,
+  and for OpenPGP SHA-1 (v4 keys) or SHA-256 (v6 keys) over the key packet.
 - **FQDN** — Fully Qualified Domain Name. A complete hostname including every
   domain label (e.g. `host.example.com`).
 
@@ -3782,6 +4265,9 @@ and web-security terms that help place them in context. Grouped alphabetically.
 - **GCM** — Galois/Counter Mode. An AEAD cipher mode (e.g. `AES-GCM`) that provides
   confidentiality and integrity together; preferred in modern TLS suites.
 
+- **GnuPG / GPG** — GNU Privacy Guard, the most widely used OpenPGP
+  implementation. `gpg --armor --export <key-id>` prints a public key in ASCII
+  armour.
 ### H
 
 - **HMAC** — Hash-based Message Authentication Code. A keyed integrity tag built
@@ -3803,14 +4289,19 @@ and web-security terms that help place them in context. Grouped alphabetically.
 
 ### J
 
+- **JWE** — JSON Web Encryption (RFC 7516). An encrypted token with five base64url
+  parts; only its header can be read without the recipient's key.
 - **JWK** — JSON Web Key (RFC 7517). A key represented as JSON (`kty`, `crv`/`n`,
   `kid`, …), optionally carrying an X.509 chain in `x5c`. The **JWK / JWKS** tile
   decodes these.
 - **JWKS** — JSON Web Key Set. A JSON object with a `keys` array of JWKs, as served
   at an OIDC/OAuth `jwks_uri`.
-- **JWT** — JSON Web Token. A signed or encrypted JSON credential (RFC 7519);
-  related to X.509 only in that both carry signed claims.
-
+- **JWS** — JSON Web Signature (RFC 7515). A signed payload in compact form
+  (`header.payload.signature`) or as JSON. A JWT is usually a JWS whose payload is
+  a set of claims.
+- **JWT** — JSON Web Token (RFC 7519). A signed (or encrypted) JSON credential
+  carrying claims, used by OAuth 2.0 and OpenID Connect; usually a JWS. The JWT /
+  JWS tile decodes one and verifies its signature.
 ### K
 
 - **KDF** — Key Derivation Function. Stretches a passphrase into an encryption key
@@ -3818,6 +4309,9 @@ and web-security terms that help place them in context. Grouped alphabetically.
 - **KEX** — Key Exchange. The SSH negotiation that agrees a shared secret (e.g.
   `curve25519-sha256`, ECDH, Diffie–Hellman); the SSH cipher test rates the
   algorithms a server offers.
+- **Key ID** — A short OpenPGP key identifier: the last 8 octets of a v4
+  fingerprint or the first 8 octets of a v6 fingerprint. Key IDs can be made to
+  collide; compare the full fingerprint to identify a key.
 - **KU** — Key Usage. The low-level operations a key is permitted (e.g.
   `keyCertSign`, `digitalSignature`, `keyEncipherment`).
 
@@ -3826,6 +4320,9 @@ and web-security terms that help place them in context. Grouped alphabetically.
 - **MAC** — Message Authentication Code. A keyed integrity tag on each record
   (usually HMAC-based, or an AEAD cipher's built-in tag); the SSH cipher test rates
   the MAC algorithms a server offers.
+- **MDC** — Modification Detection Code. The integrity check of OpenPGP's SEIPD
+  version 1 encryption; a key advertises support for it in its features subpacket.
+  SEIPD version 2 (RFC 9580) uses AEAD instead.
 - **MITM** — Man-in-the-Middle. An attacker who intercepts a connection; trust
   validation exists to detect exactly this.
 - **mTLS** — Mutual TLS. TLS in which both client and server present certificates.
@@ -3842,6 +4339,10 @@ and web-security terms that help place them in context. Grouped alphabetically.
 - **OID** — Object Identifier. The dotted-number namespace (e.g. `2.5.29.19`) that
   names X.509 extensions and algorithms.
 
+- **OpenPGP** — The open standard for signed and encrypted messages and the keys
+  behind them (RFC 4880, replaced by RFC 9580 in 2024), implemented by GnuPG,
+  Sequoia, OpenPGP.js and PGP. A key is a sequence of packets: the primary key,
+  user IDs, subkeys and the signatures that bind them.
 - **OpenSSH** — The dominant SSH implementation; it defines the key and certificate
   formats this tool decodes — `ssh-ed25519` and friends, the `*-cert-v01@openssh.com`
   certificate, and the `sk-*` security-key types.
@@ -3877,10 +4378,16 @@ and web-security terms that help place them in context. Grouped alphabetically.
 
 ### S
 
+- **Safe prime** — A prime p for which (p-1)/2 is also prime. DH parameters built
+  on a safe prime resist small-subgroup attacks.
 - **SAN** — Subject Alternative Name. The extension listing the names (DNS, IP,
   email, URI) a certificate is valid for.
 - **SCT** — Signed Certificate Timestamp. A CT log's signed proof that a
   certificate was logged; Chrome's *SCTNotAfter* distrust keys off it.
+- **Self-signature** — An OpenPGP signature made by a key's own primary key. It
+  binds a user ID or subkey to the key and carries the key's properties: expiry,
+  key flags and preferences. A user ID or subkey without a valid self-signature is
+  not part of the key.
 - **SHA** — Secure Hash Algorithm (e.g. SHA-256), the digest family used in
   fingerprints and signatures.
 - **SKI** — Subject Key Identifier. A hash of this certificate's public key; pairs
@@ -3903,16 +4410,26 @@ and web-security terms that help place them in context. Grouped alphabetically.
 - **STARTTLS** — An in-band upgrade from a plaintext protocol (SMTP, IMAP, …) to
   TLS on the same port; the live-server check can drive it.
 
+- **Subkey** — An additional key pair bound to an OpenPGP primary key, usually for
+  encryption (sometimes for signing or authentication), so that the primary key
+  can stay offline and only certify.
 ### T
 
 - **TLS** — Transport Layer Security. The protocol behind HTTPS that the
   live-server check speaks.
 
+- **TRUSTED CERTIFICATE** — OpenSSL's PEM form (`-----BEGIN TRUSTED
+  CERTIFICATE-----`) of a certificate followed by trust settings: the purposes it
+  is trusted or rejected for and an alias. Only OpenSSL reads them; they are not
+  part of the signed certificate.
 ### U
 
 - **URI / URL** — Uniform Resource Identifier / Locator. The address forms that
   appear in SAN, AIA and CRL-distribution-point entries.
 
+- **User ID** — The name and e-mail address in an OpenPGP key, for example `Alice
+  Example <alice@example.com>`. It counts only when the primary key has certified
+  it with a self-signature.
 ### X
 
 - **X.509** — The ITU-T standard for public-key certificates, profiled for the

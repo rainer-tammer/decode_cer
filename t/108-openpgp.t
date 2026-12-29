@@ -1,0 +1,429 @@
+#
+# t/108-openpgp.t - OpenPGP keys & signatures: ASCII armour and binary input, the
+# packet parser, v4 and v6 fingerprints and key IDs (checked against GnuPG 2.4
+# and OpenPGP.js 6), self-signature verification for every algorithm family
+# (RSA, DSA, ECDSA on NIST and brainpool curves, EdDSA legacy, Ed25519 / Ed448
+# native), tampered data, expiry and revocation, the ratings, the security
+# notes, the refusal of secret-key blocks, the HTML renderer and the PDF report.
+# The fixtures under t/data/openpgp/ are public keys only, with placeholder
+# @acme.com identities; t/data/openpgp/README.txt says how they were made.
+#
+use strict;
+use warnings;
+use Test::More;
+use FindBin ();
+
+BEGIN {
+    *CGI::escapeHTML = sub {
+        my $s = $_[0]; return '' unless defined $s;
+        $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s =~ s/"/&quot;/g; $s =~ s/'/&#39;/g; $s;
+    } unless defined &CGI::escapeHTML;
+}
+
+plan skip_all => 'CryptX (Crypt::Digest / Crypt::PK::*) not installed'
+    unless eval { require Crypt::Digest; require Crypt::PK::RSA; require Crypt::PK::Ed25519; 1 };
+
+require "$FindBin::Bin/testlib.pl";
+
+our ( $ENABLE_OPENPGP, $_PGP_HAVE, $HAVE_PDF, $VERSION, $ProgName ) = ( 1, undef, 0, '1.4.9', 'decode_cer.mpl' );
+our ( $PGP_MAX_SIGS, $PGP_MAX_KEY_COUNT );
+
+# every OpenPGP table, limit and sub, plus the few shared render helpers
+my $src = main::tool_src();
+my @subs = $src =~ /^sub (_?pgp_\w+)/mg;
+ok( scalar(@subs) > 40, 'found the OpenPGP subs in decode_cer.mpl (' . scalar(@subs) . ')' );
+main::load_decls(
+    ( map { "%$_" } qw(PGP_PK_ALGO PGP_HASH PGP_HASH_BITS PGP_SYM PGP_COMP PGP_AEAD PGP_CURVE PGP_SIGTYPE PGP_TAG PGP_KNOWN_SUB) ),
+    '$PGP_MAX_PACKETS', '$PGP_MAX_KEY_COUNT', '$PGP_MAX_SIGS',
+    'sub esc', 'sub row', 'sub row_text', 'sub row_copy', 'sub _tier_class', 'sub _issue_notes_section',
+    ( map { "sub $_" } grep { $_ ne 'pgp_decode_page' && $_ ne '_form_pgp' } @subs ), 'sub _looks_like_pgp',
+);
+
+ok( _pgp_have(), '_pgp_have: on with ENABLE_OPENPGP and CryptX' );
+{
+    local $ENABLE_OPENPGP = 0;
+    ok( !_pgp_have(), '_pgp_have: off when ENABLE_OPENPGP = 0' );
+}
+
+my $NOW = 1798588800;    # 2026-12-30 00:00:00 UTC: fixed clock for expiry checks
+my $D   = "$FindBin::Bin/data/openpgp";
+
+sub slurp { my $f = shift; open my $fh, '<:raw', "$D/$f" or die "$D/$f: $!"; local $/; my $d = <$fh>; close $fh; return $d; }
+sub parse { my ( $raw, $now ) = @_; return pgp_parse_input( $raw, $now // $NOW ); }
+sub one   { my ( $k, $n, $e ) = parse( slurp(shift) ); die "parse: $e" if $e; die 'not one key' unless @$k == 1; return ( $k->[0], $n ); }
+sub fp    { _pgp_hex( $_[0]{primary}{fp} ) }
+sub selfok
+{
+    my $k = shift;
+    my @s = _pgp_self_sigs($k);
+    return ( scalar( grep { $_->[1]{ok} } @s ), scalar(@s) );
+}
+sub titles { return join ' | ', map { $_->{title} } _pgp_issues( $_[0] ); }
+
+#--- armour, CRC-24 -----------------------------------------------------------
+is( sprintf( '%06X', _pgp_crc24('') ), 'B704CE', 'CRC-24 of no data is the initial value 0xB704CE' );
+
+#--- fingerprints and key IDs (v4 against GnuPG 2.4, v6 against OpenPGP.js 6) -
+my %FP = (
+    'alice.asc'         => '2E109CDAAFCBF2CA23301A8897BAB95D4F917A6F',
+    'bob.asc'           => '712CB32D32A8A5DC986FEA65CB9BFBA2B43DAD68',
+    'carol.asc'         => 'F5AF66A0625FDED561218E6D7976363120492841',
+    'dave.asc'          => '1E908468D22A871944BF9B24C13BC0B0FCE6122E',
+    'erin.asc'          => '28A0E4C19EBBC2A01ED72DDFC2C02180F5369929',
+    'grace.asc'         => '82AED5F9D774A11420FFDA1FD020E34246E5F3CD',
+    'heidi.asc'         => '569DAD7D9A50D78F967BBB5415E49BD8C15A6FC0',
+    'ivan.asc'          => 'CCFC01F4DD5863FFD5F9595A1C2D2341C406CEBC',
+    'legacy.asc'        => 'EEAF6AB8A22F4D4FB7E82F1E75BF80A71BB81A5C',
+    'v6-curve25519.asc' => '19E2F4A7238231F975DA28FF292F020B18C0419CF935F15E72F0EB64B51379B8',
+    'v6-curve448.asc'   => '0CDDBC194A8ECB77161F92F99F32257815209FB7B4A761ED9213609467D15A55',
+    'v6-rsa3072.asc'    => '175B32AFE7D4ED973A2BC17B6BA2FADB16ABEDBA0E0C81F0BE62C66366C180D1',
+);
+for my $f ( sort keys %FP )
+{
+    my ($k) = one($f);
+    is( fp($k), $FP{$f}, "$f: fingerprint" );
+    my $kid = $k->{primary}{ver} >= 5 ? substr( $FP{$f}, 0, 16 ) : substr( $FP{$f}, -16 );
+    is( _pgp_hex( $k->{primary}{keyid} ), $kid, "$f: key ID (" . ( $k->{primary}{ver} >= 5 ? 'first' : 'last' ) . ' 8 octets)' );
+    my ( $ok, $n ) = selfok($k);
+    ok( $n > 0 && $ok == $n, "$f: all $n self-signatures verify" );
+}
+
+#--- per-algorithm detail -----------------------------------------------------
+{
+    my ($k) = one('alice.asc');
+    is( _pgp_alg_short( $k->{primary} ), 'Ed25519', 'alice: EdDSA legacy Ed25519 primary' );
+    is( $k->{expires}, 1861564152, 'alice: expiry from the primary user ID self-signature' );
+    my ($sig) = grep { $_->{needs_back} } @{ $k->{subs} };
+    ok( $sig && $sig->{back}, 'alice: signing subkey carries a valid back-signature (0x19)' );
+    my ($u) = @{ $k->{uids} };
+    is( scalar @{ $u->{third} || [] }, 1, 'alice: one certification by another key, kept apart' );
+    my ( $w, $l ) = _pgp_assessment($k);
+    is( $l, 'GOOD', 'alice: assessed GOOD' );
+    my ($kb) = one('alice.gpg');
+    is( fp($kb), $FP{'alice.asc'}, 'binary .gpg input gives the same key as the armoured one' );
+}
+{
+    my ($k) = one('bob.asc');
+    like( _pgp_alg_short( $k->{primary} ), qr/^RSA 3072/, 'bob: RSA 3072' );
+    ok( !$k->{expires}, 'bob: no expiry' );
+    like( titles($k), qr/No expiry date/, 'bob: "No expiry date" note' );
+}
+{
+    my ($k) = one('carol.asc');
+    is( _pgp_alg_short( $k->{primary} ), 'ECDSA NIST P-256', 'carol: ECDSA NIST P-256' );
+}
+{
+    my ($k) = one('dave.asc');
+    is( _pgp_alg_short( $k->{primary} ), 'ECDSA brainpoolP384r1', 'dave: ECDSA brainpoolP384r1' );
+}
+{
+    my ($k) = one('erin.asc');
+    like( _pgp_alg_short( $k->{primary} ), qr/^DSA 2048/, 'erin: DSA 2048' );
+    my ( $w, $l, $dims ) = _pgp_assessment($k);
+    is( $w, 'legacy', 'erin: DSA 2048 / ElGamal 2048 assessed legacy' );
+    like( titles($k), qr/Legacy key algorithms or sizes/, 'erin: the two legacy keys share one note' );
+}
+{
+    my ($k) = one('grace.asc');
+    my ( $w, $l ) = _pgp_assessment($k);
+    is( $w, 'weak', 'grace: RSA 1024 is weak' );
+    like( titles($k), qr/1024-bit RSA primary key/, 'grace: key-size note' );
+}
+{
+    my ($k) = one('heidi.asc');
+    ok( $k->{expired}, 'heidi: expired (2020)' );
+    my ( $w, $l ) = _pgp_assessment($k);
+    like( $l, qr/^EXPIRED/, 'heidi: assessed EXPIRED' );
+    my ($k2) = @{ ( parse( slurp('heidi.asc'), 1577836800 ) )[0] };    # 2020-01-01
+    ok( !$k2->{expired}, 'heidi: not yet expired on 2020-01-01' );
+}
+{
+    my ($k) = one('ivan.asc');
+    ok( $k->{revoked}, 'ivan: key revocation (0x20) found and verified' );
+    my ( $w, $l ) = _pgp_assessment($k);
+    like( $l, qr/^REVOKED/, 'ivan: assessed REVOKED' );
+    my @rev = grep { $_->{revoked} } @{ $k->{uids} };
+    is( scalar(@rev), 1, 'ivan: the second user ID is revoked (0x30)' );
+    is( $rev[0]{text}, 'Ivan Old <ivan.old@acme.com>', 'ivan: the revoked user ID is the old one' );
+}
+{
+    my ($k) = one('legacy.asc');
+    my ( $w, $l ) = _pgp_assessment($k);
+    is( $l, 'WEAK - replace this key', 'legacy: DSA 1024 / SHA-1 / CAST5 key assessed WEAK' );
+    ok( $k->{usage_inferred}, 'legacy: usage inferred (no key-flags subpacket)' );
+    is( titles($k),
+        '1024-bit DSA primary key | SHA-1 self-signatures | Cipher preferences without AES | Legacy ElGamal encryption subkey | No expiry, key flags or features',
+        'legacy: the five security notes, worst first' );
+}
+{
+    my ($k) = one('v6-curve25519.asc');
+    is( $k->{primary}{ver}, 6, 'v6-curve25519: key version 6' );
+    is( _pgp_alg_short( $k->{primary} ), 'Ed25519', 'v6-curve25519: native Ed25519 (27)' );
+    ok( !$k->{expires}, 'v6-curve25519: no expiry' );
+    my ($s) = @{ $k->{subs} };
+    is( _pgp_hex( $s->{fp} ), '204426938F5D0E102D14C0A08B3CDD9E50F0A070189219510987B3ED9DC8284B', 'v6-curve25519: X25519 subkey fingerprint' );
+}
+{
+    my ($k) = one('v6-curve448.asc');
+    is( _pgp_alg_short( $k->{primary} ), 'Ed448', 'v6-curve448: Ed448 (28)' );
+    is( _pgp_alg_short( $k->{subs}[0] ), 'X448', 'v6-curve448: X448 subkey (26)' );
+    is( _pgp_date( $k->{expires} ), '2028-12-27', 'v6-curve448: expiry taken from the direct-key signature' );
+}
+{
+    my ($k) = one('v4-openpgpjs.asc');
+    my ( $ok, $n ) = selfok($k);
+    ok( $n > 0 && $ok == $n, 'v4 key made by OpenPGP.js: self-signatures verify' );
+}
+
+#--- tampering, damage, other inputs ------------------------------------------
+{
+    my $bin = slurp('alice.gpg');
+    ( my $bad = $bin ) =~ s/alice\@acme\.com/alicf\@acme.com/ or die;
+    my ( $keys, $notes, $err ) = parse($bad);
+    my $k = $keys->[0];
+    my ( $ok, $n ) = selfok($k);
+    is( $n - $ok, 1, 'tampered user ID: its self-signature no longer verifies' );
+    ok( !$k->{uids}[0]{valid}, 'tampered user ID: the user ID is not valid' );
+    my ( $w, $l ) = _pgp_assessment($k);
+    like( $l, qr/^NOT VALID/, 'tampered user ID: key assessed NOT VALID' );
+    like( titles($k), qr/Self-signatures that do not verify/, 'tampered user ID: note' );
+}
+{
+    ( my $arm = slurp('bob.asc') ) =~ s/^=[A-Za-z0-9+\/]{4}$/=AAAA/m or die;
+    my ( $keys, $notes ) = parse($arm);
+    is( scalar(@$keys), 1, 'bad armour checksum: the key is still shown' );
+    like( "@$notes", qr/checksum of block 1 does not match/, 'bad armour checksum: noted' );
+}
+{
+    my ( $keys, $notes, $err ) = parse( slurp('bob.asc') . "\n" . slurp('carol.asc') );
+    is( scalar(@$keys), 2, 'two armoured keys pasted together: both decoded' );
+    is( join( ',', map { fp($_) } @$keys ), "$FP{'bob.asc'},$FP{'carol.asc'}", 'two keys: in input order' );
+}
+{
+    my ( $keys, $notes, $err ) = parse( substr( slurp('alice.gpg'), 0, 300 ) );
+    is( scalar(@$keys), 1, 'truncated binary key: the complete packets are shown' );
+    like( "@$notes", qr/runs past the end of the data/, 'truncated binary key: noted' );
+}
+{
+    # a secret-key block: bob's public-key packet re-tagged as a secret key (5)
+    my $bin = MIME::Base64::decode_base64( join '', grep { !/^(?:-----|=|\w+:|\s*$)/ } split /\n/, slurp('bob.asc') );
+    my $c   = ord substr( $bin, 0, 1 );
+    substr( $bin, 0, 1 ) = chr( ( $c & 0x40 ) ? ( $c & 0xC0 ) | 5 : ( $c & 0xC3 ) | ( 5 << 2 ) );
+    my $arm = "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n" . MIME::Base64::encode_base64($bin) . "-----END PGP PRIVATE KEY BLOCK-----\n";
+    my ( $keys, $notes, $err ) = parse($arm);
+    is( $err, 'secret', 'secret-key block: refused' );
+    ok( !@{ $keys || [] }, 'secret-key block: nothing decoded' );
+    ( $keys, $notes, $err ) = parse($bin);
+    is( $err, 'secret', 'binary secret-key packet: refused too' );
+}
+{
+    my ( $keys, $notes, $err ) = parse("hello world\n");
+    like( $err, qr/No OpenPGP key found/, 'plain text: "No OpenPGP key found"' );
+    ( $keys, $notes, $err ) = parse("-----BEGIN PGP MESSAGE-----\n\nhQEMA1234\n-----END PGP MESSAGE-----\n");
+    like( $err, qr/OpenPGP message, not a public key/, 'PGP MESSAGE block: named and refused' );
+    ( $keys, $notes, $err ) = parse("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQ!!bad\n-----END PGP PUBLIC KEY BLOCK-----\n");
+    like( $err, qr/not valid base64/, 'broken base64: reported' );
+}
+
+#--- decoder hint -------------------------------------------------------------
+ok( _looks_like_pgp( slurp('bob.asc') ),        '_looks_like_pgp: armoured public key' );
+ok( _looks_like_pgp( slurp('alice.gpg') ),      '_looks_like_pgp: binary key' );
+ok( !_looks_like_pgp("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"), '_looks_like_pgp: not for a PEM certificate' );
+
+#--- HTML ---------------------------------------------------------------------
+{
+    my ($k) = one('legacy.asc');
+    my $h = _pgp_render_key( $k, 1, 1 );
+    like( $h, qr/Key 1 of 1 &ndash; Legacy Example &lt;legacy\@acme\.com&gt;/, 'html: key heading, escaped' );
+    like( $h, qr/EEAF 6AB8 A22F 4D4F B7E8  2F1E 75BF 80A7 1BB8 1A5C/, 'html: grouped fingerprint' );
+    like( $h, qr/Security notes \(5\)/,  'html: security notes section' );
+    like( $h, qr/Packet structure/,      'html: packet structure shown directly' );
+    like( $h, qr/CAST5, 3DES, IDEA/,     'html: preferences' );
+    unlike( $h, qr/<script/i,            'html: no script' );
+    my ($v6) = one('v6-curve448.asc');
+    like( _pgp_render_key( $v6, 1, 1 ), qr/<div class="fp">[0-9A-F ]+<br>[0-9A-F ]+<\/div>/, 'html: a v6 subkey fingerprint is split over two lines' );
+}
+
+#--- PDF report ---------------------------------------------------------------
+SKIP: {
+    skip 'PDF::API2 not installed', 4 unless eval { require PDF::API2; 1 };
+    local $HAVE_PDF = 1;
+    my ($k1) = one('legacy.asc');
+    my ($k2) = one('alice.asc');
+    my $pdf = pgp_report_pdf( [ $k1, $k2 ], {} );
+    ok( defined $pdf && $pdf =~ /^%PDF-/, 'pdf: a PDF is produced' );
+    my $doc = eval { PDF::API2->from_string($pdf) };
+    ok( $doc && $doc->page_count >= 2, 'pdf: it opens and has ' . ( $doc ? $doc->page_count : 0 ) . ' pages' );
+    local $HAVE_PDF = 0;
+    ok( !defined pgp_report_pdf( [$k1], {} ), 'pdf: undef without PDF::API2' );
+    local $HAVE_PDF = 1;
+    ok( !defined pgp_report_pdf( [], {} ), 'pdf: undef for no keys' );
+}
+
+#--- signatures ----------------------------------------------------------------
+sub sigcheck
+{
+    my ( $keyfile, $sigfile, $datafile ) = @_;
+    my ( $keys ) = $keyfile ? parse( slurp($keyfile) ) : ( [] );
+    my $sigin = pgp_parse_sigs( slurp($sigfile) );
+    die $sigin->{err} if $sigin->{err};
+    my $data = defined $datafile ? slurp($datafile) : undef;
+    return map { _pgp_sig_evaluate( $_, $sigin, $keys, $data, $datafile, $NOW ) } @{ $sigin->{sigs} };
+}
+{
+    my ($v) = sigcheck( 'carol.asc', 'sig/release.txt.carol.asc', 'sig/release.txt' );
+    is( $v->{verdict}, 'VALID', 'detached armoured signature (gpg, ECDSA P-256): VALID' );
+    is( $v->{is_sub}, 0, 'signed by the primary key' );
+    is( $v->{data_size}, 32, 'signed data size' );
+    ($v) = sigcheck( 'carol.asc', 'sig/release.txt.carol.sig', 'sig/release.txt' );
+    is( $v->{verdict}, 'VALID', 'detached binary .sig: VALID' );
+    ( my $bad = slurp('sig/release.txt') ) .= 'x';
+    my ($keys) = parse( slurp('carol.asc') );
+    my $sigin = pgp_parse_sigs( slurp('sig/release.txt.carol.asc') );
+    ($v) = map { _pgp_sig_evaluate( $_, $sigin, $keys, $bad, 'release.txt', $NOW ) } @{ $sigin->{sigs} };
+    is( $v->{verdict}, 'FAILED', 'changed file: FAILED' );
+    like( $v->{verify_txt}, qr/file was changed/, 'changed file: reason given' );
+    ($v) = sigcheck( undef, 'sig/release.txt.carol.asc', 'sig/release.txt' );
+    is( $v->{verdict}, 'NOT CHECKED', 'no key: NOT CHECKED' );
+    like( $v->{verify_txt}, qr/key is not in the input/, 'no key: reason given' );
+    ($v) = sigcheck( 'carol.asc', 'sig/release.txt.carol.asc', undef );
+    like( $v->{verify_txt}, qr/signed file was not given/, 'no file: not checked' );
+    ($v) = sigcheck( 'bob.asc', 'sig/release.txt.carol.asc', 'sig/release.txt' );
+    is( $v->{verdict}, 'NOT CHECKED', 'another key: NOT CHECKED' );
+}
+{
+    my ($v) = sigcheck( 'carol.asc', 'sig/notes.txt.asc', 'sig/notes.txt' );
+    is( $v->{s}{type}, 1, 'text-mode signature (type 0x01)' );
+    is( $v->{verdict}, 'VALID', 'text-mode signature over mixed line endings: VALID' );
+    ($v) = sigcheck( 'carol.asc', 'sig/SHA256SUMS.asc', undef );
+    is( $v->{kind}, 'cleartext', 'cleartext-signed message recognised' );
+    is( $v->{verdict}, 'VALID', 'cleartext-signed message (gpg, dash-escaped line): VALID' );
+    like( $v->{cleartext}, qr/^release\.txt  sha256 [0-9a-f]{64}\r\n- a line starting with a dash$/, 'cleartext: canonical text (dash-escaping and trailing spaces removed)' );
+    ($v) = sigcheck( 'sig/v6-signer.asc', 'sig/release.txt.asc', 'sig/release.txt' );
+    is( $v->{s}{ver}, 6, 'v6 signature (OpenPGP.js)' );
+    is( $v->{verdict}, 'VALID', 'v6 detached signature (salted, Ed25519): VALID' );
+    ($v) = sigcheck( 'sig/v6-signer.asc', 'sig/SHA256SUMS-v6.asc', undef );
+    is( $v->{verdict}, 'VALID', 'v6 cleartext-signed message: VALID' );
+    ($v) = sigcheck( 'sig/weakhash.asc', 'sig/sha1.txt.asc', 'sig/release.txt' );
+    is( $v->{verdict}, 'WEAK', 'SHA-1 signature: WEAK' );
+    like( join( ' | ', map { $_->{title} } @{ $v->{issues} } ), qr/SHA-1 signature/, 'SHA-1 signature noted' );
+}
+#--- signatures: what RFC 9580 tells a verifier to refuse -----------------------
+{
+    # a weak signing key (RSA 1024-bit): the signature matches, the verdict is WEAK
+    my ($v) = sigcheck( 'sig/small-key.asc', 'sig/small.txt.asc', 'sig/small.txt' );
+    is( $v->{verify}, 'valid', 'RSA-1024 signature verifies' );
+    is( $v->{verdict}, 'WEAK', 'RSA-1024 signing key: verdict WEAK, not VALID' );
+    like( join( ' | ', map { $_->{title} } @{ $v->{issues} } ), qr/Weak signing key/, 'weak signing key noted' );
+
+    # cleartext message with a header line that is not a Hash header (section 7.1)
+    my ($keys) = parse( slurp('carol.asc') );
+    ( my $ct = slurp('sig/SHA256SUMS.asc') ) =~ s/^(Hash: [^\n]*\n)/$1Comment: not covered by the signature\n/m or die 'no Hash header in the fixture';
+    my $sigin = pgp_parse_sigs($ct);
+    is_deeply( $sigin->{bad_hdr}, ['Comment: not covered by the signature'], 'cleartext: a non-Hash header line is recorded' );
+    ($v) = map { _pgp_sig_evaluate( $_, $sigin, $keys, undef, undef, $NOW ) } @{ $sigin->{sigs} };
+    is( $v->{verdict}, 'NOT VALID', 'cleartext with an extra header: not validated (RFC 9580, 7.1)' );
+    is( $v->{verify}, 'declined', 'cleartext with an extra header: verification declined' );
+    like( join( ' | ', map { $_->{title} } @{ $v->{issues} } ), qr/Unsigned header lines/, 'unsigned header lines noted' );
+    like( _pgp_render_sig( $v, 1, 1 ), qr/tier-weak">NOT VALID/, 'html: NOT VALID for a declined cleartext message' );
+    ( $ct = slurp('sig/SHA256SUMS.asc') ) =~ s/^(Hash: [^\n]*\n)/Hash: SHA256, SHA512\n$1/m;
+    is( scalar @{ pgp_parse_sigs($ct)->{bad_hdr} }, 0, 'cleartext: several well-formed Hash headers are accepted' );
+    ( $ct = slurp('sig/SHA256SUMS.asc') ) =~ s/^(Hash: [^\n]*)\n/Hash: SHA256; x\n/m;
+    is( scalar @{ pgp_parse_sigs($ct)->{bad_hdr} }, 1, 'cleartext: a malformed Hash header counts as another header' );
+    ( $ct = slurp('sig/SHA256SUMS.asc') ) =~ s/^- - a line/-a line/m or die 'no dash-escaped line in the fixture';
+    like( join( ' ', @{ pgp_parse_sigs($ct)->{notes} } ), qr/not dash-escaped/, 'cleartext: an unescaped "-" line is noted (section 7.2)' );
+
+    # PGP_MAX_KEY_COUNT: keys read per request, default 50, range 1 - 250
+    is( $PGP_MAX_KEY_COUNT, 50, 'PGP_MAX_KEY_COUNT: default 50' );
+    is( _pgp_max_keys(), 50, '_pgp_max_keys: default' );
+    for my $c ( [ 1, 1 ], [ 7, 7 ], [ 100, 100 ], [ 250, 250 ], [ 0, 1 ], [ -5, 1 ], [ 251, 250 ], [ 9999, 250 ], [ 'abc', 50 ], [ '', 50 ], [ '7.5', 50 ], [ undef, 50 ] )
+    {
+        local $PGP_MAX_KEY_COUNT = $c->[0];
+        is( _pgp_max_keys(), $c->[1], '_pgp_max_keys: ' . ( defined $c->[0] ? "'$c->[0]'" : 'undef' ) . " -> $c->[1]" );
+    }
+    {
+        my $sixty = slurp('carol.asc') x 60;
+        my ( $k, $n ) = parse($sixty);
+        is( scalar @$k, 50, '60 keys in the input: 50 are read by default' );
+        like( join( ' ', @$n ), qr/The input holds 60 keys; the first 50 are shown\./, 'key cap is reported' );
+        local $PGP_MAX_KEY_COUNT = 100;
+        ( $k, $n ) = parse($sixty);
+        is( scalar @$k, 60, 'PGP_MAX_KEY_COUNT = 100: all 60 keys are read' );
+        unlike( join( ' ', @$n ), qr/The input holds/, 'no cap note below the limit' );
+        local $PGP_MAX_KEY_COUNT = 3;
+        ( $k, $n ) = parse($sixty);
+        is( scalar @$k, 3, 'PGP_MAX_KEY_COUNT = 3: three keys are read' );
+        like( join( ' ', @$n ), qr/holds 60 keys; the first 3 are shown\./, 'PGP_MAX_KEY_COUNT = 3: note' );
+        local $PGP_MAX_KEY_COUNT = 1;
+        ( $k, $n ) = parse($sixty);
+        like( join( ' ', @$n ), qr/holds 60 keys; only the first is shown\./, 'PGP_MAX_KEY_COUNT = 1: note in the singular' );
+    }
+    # the key is in the whitelist of the config file, as an integer
+    like( main::tool_src(), qr/^\s*PGP_MAX_KEY_COUNT\s*=>\s*'i',/m, 'PGP_MAX_KEY_COUNT is a config key (integer)' );
+
+    # more signatures than $PGP_MAX_SIGS: only the first ones are checked
+    my $one = pgp_parse_sigs( slurp('sig/release.txt.carol.sig') );
+    my $many = pgp_parse_sigs( slurp('sig/release.txt.carol.sig') x ( $PGP_MAX_SIGS + 5 ) );
+    is( scalar @{ $many->{sigs} }, $PGP_MAX_SIGS, 'signature count is capped' );
+    like( join( ' ', @{ $many->{notes} } ), qr/holds 25 signatures; the first 20 are checked/, 'cap is reported' );
+
+    # version pairing (section 5.2.5), creation time (5.2.3.11), hash size (5.2.3.2 - 5.2.3.5)
+    my $s4 = $one->{sigs}[0];
+    my $k4 = $keys->[0]{primary};
+    my ( $ok, $why ) = _pgp_verify( $s4, { %$k4, ver => 6 }, slurp('sig/release.txt') );
+    ok( defined $ok && !$ok && $why =~ /version 4 signature cannot come from a version 6 key/, 'a v4 signature by a v6 key is refused' );
+    ( $ok, $why ) = _pgp_verify( { %$s4, ver => 6, salt => 'x' x 16 }, $k4, slurp('sig/release.txt') );
+    ok( defined $ok && !$ok && $why =~ /version 6 signature cannot come from a version 4 key/, 'a v6 signature by a v4 key is refused' );
+    ( $ok, $why ) = _pgp_verify( { %$s4, created => undef }, $k4, slurp('sig/release.txt') );
+    ok( defined $ok && !$ok && $why =~ /no signature creation time/, 'a signature without a hashed creation time is refused' );
+    is( _pgp_hash_too_short( { hash => 8 }, { algo => 19, bits => 256 } ), undef, 'ECDSA P-256 with SHA-256: long enough' );
+    like( _pgp_hash_too_short( { hash => 8 }, { algo => 19, bits => 384 } ), qr/SHA-256 hash \(256 bits\) is shorter than this key requires \(384 bits\)/, 'ECDSA P-384 with SHA-256: too short' );
+    is( _pgp_hash_too_short( { hash => 10 }, { algo => 19, bits => 521 } ), undef, 'ECDSA P-521 with SHA-512: allowed' );
+    like( _pgp_hash_too_short( { hash => 2 }, { algo => 27, bits => 255 } ), qr/requires \(256 bits\)/, 'Ed25519 with SHA-1: too short' );
+    like( _pgp_hash_too_short( { hash => 8 }, { algo => 28, bits => 448 } ), qr/requires \(512 bits\)/, 'Ed448 with SHA-256: too short' );
+    is( _pgp_hash_too_short( { hash => 2 }, { algo => 17, bits => 1024, qbits => 160 } ), undef, 'DSA with a 160-bit q and SHA-1: long enough' );
+    like( _pgp_hash_too_short( { hash => 2 }, { algo => 17, bits => 2048, qbits => 256 } ), qr/requires \(256 bits\)/, 'DSA with a 256-bit q and SHA-1: too short' );
+    is( _pgp_hash_too_short( { hash => 2 }, { algo => 1, bits => 2048 } ), undef, 'RSA: no hash-size rule' );
+    ( $ok, $why ) = _pgp_verify( { %$s4, hash => 2 }, { %$k4, bits => 384 }, slurp('sig/release.txt') );
+    ok( defined $ok && !$ok && $why =~ /shorter than this key requires/, '_pgp_verify refuses a hash too short for the key' );
+
+    # a failure that is not a changed file says what it is
+    my ($v2) = sigcheck( 'carol.asc', 'sig/release.txt.carol.asc', 'sig/release.txt' );
+    my $sig2 = pgp_parse_sigs( slurp('sig/release.txt.carol.asc') );
+    $sig2->{sigs}[0]{unknown_crit} = [99];
+    ($v2) = map { _pgp_sig_evaluate( $_, $sig2, $keys, slurp('sig/release.txt'), 'release.txt', $NOW ) } @{ $sig2->{sigs} };
+    is( $v2->{verdict}, 'FAILED', 'unknown critical subpacket: FAILED' );
+    is( $v2->{verdict_txt}, 'unknown critical subpacket', 'unknown critical subpacket: the verdict names the reason, not a changed file' );
+}
+{
+    # security-note texts: one sentence per weak hash, shared by keys and signatures
+    like( _pgp_weak_hash_text(1), qr/^MD5 collisions/, 'weak-hash text: MD5' );
+    like( _pgp_weak_hash_text(2), qr/chosen-prefix collisions/, 'weak-hash text: SHA-1' );
+    like( _pgp_weak_hash_text(3), qr/80-bit collision resistance/, 'weak-hash text: RIPEMD-160' );
+    my ($v) = sigcheck( 'sig/weakhash.asc', 'sig/sha1.txt.asc', 'sig/release.txt' );
+    my ($n) = grep { $_->{title} eq 'SHA-1 signature' } @{ $v->{issues} };
+    like( $n->{desc}, qr/section 9\.5/, 'SHA-1 note cites RFC 9580, section 9.5' );
+    like( $n->{desc}, qr/GnuPG still accepts such a data signature/, 'SHA-1 note: GnuPG accepts SHA-1 data signatures' );
+    unlike( $n->{desc}, qr/rejects them by default/, 'SHA-1 note no longer claims GnuPG rejects them' );
+}
+{
+    my $r = pgp_parse_sigs("-----BEGIN PGP MESSAGE-----\n\nowGbwMvMwCE=\n-----END PGP MESSAGE-----\n");
+    like( $r->{err}, qr/inline-signed or encrypted/, 'PGP MESSAGE refused with a pointer' );
+    $r = pgp_parse_sigs( slurp('bob.asc') );
+    like( $r->{err}, qr/public key block, not a signature/, 'a key in the signature field is refused' );
+    my ($v) = sigcheck( 'carol.asc', 'sig/release.txt.carol.asc', 'sig/release.txt' );
+    my ($k) = parse( slurp('carol.asc') );
+    my $h = _pgp_render_sig( $v, 1, 1 );
+    like( $h, qr/Signature 1 of 1 &ndash; Carol Example/, 'html: signature heading' );
+    like( $h, qr/tier-good">VALID/, 'html: VALID verdict' );
+  SKIP: {
+    skip 'PDF::API2 not installed', 1 unless eval { require PDF::API2; 1 };
+    local $HAVE_PDF = 1;
+    my $pdf = pgp_report_pdf( $k, { sigs => [$v] } );
+    ok( defined $pdf && $pdf =~ /^%PDF-/, 'pdf: report with a signature' );
+    my $pdf2 = pgp_report_pdf( [], { sigs => [$v] } );
+    ok( defined $pdf2 && $pdf2 =~ /^%PDF-/, 'pdf: signature-only report' ) ;
+  }
+}
+
+done_testing();

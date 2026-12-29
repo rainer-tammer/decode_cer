@@ -1,4 +1,4 @@
-decode_cer version 1.4.8
+decode_cer version 1.4.9
 
 Printable A3 diagrams (./help/*.pdf)
 ====================================
@@ -39,6 +39,15 @@ is also shipped as a single-page A3 PDF under ./help/:
 
   File: 11-cisco-extraction.a3.pdf
   Diagram: Cisco configuration certificate extraction
+
+  File: 12-openpgp-key-decode.a3.pdf
+  Diagram: OpenPGP key decode
+
+  File: 13-jwt-jws-decode.a3.pdf
+  Diagram: JWT / JWS decode
+
+  File: 14-openpgp-signature-verify.a3.pdf
+  Diagram: OpenPGP signature verification
 
 Each PDF is one A3 page — portrait or landscape is chosen automatically from the
 diagram's aspect ratio — with a title header and a decode_cer version footer.
@@ -114,7 +123,10 @@ Adding, removing or reordering a diagram
 2. Update the ordered slug|title list near the top of tools/gen-help-pdf.sh —
    one entry per Mermaid block, in document order. The slug is the PDF filename
    stem. The script warns if the number of entries no longer matches the number
-   of Mermaid blocks in README.md.
+   of Mermaid blocks in README.md. Keep existing filenames when inserting a
+   diagram: give the new one the next free number and put its entry at its
+   document position (so 12-openpgp-key-decode sits before 11-cisco-extraction
+   and 10-crl-priming).
 3. Update the download links in the Validation & check flows section of
    README.md, this table, and MANIFEST.
 4. Run make help-pdf, then make doc to re-render README.html.

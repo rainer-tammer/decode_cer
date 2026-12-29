@@ -1,5 +1,28 @@
 #!/usr/bin/perl
-#
+#------------------------------------------------------------------------------#
+# Author : Rainer Tammer                                                       #
+# e-mail : tammer@tammer.net                                                   #
+# File   : Makefile.PL                                                         #
+# Purpose: - generate the Makefile for the test, doc, help-pdf and container   #
+#            targets (nothing is compiled or installed)                        #
+# See CHANGELOG.md for the release history.                                    #
+#                                                                              #
+# Copyright (C) 2021-2026 by Rainer Tammer.                                    #
+#                                                                              #
+# This program is free software: you can redistribute it and/or modify it      #
+# under the terms of the GNU General Public License as published by the Free   #
+# Software Foundation, either version 3 of the License, or (at your option)    #
+# any later version.                                                           #
+#                                                                              #
+# This program is distributed in the hope that it will be useful, but WITHOUT  #
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or        #
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for    #
+# more details.                                                                #
+#                                                                              #
+# You should have received a copy of the GNU General Public License along with #
+# this program.  If not, see <https://www.gnu.org/licenses/>.                  #
+#------------------------------------------------------------------------------#
+
 # Makefile.PL for decode_cer - a Perl CGI / mod_perl X.509 tool.
 #
 # This is NOT a CPAN module: there is nothing to compile and nothing to
@@ -11,8 +34,6 @@
 #   make test            syntax-check every Perl source file
 #   make doc             render README.md + CHANGELOG.md -> .html + plain text
 #   make install         print where to copy the files (copies nothing)
-#
-# Copyright (C) 2021-2026 Rainer Tammer.  GPLv3 or later.
 
 use strict;
 use warnings;
@@ -42,6 +63,11 @@ my @FEATURE = (
     [ 'Crypt::Argon2'          => 'PuTTY PPK v3 encryption in the SSH Key-tools (ENABLE_SSH_KEY)' ],
 );
 
+#------------------------------------------------------------------------------#
+# function name: _module_available()                                           #
+#                                                                              #
+# True when a Perl module can be loaded.                                       #
+#------------------------------------------------------------------------------#
 sub _module_available {
     my ($mod) = @_;
     ( my $pm = $mod ) =~ s{::}{/}g;
@@ -225,6 +251,13 @@ if ( $^O eq 'linux' ) {
 #     DECODE_CER_OPENSSL=/path prove -I. t/
 {
     package MY;        # so SUPER:: resolves against MakeMaker's MM class
+
+#------------------------------------------------------------------------------#
+# function name: MY::test()                                                    #
+#                                                                              #
+# MakeMaker override of the test target: passes DECODE_CER_OPENSSL and         #
+# DECODE_CER_KEYTOOL through to the test run.                                  #
+#------------------------------------------------------------------------------#
     sub test
     {
         my $self = shift;
@@ -235,6 +268,15 @@ if ( $^O eq 'linux' ) {
 }
 
 # --- extra target: make doc ------------------------------------------------
+
+#------------------------------------------------------------------------------#
+# function name: MY::postamble()                                               #
+#                                                                              #
+# Extra targets appended to the generated Makefile: doc (render the            #
+# documentation) and help-pdf (the A3 diagram PDFs); on Linux also container,  #
+# container_test, container_install, container_configure and                   #
+# container_uninstall.                                                         #
+#------------------------------------------------------------------------------#
 sub MY::postamble
 {
     my $doc = <<'MAKE';
@@ -252,6 +294,7 @@ doc ::
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer style.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer INSTALL-additional-Perl-modules-SLES15-SP7.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer help-pdf.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer test-cert/README.md
 
 # Optional: regenerate the printable A3 diagram PDFs under ./help from the
 # mermaid blocks in README.md. Guarded - needs mermaid-cli (mmdc) + a Chrome
@@ -339,6 +382,12 @@ MAKE
 }
 
 # --- make install: print instructions, install nothing ---------------------
+
+#------------------------------------------------------------------------------#
+# function name: MY::install()                                                 #
+#                                                                              #
+# Replace make install: print INSTALL.md instead of installing anything.       #
+#------------------------------------------------------------------------------#
 sub MY::install
 {
     return <<'MAKE';

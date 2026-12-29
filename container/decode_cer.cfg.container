@@ -60,6 +60,22 @@ RATE_CIPHERS = 1
 # On by default (CryptX modules are loaded only when enabled); set 0 to hide the tab.
 ENABLE_SSH_KEY = 1
 
+# OpenPGP keys & signatures: read an OpenPGP / GnuPG public key (algorithm,
+# fingerprint, user IDs, subkeys, expiry, preferences), verify its
+# self-signatures with CryptX and rate it, and verify detached or cleartext
+# signatures made with it. Public keys only - a secret-key block is refused.
+# Entirely local (no key-server lookups). On by default; set 0 to hide the tile.
+ENABLE_OPENPGP = 1
+# OpenPGP keys read from one request (1 - 250, default 50); the keys beyond it
+# are counted in a note and not shown.
+PGP_MAX_KEY_COUNT = 50
+
+# JWT / JWS decoder: decode a JSON Web Token (header, claims, times) and verify
+# its signature with a JWK / JWKS, a public key, a certificate or - over HTTPS
+# only - an HMAC secret. Fetches nothing (jku / x5u are never followed), stores
+# nothing, no PDF report. On by default; set 0 to hide the tile.
+ENABLE_JWT = 1
+
 # SSH cipher test: connect to an SSH server and rate the algorithms it offers
 # (host-key, KEX, cipher, MAC for SSHv2; cipher set for SSHv1) good/legacy/weak,
 # reading only the cleartext handshake (no key exchange, encryption or login).

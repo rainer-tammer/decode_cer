@@ -31,6 +31,12 @@ cur() {  # cur <file> <key>
     sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null | tail -n1
 }
 
+# like cur, but print <default> when the key is not set (a key added in a newer
+# version that an older config does not have yet)
+curd() {  # curd <file> <key> <default>
+    _v=$(cur "$1" "$2"); printf '%s' "${_v:-$3}"
+}
+
 # set KEY<sep>VALUE in a file: rewrite the first commented-or-not KEY= line in
 # place, else append. sep is "=" (env) or " = " (cfg).
 put() {  # put <file> <key> <value> <sep>
@@ -146,6 +152,9 @@ echo
 echo "-- application (decode_cer.cfg) --"
 ask ENABLE_ONLINE_CHECK "Enable the online TLS inspector tab (1/0)" "$(cur "$CFG_FILE" ENABLE_ONLINE_CHECK)"
 ask ENABLE_SSH_KEY      "Enable the SSH Key-tools tab (generate/convert SSH keys) (1/0)" "$(cur "$CFG_FILE" ENABLE_SSH_KEY)"
+ask ENABLE_OPENPGP      "Enable the OpenPGP keys & signatures tab (GnuPG keys, signature check) (1/0)" "$(curd "$CFG_FILE" ENABLE_OPENPGP 1)"
+ask PGP_MAX_KEY_COUNT   "  OpenPGP keys read per request (1-250)" "$(curd "$CFG_FILE" PGP_MAX_KEY_COUNT 50)"
+ask ENABLE_JWT          "Enable the JWT / JWS decoder tab (1/0)" "$(curd "$CFG_FILE" ENABLE_JWT 1)"
 ask SSH_AUDIT_ENABLE    "Enable the SSH cipher test tab (audit a server's SSH algorithms) (1/0)" "$(cur "$CFG_FILE" SSH_AUDIT_ENABLE)"
 ask ENABLE_AIA_FETCH    "Offer AIA caIssuers fetch of missing issuers (1/0)" "$(cur "$CFG_FILE" ENABLE_AIA_FETCH)"
 ask RATE_CIPHERS        "Rate cipher suites against the Mozilla TLS profiles (1/0)" "$(cur "$CFG_FILE" RATE_CIPHERS)"
@@ -156,6 +165,28 @@ ask CONTACT_EMAIL       "Contact e-mail (shown in the UI footer)"   "$(cur "$CFG
 
 put "$CFG_FILE" ENABLE_ONLINE_CHECK "$ENABLE_ONLINE_CHECK" " = "
 put "$CFG_FILE" ENABLE_SSH_KEY      "$ENABLE_SSH_KEY"      " = "
+# ENABLE_OPENPGP defaults to 1 in the app; a config from before 1.4.9 has no such
+# line, so the prompt offers 1 then. Never write an empty value: it would read
+# back as 0 and hide the tile.
+if [ -n "$ENABLE_OPENPGP" ]; then
+    put "$CFG_FILE" ENABLE_OPENPGP "$ENABLE_OPENPGP" " = "
+fi
+# PGP_MAX_KEY_COUNT: a whole number from 1 to 250 (default 50 in the app). The
+# app brings any other number into that range; here a value that is not such a
+# number is refused, so the file never holds one.
+case "$PGP_MAX_KEY_COUNT" in
+    '') ;;
+    *[!0-9]*) echo "   PGP_MAX_KEY_COUNT: '$PGP_MAX_KEY_COUNT' is not a number from 1 to 250 - left unchanged" >&2 ;;
+    *)  if [ "$PGP_MAX_KEY_COUNT" -ge 1 ] && [ "$PGP_MAX_KEY_COUNT" -le 250 ]; then
+            put "$CFG_FILE" PGP_MAX_KEY_COUNT "$PGP_MAX_KEY_COUNT" " = "
+        else
+            echo "   PGP_MAX_KEY_COUNT: '$PGP_MAX_KEY_COUNT' is not a number from 1 to 250 - left unchanged" >&2
+        fi ;;
+esac
+# ENABLE_JWT: the same - default 1 in the app, written only when given.
+if [ -n "$ENABLE_JWT" ]; then
+    put "$CFG_FILE" ENABLE_JWT "$ENABLE_JWT" " = "
+fi
 put "$CFG_FILE" SSH_AUDIT_ENABLE    "$SSH_AUDIT_ENABLE"    " = "
 put "$CFG_FILE" ENABLE_AIA_FETCH    "$ENABLE_AIA_FETCH"    " = "
 # RATE_CIPHERS defaults to 1 in the app; only write it when a value was given, so
