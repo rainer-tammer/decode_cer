@@ -160,10 +160,14 @@ container), plus licence.
   the panels below and is not itself a browser's decision. The same verdict is
   rendered **in the PDF report** (its own Overall assessment section), and the
   report's cover badge mirrors it. The **revocation** input folds the CRL and
-  live-OCSP results together (a good OCSP answer counts even when the leaf
-  publishes no CRL), and a certificate that publishes **no revocation endpoint**
-  is treated as informational — *no revocation endpoint published* — not a
-  caution; only an endpoint that exists but gives no answer (*could not be
+  live-OCSP results together in a fixed order: a verified *revoked* from either
+  source always wins, otherwise a verified *good* from either counts (a good
+  OCSP answer counts even when the leaf publishes no CRL). The CA certificates
+  between the leaf and each store's anchor are judged as well: a revoked issuing
+  CA reads NOT VALID whatever the leaf's own status, or a caution when only some
+  stores use a path through it. A certificate that publishes **no revocation
+  endpoint** is treated as informational — *no revocation endpoint published* —
+  not a caution; only an endpoint that exists but gives no answer (*could not be
   determined* — including an LDAP distribution point, which is not fetched), or
   RFC 7633 must-staple with no reachable status, is a caution. A handshake-stapled
   OCSP response is not a verified source (see *Live-server check*): it can lower
@@ -268,8 +272,9 @@ container), plus licence.
 - **Security warnings** — weak RSA (< 2048), SHA-1/MD5 signature, self-signed leaf,
   expired / not-yet-valid.
 - **Validity-period warning by issue date** — the max leaf lifetime cap
-  (825 → 398 → 200 → 100 → 47 days) is applied as a schedule keyed on the
-  certificate's `notBefore`; internal (non-public) certs are exempt with a note.
+  (1185 → 825 → 398 → 200 → 100 → 47 days, by issue date) is applied as a
+  schedule keyed on the certificate's `notBefore`; internal (non-public) certs
+  are exempt with a note.
 - **Key / request matcher** — when a cert, private key, public key and/or CSR
   are pasted together, reports whether they share a public key (cert↔key,
   cert↔CSR, key↔CSR, and each public key against the others). A match shows
@@ -451,10 +456,11 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
 - Opens a TLS connection to `host:port` and decodes the **chain the server actually
   serves**, run through the same chain analysis, trust table and optional CRL/OCSP
   checks.
-- **Server panel** — negotiated TLS version, cipher (with IANA code), key-exchange
-  group, handshake signature, ALPN, compression, secure-renegotiation,
-  extended-master-secret and OCSP-stapling status, plus the **handshake + fetch**
-  time. When the server **staples** an OCSP response, two consistency checks are
+- **Server panel** — negotiated TLS version, cipher (with the trace option also
+  its wire code and IANA name), key-exchange group, handshake signature, ALPN,
+  compression, secure-renegotiation, extended-master-secret and OCSP-stapling
+  status, plus the **handshake + fetch** time. When the server **staples** an
+  OCSP response, two consistency checks are
   shown: the stapled certID serial against the served leaf (**binding**) and its
   `thisUpdate`/`nextUpdate`/`producedAt` against the clock (**freshness**), so a
   stale staple or one for the wrong certificate is flagged. The responder
@@ -462,8 +468,11 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   stapled *good* is labelled as such and never counts as "not revoked".
 - The chain is read from a dedicated first connection and only from the
   `Certificate chain` section of the handshake summary; stapling and the trace
-  come from a second connection. Server-controlled text cannot add certificates
-  or alter the reported session facts.
+  come from a second connection. The cipher code and IANA name of that second
+  connection are joined to the Cipher row only when both connections negotiated
+  the same suite; otherwise an amber **Second handshake** row names the other
+  one. Server-controlled text cannot add certificates or alter the reported
+  session facts.
 - Optional **offered groups & signature algorithms** (when the local openssl has
   `enable-ssl-trace`).
 - Optional **protocol & cipher inventory** (opt-in checkbox) — offers every TLS

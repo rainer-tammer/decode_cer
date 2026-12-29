@@ -409,6 +409,7 @@ cannot silently change existing verdicts).
 | CRL URL manifest | `_crl_manifest_add`, `crl_urls_of` | appends submitted-cert CDP URLs to `$CRL_URL_MANIFEST` for the primer |
 | CRL CSV export | `crl_csv_download`, `_crl_spool_der`, `_csv_field` | spools the CRL DER content-addressed; streams the full revoked list as CSV |
 | Revocation (OCSP) | `ocsp_check`, `_ocsp_do`, `_ocsp_outcome`, `ocsp_section` | RFC 6960 models 1+2; `openssl`-verified |
+| Revocation in the Overall assessment | `_combine_revocation`, `_path_ca_revocation`, `_combined_verdict_model` | leaf: a verified *revoked* from CRL, OCSP or a bound staple wins, then a verified *good*; issuing CAs: the certificates between the leaf and each store's anchor are judged too (`{rev_ca}`), NOT VALID when every deciding store's path holds a revoked CA, a caution when only some do |
 | CT / SCT | `_sct_entries`, `_sct_verify`, `_sct_badge`, `_ct_logs`, `ct_policy_verdict`, `_ct_policy_badge` | display only; section 9 |
 | CMS / PKCS#7 | `cms_summary`, `_cms_*`, `cms_decode_page` | BER -> DER fallback via `openssl cms -cmsout` |
 | Cisco config extractor | `_cisco_extract_certs`, `_cisco_to_pem`, `_form_cisco` | unpacks hex-DER certs from an IOS / IOS-XE / ASA config; the resulting PEM is appended to `$cert_in` and flows through the normal `decode_one` pipeline (no dedicated result page) |
@@ -417,7 +418,7 @@ cannot silently change existing verdicts).
 | PKCS#12 | `decode_pfx`, `pfx_components`, `make_pfx` | HTTPS only; `Crypt::OpenSSL::PKCS12` + `openssl` |
 | Java KeyStore | `decode_jks`, `jks_list`, `jks_extract_key`, `_jks_engine`, `_jks_parse`, `_jks_build`, `make_jks_perl` | HTTPS only; two engines selectable per request: the built-in pure-Perl one (CryptX, no Java) and the `keytool` bridge |
 | Key conversion | `conversion_panel`, `key_convert_file`, `key_to_pkcs8`, `chain_to_p7b_der` | downloads gated; conv temp dir |
-| Online check | `online_fetch_chain`, `openssl_sclient`, `_parse_sclient_*` | opt-in `$ENABLE_ONLINE_CHECK` |
+| Online check | `online_fetch_chain`, `openssl_sclient`, `_parse_sclient_*`, `server_report_rows`, `_cipher_hs2_state`, `_cipher_name_by_code` | opt-in `$ENABLE_ONLINE_CHECK`; two handshakes: the session facts come from the first, staple and trace from the second, and the second's cipher code is joined to the Cipher row only when `_cipher_hs2_state` says both negotiated the same suite |
 | Cipher rating | `tls_enumerate`, `tls_enum_section`, `_rate_suite`, `_cipher_rating_summary`, `_tls_enum_partial_text` | Mozilla policy JSON (parsed once, memoised); the `_cipher_attrs` suite classifier is memoised by name; each protocol row carries `partial` (`cap` / `budget`) when its suite list may be incomplete, and a protocol the time budget no longer covered has status `skipped` |
 | Grouped security notes | `_issue_notes_section`, `_tls_issue_defs`, `_tls_issues`, `_tls_leaf_sig_info`, `_tls_issue_section`, `_ssh_audit_issue_defs`, `_ssh_audit_issues`, `_ssh_audit_issue_section` | one renderer for both tools; the `*_issue_defs` tables hold the reviewed descriptions, the detection is driven by `_cipher_attrs` (TLS) and the rating table (SSH); advisory only |
 | SSH Key-tools | `sshkey_result_page`, `sshkey_decode_page`, `_ssh_load_any`, `_ssh_emit`, `_ssh_decode_meta`, `_ssh_key_rating` | CryptX only, no `ssh-keygen`; OpenSSH + PuTTY `.ppk` v2/v3; HTTPS only for private keys |
@@ -749,7 +750,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `08-distrust` | `_distrust_info()` legacy-root browser-distrust warnings by date (the test reads its `msg` field through a local `_distrust_msg` wrapper) |
 | `10-truststore` | `trust_stores()` available-store registry |
 | `13-chrome-distrust` | primed `chrome_distrust.tsv` overrides the curated distrust date |
-| `14-trust-table` | `trust_section()` per-leaf TRUSTED/UNTRUSTED table across stores; each row says where its store ends the chain and which cross-certificate it ignores; the distrust notes come from the stores that trust the certificate, a supplied chain that only a non-trusting store walked gets the cross-certificate caution, and the notes and "Chain ends at" texts reach the PDF report |
+| `14-trust-table` | `trust_section()` per-leaf TRUSTED/UNTRUSTED table across stores; each row says where its store ends the chain and which cross-certificate it ignores; the distrust notes come from the stores that trust the certificate, a supplied chain that only a non-trusting store walked gets the cross-certificate caution, and the notes and "Chain ends at" texts reach the PDF report; a revoked issuing CA on a store path is recorded for the Overall assessment and explained under the table; the legend names every path check and the EXPIRED / NOT YET VALID rows |
 | `15-ca-detect` | `_bc_is_ca()` CA detection from the basicConstraints DER |
 | `16-customer-store` | `$CUSTOMER_TRUSTED_CA_DIR` as trust store + chain-completion source |
 | `21-missing-intermediate` | `_missing_intermediates()` flags non-self-signed backfilled certs |
@@ -762,7 +763,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `85-chain-backfill` | cache backfill fills gaps only, never an alternate trust anchor |
 | `87-eku-advisory` | `_multipurpose_eku_note()` single-purpose-root advisory |
 | `88-leaf-hygiene` | leaf hygiene (must-staple, CN-only, SCT count, position-aware SHA-1) |
-| `90-identity-purpose` | identity matching (IDNA, DNS/X.520 length limits) + `_purpose_verdict` EKU suitability + Overall-assessment model |
+| `90-identity-purpose` | identity matching (IDNA, DNS/X.520 length limits) + `_purpose_verdict` EKU suitability + Overall-assessment model, including a revoked issuing CA on the path (`_path_ca_revocation`: which certificates are asked, all stores vs. some) |
 
 **Certificate Transparency (CT / SCT)**
 
@@ -791,7 +792,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `24-intercept` | `INTERCEPT_CA` detection (config parse + CN match) |
 | `35-sclient-session` | `_sclient_summary()` / `_parse_sclient_session()` (line-anchored, hostile-output cases), `_parse_sclient_staple()`, fail-closed `_staple_verify()` |
 | `36-ssrf-pin` | `_pin_request()` DNS-rebinding SSRF pin; token RNG fails closed |
-| `40-sclient-trace` | `_parse_sclient_trace()` ClientHello groups + sig algs (first hello) |
+| `40-sclient-trace` | `_parse_sclient_trace()` ClientHello groups + sig algs (first hello); the two handshakes of the live check: cipher code table (`_cipher_table_parse`, `_cipher_name_by_code`), same / differs / unknown (`_cipher_hs2_state`) and the Cipher, Second handshake and Key exchange rows of `server_report_rows` |
 | `61-tls-enum` | opt-in TLS protocol/cipher enumeration (spec, OPENSSL_CONF, HTML) |
 | `62-aia` | AIA parsing (OCSP / caIssuers URLs; a cert or a `.p7c` bundle) |
 | `65-timing` | revocation / online timing line emitted once |
@@ -821,6 +822,8 @@ this index is the map. Grouped by area, numeric order within a group.
 | `113-modperl-closure` | Compiles `decode_cer.mpl` as the body of a sub, the way ModPerl::Registry does, and expects no "will not stay shared" warning: no named sub uses a file-scoped `my` variable |
 | `114-cross-certificate` | A generated PKI with a cross-signed root, decoded through the CGI: each trust row says where its store ends, the cross-certificate caution, the stores' root beside the cross-certificate in the chain diagram, both paths in the text chain; a store without the new root is DISTRUSTED with the red warning |
 | `115-render-doc-intro` | `render-doc.pl`: the first paragraph is the lede of the page header, the rest of the intro (paragraphs, blockquote, list, code block) is rendered at the top of the content, the `Author:` line and a closing rule are not; the text rendering has everything |
+| `116-changelog-layout` | the newest `CHANGELOG.md` section: no line over 80 characters, no trailing blank, no inline code span split over two lines |
+| `117-render-doc-linebreak` | `render-doc.pl`: a `<br>` in running text or a table cell is a line break in the HTML and in the record form of the plain-text rendering, a blank elsewhere, and text inside a code span; the README `$VALIDITY_PERIODE` row uses it and matches the default in the code |
 | `108-openpgp` | OpenPGP keys & signatures against the public-key fixtures in `t/data/openpgp/` (signature samples from GnuPG and OpenPGP.js in `t/data/openpgp/sig/`: detached, binary, text mode, cleartext, v6, SHA-1, a weak signing key; and the RFC 9580 verifier rules: cleartext headers, version pairing, creation time, hash size, signature cap): v4 and v6 fingerprints and key IDs (expected values from GnuPG and OpenPGP.js), self-signature verification for RSA, DSA, ECDSA (NIST and brainpool), EdDSA, Ed25519 and Ed448, back-signatures, expiry, key and user-ID revocation, ratings and security notes, a tampered user ID, a bad armour checksum, a truncated file, secret-key refusal, the key / packet / self-signature-check limits that follow from `PGP_MAX_KEY_COUNT`, the decoder hint, the HTML renderer and the PDF report |
 
 **UI, page structure & tiles**

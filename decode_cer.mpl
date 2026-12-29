@@ -594,6 +594,7 @@ our $CHECK_PURPOSE   = '';             # request-scoped: EKU purpose to validate
 our $VALIDATE_TRUST = 1;               # request-scoped: "Validate trust" checkbox (default on)
 our $REQ_TOOL       = '';              # request-scoped: the tool this request belongs to
 our $REQ_WRITE_OK   = 0;               # request-scoped: same-origin POST (F6 state-write gate)
+our $CIPHER_BY_CODE;                   # wire code -> OpenSSL cipher name (filled once per process)
 our %OCSP_MEM = ();                    # request-scoped OCSP memo, keyed by cert fingerprint,
                                        # so OCSP can be primed before CRL and reused by the
                                        # OCSP section without a second query.
@@ -5853,9 +5854,10 @@ sub _form_online { my $query = shift;
         . qq{<option value="pop3"}    . $sel->('pop3') . qq{>POP3 (110)</option>}
         . qq{<option value="ftp"}     . $sel->('ftp')  . qq{>FTP (21)</option>}
         . qq{</select></div>\n};
-    # The only routing override: force a direct connection for this target,
-    # bypassing the proxy. Shown only when a proxy is active (nothing to disable
-    # otherwise). Revocation lookups ignore this and still follow the proxy.
+    # The only routing override, a three-way choice: Auto (follow the config),
+    # Force direct (bypass the proxy for this target) or Force proxy (use it even
+    # for a LOCAL_NETWORK host). Shown only when a proxy is active (nothing to
+    # choose otherwise). Revocation lookups ignore it and follow the config.
     if ( proxy_active() )
     {
       my $tip = esc( 'Auto follows the configured proxy and LOCAL_NETWORK excludes. '
@@ -16648,7 +16650,18 @@ sub online_fetch_chain
         # back to the group the server selected in its ServerHello key_share.
         if ( !length( $info{tls_group} // '' ) && length( $tr->{group_selected} // '' ) )
         {
-          $info{tls_group} = $tr->{group_selected};
+          $info{tls_group}     = $tr->{group_selected};
+          $info{tls_group_hs2} = 1;                # say where it comes from
+        }
+        # The wire code and IANA name are those of THIS (second) handshake, the
+        # cipher name in the Cipher row is that of the first. A server or a
+        # load-balanced pool can negotiate differently per connection, so the
+        # two are joined in one row only when they are the same suite.
+        if ( length( $info{cipher_code} // '' ) && length( $info{tls_cipher} // '' ) )
+        {
+          my $n2 = _cipher_name_by_code( $info{cipher_code} );
+          $info{cipher2_name}  = $n2 if defined $n2;
+          $info{cipher2_state} = _cipher_hs2_state( $info{tls_cipher}, $info{cipher_iana}, $n2 );
         }
         $info{traced} = 1;
       }
@@ -17250,6 +17263,66 @@ sub _tls_enum_ciphers_13
 }
 
 #------------------------------------------------------------------------------#
+# function name: _cipher_table_parse()                                         #
+#                                                                              #
+# Parse the output of `openssl ciphers -V` into a table from the wire code of  #
+# a cipher suite (0xC030) to the name OpenSSL uses for it. Lines that are not  #
+# a two-byte suite are skipped.                                                #
+#------------------------------------------------------------------------------#
+sub _cipher_table_parse
+{
+  my $t = shift // '';
+  my %m;
+  while ( $t =~ /^\s*0x([0-9A-Fa-f]{2}),0x([0-9A-Fa-f]{2})\s+-\s+(\S+)/mg )
+  {
+    $m{ '0x' . uc "$1$2" } //= $3;
+  }
+  return \%m;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _cipher_name_by_code()                                        #
+#                                                                              #
+# OpenSSL's name of the cipher suite with the wire code $code (as 0xC030), or  #
+# undef when the local openssl does not list it. The table comes from one      #
+# local `openssl ciphers -V` run and is kept for the life of the process.      #
+#------------------------------------------------------------------------------#
+sub _cipher_name_by_code
+{
+  my $code = shift;
+  return undef unless defined $code && $code =~ /^0x[0-9A-Fa-f]{4}$/ && $HAVE_OPENSSL;
+  unless ($CIPHER_BY_CODE)
+  {
+    my ( $out, undef, $rc ) = eval { openssl_capture( [ 'ciphers', '-V', 'ALL:COMPLEMENTOFALL' ] ) };
+    $CIPHER_BY_CODE = _cipher_table_parse( defined $rc && $rc == 0 ? $out : '' );
+  }
+  return $CIPHER_BY_CODE->{ '0x' . uc substr( $code, 2 ) };
+}
+
+#------------------------------------------------------------------------------#
+# function name: _cipher_hs2_state()                                           #
+#                                                                              #
+# The live check makes two handshakes: the first gives the session facts, the  #
+# second (trace option) the wire code and IANA name of the cipher. Says        #
+# whether the second negotiated the suite of the first: 'same', 'differs' or   #
+# 'unknown'. $first is the cipher name of the first handshake, $iana the IANA  #
+# name of the second and $name2 OpenSSL's name for the second's wire code      #
+# (undef when the code is not in the local table). TLS 1.3 suites have one     #
+# name in both lists, so they compare without the table. Pure.                 #
+#------------------------------------------------------------------------------#
+sub _cipher_hs2_state
+{
+  my ( $first, $iana, $name2 ) = @_;
+  $first //= ''; $iana //= '';
+  return 'unknown' unless length $first;
+  return 'same' if length $iana && $iana eq $first;
+  return ( $name2 eq $first ? 'same' : 'differs' ) if defined $name2 && length $name2;
+  # no table entry: two names of the IANA list that differ are two suites
+  return 'differs' if length $iana && $first =~ /^TLS_/ && $iana =~ /^TLS_/;
+  return 'unknown';
+}
+
+#------------------------------------------------------------------------------#
 # function name: server_report_rows()                                          #
 #                                                                              #
 # Build the ordered rows for the online check's "Server" box, as a model       #
@@ -17269,17 +17342,34 @@ sub server_report_rows
   push @r, [ 'TLS protocol', $info->{tls_version} ] if length( $info->{tls_version} // '' );
   if ( length( $info->{tls_cipher} // '' ) )
   {
+    # The name is that of the first handshake; the wire code and the IANA name
+    # come from the second one (trace option) and are joined to it only when
+    # that handshake negotiated the same suite (see _cipher_hs2_state).
     my $cdisp = $info->{tls_cipher};
-    if ( length( $info->{cipher_code} // '' ) )
+    my $has2  = length( $info->{cipher_code} // '' ) ? 1 : 0;
+    my $st2   = $has2 ? ( $info->{cipher2_state} // 'unknown' ) : '';
+    my $iana  = $info->{cipher_iana} // '';
+    if ( $st2 eq 'same' )
     {
-      $cdisp .= ( length( $info->{cipher_iana} // '' )
-                  && $info->{cipher_iana} ne $info->{tls_cipher} )
-              ? " ($info->{cipher_code}, $info->{cipher_iana})"
+      $cdisp .= ( length $iana && $iana ne $info->{tls_cipher} )
+              ? " ($info->{cipher_code}, $iana)"
               : " ($info->{cipher_code})";
     }
     push @r, [ 'Cipher', $cdisp ];
+    if ( $st2 eq 'differs' || $st2 eq 'unknown' )
+    {
+      my $n2 = $info->{cipher2_name} // '';
+      my $what = length $n2 ? ( ( length $iana && $iana ne $n2 ) ? "$n2 ($info->{cipher_code}, $iana)" : "$n2 ($info->{cipher_code})" )
+               : length $iana ? "$iana ($info->{cipher_code})"
+               :                $info->{cipher_code};
+      push @r, $st2 eq 'differs'
+          ? [ 'Second handshake', "negotiated $what, not the cipher of the first handshake: "
+                                . 'the server answers differently per connection', 'warn' ]
+          : [ 'Second handshake', "negotiated $what; it could not be compared with the cipher of the first handshake" ];
+    }
   }
-  push @r, [ 'Key exchange', $info->{tls_group} ]        if length( $info->{tls_group} // '' );
+  push @r, [ 'Key exchange', $info->{tls_group} . ( $info->{tls_group_hs2} ? ' (from the second handshake)' : '' ) ]
+      if length( $info->{tls_group} // '' );
   push @r, [ 'Handshake signature', $info->{peer_sig} ]  if length( $info->{peer_sig} // '' );
   push @r, [ 'ALPN', ( $info->{alpn} eq 'none' ? 'none negotiated' : $info->{alpn} ) ]
       if length( $info->{alpn} // '' );
@@ -31459,6 +31549,46 @@ sub _combine_revocation
 }
 
 #------------------------------------------------------------------------------#
+# function name: _path_ca_revocation()                                         #
+#                                                                              #
+# Revocation of the CA certificates on the paths the trust stores use. For     #
+# each store result ({ reached, chain => [ leaf .. top ], label }) the         #
+# certificates between the leaf and the anchor are asked for their status:     #
+# the leaf has its own check, and the anchor of a store that reached one is    #
+# trusted by decision, not by status. $state_of->($der) returns ( source, name #
+# ) for a revoked certificate ('CRL' or 'OCSP') and nothing otherwise. The     #
+# stores that reached an anchor decide while there is one (a store that        #
+# trusts nothing still climbs the input, as for the distrust notes). Sets      #
+# {ca_revoked} on each affected result and returns undef, or { cn, src, all,   #
+# stores }: 'all' is 1 when every deciding store's path holds a revoked CA.    #
+#------------------------------------------------------------------------------#
+sub _path_ca_revocation
+{
+  my ( $results, $state_of ) = @_;
+  my @reached = grep { $_->{reached} } @$results;
+  my @judged  = @reached ? @reached : @$results;
+  my ( @hit, $first );
+  for my $r (@judged)
+  {
+    my @p = @{ $r->{chain} || [] };
+    shift @p;                                # the leaf
+    pop @p if $r->{reached} && @p;           # the anchor
+    for my $d (@p)
+    {
+      my ( $src, $cn ) = $state_of->($d);
+      next unless $src;
+      $r->{ca_revoked} = { cn => $cn, src => $src };
+      push @hit, $r;
+      $first ||= $r->{ca_revoked};
+      last;
+    }
+  }
+  return undef unless @hit;
+  return { cn => $first->{cn}, src => $first->{src}, all => ( @hit == @judged ? 1 : 0 ),
+           stores => [ map { $_->{label} } @hit ] };
+}
+
+#------------------------------------------------------------------------------#
 # function name: _combined_verdict_model()                                     #
 #                                                                              #
 # Compute the combined-verdict MODEL (no markup) so the HTML box and the PDF   #
@@ -31528,7 +31658,18 @@ sub _combined_verdict_model
   }
   # Revocation - folded CRL + OCSP (see _combine_revocation). "not published" is
   # informational (not a caution); "could not be determined" is the real caution.
-  if ( defined $v->{revocation} )
+  # A revoked CA certificate on the path ({rev_ca}, from _path_ca_revocation)
+  # outranks a good leaf: on every store's path it is a failure, on the path of
+  # some stores only a caution. A revoked leaf keeps its own wording.
+  if ( $v->{rev_ca} && ( $v->{revocation} // '' ) ne 'revoked' )
+  {
+    my $c = $v->{rev_ca};
+    my $who = '("' . ( $c->{cn} // 'certificate' ) . '"' . ( length( $c->{src} // '' ) ? ", $c->{src}" : '' ) . ')';
+    push @dims, $c->{all}
+        ? [ 'Revocation', 0, "issuing CA REVOKED $who" ]
+        : [ 'Revocation', 1, "issuing CA REVOKED on the path of some stores $who" ];
+  }
+  elsif ( defined $v->{revocation} )
   {
     my %r = ( good          => [ 2, 'not revoked' ],
               revoked       => [ 0, 'REVOKED' ],
@@ -31616,9 +31757,11 @@ sub _combined_verdict_html
 #------------------------------------------------------------------------------#
 # function name: trust_section()                                               #
 #                                                                              #
-# render a "Trust verification" section: for each end-entity leaf, a table of  #
-# TRUSTED / UNTRUSTED against EVERY available trust store, plus one validity   #
-# and one browser-distrust note. Gated by the "Validate trust" checkbox.       #
+# Render a "Trust verification" section: for each end-entity leaf, a table     #
+# with one row per available trust store (TRUSTED, UNTRUSTED, DISTRUSTED or    #
+# REJECTED; EXPIRED / NOT YET VALID in every row when the chain is outside its #
+# validity dates), the notes under it and the path validation panel. Gated by  #
+# the "Validate trust" checkbox.                                               #
 #------------------------------------------------------------------------------#
 sub trust_section
 {
@@ -32024,6 +32167,39 @@ sub trust_section
             ocsp_ep    => $sig->{rev_ocsp_ep},
             staple     => $sig->{rev_staple},   # online: a bound stapled "revoked" only
             muststaple => _must_staple( $leaf->{der} ) );
+
+        # The CA certificates on the path count as well: a certificate issued
+        # under a revoked CA must not be accepted, whatever its own status. The
+        # CRL result of each certificate was recorded by decode_one; the OCSP
+        # result is read from the memo (queried only if OCSP was requested).
+        my %m_of  = map { _fp( $_->{der} ) => $_ } @c;
+        my @known = map { $_->{der} } @c;
+        my $rc = _path_ca_revocation( \@results, sub {
+            my $d = shift;
+            my $m = $m_of{ _fp($d) };
+            return () if $m && $m->{selfsigned};          # a root has no issuer to revoke it
+            my $cn = $m ? ( chain_label( $m->{cn} ) || 'certificate' ) : ( _cn_of_der($d) || 'certificate' );
+            return ( 'CRL', $cn ) if $m && ( $m->{revocation} // '' ) eq 'revoked';
+            if ($OCSP_PRIME_WANTED)
+            {
+              my $t0 = _now();
+              my ($st) = ocsp_check( $d, \@known );
+              $OCSP_TIME += _now() - $t0;
+              return ( 'OCSP', $cn ) if ( $st // '' ) eq 'revoked';
+            }
+            return ();
+        } );
+        if ($rc)
+        {
+          $sig->{rev_ca} = $rc;
+          my $txt = qq{Revoked issuing CA: "$rc->{cn}" is revoked ($rc->{src}). A certificate issued }
+                  . 'under a revoked CA must not be accepted, whatever its own revocation status.'
+                  . ( $rc->{all} ? ''
+                      : ' This CA is on the path of: ' . join( ', ', @{ $rc->{stores} } )
+                      . '. The other stores end the chain at an anchor below it and do not use it.' );
+          $notes = qq{<div class="conv-caution">&#9888; } . esc($txt) . qq{</div>} . $notes;
+          unshift @PDF_TRUST_NOTES, [ $txt, 'bad' ];
+        }
       }
     }
     # M5: when no store trusts or rejects the leaf and the chain is in date, it
@@ -32064,11 +32240,17 @@ sub trust_section
        . qq{an anchor, but RFC 5280 path validation fails, so the path is not }
        . qq{accepted.</li>\n}
        . qq{</ul>\n}
-       . qq{<p class="rev-detail">The chain is checked for validity dates and for }
-       . qq{RFC 5280 name constraints, path length, and CA capability }
-       . qq{(<code>basicConstraints cA:TRUE</code> with <code>keyCertSign</code>); }
-       . qq{certificate-policy processing and CT-log enforcement are not performed, }
-       . qq{so a membership pass is not by itself a browser's verdict.</p>\n}
+       . qq{<p class="rev-detail">When a certificate of the chain is outside its }
+       . qq{validity dates, every row shows <span class="st-failed">EXPIRED</span> or }
+       . qq{<span class="rev-unknown">NOT YET VALID</span> instead of one of these }
+       . qq{four results.</p>\n}
+       . qq{<p class="rev-detail">The chain is checked for validity dates and, in the }
+       . qq{path validation panel, for RFC 5280 name constraints, path length, CA }
+       . qq{capability (<code>basicConstraints cA:TRUE</code> with }
+       . qq{<code>keyCertSign</code>) and critical extensions, and for Extended Key }
+       . qq{Usage nesting. The certificate-policy tree is not processed (the panel }
+       . qq{only reports the policies) and CT logging is not enforced, so a }
+       . qq{membership pass is not by itself a browser's verdict.</p>\n}
        . qq{</div>\n};
 }
 

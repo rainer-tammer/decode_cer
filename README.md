@@ -94,9 +94,14 @@ the container files that bundle them, such as **PKCS#12** (`.p12`/`.pfx`) and
 decode_cer is a **self-hosted inspection toolbox** — **not** a certificate
 authority and **not** a browser. It reads, inspects, converts and cross-checks
 certificates and related PKI objects; its **core decoding and trust checks run
-fully offline**, and it **issues no certificates**. The only outbound connections
-are the **opt-in** revocation (OCSP/CRL), AIA issuer-chasing and live-server
-checks, and trust-store priming (`prime_trust.pl`) — each off by default and each
+fully offline**, and it **issues no certificates**. Building a chain and judging
+it against the trust stores needs no network; looking up revocation and fetching
+a missing issuer are separate, optional network steps. The only outbound
+connections are **opt-in**: revocation lookups (OCSP/CRL), AIA issuer-chasing,
+the live-server check, the SSH cipher test, sending a generated CSR by e-mail,
+and the two refresh scripts (`prime_trust.pl` for the trust stores,
+`tools/gen_ssh_audit_db.pl` for the SSH ratings). Each is off by default, and
+every connection to a target taken from a request or a certificate is
 SSRF-guarded; nothing else leaves the host. Knowing exactly what its trust verdict
 does — and does not — mean keeps it from being mistaken for a browser-grade path
 validator.
@@ -110,8 +115,10 @@ signature-verified chain + a defined subset of RFC 5280 path validation**:
   cross-signed root counts) — otherwise **UNTRUSTED**;
 - it is checked for **validity dates**, **name constraints** (permitted/excluded
   dNSName, iPAddress, rfc822Name, URI, directoryName), **path length**
-  (`pathLenConstraint`) and **CA capability** (`basicConstraints cA:TRUE` with
-  `keyCertSign`) — a violation is **REJECTED**;
+  (`pathLenConstraint`), **CA capability** (`basicConstraints cA:TRUE` with
+  `keyCertSign`) and **EKU nesting** (`ENFORCE_EKU`, on by default). A violation
+  is **REJECTED**, and so is a critical extension the tool cannot process when
+  `STRICT_CRITICAL_EXT = 1`;
 - a store's own **distrust metadata** (e.g. Chrome's SCTNotAfter) can mark an
   otherwise-member certificate **DISTRUSTED**.
 
@@ -190,10 +197,12 @@ per-verdict rules and the "membership is not a browser verdict" note.
   signature, over-long validity (configurable schedule, see below), self-signed
   end-entity, expired / not-yet-valid.
 - **Validity-period warning by issue date** (`VALIDITY_PERIODE`): the maximum
-  allowed leaf lifetime has changed over time (825 → 398 → 200 → 100 → 47 days),
-  so the cap is a schedule keyed on the certificate's `notBefore` rather than a
-  fixed 398. A longer-than-allowed leaf is flagged with the applicable cap and
-  the window it falls in. The check applies only to **publicly-anchored** leaves;
+  allowed leaf lifetime has changed over time (1185 → 825 → 398 → 200 → 100 → 47
+  days, by issue date), so the cap is a schedule keyed on the certificate's
+  `notBefore` rather than a fixed 398. Each figure is the limit for certificates
+  issued in its window, not one limit for all certificates. A
+  longer-than-allowed leaf is flagged with the applicable cap and the window it
+  falls in. The check applies only to **publicly-anchored** leaves;
   an **internal** certificate (one that does not chain to a public root) has no
   fixed maximum and is exempted with a note saying so (see *Internal
   certificates* below).
@@ -340,7 +349,9 @@ per-verdict rules and the "membership is not a browser verdict" note.
       "Chrome 153+").
   - **One view** — so a Sectigo chain can read TRUSTED under Mozilla/Microsoft/
     Apple yet DISTRUSTED under Chrome for a post-cutoff SCT. One validity note and
-    one distrust note are shown under the table.
+    one distrust note are shown under the table. When a certificate of the chain
+    is outside its validity dates, every cell shows **EXPIRED** or **NOT YET
+    VALID** instead of one of the four results above.
   - **Membership, not a browser verdict** — validation is a chain-and-dates
     *membership* check plus RFC 5280 name/path-length/key-usage enforcement and the
     curated distrust metadata; it does **not** enforce certificate policies or CT
@@ -520,7 +531,8 @@ per-verdict rules and the "membership is not a browser verdict" note.
   the whole fetch. The flow is **read-only** — it only inspects what a server
   presents, so **no private keys are involved** and the conversion/download panel
   does not apply.
-  - **Server panel** — the negotiated TLS version, cipher (with its IANA code),
+  - **Server panel** — the negotiated TLS version, cipher (with the trace option
+    also its wire code and IANA name),
     key-exchange group, handshake signature, ALPN protocol, TLS compression,
     secure-renegotiation and (TLS 1.2) extended-master-secret status, plus
     **OCSP-stapling** (`s_client -status`: *not stapled* / *stapled (status:
@@ -533,16 +545,28 @@ per-verdict rules and the "membership is not a browser verdict" note.
     for a verified answer). An optional **"Show offered groups & signature algorithms"**
     box (only when the local openssl was built with `enable-ssl-trace`) adds, via
     `s_client -trace`, the groups, signature algorithms and TLS versions the client
-    offered and the cipher's full IANA name.
+    offered and the cipher's wire code and full IANA name.
   - **StartTLS** — supported for `smtp` / `imap` / `pop3` / `ftp` (implicit TLS
     otherwise, e.g. 443/465/636/993).
-  - **What is read from the handshake** — the chain comes from a first
-    `s_client -showcerts` connection made **without** `-status`/`-trace`, and only
-    from the `Certificate chain` section of the post-handshake summary; a second
-    connection supplies the stapled response and the trace for their own panels.
-    Text a server controls (a stapled response, certificate names, data sent
-    after the handshake) therefore cannot add a certificate to the chain or
-    alter the reported session facts.
+  - **What is read from the handshake** — the chain and the session facts
+    (protocol, cipher, key exchange, handshake signature, ALPN, renegotiation)
+    come from a first `s_client -showcerts` connection made **without**
+    `-status`/`-trace`, the chain only from the `Certificate chain` section of
+    the post-handshake summary. A second connection supplies the stapled
+    response and, with the trace option, the lists the client offered, the wire
+    code and IANA name of the cipher, and the key-exchange group when the first
+    connection printed none. Text a server controls (a stapled response,
+    certificate names, data sent after the handshake) therefore cannot add a
+    certificate to the chain or alter the reported session facts.
+  - **Two connections can differ.** A server, or a pool behind a load balancer,
+    may negotiate another cipher on the second connection. The wire code and
+    IANA name are therefore joined to the **Cipher** row only when they belong
+    to the cipher of the first connection (a local `openssl ciphers -V` listing
+    maps the code to the name). Otherwise the Cipher row keeps the first
+    connection's name alone and an amber **Second handshake** row names the
+    other suite. A key-exchange group that only the second connection gave is
+    marked *from the second handshake*. A stapled response is tied to the
+    served leaf by its serial, as described above.
   - **Fetch & proxy routing** — uses the system `openssl s_client`; when `PROXY` is
     set, non-local targets are tunnelled through it by a **built-in Perl `CONNECT`
     forwarder** (`_connect_tunnel_fork`, core modules only), so it works even on
@@ -1097,7 +1121,7 @@ upward with signature-verified issuer resolution,
 preferring a trusted anchor, then a cross-sign that keeps climbing, over a
 self-signed dead-end, and the result is a per-store table.
 
-Each cell is one of three verdicts:
+Each cell shows one of four trust verdicts:
 
 | Verdict | Meaning |
 |---|---|
@@ -1107,17 +1131,25 @@ Each cell is one of three verdicts:
 | **REJECTED** | A signature path **reaches an anchor in that store, but RFC 5280 path validation fails** — a name-constraint violation, a `pathLenConstraint` overrun, an issuer whose KeyUsage omits `keyCertSign`, an **EKU-nesting** violation that leaves the leaf with no usable purpose (`ENFORCE_EKU`), or a strict unknown-critical-extension (`STRICT_CRITICAL_EXT`). Distinct from UNTRUSTED (which means *no* anchor was reached). The **Path validation** panel (below) names the failing check; policy-continuity and non-strict findings are shown as **cautions** and do not reject. |
 
 A chain that is **expired** or **not yet valid** shows **EXPIRED** / **NOT YET
-VALID** in every cell instead (validity is a property of the certificates, not
-the anchors). One validity note and one browser-distrust note are shown once
-under each leaf's table.
+VALID** in every cell instead of one of the four verdicts (validity is a property
+of the certificates, not the anchors). One validity note and one browser-distrust
+note are shown once under each leaf's table.
+
+**TRUSTED is one store's result for the chain, not the assessment of the
+certificate.** A certificate can be TRUSTED in every store while its **Overall
+assessment** is NOT VALID, because of an identity mismatch, a revocation or
+another check that is made separately (see *Overall assessment* below).
 
 **Path validation (RFC 5280).** Beyond membership, the walk runs a top-down
 validation pass over the built leaf→anchor chain **as the acceptance test** inside
 its backtracking climb: when a signature path reaches an anchor, it is accepted
-only if it also passes name-constraint, path-length and CA-key-usage checks —
-otherwise it is rejected and the walk tries another path (so a cross-signed chain
-whose *alternate* path is valid still passes). A **"Path validation (RFC 5280)"**
-panel under each leaf's table shows all three checks:
+only if it also passes the name-constraint, path-length and CA-certificate
+checks and, by default, the EKU-nesting check (a critical extension the tool
+cannot process rejects only with `STRICT_CRITICAL_EXT = 1`). Otherwise it is
+rejected and the walk tries another path (so a cross-signed chain whose
+*alternate* path is valid still passes). A **"Path validation (RFC 5280)"**
+panel under each leaf's table lists every check: five rows, plus *Extended Key
+Usage* when the leaf has an EKU extension:
 
 - **Name constraints** — permitted/excluded subtrees (dNSName, iPAddress,
   rfc822Name, URI, directoryName) accumulated down the chain and checked against
@@ -1175,11 +1207,34 @@ actually ran for that certificate: chain trust, service-identity match, purpose
 suitability, revocation, CT policy and validity (worst dimension wins). It is a
 reading aid that summarises the panels below, not itself a browser's decision,
 and it is shown identically in the PDF report (whose cover badge mirrors it). Its
-**revocation** input folds the CRL *and* OCSP results, so a `good` from either
-counts (a modern leaf with no CRL but a `good` OCSP status reads VALID). A
-handshake-stapled OCSP response is **not** such a source — its signature is not
-verified, so it can only lower the verdict (a stapled *revoked* bound to the
-served leaf), never raise it. A
+**revocation** input folds the CRL *and* OCSP results in a fixed order:
+
+1. A verified *revoked* from either source always wins, and so does a stapled
+   *revoked* that is bound to the served leaf. A *good* from the other source
+   does not override it.
+2. Otherwise a verified *good* from either source counts (a modern leaf with no
+   CRL but a `good` OCSP status reads VALID).
+3. Otherwise the status is *could not be determined* or *no revocation endpoint
+   published* (both explained below).
+
+Only a verified answer counts as *good*. A CRL whose signature cannot be checked
+or that is past its `nextUpdate`, and an OCSP response whose signature or
+validity window does not verify, give *unknown*; a serial listed on an expired
+CRL still reads *revoked*. A handshake-stapled OCSP response is **not** a source
+of *good*: its signature is not verified, so it can only lower the verdict,
+never raise it.
+
+**Issuing CAs count too.** When a revocation check ran, the CA certificates
+between the leaf and each store's anchor are judged from the same sources (the
+anchor itself is trusted by decision and is not asked). A verified *revoked* for
+such a CA reads *issuing CA REVOKED* and makes the assessment NOT VALID,
+whatever the leaf's own status; a red note under the trust table names the CA
+and the source. If only some stores use a path through the revoked CA (a revoked
+cross-certificate that a browser with the newer root never uses), it is a
+caution and the note names those stores. The rows of the trust table stay
+membership results.
+
+A
 certificate that simply publishes **no revocation endpoint** is shown as *no
 revocation endpoint published* — informational, **not** a caution, since CAs
 increasingly move revocation to browser-pushed sets — and is kept distinct from
@@ -3048,7 +3103,7 @@ not):
 | `$TRUST_CA`      | `''`                            | Optional **extra** admin trust-anchor bundle (PEM), added to the trust-verification store **alongside** the primed vendor stores (Mozilla / Chrome / Microsoft / Apple, each at `$TRUSTED_CA_DIR/<name>_trust.pem`) — not a replacement for them and with no default path of its own. `''` = none. The completion-cache entries are **not** used as a trust store |
 | `$TRUST_FORWARDED_PROTO` | `0`                     | `0` = detect HTTPS only via `$query->https` (this server terminates TLS). `1` = also trust `HTTPS=on` / `X-Forwarded-Proto: https`, **only** behind a trusted TLS-terminating reverse proxy |
 | `$URL_BASE`      | `''` (vhost root)               | Common base path for this tool's assets. The asset URLs are built as `$URL_BASE/$CSS_BASE/decode_cer.css`, `$URL_BASE/$JS_BASE/mermaid.min.js` and `$URL_BASE/$HELP_BASE/README.html` (redundant slashes collapsed). Default `''` assumes the tool owns its vhost, so assets resolve at the server root (`/css`, `/js`, `/help`). Set it to a prefix (e.g. `/decode_cer`) only when sharing a docroot with other content |
-| `$VALIDITY_PERIODE` | `2015-04-01/1185;2018-03-01/825;2020-09-01/398;2026-03-15/200;2027-03-15/100;2029-03-15/47` | Maximum-leaf-validity warning schedule, `YYYY-MM-DD/maxdays` breakpoints keyed on `notBefore`. Empty/unparseable → a single 398-day cap. Applies to publicly-anchored leaves only |
+| `$VALIDITY_PERIODE` | `2015-04-01/1185;`<br>`2018-03-01/825;`<br>`2020-09-01/398;`<br>`2026-03-15/200;`<br>`2027-03-15/100;`<br>`2029-03-15/47` | Maximum-leaf-validity warning schedule, `YYYY-MM-DD/maxdays` breakpoints keyed on `notBefore`. Empty/unparseable → a single 398-day cap. Applies to publicly-anchored leaves only |
 | `$VERIFY_SCT`    | `1`                             | `1` = verify each embedded SCT's signature (RFC 6962, **display only** — never the trust verdict) when a CT log list is primed; `0` = show SCT timestamps only. Needs `CryptX`. |
 
 Notes:
@@ -3600,20 +3655,26 @@ rule):
 
 So CRL/OCSP URLs on public distribution points go via the proxy, while an
 internal CRL mirror listed in `LOCAL_NETWORK` is fetched directly, automatic,
-no per-request checkbox.
+with nothing to choose per request. If a revocation or AIA fetch cannot connect
+on that route, it is retried once on the other one.
 
-**The one override**, only on the online-check form, is **"Disable proxy"**
-(default off, shown whenever a proxy is active). It forces a **direct**
-connection for the target, bypassing the proxy even for a non-local host, for a
-host you can reach directly from the tool's host and do not want routed through
-the proxy (for example, one the proxy cannot reach). The SSRF guard still
-applies, so a private target not covered by `LOCAL_NETWORK` is refused even with
-this ticked. Revocation (CRL/OCSP) lookups ignore the override and always follow
-`PROXY` + `LOCAL_NETWORK`.
+**The one override**, only on the online-check form, is the **Proxy** choice
+(shown whenever a proxy is active):
+
+| Choice             | Route for the target |
+|--------------------|----------------------|
+| **Auto** (default) | follows `PROXY` and `LOCAL_NETWORK`, as in the table above |
+| **Force direct**   | direct, even for a host that would be proxied (for example one the proxy cannot reach) |
+| **Force proxy**    | via the proxy, even for a host in `LOCAL_NETWORK` (a split-horizon host that the proxy reaches and a direct connection does not) |
+
+The SSRF guard applies on both routes, so a private target not covered by
+`LOCAL_NETWORK` is refused whatever is chosen. Revocation (CRL/OCSP) and AIA
+lookups ignore the choice and always follow `PROXY` + `LOCAL_NETWORK`. A request
+that still sends the old `p_no_proxy=1` is treated as *Force direct*.
 
 > **Example.** `ext.acme.com` is a public host normally reached via the proxy,
 > but it is also directly reachable from the tool's host and you want to test
-> that path. Tick *Disable proxy* to connect directly instead of through the
+> that path. Choose *Force direct* to connect directly instead of through the
 > proxy. Revocation lookups for its certificate still follow the proxy
 > configuration either way.
 

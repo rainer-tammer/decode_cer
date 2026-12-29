@@ -216,6 +216,8 @@ t/112-input-scaling.t
 t/113-modperl-closure.t
 t/114-cross-certificate.t
 t/115-render-doc-intro.t
+t/116-changelog-layout.t
+t/117-render-doc-linebreak.t
 t/data/decode/ca-trusted.pem
 t/data/decode/ca.pem
 t/data/decode/dh-1024.pem

@@ -88,8 +88,12 @@ like( $html, qr{<li><span class="st-failed">REJECTED</span> &mdash; a signature 
 like( $html, qr{CA capability \(<code>basicConstraints cA:TRUE</code> with <code>keyCertSign</code>\)},
       'closing note states CA capability precisely' );
 unlike( $html, qr/CA key usage/, 'the looser "CA key usage" wording is gone' );
-like( $html, qr/certificate-policy processing and CT-log enforcement are not performed/,
+like( $html, qr/The certificate-policy tree is not processed \(the panel only reports the policies\) and CT logging is not enforced/,
       'closing note keeps the policy / CT caveat' );
+like( $html, qr/for RFC 5280 name constraints, path length, CA capability .{0,90} and critical extensions, and for Extended Key Usage nesting/s,
+      'closing note names every check of the path validation panel' );
+like( $html, qr{every row shows <span class="st-failed">EXPIRED</span> or <span class="rev-unknown">NOT YET VALID</span> instead of one of these four results},
+      'the legend explains the EXPIRED / NOT YET VALID rows' );
 
 # --- 2. checkbox off -> no section ------------------------------------------
 {
@@ -103,7 +107,7 @@ like( $html, qr/certificate-policy processing and CT-log enforcement are not per
   my $h = main::trust_section( \@meta );
   ( my $cells = $h ) =~ s{<ul class="rev-detail trust-legend">.*}{}s;   # drop the static legend
   unlike( $cells, qr/st-success|rev-unknown/, 'no trusted/untrusted cell styling when expired' );
-  is( scalar( () = $h =~ /EXPIRED/g ), 3, 'all three cells show EXPIRED' );
+  is( scalar( () = $cells =~ /EXPIRED/g ), 3, 'all three cells show EXPIRED' );
   like( $h, qr/Chain validity: expired/, 'validity note shown once' );
 }
 
@@ -387,6 +391,69 @@ our ( @PDF_TRUST_NOTES, @PDF_TRUST_ROWS );
     ok( scalar( grep { $_->[1] eq 'bad' && $_->[0] =~ /^Browser distrust: "USERTrust RSA"/ } @PDF_TRUST_NOTES ),
         'PDF: the distrust note is in the report' );
     ok( !( grep { $_->[1] eq 'warn' } @PDF_TRUST_NOTES ), 'PDF: no cross-certificate caution then' );
+}
+
+# --- 14. a revoked issuing CA on the path lowers the overall assessment --------
+# The revocation input of the Overall assessment used to be the leaf alone: a
+# leaf that is "good" under an intermediate CA its root has revoked read VALID.
+# trust_section now asks the CA certificates between the leaf and each store's
+# anchor too, records the result for the model and explains it under the table.
+main::load_decls('sub _path_ca_revocation');
+our ( %REQ_LEAF_VERDICTS, $OCSP_PRIME_WANTED, $OCSP_TIME, %OCSP_ASKED );
+{
+    no warnings 'redefine';
+    local *main::_combine_revocation = sub { my %a = @_; return $a{crl} // 'unchecked' };
+    local *main::_must_staple        = sub { 0 };
+    local *main::_now                = sub { 0 };
+    local *main::ocsp_check          = sub { $OCSP_ASKED{ $_[0] }++; return ( $_[0] eq 'OCSPREV' ? 'revoked' : 'good', '' ) };
+    local *main::cert_is_ca          = sub { ( $_[0] // '' ) ne 'LEAF' };
+    local *main::_spki_fp            = sub { "key-of-$_[0]" };
+    local *main::verify_trust_store  = sub {
+        my ( $leaf, $others, $ders ) = @_;
+        return ( 0, ['LEAF'] ) if $ders->[0] eq 'ms';
+        return ( 1, [ 'LEAF', ( grep { $_ ne 'LEAF' } map { $_ } @$others ), $ders->[0] ] );
+    };
+    my $bundle = sub {
+        my ( $ica, $state ) = @_;
+        return [ @meta, { der => $ica, cn => 'Issuing CA', idx => 2, selfsigned => 0, revocation => $state,
+                          subject => 'CN=Issuing CA', issuer => 'CN=Root' } ];
+    };
+
+    # CRL says the intermediate is revoked; the leaf's own CRL result is good
+    local %REQ_LEAF_VERDICTS = ( LEAF => { rev_crl_dp => 1, rev_crl => 'good' } );
+    local $OCSP_PRIME_WANTED = 0;
+    @PDF_TRUST_NOTES = ();
+    my $h = main::trust_section( $bundle->( 'SUBCA', 'revoked' ) );
+    is( _verdict_of( $h, 'Chrome Root Store' ), 'TRUSTED', 'revoked issuing CA: the store rows stay membership results' );
+    is_deeply( $REQ_LEAF_VERDICTS{LEAF}{rev_ca},
+               { cn => 'Issuing CA', src => 'CRL', all => 1, stores => [ 'Mozilla (CCADB)', 'Chrome Root Store' ] },
+               'revoked issuing CA: recorded for the Overall assessment' );
+    is( $REQ_LEAF_VERDICTS{LEAF}{revocation}, 'good', 'the leaf keeps its own result' );
+    like( $h, qr{<div class="conv-caution">&#9888; Revoked issuing CA: "Issuing CA" is revoked \(CRL\)\. A certificate issued under a revoked CA must not be accepted, whatever its own revocation status\.</div>},
+          'revoked issuing CA: a note under the table says so' );
+    unlike( $h, qr/This CA is on the path of/, 'every deciding store is affected: no list of stores' );
+    is_deeply( $PDF_TRUST_NOTES[0], [ 'Revoked issuing CA: "Issuing CA" is revoked (CRL). A certificate issued under a revoked CA must not be accepted, whatever its own revocation status.', 'bad' ],
+               'PDF: the note leads the trust notes' );
+    ok( !%OCSP_ASKED, 'OCSP not requested: no OCSP query for the CA' );
+
+    # OCSP says the intermediate is revoked (the CRL had no entry for it)
+    local %REQ_LEAF_VERDICTS = ( LEAF => { rev_crl_dp => 0, rev_ocsp_ep => 1 } );
+    $OCSP_PRIME_WANTED = 1; %OCSP_ASKED = ();
+    $h = main::trust_section( $bundle->( 'OCSPREV', 'good' ) );
+    is( $REQ_LEAF_VERDICTS{LEAF}{rev_ca}{src}, 'OCSP', 'revoked issuing CA: found by OCSP as well' );
+    like( $h, qr/Revoked issuing CA: "Issuing CA" is revoked \(OCSP\)/, 'the note names the source' );
+    ok( !$OCSP_ASKED{m} && !$OCSP_ASKED{c}, 'the anchors of the stores are not asked' );
+
+    # nothing revoked: no note, nothing recorded
+    local %REQ_LEAF_VERDICTS = ( LEAF => { rev_crl_dp => 1, rev_crl => 'good' } );
+    $h = main::trust_section( $bundle->( 'SUBCA', 'good' ) );
+    ok( !exists $REQ_LEAF_VERDICTS{LEAF}{rev_ca}, 'no revoked CA: nothing recorded' );
+    unlike( $h, qr/Revoked issuing CA/, 'no revoked CA: no note' );
+
+    # no revocation check was asked for: the CAs are not judged either
+    local %REQ_LEAF_VERDICTS = ();
+    $h = main::trust_section( $bundle->( 'SUBCA', 'revoked' ) );
+    unlike( $h, qr/Revoked issuing CA/, 'no revocation check requested: no statement about the CAs' );
 }
 
 done_testing();

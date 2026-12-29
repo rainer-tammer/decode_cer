@@ -407,6 +407,9 @@
      $TRUST_FORWARDED_PROTO are never broken mid-token. */
   td code, th code{white-space:normal;overflow-wrap:anywhere;}
   th:first-child code, td:first-child code{white-space:nowrap;}
+  /* A cell whose value is written one entry per line (<br> in the source): the
+     author chose the breaks, so an entry is not broken again inside. */
+  td.cell-lines code{white-space:nowrap;overflow-wrap:normal;}
   .req-yes{color:var(--danger);font-weight:600;font-size:0.82rem;}
   .req-opt{color:var(--text-faint);font-size:0.82rem;}
   .req-dash{color:var(--border);}

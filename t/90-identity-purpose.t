@@ -25,7 +25,7 @@ load_decls(
     'sub _idna_to_ascii', 'sub _punycode_encode',
     'sub _puny_digit', 'sub _puny_adapt',
     'sub _combined_verdict_model',
-    'sub _combined_verdict_html', 'sub _combine_revocation',
+    'sub _combined_verdict_html', 'sub _combine_revocation', 'sub _path_ca_revocation',
     '%PURPOSE_OID', '%PURPOSE_KU', '%KU_BIT',
 );
 
@@ -238,6 +238,86 @@ is( (identity_match("m\x{fc}nchen.example.de", ['xn--other-xyz.example.de'], [],
   my $m = _combined_verdict_model( 'leafN', [ { verdict => 'TRUSTED' } ], '' );
   is( $m->{worst}, 0,          'model: revoked -> worst 0' );
   is( $m->{label}, 'NOT VALID', 'model: revoked -> NOT VALID label' );
+}
+{
+  # A revoked CA certificate on the path (below the trust anchor) makes the leaf
+  # unusable even when the leaf itself is not revoked: the Revocation input
+  # covers the issuing CAs as well. {rev_ca} is set by trust_section from
+  # _path_ca_revocation.
+  local %REQ_LEAF_VERDICTS = ( 'leafR' => { revocation => 'good', validity => 'valid',
+      rev_ca => { cn => 'Audit Issuing CA', src => 'CRL', all => 1, stores => ['Customer / Enterprise'] } } );
+  my $m = _combined_verdict_model( 'leafR', [ { verdict => 'TRUSTED' } ], '' );
+  is( $m->{worst}, 0,           'model: issuing CA revoked -> worst 0 although the leaf is good' );
+  is( $m->{label}, 'NOT VALID', 'model: issuing CA revoked -> NOT VALID' );
+  my ($rd) = grep { $_->[0] eq 'Revocation' } @{ $m->{dims} };
+  is( $rd->[2], 'issuing CA REVOKED ("Audit Issuing CA", CRL)', 'model: the revocation detail names the CA and the source' );
+  is( scalar( grep { $_->[0] eq 'Revocation' } @{ $m->{dims} } ), 1, 'model: one Revocation dimension' );
+  like( _combined_verdict_html($m), qr/NOT VALID.*issuing CA REVOKED/s, 'box: shows it' );
+
+  # only some stores use a path through the revoked CA (a revoked cross-
+  # certificate that browsers with the new root never use): a caution
+  $REQ_LEAF_VERDICTS{leafR}{rev_ca} = { cn => 'Old Cross CA', src => 'OCSP', all => 0, stores => ['Customer / Enterprise'] };
+  $m = _combined_verdict_model( 'leafR', [ { verdict => 'TRUSTED' } ], '' );
+  is( $m->{worst}, 1, 'model: revoked CA on the path of some stores only -> caution' );
+  ($rd) = grep { $_->[0] eq 'Revocation' } @{ $m->{dims} };
+  is( $rd->[2], 'issuing CA REVOKED on the path of some stores ("Old Cross CA", OCSP)', 'model: says so' );
+
+  # a revoked leaf keeps its own, stronger wording
+  $REQ_LEAF_VERDICTS{leafR} = { revocation => 'revoked', validity => 'valid',
+      rev_ca => { cn => 'Audit Issuing CA', src => 'CRL', all => 0, stores => ['x'] } };
+  $m = _combined_verdict_model( 'leafR', [ { verdict => 'TRUSTED' } ], '' );
+  ($rd) = grep { $_->[0] eq 'Revocation' } @{ $m->{dims} };
+  is( "$rd->[1] $rd->[2]", '0 REVOKED', 'model: a revoked leaf is reported as such, whatever the CAs' );
+
+  # the CA is revoked but nothing was recorded for the leaf itself
+  $REQ_LEAF_VERDICTS{leafR} = { validity => 'valid', rev_ca => { cn => 'Audit Issuing CA', src => 'CRL', all => 1, stores => ['x'] } };
+  $m = _combined_verdict_model( 'leafR', [ { verdict => 'TRUSTED' } ], '' );
+  is( $m->{worst}, 0, 'model: issuing CA revoked counts without a leaf result' );
+}
+{
+  # _path_ca_revocation: which CA certificates are asked, and what comes back.
+  # $state_of returns ( source, name ) for a revoked certificate.
+  my ( %rev, @asked );
+  my $state = sub { my $d = shift; push @asked, $d; return $rev{$d} ? ( $rev{$d}, "cn-$d" ) : () };
+  my $res = sub { [ map { { label => $_->[0], reached => $_->[1], chain => [ @{ $_->[2] } ] } } @_ ] };
+
+  %rev = ( ICA => 'CRL' ); @asked = ();
+  my $r = $res->( [ 'Mozilla', 1, [qw(LEAF ICA ROOT)] ], [ 'Chrome', 1, [qw(LEAF ICA ROOT)] ] );
+  my $c = _path_ca_revocation( $r, $state );
+  is_deeply( $c, { cn => 'cn-ICA', src => 'CRL', all => 1, stores => [ 'Mozilla', 'Chrome' ] },
+             'path CAs: a revoked intermediate on every store path' );
+  is_deeply( $r->[0]{ca_revoked}, { cn => 'cn-ICA', src => 'CRL' }, 'path CAs: the result of each store is marked' );
+  ok( !( grep { $_ eq 'LEAF' || $_ eq 'ROOT' } @asked ), 'path CAs: neither the leaf nor the anchor is asked' );
+
+  # the anchor is trusted by decision: a "revoked" state of it changes nothing
+  %rev = ( ROOT => 'CRL' );
+  is( _path_ca_revocation( $res->( [ 'Mozilla', 1, [qw(LEAF ICA ROOT)] ] ), $state ), undef,
+      'path CAs: the status of a store anchor is not used' );
+  is( _path_ca_revocation( $res->( [ 'Mozilla', 1, [qw(LEAF ROOT)] ] ), $state ), undef,
+      'path CAs: a leaf directly under the anchor has no CA to check' );
+
+  # a revoked cross-certificate: only the store that climbs through it is hit
+  %rev = ( XR46 => 'OCSP' );
+  $r = $res->( [ 'Chrome', 1, [qw(LEAF ICA R46)] ], [ 'Customer', 1, [qw(LEAF ICA XR46 OLDROOT)] ] );
+  $c = _path_ca_revocation( $r, $state );
+  is_deeply( $c, { cn => 'cn-XR46', src => 'OCSP', all => 0, stores => ['Customer'] },
+             'path CAs: revoked on the path of one store only' );
+  ok( !$r->[0]{ca_revoked}, 'path CAs: the store that ends below it is not marked' );
+
+  # no store reaches an anchor: the chain as far as it could be built decides
+  %rev = ( ICA => 'CRL' );
+  $c = _path_ca_revocation( $res->( [ 'Mozilla', 0, [qw(LEAF ICA INTROOT)] ], [ 'Chrome', 0, [qw(LEAF ICA INTROOT)] ] ), $state );
+  is( $c && $c->{all}, 1, 'path CAs: an internal chain no store trusts is checked as well' );
+
+  # a store that trusts nothing must not speak for the ones that do
+  %rev = ( XR46 => 'CRL' );
+  $c = _path_ca_revocation( $res->( [ 'Chrome', 1, [qw(LEAF ICA R46)] ], [ 'Empty', 0, [qw(LEAF ICA XR46 OLDROOT)] ] ), $state );
+  is( $c, undef, 'path CAs: the walk of a store without an anchor is ignored while another store reaches one' );
+
+  %rev = ();
+  is( _path_ca_revocation( $res->( [ 'Mozilla', 1, [qw(LEAF ICA ROOT)] ] ), $state ), undef, 'path CAs: nothing revoked' );
+  is( _path_ca_revocation( [], $state ), undef, 'path CAs: no results' );
+  is( _path_ca_revocation( [ { label => 'x', reached => 1 } ], $state ), undef, 'path CAs: a result without a chain' );
 }
 {
   # No dimensions at all (no leaf verdicts, no results, no validity) still yields

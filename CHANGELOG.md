@@ -199,6 +199,12 @@ download countdown that no longer starts one second over its limit.
   fingerprint, GnuPG, JWE, JWS, key ID, MDC, OpenPGP, safe prime,
   self-signature, subkey, TRUSTED CERTIFICATE, user ID); the JWT entry is
   updated.
+- **`render-doc.pl`: line breaks.** A `<br>` (or `<br/>`) in running text or
+  in a table cell is a line break in the HTML rendering; in the plain-text
+  rendering it starts a new line under the value in the record form of a wide
+  table and is a blank elsewhere. A `<br>` inside a code span stays text. The
+  README config table uses it for the `$VALIDITY_PERIODE` default, one schedule
+  entry per line. Test: `t/117-render-doc-linebreak.t`.
 
 ### Fixed
 - **HTML documents lost part of their intro.** `render-doc.pl` put the title
@@ -238,10 +244,10 @@ download countdown that no longer starts one second over its limit.
   supplied chain and which verdict applies there, and what to do. A store whose
   own path runs through the legacy root is
   reported as before (DISTRUSTED, with the red warning).
-- **mod_perl: warning in the error log.** Each Apache child wrote `Variable
-  "@SSH_AUDIT_BLOCK" will not stay shared` when it compiled the script: the
-  list of address ranges the SSH cipher test never connects to was a
-  file-scoped `my` variable used by a sub. It is an `our` variable now. The
+- **mod_perl: warning in the error log.** Each Apache child wrote
+  `Variable "@SSH_AUDIT_BLOCK" will not stay shared` when it compiled the
+  script: the list of address ranges the SSH cipher test never connects to was
+  a file-scoped `my` variable used by a sub. It is an `our` variable now. The
   list is constant, so the block stayed in force on every request; only the
   warning is gone. `t/113-modperl-closure.t` compiles the script the way
   ModPerl::Registry does and fails on any such warning.
@@ -272,6 +278,59 @@ download countdown that no longer starts one second over its limit.
   held the Cisco extraction diagram and `help/11-cisco-extraction.a3.pdf` the
   CRL priming one, because `tools/gen-help-pdf.sh` listed the two out of
   document order. The list now follows the README and the PDFs are regenerated.
+- **A revoked issuing CA did not lower the overall assessment.** The
+  revocation input of the *Overall assessment* was the leaf alone: a leaf that
+  is not revoked under an intermediate CA that its root has revoked showed the
+  CA as REVOKED in its own box and red in the chain diagram, but could still
+  read VALID. When a revocation check ran, the CA certificates between the leaf
+  and each store's anchor are now judged from the same sources (CRL, and OCSP
+  when it was requested; the anchor itself is not asked). A verified *revoked*
+  reads *issuing CA REVOKED* and NOT VALID, with a red note under the trust
+  table that names the CA and the source, also in the PDF report. If only some
+  stores use a path through the revoked CA (a revoked cross-certificate that a
+  browser with the newer root never uses), it is a caution and the note names
+  those stores. The rows of the trust table stay membership results. Tests:
+  `t/14-trust-table.t`, `t/90-identity-purpose.t`.
+- **Live check: the Cipher row mixed two handshakes.** With "Show offered
+  groups & signature algorithms" the row joined the cipher name of the first
+  handshake with the wire code and IANA name of the second one, without
+  checking that both had negotiated the same suite. Against a pool that
+  answers differently per connection it could read
+  `ECDHE-RSA-AES256-GCM-SHA384 (0xC02F, ...AES_128_GCM_SHA256)`. Code and IANA
+  name are now joined to the row only when they belong to the cipher of the
+  first handshake (the code is mapped to its name by a local
+  `openssl ciphers -V` listing). Otherwise the row keeps the first handshake's
+  name alone and an amber **Second handshake** row names the other suite. A
+  key-exchange group that only the second handshake gave is marked as such.
+  Test: `t/40-sclient-trace.t`.
+- **Legend under the trust table named three of the path checks.** It listed
+  name constraints, path length and CA capability, although the panel below it
+  also shows critical extensions and Extended Key Usage nesting, and EKU
+  nesting rejects a path by default. The legend now names all of them, says
+  that the certificate-policy tree is not processed (the panel only reports the
+  policies), and explains the EXPIRED / NOT YET VALID rows.
+- **README corrections** from a review of the manual against the code:
+  - *Forward proxy and the local network* still described the "Disable proxy"
+    checkbox that 1.2.6 replaced; it now documents the three-way **Proxy**
+    choice (Auto / Force direct / Force proxy), the retry of a revocation fetch
+    on the other route, and that the SSRF guard applies on both routes;
+  - the trust table has four verdicts, not three, and the feature summary now
+    mentions the EXPIRED / NOT YET VALID rows;
+  - the path validation panel lists five or six checks, not three, and the
+    scope section names EKU nesting and the strict critical-extension switch
+    as causes of REJECTED;
+  - the order in which CRL and OCSP results are combined is spelled out
+    (a verified *revoked* wins, then a verified *good*; stale or unverified
+    answers never count as *good*);
+  - TRUSTED is one store's result for the chain, not the assessment of the
+    certificate;
+  - the list of outbound connections includes the SSH cipher test, the CSR
+    e-mail and the SSH ratings refresh, and says that path building itself is
+    offline;
+  - the validity schedule is given in full (1185, 825, 398, 200, 100, 47
+    days) and as limits by issue date;
+  - the live-check section says exactly what is read from which of the two
+    connections.
 
 ### Changed
 - **Key / request match shows its evidence.** A match lists the SPKI pin
@@ -297,11 +356,11 @@ download countdown that no longer starts one second over its limit.
 - **Function headers.** Every function of `decode_cer.mpl` and of the helper
   scripts (`prime_trust.pl`, `render-doc.pl`, `tools/gen_ssh_audit_db.pl`,
   `diag_cache.pl`, `imageconvert.pl`, `jks_probe.pl`, `Makefile.PL`) carries a
-  standard header box directly in front of its definition: `# function name:
-  <name>()`, a blank line, then what the function does, every line ending with
-  `#` in column 80. Descriptions that had ended up in front of the wrong
-  function were moved to the function they describe. Enforced by
-  `t/106-function-headers.t`. Comment-only.
+  standard header box directly in front of its definition:
+  `# function name: <name>()`, a blank line, then what the function does,
+  every line ending with `#` in column 80. Descriptions that had ended up
+  in front of the wrong function were moved to the function they describe.
+  Enforced by `t/106-function-headers.t`. Comment-only.
 - **Top comment.** The helper scripts (`prime_trust.pl`, `render-doc.pl`,
   `tools/gen_ssh_audit_db.pl`, `diag_cache.pl`, `imageconvert.pl`,
   `jks_probe.pl`, `crl_proxy_test.pl`, `Makefile.PL`) open with the same header
@@ -343,9 +402,9 @@ download countdown that no longer starts one second over its limit.
   rules `.btn-gray` and `.conv-group`, which no markup used.
 - **Features.md** has its own sections for SSH Key-tools, the SSH cipher test
   and SSH Cert-tools; the tools table carries one-line summaries.
-- **Test helper.** `grab('%NAME')` in `t/testlib.pl` matches a one-line `our
-  %NAME = ( ... );` table before trying the multi-line form, which would run on
-  to the next table.
+- **Test helper.** `grab('%NAME')` in `t/testlib.pl` matches a one-line
+  `our %NAME = ( ... );` table before trying the multi-line form, which would
+  run on to the next table.
 
 ## [1.4.8] - 2026-12-26
 

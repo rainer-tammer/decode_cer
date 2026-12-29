@@ -583,6 +583,9 @@ my $STYLE = <<'CSS';
      $TRUST_FORWARDED_PROTO are never broken mid-token. */
   td code, th code{white-space:normal;overflow-wrap:anywhere;}
   th:first-child code, td:first-child code{white-space:nowrap;}
+  /* A cell whose value is written one entry per line (<br> in the source): the
+     author chose the breaks, so an entry is not broken again inside. */
+  td.cell-lines code{white-space:nowrap;overflow-wrap:normal;}
   .req-yes{color:var(--danger);font-weight:600;font-size:0.82rem;}
   .req-opt{color:var(--text-faint);font-size:0.82rem;}
   .req-dash{color:var(--border);}
@@ -815,8 +818,9 @@ my @ASCII_ENT = (
 # parentheses.                                                                 #
 #------------------------------------------------------------------------------#
 sub ascii_inline {
-    my $s = shift;
+    my ( $s, $keep_breaks ) = @_;
     $s = '' unless defined $s;
+    $s = _mark_breaks($s);
     $s =~ s/`([^`]*)`/$1/g;
     $s =~ s/!\[([^\]]*)\]\([^)]*\)/$1/g;
     $s =~ s/\[([^\]]+)\]\(([^)]+)\)/ my($t,$u)=($1,$2); $u=~m{^\#} ? $t : "$t ($u)" /ge;
@@ -824,7 +828,26 @@ sub ascii_inline {
     $s =~ s/\*\*([^*]+)\*\*/$1/g;
     $s =~ s/(?<!\*)\*(?!\*)([^*]+)\*(?!\*)/$1/g;
     for my $e (@ASCII_ENT) { my ($a,$b) = @$e; $s =~ s/\Q$a\E/$b/g; }
+    $s =~ s/\x01/ /g unless $keep_breaks;
     return $s;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _mark_breaks()                                                #
+#                                                                              #
+# Replace every line break written as <br> (or <br/>) with the marker \x01,    #
+# together with the blanks around it. A <br> inside an inline `code span` is   #
+# text and stays as it is. The plain-text renderer turns the marker into a     #
+# new line in a table cell and into a blank everywhere else.                   #
+#------------------------------------------------------------------------------#
+sub _mark_breaks {
+    my $s = shift;
+    my $o = '';
+    for my $seg ( split /(`[^`]*`)/, $s ) {
+        $seg =~ s/[ \t]*<br\s*\/?>[ \t]*/\x01/gi unless $seg =~ /^`/;
+        $o .= $seg;
+    }
+    return $o;
 }
 
 #------------------------------------------------------------------------------#
@@ -921,7 +944,7 @@ sub md_to_text {
             $i += 2;
             my @rows;
             while ($i < $n && index($src[$i],'|') >= 0 && $src[$i] =~ /\S/) {
-                push @rows, [ map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; ascii_inline($c) }
+                push @rows, [ map { my $c=$_; $c=~s/^\s+//; $c=~s/\s+$//; ascii_inline($c, 1) }
                               _split_row(_strip_pipes($src[$i])) ];
                 $i++;
             }
@@ -941,7 +964,8 @@ sub md_to_text {
             if ($tot <= $width) {
                 my $row = sub {
                     my $cells = shift;
-                    my $line = join('  ', map { _ljust($cells->[$_], $w[$_]) } 0 .. $ncol-1);
+                    # one line per row here: a <br> of the source is a blank
+                    my $line = join('  ', map { ( my $c = $cells->[$_] ) =~ s/\x01/ /g; _ljust($c, $w[$_]) } 0 .. $ncol-1);
                     $line =~ s/\s+$//;
                     return $line;
                 };
@@ -955,8 +979,15 @@ sub md_to_text {
                         my $lab = $header[$c] ne '' ? $header[$c].': ' : '';
                         local $Text::Wrap::columns = $width + 1;
                         local $Text::Wrap::huge    = 'overflow';
-                        my $t = Text::Wrap::wrap('  '.$lab, '  '.(' ' x length($lab)), $r->[$c]);
-                        push @out, split(/\n/, $t, -1);
+                        # a <br> of the source starts a new line under the value
+                        my $first = 1;
+                        for my $part ( split /\x01/, $r->[$c] ) {
+                            next unless length $part;
+                            my $ind = '  '.(' ' x length($lab));
+                            my $t = Text::Wrap::wrap( $first ? '  '.$lab : $ind, $ind, $part );
+                            push @out, split(/\n/, $t, -1);
+                            $first = 0;
+                        }
                     }
                     push @out, '';
                 }
@@ -1184,6 +1215,8 @@ sub inline {
             $out .= '<code>' . $code . '</code>';
         } else {
             $seg = esc($seg);
+            # a line break written as <br> or <br/> (not inside a code span)
+            $seg =~ s{\s*&lt;br\s*/?&gt;\s*}{<br>}gi;
             $seg =~ s{\[([^\]]+)\]\(([^)]+)\)}{
                 my ($t,$u) = ($1,$2);
                 if ($u =~ /^\#/) { $u = '#' . slug(substr($u,1)); }
@@ -1298,7 +1331,9 @@ sub render_body {
                 # missing pipe can never add or drop a column in the rendering
                 push @$r, '' while @$r < $ncol;
                 @$r = @{$r}[ 0 .. $ncol - 1 ] if @$r > $ncol;
-                my $tds = join('', map { '<td>' . inline($_) . '</td>' } @$r);
+                # a cell with <br> line breaks: one value per line, each kept whole
+                my $tds = join('', map { my $c = inline($_);
+                                         ( $c =~ /<br>/ ? '<td class="cell-lines">' : '<td>' ) . $c . '</td>' } @$r);
                 $trs .= '<tr>' . $tds . '</tr>';
             }
             push @out, '<div class="table-wrap"><table><thead><tr>' . $th

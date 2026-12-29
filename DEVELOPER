@@ -437,6 +437,14 @@ silently change existing verdicts).
   Entry point(s): ocsp_check, _ocsp_do, _ocsp_outcome, ocsp_section
   Notes: RFC 6960 models 1+2; openssl-verified
 
+  Area: Revocation in the Overall assessment
+  Entry point(s): _combine_revocation, _path_ca_revocation,
+		  _combined_verdict_model
+  Notes: leaf: a verified revoked from CRL, OCSP or a bound staple wins, then a
+	 verified good; issuing CAs: the certificates between the leaf and each
+	 store's anchor are judged too ({rev_ca}), NOT VALID when every deciding
+	 store's path holds a revoked CA, a caution when only some do
+
   Area: CT / SCT
   Entry point(s): _sct_entries, _sct_verify, _sct_badge, _ct_logs,
 		  ct_policy_verdict, _ct_policy_badge
@@ -482,8 +490,12 @@ silently change existing verdicts).
   Notes: downloads gated; conv temp dir
 
   Area: Online check
-  Entry point(s): online_fetch_chain, openssl_sclient, _parse_sclient_*
-  Notes: opt-in $ENABLE_ONLINE_CHECK
+  Entry point(s): online_fetch_chain, openssl_sclient, _parse_sclient_*,
+		  server_report_rows, _cipher_hs2_state, _cipher_name_by_code
+  Notes: opt-in $ENABLE_ONLINE_CHECK; two handshakes: the session facts come
+	 from the first, staple and trace from the second, and the second's
+	 cipher code is joined to the Cipher row only when _cipher_hs2_state
+	 says both negotiated the same suite
 
   Area: Cipher rating
   Entry point(s): tls_enumerate, tls_enum_section, _rate_suite,
@@ -967,7 +979,9 @@ Trust, chains, hygiene & RFC 5280
 	  ignores; the distrust notes come from the stores that trust the
 	  certificate, a supplied chain that only a non-trusting store walked
 	  gets the cross-certificate caution, and the notes and "Chain ends at"
-	  texts reach the PDF report
+	  texts reach the PDF report; a revoked issuing CA on a store path is
+	  recorded for the Overall assessment and explained under the table; the
+	  legend names every path check and the EXPIRED / NOT YET VALID rows
 
   File: 15-ca-detect
   Covers: _bc_is_ca() CA detection from the basicConstraints DER
@@ -1009,7 +1023,9 @@ Trust, chains, hygiene & RFC 5280
 
   File: 90-identity-purpose
   Covers: identity matching (IDNA, DNS/X.520 length limits) + _purpose_verdict
-	  EKU suitability + Overall-assessment model
+	  EKU suitability + Overall-assessment model, including a revoked
+	  issuing CA on the path (_path_ca_revocation: which certificates are
+	  asked, all stores vs. some)
 
 Certificate Transparency (CT / SCT)
 
@@ -1054,7 +1070,11 @@ Online check, TLS & network
   Covers: _pin_request() DNS-rebinding SSRF pin; token RNG fails closed
 
   File: 40-sclient-trace
-  Covers: _parse_sclient_trace() ClientHello groups + sig algs (first hello)
+  Covers: _parse_sclient_trace() ClientHello groups + sig algs (first hello);
+	  the two handshakes of the live check: cipher code table
+	  (_cipher_table_parse, _cipher_name_by_code), same / differs / unknown
+	  (_cipher_hs2_state) and the Cipher, Second handshake and Key exchange
+	  rows of server_report_rows
 
   File: 61-tls-enum
   Covers: opt-in TLS protocol/cipher enumeration (spec, OPENSSL_CONF, HTML)
@@ -1162,6 +1182,16 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 	  rest of the intro (paragraphs, blockquote, list, code block) is
 	  rendered at the top of the content, the Author: line and a closing
 	  rule are not; the text rendering has everything
+
+  File: 116-changelog-layout
+  Covers: the newest CHANGELOG.md section: no line over 80 characters, no
+	  trailing blank, no inline code span split over two lines
+
+  File: 117-render-doc-linebreak
+  Covers: render-doc.pl: a <br> in running text or a table cell is a line break
+	  in the HTML and in the record form of the plain-text rendering, a
+	  blank elsewhere, and text inside a code span; the README
+	  $VALIDITY_PERIODE row uses it and matches the default in the code
 
   File: 108-openpgp
   Covers: OpenPGP keys & signatures against the public-key fixtures in
