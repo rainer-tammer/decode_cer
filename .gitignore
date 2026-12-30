@@ -78,3 +78,6 @@ __pycache__/
 !/t/data/decode/*
 !/t/data/jwt/*.pem
 !/test-cert/decode/*
+
+# do not sync perm change tool
+change_perm.cmd

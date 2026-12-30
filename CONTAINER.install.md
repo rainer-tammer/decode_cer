@@ -904,4 +904,5 @@ read-only container every **RW** row reads `WRITABLE` and every **RO** row reads
 `READ-ONLY` (or `MISSING` for an unused optional path).
 
 The probe lives in one marked block (`# >>> RWPROBE … # <<< RWPROBE`) in
-`decode_cer.mpl`; leaving it in costs nothing because it is inert unless the switch is on.
+`decode_cer.mpl`; leaving it in costs nothing because it is inert unless the
+switch is on.
