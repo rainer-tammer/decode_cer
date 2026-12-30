@@ -119,7 +119,7 @@ PROXY        = http://proxy.acme.com:3128
 # Lookups, the live server check, the SSH cipher test and the CSR e-mail run only
 # for a form POST from the tool's own pages (Sec-Fetch-Site, Origin or Referer).
 # 0 = a POST with none of these headers (a script) is decoded without them;
-# 1 = it is treated as coming from the tool's pages (as before 1.4.9).
+# 1 = it is treated as coming from the tool's pages (as before 1.4.10).
 #ALLOW_HEADERLESS_POST = 0
 
 # Longest run of one openssl process in seconds (5 - 300, default 30).

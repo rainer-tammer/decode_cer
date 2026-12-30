@@ -677,7 +677,7 @@ sub write_file
 # function name: trust_owner_repair()                                          #
 #                                                                              #
 # Hand the files of the trust-anchor directory back to root. Versions up to    #
-# 1.4.8 gave every file the primer wrote to the web user as soon as WEB_USER   #
+# 1.4.9 gave every file the primer wrote to the web user as soon as WEB_USER   #
 # or --owner was set, the trust bundles included. Such a file can be           #
 # rewritten by anything that runs as the web user. Running as root, every      #
 # regular file in $td that is not owned by root, or that group or others can   #
@@ -764,7 +764,7 @@ my @report;   # { name, label, status, roots, changed, extra, error }
 my %cache_seen;   # fingerprints already placed in the completion cache this run
 
 # Trust-anchor files that belong to another user than root (left by versions up
-# to 1.4.8, see trust_owner_repair) are handed back before anything is written,
+# to 1.4.9, see trust_owner_repair) are handed back before anything is written,
 # so that a store which is not refreshed in this run is corrected as well.
 {
     my ( $fixed, $failed ) = trust_owner_repair($trust_dir);

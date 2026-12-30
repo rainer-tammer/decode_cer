@@ -41,9 +41,9 @@ __pycache__/
 
 # --------------------------------------------------------------------------
 # Certificates & keys - never commit key or certificate material by accident.
-# The test suite generates all of its certs into temp dirs at runtime, and the
-# trust stores live in CA_CACHE, so none of these belong in the repo. If you
-# ever need to track a sample on purpose, add it with: git add -f <file>
+# Most tests generate their certs into temp dirs at runtime, and the trust
+# stores live in CA_CACHE. The test and sample files that are part of the
+# package are listed at the end of this file; anything else is ignored.
 # NOTE: these are extension globs; a key with NO extension (OpenSSH id_rsa,
 # privkey, ...) is not caught - do not drop one in the tree.
 # --------------------------------------------------------------------------
@@ -70,3 +70,11 @@ __pycache__/
 *.jceks
 *.keystore
 *.ks
+
+# Test and sample files that ship in the package (listed in MANIFEST): made-up
+# certificates, OCSP responses, public keys, DH / EC parameters and two keys
+# named test-only-*, all for acme.com. Tracked, so a fresh clone passes the
+# test suite. Only these directories: a key anywhere else stays ignored.
+!/t/data/decode/*
+!/t/data/jwt/*.pem
+!/test-cert/decode/*

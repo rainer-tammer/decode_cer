@@ -1,4 +1,4 @@
-decode_cer version 1.4.9
+decode_cer version 1.4.10
 
 decode_cer
 ==========
@@ -2837,8 +2837,8 @@ not):
 	   Sec-Fetch-Site, Origin or Referer header. 0 = a POST with none of the
 	   three (a script) is still decoded, but gets none of these actions. 1
 	   = such a POST is treated as coming from the tool's pages, as before
-	   1.4.9. A script should rather send Origin: https://<host of the tool>
-	   than rely on this switch.
+	   1.4.10. A script should rather send Origin: https://<host of the
+	   tool> than rely on this switch.
 
   Variable: $ALLOW_RWPROBE
   Default: 0
@@ -3649,8 +3649,9 @@ Behavioural changes to be aware of (no config needed):
 - OCSP now reports unknown (not "good") when the responder's signature can't be
   verified or the response is stale/replayed.
 - A Java keystore whose key alias starts with - is refused for extraction (it
-  was an option-injection vector); normal aliases are unaffected. (Up to 1.4.8
-  only. Since 1.4.9 the tool starts no keytool, and any alias can be extracted.)
+  was an option-injection vector); normal aliases are unaffected. (Up to 1.4.9
+  only. Since 1.4.10 the tool starts no keytool, and any alias can be
+  extracted.)
 - The per-request trust cache is cleared each request under mod_perl, so a
   replaced anchor takes effect immediately.
 
@@ -3874,14 +3875,21 @@ request may hold; it is optional as well. The Decode box reads the new block
 types (public keys, TRUSTED CERTIFICATE, DH / EC parameters, OCSP responses)
 without any setting.
 
-Native install: run prime_trust.pl --run once as root. Up to 1.4.8 the primer
+From 1.4.9 to 1.4.10
+--------------------
+
+Replace the scripts and decode_cer.css (or pull the new container image). No
+config key has to be set. The points below can show on an existing installation;
+the first two need an action on a native install.
+
+Native install: run prime_trust.pl --run once as root. Up to 1.4.9 the primer
 gave the files in trusted-ca.d to the web user when WEB_USER (or --owner) was
 set, although the directory is root-owned. The new primer hands them back to
 root and reports it once (trust-owner ... handed back to root). Afterwards ls -l
 /www/certcache/trusted-ca.d must show root as the owner of every file. The
 container image is not affected (its config sets no WEB_USER).
 
-Trust stores the web server user can write are no longer used. Up to 1.4.8 a
+Trust stores the web server user can write are no longer used. Up to 1.4.9 a
 trusted-ca.d or customer directory that belonged to the web user was only
 reported in the error log and still loaded. Now such a store is left out and
 every page shows a red banner (Trust store ... is WEB server writable!). After

@@ -1,4 +1,4 @@
-decode_cer version 1.4.9
+decode_cer version 1.4.10
 
 decode_cer — Feature Overview
 =============================
@@ -21,7 +21,7 @@ on AIX and Linux, or as a Podman container.
 
     This page lists what the tool can do. For installation, configuration keys
     and security internals, see the README and CONTAINER.install docs that ship
-    with the package. Reflects v1.4.9.
+    with the package. Reflects v1.4.10.
 
 --------------------------------------------------------------------------------
 

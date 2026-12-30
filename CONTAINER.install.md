@@ -93,7 +93,7 @@ OPENSSL_SHA256=<hex> ./build.sh
 the environment form, `BUILD_FORMAT=oci make container`, works too). **The
 image contains no JRE.** The tool reads and writes Java keystores (JKS /
 JCEKS) itself, so the keystore tab works without one. The build argument
-`WITH_JAVA` of releases up to 1.4.8 is gone; drop it from your build command.
+`WITH_JAVA` of releases up to 1.4.9 is gone; drop it from your build command.
 
 **The base image is digest-pinned automatically.** Every `make container` run
 pulls the ubi9 base tag, resolves its current registry digest and builds all

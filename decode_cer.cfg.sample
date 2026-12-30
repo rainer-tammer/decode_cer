@@ -27,7 +27,7 @@
                                #   PKCS#12/PFX read, key conversion, the online
                                #   check, OCSP and the PFX download build.
 # Java keystores (.jks/.jceks) are read and written by the tool itself; it
-# needs no Java. The keys KEYTOOL and JKS_ENGINE of releases up to 1.4.8 are
+# needs no Java. The keys KEYTOOL and JKS_ENGINE of releases up to 1.4.9 are
 # no longer used and are ignored if they are still set.
 #
 # OpenSSL 3.x providers. Point OPENSSL_BIN at a private 3.x build (kept apart
@@ -67,7 +67,7 @@
 # the tool's own pages. A browser shows that with a Sec-Fetch-Site, Origin or
 # Referer header.
 # 0 = a POST with none of the three (a script) is decoded without these actions.
-# 1 = such a POST is treated as coming from the tool's pages (as before 1.4.9).
+# 1 = such a POST is treated as coming from the tool's pages (as before 1.4.10).
 # A script should rather send "Origin: https://<host of the tool>".
 #ALLOW_HEADERLESS_POST = 0
 

@@ -1305,7 +1305,7 @@ no store at all — an internal CA — is a caution.
 
 ```mermaid
 flowchart TD
-  L["leaf certificate<br/>(or a self-signed root on its own)"] --> ST["for each available trust store:<br/>Mozilla / Chrome / Microsoft / Apple /<br/>configured / Customer-Enterprise"]
+  L["leaf certificate<br/>(or a self-signed root on its own)"] --> ST["for each available trust store:<br/>Mozilla / Chrome / Microsoft / Apple /<br/>configured / Customer-Enterprise<br/>(a store the web server user can write<br/>is left out and named in a red banner)"]
   ST --> FP{"chain reaches an anchor<br/>in THIS store?<br/>(fingerprint or SPKI)"}
   FP -->|"no issuer / self-signed<br/>root not in store"| UT["UNTRUSTED"]
   FP -->|"yes"| PV{"RFC 5280 path validation?<br/>name constraints / pathlen /<br/>CA cert: cA:TRUE + keyCertSign /<br/>EKU nesting / critical extensions<br/>(policies shown, not enforced)"}
@@ -3109,7 +3109,7 @@ not):
 | `$AIA_MAX_URLS`  | `3`                             | Maximum caIssuers URLs tried per certificate during AIA chasing, so a certificate advertising many slow URLs cannot stall a request |
 | `$ALLOW_CONFIG_DISPLAY` | `0` | `1` enables the read-only **`?config`** viewer (effective configuration, secrets redacted). Off by default; the app has no auth of its own, so enable it **only behind a network ACL**. See *Inspecting the live configuration* |
 | `$ALLOW_CSR_MAIL` | `0`                            | Master switch for the opt-in **"Email this request"** flow on a generated CSR (`0`/`1`). Off by default. The app has no auth of its own, so enable it **only behind a network ACL**. The mail section appears only when this is on **and** the pre-flight passes (mandatory keys set, `Crypt::PKCS10` present, and for `starttls`/`ssl` the TLS modules installed) |
-| `$ALLOW_HEADERLESS_POST` | `0`                     | Lookups (CRL, OCSP, AIA), the CA cache update, the live server check, the SSH cipher test and the CSR e-mail run only for a form POST that comes from the tool's own pages. A browser shows that with a `Sec-Fetch-Site`, `Origin` or `Referer` header. `0` = a POST with **none** of the three (a script) is still decoded, but gets none of these actions. `1` = such a POST is treated as coming from the tool's pages, as before 1.4.9. A script should rather send `Origin: https://<host of the tool>` than rely on this switch. |
+| `$ALLOW_HEADERLESS_POST` | `0`                     | Lookups (CRL, OCSP, AIA), the CA cache update, the live server check, the SSH cipher test and the CSR e-mail run only for a form POST that comes from the tool's own pages. A browser shows that with a `Sec-Fetch-Site`, `Origin` or `Referer` header. `0` = a POST with **none** of the three (a script) is still decoded, but gets none of these actions. `1` = such a POST is treated as coming from the tool's pages, as before 1.4.10. A script should rather send `Origin: https://<host of the tool>` than rely on this switch. |
 | `$ALLOW_RWPROBE` | `0` | `1` enables the **`?rwprobe=1`** permission / read-only-FS probe: writes a test file as the web user to each cache and trust path and reports owner, writability and verdict (no secrets). Works natively and in a container (the image also honours the `DECODE_CER_RWPROBE` env switch). See *Checking file-system permissions* |
 | `$APPLE_CA`      | `''`                            | PEM bundle of the **Apple** root store (`prime_trust.pl`). When `''`, falls back to `$TRUSTED_CA_DIR/apple_trust.pem`. Validated as its own row when present |
 | `$ASSET_DIR`     | `''`                            | Filesystem dir holding the served assets (counterpart of `$URL_BASE`). When set, each asset's cache-busting `?v=` token is that file's own mtime, so a CSS-only edit busts its cache even if the script is unchanged. `''` = use the script mtime for every asset |
@@ -3367,7 +3367,7 @@ sudo perl prime_trust.pl --run --config /etc/decode_cer.cfg
   can't be verified or the response is stale/replayed.
 - A Java keystore whose key **alias starts with `-`** is refused for extraction
   (it was an option-injection vector); normal aliases are unaffected. (Up to
-  1.4.8 only. Since 1.4.9 the tool starts no `keytool`, and any alias can be
+  1.4.9 only. Since 1.4.10 the tool starts no `keytool`, and any alias can be
   extracted.)
 - The per-request trust cache is cleared each request under mod_perl, so a
   replaced anchor takes effect immediately.
@@ -3563,7 +3563,13 @@ keys one request may hold; it is optional as well. The Decode box
 reads the new block types (public keys, TRUSTED CERTIFICATE, DH / EC parameters,
 OCSP responses) without any setting.
 
-**Native install: run `prime_trust.pl --run` once as root.** Up to 1.4.8 the
+### From 1.4.9 to 1.4.10
+
+Replace the scripts and `decode_cer.css` (or pull the new container image). No
+config key has to be set. The points below can show on an existing
+installation; the first two need an action on a native install.
+
+**Native install: run `prime_trust.pl --run` once as root.** Up to 1.4.9 the
 primer gave the files in `trusted-ca.d` to the web user when `WEB_USER` (or
 `--owner`) was set, although the directory is root-owned. The new primer hands
 them back to root and reports it once (`trust-owner ... handed back to root`).
@@ -3571,7 +3577,7 @@ Afterwards `ls -l /www/certcache/trusted-ca.d` must show root as the owner of
 every file. The container image is not affected (its config sets no
 `WEB_USER`).
 
-**Trust stores the web server user can write are no longer used.** Up to 1.4.8
+**Trust stores the web server user can write are no longer used.** Up to 1.4.9
 a `trusted-ca.d` or customer directory that belonged to the web user was only
 reported in the error log and still loaded. Now such a store is left out and
 every page shows a red banner (`Trust store ... is WEB server writable!`).
@@ -3602,7 +3608,6 @@ the JRE can be uninstalled. Container: the build argument `WITH_JAVA` is gone
 and the image no longer contains a JRE, so drop it from your build command.
 The helper `jks_probe.pl` (a diagnosis of keytool's output) was removed with
 it; delete the installed copy.
-
 
 ## OpenSSL 1.0.x and 3.x (providers, legacy PKCS#12)
 

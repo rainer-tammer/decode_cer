@@ -845,7 +845,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `50-container-config` | lint the shipped container config (Apache syntax, kube ConfigMap) and the container targets of the generated Makefile; Linux only (skipped on AIX, where Makefile.PL emits no container targets), not gated on podman so it also runs inside the image |
 | `54-fonts` | `font_face_html()` @font-face from `FONTS_BASE`; nothing when empty |
 | `55-asset-base` | default vhost-root asset URL layout; Help-link gating |
-| `56-file-modes` | every shipped script must be mode 0755 |
+| `56-file-modes` | every file in MANIFEST that starts with `#!` (outside `t/`) is mode 0755 or 0775, what a git clone gives with umask 022 or 002; no other file is executable. The list comes from MANIFEST, so a new script is covered without touching the test |
 | `75-base-config` | layered base-then-admin config; sample lists every key |
 | `93-config-view` | `?config` read-only viewer, off unless `ALLOW_CONFIG_DISPLAY=1` |
 
@@ -1070,4 +1070,7 @@ Before you commit, confirm:
   real customer names.
 - Every new function has the header box of section 4.1.1 (`t/106`); a new Perl
   script opens with the top comment of section 4.1.2 (`t/107`).
+- A new script starts with `#!`, is listed in MANIFEST and is executable,
+  also in git (`git add --chmod=+x`; `t/56`). A file without `#!` is not
+  executable.
 - `$VERSION` is bumped only when the maintainer asks for a release.

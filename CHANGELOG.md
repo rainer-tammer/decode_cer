@@ -7,6 +7,99 @@ the project aims to follow [Semantic Versioning](https://semver.org/).
 The `$VERSION` string in `decode_cer.mpl` is the authoritative build number and
 is stamped into the rendered documentation.
 
+## [1.4.10] - 2026-12-30
+
+Fixes from an external code and documentation review, Java keystores without
+Java, *List entries* for keystores, and failure messages that name their
+cause.
+
+### Security
+
+- **A keystore costs one key derivation.** The store password is checked
+  before any key is opened, and the import opens only the key that was asked
+  for. A JCEKS with many costly key entries could keep a worker busy for
+  hours.
+- **`prime_trust.pl` keeps the trust files with root.** Run with `WEB_USER`
+  it gave the trust bundles to the web user. Now only the CA cache is handed
+  over, and trust files with a wrong owner are given back to root.
+- **A POST that names no origin starts no lookups.** Without
+  `Sec-Fetch-Site`, `Origin` and `Referer` a request is decoded, but CRL,
+  OCSP and AIA lookups, the live check and cache writes are left out. A
+  script sends `Origin`, or the installation sets
+  `ALLOW_HEADERLESS_POST = 1`.
+- **A trust store the web server user can write is not used.** Directory
+  and files are checked; a red banner on every page names the store.
+- **`https` lookups go to the address that was checked.** On the direct
+  route the connection is pinned to that address.
+- **Every `openssl` run has a time limit:** `EXEC_TIMEOUT`, default 30 s
+  (reading a CRL 180 s, key generation and the DH check 60 s).
+- **Key files that ask for extreme key-derivation cost are refused** before
+  anything is derived: more than 2,000,000 iterations, with limits of their
+  own for scrypt, PuTTY and JCEKS keys. The page explains the limit and
+  gives the command that rewrites the file.
+- **The PDF report token is sent by POST,** no longer in the URL.
+
+### Added
+
+- **Java KeyStore: List entries.** Shows the entries of a keystore without
+  leaving the form, turns the alias field into a select box and says which
+  password opens each key. Works without JavaScript as well.
+- **Config keys `EXEC_TIMEOUT` and `ALLOW_HEADERLESS_POST`** (see
+  *Security*).
+
+### Fixed
+
+- **A check that did not run is shown as "not checked",** with the reason,
+  not as a signature that does not verify or an unauthorized OCSP response.
+- **Failed lookups say why.** CRL and AIA results name each host and the
+  cause: name not resolved, connection refused, timed out, HTTP status,
+  proxy, time budget. After a CRL address that is not fetched, the next
+  distribution point is tried. A PKCS#12 that cannot be read shows what
+  `openssl` said.
+- **CMS: the certificates of a message signed by key identifier are
+  listed.** The certificate set of a SignedData is read by the tool itself.
+- **CMS: AuthEnvelopedData and AuthenticatedData** had each other's name.
+- **An issuer fetched via AIA completes the chain at once,** not only on
+  the next request, and is marked *Fetched via AIA*.
+- **The proxy / direct fallback works with LWP before 6.45.**
+- **EC private keys are written with the named curve,** the form Java and
+  other software read.
+- **A JCEKS with secret-key entries can be read.** Such an entry is listed
+  and left alone.
+- **Keystore passwords with non-ASCII characters** open a keystore Java
+  wrote, and the reverse.
+- **Keystores for Java.** DSA keys are stored as PKCS#8. The key password
+  of a JCEKS must be printable ASCII. A new keystore needs a password of 6
+  characters; reading has no minimum.
+- **An unusable `CONV_TMP` no longer ends the page.** The tool falls back
+  to a private directory and shows a red banner.
+
+### Changed
+
+- **Java is no longer needed.** JKS and JCEKS are read and written by the
+  tool itself, in memory. `KEYTOOL`, `JKS_ENGINE`, the container's
+  `WITH_JAVA` and `jks_probe.pl` are gone. The tests run without Java:
+  reference keystores are data, written by
+  `tools/gen_reference_keystore.pl`.
+- **Both notification mails start their subject with `[decode_cer]`.**
+  `prime_trust.pl` now uses the prefix of `gen_ssh_audit_db.pl`.
+- **Trust table.** A line under the heading says that it shows store
+  membership, not the verdict on the certificate.
+- **OpenPGP.** The ratings behind an assessment stand one per line, on the
+  page and in the PDF report.
+- **README.** New section *Private key handling*; the introduction points
+  to *Scope and trust model*.
+
+> **Upgrade note.** Native install: run `prime_trust.pl --run` once as root;
+> it gives the trust files back to root. A trust store the web server user
+> can write is left out of trust verification and named in a red banner;
+> there is no config switch. A script that POSTs without an `Origin` header
+> gets no lookups; `ALLOW_HEADERLESS_POST = 1` restores the old behaviour. An
+> `openssl` run is stopped after `EXEC_TIMEOUT` seconds (default `30`), and a
+> key file above the cost limits is refused, without a switch. `KEYTOOL` and
+> `JKS_ENGINE` are ignored, the container build has no `WITH_JAVA`, and the
+> subject of the reference-data mail changed. Details: README, *Upgrading*.
+
 ## [1.4.9] - 2026-12-28
 
 Two new tiles, **JWT / JWS** and **OpenPGP keys & signatures**, more block types
@@ -17,19 +110,6 @@ PDF, the printable CRL-priming and Cisco diagrams no longer swapped, and a
 download countdown that no longer starts one second over its limit.
 
 ### Security
-- **A keystore could keep a worker busy for hours.** The built-in keystore
-  reader (in the tool since 1.4.6) decrypted every key entry while it read
-  the file, before it had compared the store password, and the import read
-  the file twice. A JCEKS states its own iteration count per key, and the
-  number of entries was not limited. Measured: 30 keys as Java writes them
-  cost 5 seconds to list and 9 to extract one key, 4.6 seconds with a wrong
-  store password; a 6 kB file with 10 entries at the per-key limit cost 36
-  seconds with a wrong password, and the upload limit allows several
-  thousand entries. This ran inside the web process, where `EXEC_TIMEOUT`
-  does not apply. Now the structure is read first (`_jks_scan`), the store
-  password is checked next and a wrong one ends the request, and a key is
-  opened only on demand: the import opens the one key it was asked for.
-  Test: `t/125-jks-list.t` (derivations are counted, not timed).
 - **Requests that kept a CPU busy.** Text made of BEGIN lines or of blank lines
   could keep one request running for a very long time, because four places
   searched the input again from every BEGIN or line start, so the time grew
@@ -45,98 +125,12 @@ download countdown that no longer starts one second over its limit.
   - the number of SSH keys and SSH certificates decoded per request is limited
     to `MAX_BLOCKS` (64), like the PEM blocks of the Decode box.
   Guarded by `t/112-input-scaling.t`.
-- **`prime_trust.pl` gave the trust-anchor files to the web user.** Run as
-  root with `WEB_USER` (or `--owner`) set, as the README recommends, the primer
-  chowned every file it wrote to the web user: not only the CA-cache files,
-  which the web tool has to update, but also the trust bundles and the other
-  reference files in the root-owned `trusted-ca.d`. A file the web user owns
-  can be rewritten by anything that runs as that user, so the rule "a web-user
-  write primitive cannot plant a trust anchor" did not hold on such a host,
-  and the check in the web tool (which looks at the directory) did not notice.
-  Now only the CA-cache write is handed over; everything written into the
-  trust directory belongs to root. At the start of every run as root the
-  primer also hands existing trust files that belong to another user, or that
-  group or others can write, back to root and reports them
-  (`trust-owner ... handed back to root: ...`; `--dry-run` only names them).
-  The container was not affected. After the update run `prime_trust.pl --run`
-  once as root (see *Upgrading*). Test: `t/51-prime-hardening.t`.
-- **Same-origin check: `Referer` is read, and a POST that names no origin
-  does not pass.** The actions that make the server connect out or write state
-  (CRL, OCSP and AIA lookups, the CA cache update, the live server check, the
-  SSH cipher test, the CSR e-mail) run only for a same-origin POST, judged by
-  `Sec-Fetch-Site` or `Origin`. Two gaps are closed. A browser from before 2020
-  sends neither with a form POST; its `Referer` is now checked, so a form on
-  another site cannot start a live check from such a browser. And a POST with
-  none of the three headers was accepted as "a script"; it is now decoded
-  without these actions. Browsers are not affected. A script has to send
-  `Origin: https://<host of the tool>`, or the installation sets the new key
-  `ALLOW_HEADERLESS_POST = 1` (default `0`). Tests: `t/49-security-stage4.t`,
-  `t/89-e2e-cgi.t`.
-- **A trust store the web server user can write is not used.** The tool
-  refused a trust directory that group or others could write, but one that
-  belonged to the web user itself was only reported in the error log and then
-  loaded, and the files in it were not looked at. Anything running as the web
-  user could therefore add a root and have it trusted. Now the directory and
-  every file read from it are checked, for the public stores
-  (`TRUSTED_CA_DIR`), the customer directory (`CUSTOMER_TRUSTED_CA_DIR`) and an
-  extra bundle (`TRUST_CA`): group- or world-writable, or owned by the web
-  server user with the owner write bit, means the store is left out of trust
-  verification. There is no switch for it. Every page then shows a red banner
-  that names the store, or both: "Trust store public (`TRUSTED_CA_DIR`) is WEB
-  server writable!". The error log has the path and the reason. See
-  *Upgrading*. Tests: `t/10-truststore.t`, `t/16-customer-store.t`,
-  `t/118-trust-writable.t`.
-- **`https` lookups go to the address that was checked.** A CRL, OCSP or
-  issuer-certificate URL is resolved and every address is checked against the
-  blocked ranges before the fetch. For `http` the fetch then used that
-  address; for `https` the name was resolved a second time by the HTTP client,
-  so a name that changed its answer in between could point the connection at an
-  internal host (a blind connect: the TLS handshake fails unless that host has
-  a certificate for the name). On the direct route an `https` fetch is now
-  pinned to the checked address at the socket; the name is still sent as SNI
-  and the certificate is still checked against it. Lookups through the proxy
-  are unchanged. The README lists the minimum versions of the modules
-  involved. Tests: `t/36-ssrf-pin.t`, and `t/119-https-pin.t`, which runs the
-  pinned fetch against a TLS server on the loopback address.
-- **No `openssl` process without a time limit.** The tool waited for this
-  process for as long as it ran, and a key file states how much work its
-  password needs: a PKCS#12 of 2.5 kB with 20,000,000 iterations kept
-  a worker busy for 4 seconds per attempt, and the count can be set to 2^31
-  without computing anything. Now a process is stopped after `EXEC_TIMEOUT`
-  seconds (new key, default `30`, range 5 to 300; reading and verifying a CRL
-  180 s, key generation and the DH parameter check 60 s) and the page reports
-  "timed out after N s". A PKCS#12 that timed out is not tried again with
-  `-legacy` and is not handed to the in-process reader, which has no limit. A
-  process ended by a signal is reported as failed; it used to count as exit
-  code 0. Java's `keytool`, which ran without a limit as well, is no longer
-  started at all (see *Changed*). Test: `t/120-exec-timeout.t`.
-- **Key files cannot name their own price.** Before a password-protected key
-  is opened, the key-derivation work it asks for is read from the file and
-  checked; above the limit the file is refused and nothing is derived. The
-  page names the value and the limit and explains them: what happened (the
-  passphrase was not tried, the file is unchanged), what the number means and
-  what common tools write, and how to get a file the tool opens, with the
-  command for it (`openssl pkcs8 -topk8 ... -iter 600000`, the two
-  `openssl pkcs12` commands, PuTTYgen's defaults). Limits: 2,000,000 iterations
-  for PBKDF2, PBES1, the PKCS#12 schemes and the PKCS#12 integrity check;
-  scrypt N = 2^20, r = 32, p = 16; 5,000,000 iterations for a JCEKS key; for a
-  PuTTY v3 key 256 MiB, 256 passes, 16 threads and 8 GiB in all (memory times
-  passes). This covers the places that derive inside the web process, where a
-  time limit cannot help: the key decoder (up to seven attempts per key), the
-  PEM / PFX conversion, the SSH key tools, the PuTTY and the JCEKS reader, and
-  both PKCS#12 readers. The CSR generator checks an existing key the same way
-  before `openssl` is given it. Files written by common tools are far below
-  these limits (the highest default is 600,000 iterations, GnuTLS and NSS).
-  At the iteration limit a key with a wrong passphrase costs the key decoder
-  5 to 10 seconds. Test: `t/121-kdf-cost.t`.
-- **The PDF report token no longer travels in a URL.** *Export PDF* was a
-  link, `?pdf=<token>`, so the token of a report was written to the web
-  server's access log and kept in the browser history. It is valid for at most
-  10 minutes and the report holds no key, but it holds the whole decode
-  result. The button is now a small POST form with the token in a hidden
-  field, like the key downloads, and a GET with `?pdf=<token>` is not served.
-  As a button it cannot be opened in a new tab or copied as a link. Test:
-  `t/96-pdf-report.t`.
+- **Same-origin check also reads `Referer`.** The actions that make the server
+  connect out or write state run only for a same-origin POST, judged by
+  `Sec-Fetch-Site` or `Origin`. A browser from before 2020 sends neither with a
+  form POST; such a request was accepted like a script's. Its `Referer` is now
+  checked too, so a form on another site cannot start a live check from such a
+  browser. A POST with none of the three headers (a script) still works.
 - **Chain diagram labels are plain SVG text.** The diagram of "Analyze chain"
   is drawn with Mermaid's HTML labels switched off, as a second line of defence
   behind the label whitelist. The bundled Mermaid 12 reads that switch from a
@@ -146,20 +140,6 @@ download countdown that no longer starts one second over its limit.
   diagram, and Mermaid runs in strict mode.
 
 ### Added
-- **Java KeyStore: List entries.** A second button on the keystore form
-  shows what a keystore holds without leaving the form: the file stays
-  selected and the passwords stay typed. The *Key alias* field becomes a
-  select box of the private keys, and a table lists every entry with alias,
-  type, subject, key and validity. For each private key the tool finds out
-  which password opens it and sets the *Key password* field for the selected
-  key: greyed out when the store password opens it, required when the key
-  has a password of its own. Testing JKS keys costs nothing; for JCEKS at
-  most 4,000,000 iterations per request are spent (20 keys as Java writes
-  them), further keys are marked *not tested*. The answer holds no key
-  material, and nothing is stored on the server. Without JavaScript the
-  button fills a frame under the form with the same list; the alias is then
-  typed by hand. Tests: `t/125-jks-list.t`; run in a real browser, with and
-  without script.
 - **JWT / JWS decoder** (`?tool=jwt`, after the JWK tile). Decodes JSON Web
   Tokens and JWS objects (RFC 7519 / RFC 7515): compact tokens, one per line (an
   `Authorization: Bearer` prefix is dropped), and the JSON serialization
@@ -199,7 +179,7 @@ download countdown that no longer starts one second over its limit.
   Written in Perl with CryptX: no `gpg` is needed, so it also works where only
   GnuPG 1.4 is installed. Shows:
   - an **overall assessment** (GOOD / LEGACY / WEAK / EXPIRED / REVOKED / NOT
-    VALID) with the ratings behind it, one per line;
+    VALID) with the ratings behind it;
   - the **primary key**: algorithm and size (RSA, DSA, ElGamal, ECDSA / ECDH on
     the NIST and brainpool curves, EdDSA, Ed25519 / Ed448, X25519 / X448),
     rating, fingerprint (v4 SHA-1, v6 SHA-256) with copy button, long key ID,
@@ -287,9 +267,6 @@ download countdown that no longer starts one second over its limit.
   Apache's `LimitRequestBody`. Apache's value is read under mod_perl and marked
   when it is below `MAX_POST`; under plain CGI the web server does not pass it
   on and the row says so.
-- **`EXEC_TIMEOUT`** and **`ALLOW_HEADERLESS_POST`** config keys: the time
-  limit for one `openssl` process, and the switch that lets a
-  script POST without an `Origin` header start lookups again (see *Security*).
 - **`PGP_MAX_KEY_COUNT`** config key: the number of OpenPGP keys read from one
   request, default `50`, range 1 to 250 (a value below 1 is treated as 1, a
   value above 250 as 250). In the same five places; `configure.sh` refuses an
@@ -323,110 +300,6 @@ download countdown that no longer starts one second over its limit.
   entry per line. Test: `t/117-render-doc-linebreak.t`.
 
 ### Fixed
-- **A check that did not run was shown as a negative result.** When the
-  signature of a certificate had to be checked through `openssl` (CryptX
-  missing, or an algorithm it does not handle) and that run failed or timed
-  out, or when the signature algorithm was unknown, the chain view said
-  "signature does NOT verify" and the OCSP decoder "unauthorized". It now
-  says "signature NOT CHECKED" with the reason, and "unchecked". The same
-  for a CRL: a signature check that ran into the time limit is no longer
-  reported as a signature that does not verify.
-- **Failed lookups did not say why.** A CRL that could not be fetched gave
-  "CRL fetch/parse failed for all distribution points", also when the time
-  budget of the request had ended before any fetch, or when the certificate
-  named only an LDAP address. The line now names each distribution point and
-  its cause: the host name could not be resolved, connection refused, timed
-  out, an HTTP status, the proxy refused the connection, the CRL could not
-  be parsed, the time budget was used up. An issuer certificate that could
-  not be fetched (AIA) was simply missing; the page now says "Issuer not
-  fetched (AIA)" with certificate, host and cause, and the chain status adds
-  "issuer not fetched" with the same. A name that does not resolve is called
-  that, no longer "blocked by the SSRF guard", and a distribution point that
-  is not fetched no longer ends the check: the next one is tried. A CMS
-  message whose embedded certificates could not be listed now says so, a
-  PKCS#12 that could not be read adds what `openssl` said ("Mac verify
-  error: invalid password?"), and the DH parameter check names a time-out
-  as one. Test: `t/126-failure-messages.t`.
-- **The certificates of a CMS message signed with a key identifier were not
-  listed.** A `SignedData` of version 3 names its signer by the subject key
-  identifier, not by issuer and serial; code-signing and package signatures
-  are made that way. The CMS decoder took the embedded certificates from
-  `openssl pkcs7 -print_certs`, and the PKCS#7 reader of OpenSSL rejects
-  such a message ("wrong tag ... PKCS7_ISSUER_AND_SERIAL"), so the page
-  showed message, signer and content, but no certificate. The certificate
-  set is now read from the message structure by the tool itself, for every
-  form of the signer identifier; `openssl` is asked only for a message that
-  reader cannot walk, and only a `SignedData` is asked for certificates at
-  all. Tests: `t/60-cms.t`, `t/89-e2e-cgi.t`.
-- **Two CMS content types were named the wrong way round.** The decoder
-  called `1.2.840.113549.1.9.16.1.23` (AuthEnvelopedData, RFC 5083, what an
-  AES-GCM S/MIME message is) "AuthenticatedData" and
-  `1.2.840.113549.1.9.16.1.2` (AuthenticatedData, RFC 5652)
-  "AuthEnvelopedData". Test: `t/60-cms.t`.
-- **An issuer fetched via AIA appeared only on the next request.** With
-  "Fetch missing issuers via AIA" ticked, the issuer was fetched and stored
-  in the CA cache, but the page that fetched it was built without it: one
-  certificate, "Analyze chain" greyed out. The same request sent again
-  showed the chain. The list of cached CA certificates is read once per
-  request, and the fetch came after that. A certificate stored during a
-  request now joins the list of that request. The mark "Fetched via AIA" on
-  the certificate box was lost on the way to the decoder (the chain view had
-  it); both show it now. Tests: `t/62-aia.t`; run through the tool against a
-  local web server.
-- **The proxy / direct fallback never ran with LWP before 6.45.** When a
-  CRL, issuer certificate or OCSP responder cannot be reached on the route
-  the config picks, the tool tries the other route once. It recognised
-  "could not be reached" by the mark LWP puts on an answer it made up itself
-  (`Client-Warning: Internal response`). LWP before 6.45 overwrites that
-  mark on every response when redirects are not followed automatically,
-  which is how the tool runs LWP, so the fallback never happened there (LWP
-  6.31 and 6.36, for example). Such an answer is now also recognised by what
-  it lacks, the address of a peer.
-  Found through `t/119-https-pin.t`, which failed on AIX for this reason.
-  Tests: `t/76-proxy-fallback.t` (also against the installed LWP),
-  `t/119-https-pin.t`; run here with LWP 6.31, 6.36 and 6.76.
-- **EC private keys were written with explicit curve parameters.** Every
-  private-key download of an EC key (traditional PEM and DER, PKCS#8,
-  encrypted PKCS#8, PKCS#12, keystore) described the curve by its full
-  parameters (field, coefficients, generator, order) and not by its name.
-  OpenSSL reads both; Java, Windows and other readers accept the name only:
-  a PKCS#12 built by the tool from an EC key was refused by Java ("Unable to
-  decode key"), and *Build keystore* failed for EC keys. The key is now
-  written with the OID of its curve. The passphrase-protected PEM of the SSH
-  key tools follows the same rule. A key that was downloaded earlier can be
-  repaired with `openssl ec -in old.pem -param_enc named_curve -out new.pem`.
-  Test: `t/123-ec-named-curve.t`.
-- **A JCEKS keystore with a secret key could not be read.** Application
-  vaults store AES or HMAC keys in a JCEKS next to key pairs and
-  certificates. The built-in keystore reader stopped at such an entry
-  ("unknown keystore entry type 3") and showed nothing. It now steps over
-  the entry, lists it as *secret-key entry* and reads everything else; a
-  secret key is never opened, shown or converted.
-- **Keystore passwords with non-ASCII characters.** The built-in reader took
-  the UTF-8 octets of a password such as `pässwörd` for single characters
-  and answered "wrong store password" for a keystore Java had written. A
-  password is now turned into the UTF-16 code units Java uses, surrogate
-  pairs included, for reading and for writing.
-- **Keystores Java could not use.** The built-in writer stored a DSA key in
-  a form Java does not read from a keystore (now PKCS#8), and wrote a JCEKS
-  under a non-ASCII password, whose key Java cannot open (now refused with
-  the reason). The minimum of 6 characters for the password of a new
-  keystore, which is `keytool`'s rule for a new password and was checked in
-  the browser only, is checked on the server as well. Reading has no minimum:
-  a keystore opens with a password of any length. Tests for the
-  three keystore entries: `t/98-jks.t` (with two keystores the real keytool
-  wrote), `t/124-keystore-page.t`.
-- **The page died when `CONV_TMP` could not be examined.** A `CONV_TMP` that
-  belongs to another user or that group or others can write has always been
-  replaced by a private directory under the system temp directory. A
-  `CONV_TMP` that is missing and cannot be created, or that lies below a
-  directory the web server user cannot enter, was not: the path was used as it
-  was, the first temp file could not be created, and the page ended right
-  after `<body>` with nothing but a line in the error log. Now that case falls
-  back like the others. Whenever the configured directory is not used, every
-  page shows a red banner ("Temporary directory `CONV_TMP` cannot be used: ...")
-  and the error log names the path, the reason and the directory used instead,
-  once per worker. Test: `t/122-conv-tmp-fallback.t`.
 - **HTML documents lost part of their intro.** `render-doc.pl` put the title
   and the first paragraph into the page header and left out everything else
   that stood before the first `##` heading; only the plain-text rendering had
@@ -553,44 +426,6 @@ download countdown that no longer starts one second over its limit.
     connections.
 
 ### Changed
-- **One subject style for the notification mails.** `prime_trust.pl` sends
-  "[decode_cer] reference data: OK (7 sets)" where it sent "decode_cer
-  reference data: ...", like the SSH rating mail of `gen_ssh_audit_db.pl`.
-  A mail rule on the old subject has to follow.
-- **Java is no longer needed.** Java keystores (JKS and JCEKS) are read and
-  built by the tool's own code only; the `keytool` path is removed. Up to
-  1.4.8 `keytool` was the default and the built-in engine an option
-  (`JKS_ENGINE`, the tick *Do not use Java keytool*). What changes:
-  - the config keys **`KEYTOOL`** and **`JKS_ENGINE`** are no longer used
-    (ignored if still set), and the tick is gone;
-  - a keystore, its passwords and the key taken from it stay in memory; the
-    `keytool` path wrote the keystore, the key as PEM and a PKCS#12 into
-    `CONV_TMP` for the duration of a step;
-  - a keystore request no longer starts a Java VM (about 0.3 to 0.7 s
-    where it took 0.8 to 1.6 s);
-  - an alias may contain any characters. Aliases with other characters than
-    letters, digits, `. _ @ -` and blank were refused for extraction, a rule
-    that protected `keytool`'s command line;
-  - the container image contains no JRE and the build argument `WITH_JAVA`
-    is gone;
-  - the helper `jks_probe.pl`, a diagnosis of `keytool`'s output, is removed.
-  The tests start no Java either. Java is the reference as data: keystores
-  that `keytool` wrote are kept in `t/data/jks/<set>.fix`, one set per Java,
-  and the reader is checked against every set (`t/98-jks.t`,
-  `t/18-jks-import.t`); the writer stores RSA and DSA keys byte for byte as
-  Java does. The set `openjdk21` is included. The new helper
-  `tools/gen_reference_keystore.pl --run` writes a set with the `keytool` of
-  the host it runs on; it is the only part of the package that needs Java.
-  A set from IBM SDK Java 8 is not included yet.
-- **The trust table says what it is.** Under the heading *Trust verification*
-  the page and the PDF report now read: "Store membership of the chain.
-  Identity, purpose, revocation and CT are judged in the Overall assessment."
-  A TRUSTED row is one store's answer, not the verdict on the certificate.
-- **README.** New section *Private key handling* for the administrator: where
-  a key enters, what happens to it while the request runs, what stays on disk
-  and for how long, what the tool cannot protect against, and a recommended
-  setup. The introduction now points to *Scope and trust model* and says that
-  the tool is not a browser-grade path validator.
 - **Key / request match shows its evidence.** A match lists the SPKI pin
   (base64 of the SHA-256 of the public key) that the two objects share. The
   private-key and request boxes now show *SPKI pin (pin-sha256)* like the
@@ -613,7 +448,7 @@ download countdown that no longer starts one second over its limit.
   explained there too, and its trust table has a "Chain ends at" column.
 - **Function headers.** Every function of `decode_cer.mpl` and of the helper
   scripts (`prime_trust.pl`, `render-doc.pl`, `tools/gen_ssh_audit_db.pl`,
-  `diag_cache.pl`, `imageconvert.pl`, `Makefile.PL`) carries a
+  `diag_cache.pl`, `imageconvert.pl`, `jks_probe.pl`, `Makefile.PL`) carries a
   standard header box directly in front of its definition:
   `# function name: <name>()`, a blank line, then what the function does,
   every line ending with `#` in column 80. Descriptions that had ended up
@@ -621,7 +456,7 @@ download countdown that no longer starts one second over its limit.
   Enforced by `t/106-function-headers.t`. Comment-only.
 - **Top comment.** The helper scripts (`prime_trust.pl`, `render-doc.pl`,
   `tools/gen_ssh_audit_db.pl`, `diag_cache.pl`, `imageconvert.pl`,
-  `crl_proxy_test.pl`, `Makefile.PL`) open with the same header
+  `jks_probe.pl`, `crl_proxy_test.pl`, `Makefile.PL`) open with the same header
   box as `decode_cer.mpl`: Author, e-mail, File, Purpose, CHANGELOG pointer,
   copyright and the full GPLv3 notice (several carried only a one-line licence
   remark). Each script's description follows below the box unchanged. The

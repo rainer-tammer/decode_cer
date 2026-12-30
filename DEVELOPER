@@ -1,4 +1,4 @@
-decode_cer version 1.4.9
+decode_cer version 1.4.10
 
 decode_cer internals (DEVELOPER.md)
 ===================================
@@ -1093,7 +1093,10 @@ Build, packaging & configuration
   Covers: default vhost-root asset URL layout; Help-link gating
 
   File: 56-file-modes
-  Covers: every shipped script must be mode 0755
+  Covers: every file in MANIFEST that starts with #! (outside t/) is mode 0755
+	  or 0775, what a git clone gives with umask 022 or 002; no other file
+	  is executable. The list comes from MANIFEST, so a new script is
+	  covered without touching the test
 
   File: 75-base-config
   Covers: layered base-then-admin config; sample lists every key
@@ -1746,4 +1749,6 @@ Before you commit, confirm:
   real customer names.
 - Every new function has the header box of section 4.1.1 (t/106); a new Perl
   script opens with the top comment of section 4.1.2 (t/107).
+- A new script starts with #!, is listed in MANIFEST and is executable, also in
+  git (git add --chmod=+x; t/56). A file without #! is not executable.
 - $VERSION is bumped only when the maintainer asks for a release.

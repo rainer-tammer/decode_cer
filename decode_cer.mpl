@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.9';
+our $VERSION = '1.4.10';
 
 # Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
 # is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer
@@ -73,7 +73,7 @@ our $TRUST_FORWARDED_PROTO = 0;
 # none of them comes from a script or from a client that strips them. 0 = such
 # a POST is still decoded, but it gets none of the gated actions (CRL / OCSP /
 # AIA lookups, CA cache update, live server check, SSH cipher test, CSR e-mail).
-# 1 = it is treated as same-origin, as before 1.4.9. A script should rather
+# 1 = it is treated as same-origin, as before 1.4.10. A script should rather
 # send "Origin: https://<host of the tool>" than rely on this switch.
 our $ALLOW_HEADERLESS_POST = 0;
 
@@ -20449,7 +20449,7 @@ sub conv_tmp_reap
     # L4: include every temp prefix actually created, so a killed request never
     # strands an unencrypted key or password file (cvcsr covers cvcsrk; cvcnf
     # openssl.cnf; cvsc s_client out/err). cvjks, ktout and kterr were written
-    # by the keytool runs of releases up to 1.4.8; nothing creates them any
+    # by the keytool runs of releases up to 1.4.9; nothing creates them any
     # more, they stay in the list so that leftovers of an update are removed.
     next unless $e =~ /^(cvpw|cvpfx|cvp12|cvjks|cvp7b|cvcnv|cvcnf|cvcsr|cvsc|cvx|cvcrl|ktout|kterr|decsig_|cvb_|ocsp_)/;
     my $kind = $1;

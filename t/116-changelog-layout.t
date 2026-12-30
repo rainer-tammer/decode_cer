@@ -4,7 +4,9 @@
 #
 # The section of the version in work is edited often, and an automatic re-wrap
 # has more than once left it in a state that is awkward to read and to diff.
-# For that section (from the first "## [x.y.z]" heading to the next one):
+# For that section (from the first "## [...]" heading to the next one; the
+# heading is a version, or a name such as "[Unnamed]" while the work has no
+# version yet):
 #   - no line is longer than 80 characters;
 #   - no line ends with a blank;
 #   - no inline code span is split over two lines (`# function name: <name>()`
@@ -24,14 +26,14 @@ chomp @all;
 my ( $from, $to );
 for my $i ( 0 .. $#all )
 {
-    next unless $all[$i] =~ /^## \[\d+\.\d+\.\d+\]/;
+    next unless $all[$i] =~ /^## \[[^\]]+\]/;
     if ( !defined $from ) { $from = $i; next; }
     $to = $i - 1;
     last;
 }
-ok( defined $from, 'CHANGELOG.md has a version section' ) or do { done_testing(); exit };
+ok( defined $from, 'CHANGELOG.md has a section' ) or do { done_testing(); exit };
 $to //= $#all;
-my ($ver) = $all[$from] =~ /\[([\d.]+)\]/;
+my ($ver) = $all[$from] =~ /\[([^\]]+)\]/;
 cmp_ok( $to - $from, '>', 3, "section $ver has content (lines " . ( $from + 1 ) . ' to ' . ( $to + 1 ) . ')' );
 
 my ( @long, @trail, @split );
