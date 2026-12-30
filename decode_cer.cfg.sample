@@ -25,23 +25,10 @@
 # --- external tools -------------------------------------------------------
 #OPENSSL_BIN  = /usr/bin/openssl   # the openssl command (alias: OPENSSL). Used for
                                #   PKCS#12/PFX read, key conversion, the online
-                               #   check, OCSP and the PFX/JKS download build.
-#KEYTOOL      =                 # '' (default) = auto-discover: $PATH, then the
-                               #   usual JDK layouts (Linux /usr/lib/jvm/*, Oracle
-                               #   /usr/java/*, AIX /usr/java*). Set an absolute
-                               #   path to pin a specific JDK - an explicit value
-                               #   always wins over auto-discovery.
-                               #   e.g. AIX: /usr/java8_64/jre/bin/keytool
-#JKS_ENGINE   = keytool         # Java KeyStore (.jks/.jceks) engine:
-                               #   keytool (default) - shell out to Java keytool
-                               #   perl              - built-in pure-Perl codec
-                               #                       (CryptX only, no Java needed)
-                               #   auto              - keytool if present, else perl
-                               #   A per-request "Do not use Java keytool" checkbox
-                               #   always forces the pure-Perl engine. When keytool
-                               #   is not installed the pure-Perl engine is used
-                               #   regardless of this setting.
-                               #        Linux: /usr/lib/jvm/java-17-openjdk/bin/keytool
+                               #   check, OCSP and the PFX download build.
+# Java keystores (.jks/.jceks) are read and written by the tool itself; it
+# needs no Java. The keys KEYTOOL and JKS_ENGINE of releases up to 1.4.8 are
+# no longer used and are ignored if they are still set.
 #
 # OpenSSL 3.x providers. Point OPENSSL_BIN at a private 3.x build (kept apart
 # from the system libcrypto that Apache and the Perl XS modules link - do NOT
@@ -73,6 +60,23 @@
 # 1 = also trust HTTPS=on / X-Forwarded-Proto: https - ONLY behind a trusted
 #     TLS-terminating reverse proxy.
 #TRUST_FORWARDED_PROTO = 0
+
+# --- form posts without an origin ----------------------------------------
+# Lookups (CRL, OCSP, AIA), the CA cache update, the live server check, the
+# SSH cipher test and the CSR e-mail run only for a form POST that comes from
+# the tool's own pages. A browser shows that with a Sec-Fetch-Site, Origin or
+# Referer header.
+# 0 = a POST with none of the three (a script) is decoded without these actions.
+# 1 = such a POST is treated as coming from the tool's pages (as before 1.4.9).
+# A script should rather send "Origin: https://<host of the tool>".
+#ALLOW_HEADERLESS_POST = 0
+
+# --- time limit for openssl -------------------------------------------------
+# Longest run of ONE openssl process, in seconds (5 - 300; anything
+# else gives 30). A process still running then is stopped and the page reports
+# "timed out after N s". Slow steps get more on their own: a CRL 180 s, key
+# generation and the DH parameter check 60 s.
+#EXEC_TIMEOUT = 30
 
 # --- RFC 5280 path-validation strictness ----------------------------------
 # Both checks always appear in the trust table's Path-validation panel; these
@@ -256,6 +260,11 @@
 #     customer-trusted-ca.d/  root:root     0755   CUSTOMER_TRUSTED_CA_DIR
 # Pre-create the web-writable dirs as root then chown to the web user; the app
 # does not mkdir them under a root-owned parent.
+# ENFORCED: a trust store (TRUSTED_CA_DIR, CUSTOMER_TRUSTED_CA_DIR, TRUST_CA)
+# whose directory or files the web server user can write is NOT USED, and every
+# page shows a red banner that names it. There is no switch for this. Fix the
+# ownership (root:root, directory 0755, files 0644; prime_trust.pl run as root
+# does it for the primed bundles) and the banner is gone with the next request.
 #CA_CACHE       = /www/certcache/cache   # completion cache, web-user owned (0700); '' = off
 #CA_CACHE_MAX   = 500                     # cap on cached CA .pem files (0 = no cap)
 #

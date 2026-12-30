@@ -26,13 +26,23 @@ sub body_of {
 }
 
 #--- S7: no raw $CONV_TMP fallback left in the key/OCSP temp writers -----------
-for my $sub (qw/make_pfx make_jks _ocsp_do cert_signed_by_openssl/) {
+for my $sub (qw/make_pfx _ocsp_do cert_signed_by_openssl/) {
     my $b = body_of($sub);
     ok( length $b, "found sub $sub" );
     like( $b, qr/conv_tmp_dir\(\)/, "$sub uses conv_tmp_dir()" );
     unlike( $b, qr/length \$CONV_TMP \? \$CONV_TMP/,
             "$sub no longer uses the raw \$CONV_TMP fallback" );
 }
+
+#--- keystores never touch the temp directory ----------------------------------
+# Java keystores are read and written in memory (no keytool, no openssl), so a
+# keystore, its passwords and the key taken from it are never in a file.
+for my $sub (qw/decode_jks make_jks/) {
+    my $b = body_of($sub);
+    ok( length $b, "found sub $sub" );
+    unlike( $b, qr/conv_tmp_dir|tempfile|_pw_file|_pass_arg|openssl_capture/, "$sub writes no temporary file and starts no program" );
+}
+like( $src, qr/\nsub jks_list \{[^\n]*\n(?:(?!\nsub )[\s\S])*?_jks_scan\(\$der\)/, 'jks_list works on the uploaded bytes' );
 
 #--- S6: the Cached-CA Viewer notice is no longer the false claim --------------
 unlike( $src, qr/verified to have signed its child before being cached/,

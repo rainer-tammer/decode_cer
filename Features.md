@@ -32,7 +32,7 @@ shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 | **Decode PEM / DER** | Decode one or many certificates, keys, CSRs, CRLs and PKCS#7 bundles |
 | **Generate CSR** | Build a PKCS#10 CSR from a certificate's subject/SAN, with a new or existing key; optionally **email the request** (opt-in) |
 | **PKCS#12 / PFX** | Open a password-protected `.pfx`/`.p12`, decode its contents, export formats |
-| **Java KeyStore** | Read/build `.jks` / `.jceks` keystores &ndash; a built-in **pure-Perl engine** (CryptX, no Java) or a `keytool` bridge, selectable per request |
+| **Java KeyStore** | Read/build `.jks` / `.jceks` keystores with the tool's own reader and writer (CryptX); **no Java needed** on the server. *List entries* shows the aliases, lets you pick a key from a select box and says which password opens it |
 | **CMS / PKCS#7** | Inspect a CMS / PKCS#7 message — type, algorithms, signers, recipients and embedded certificates (structural view only) |
 | **Cisco config** | Extract the certificates embedded as hex DER in a Cisco IOS / IOS-XE / ASA configuration (paste or upload) and decode them like any PEM, with per-certificate PEM/DER download |
 | **JWK / JWKS** | Inspect a JSON Web Key or key set — type, curve/RSA size, exponent, `use`/`alg`/`kid`/`key_ops`, **RFC 7638 thumbprint**, private/secret detection, and any embedded **`x5c`** chain decoded + trust-checked with an **exact-SPKI certificate binding** and `x5t`/`x5t#S256` verification (needs `JSON::PP`) |
@@ -142,6 +142,14 @@ container), plus licence.
   both accepted (upload a `.crl`/`.der` file; the picker lists `.crl`). The on-page
   table shows the first 50 revoked serials; a **Download CSV (N entries)** link
   exports the *full* list (`serial_hex, serial_dec, revocation_date_utc, reason`).
+- **Java keystores (JKS / JCEKS)** over HTTPS: every certificate, grouped by
+  alias, and one private key by alias (RSA, EC, DSA; public parameters only).
+  **List entries** shows the content before anything is decoded: a table of
+  all entries (alias, type, subject, key, valid until), the alias field as a
+  select box of the private keys, and for each key which password opens it;
+  the key password field is greyed out when the store password is enough.
+  The file stays selected. Works without JavaScript as well (the list then
+  appears in a frame under the form).
 - **SPKI pin** (`pin-sha256`) shown per certificate alongside the fingerprints,
   each with a copy-to-clipboard button.
 
@@ -287,7 +295,10 @@ container), plus licence.
 
 - **CRL check** (opt-in) — fetched server-side, parsed once and cached as a compact
   on-disk serial index until `nextUpdate`; result *good / REVOKED / unknown* per
-  certificate, with large-CRL handling.
+  certificate, with large-CRL handling. Up to three distribution points are
+  tried in turn; an *unknown* names each one with the cause (name not
+  resolved, connection refused, timed out, HTTP status, not an http(s)
+  address, blocked by the SSRF guard, time budget).
 - **CRL priming** (opt-in; `prime_trust.pl --crl` / `PRIME_CRL`) — the nightly
   priming job can pre-fetch, **signature-verify** and index CRLs into the same
   cache, so a request never pays the cold-fetch + first-parse cost of a large list.
@@ -331,7 +342,8 @@ container), plus licence.
   *Fetched via AIA*, distinct from server-delivered and cache-completed. The fetch
   reuses the CRL/OCSP network path (same SSRF vetting, proxy routing, timeout and
   size cap) with a hop cap against AIA loops. Off by default (outbound
-  connections); completion is still *not* trust.
+  connections); completion is still *not* trust. A fetch that gives nothing is
+  said on the page with certificate, host and cause.
 - **Incomplete-chain detection** — if an intermediate had to be backfilled, the
   result names the missing intermediate(s) and warns that the server is
   misconfigured (a missing root is not flagged — clients ship roots).
@@ -534,7 +546,9 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
 - **Per recipient** — issuer + serial (or subject-key-id) and key-encryption
   algorithm.
 - **Embedded certificates** carried in a `SignedData` are extracted and decoded in
-  full through the normal per-certificate view.
+  full through the normal per-certificate view. The set is read from the message
+  structure, so it is listed for signers named by issuer and serial and for
+  signers named by subject key identifier (`SignedData` version 3) alike.
 - **Signed content** — when a `SignedData` has **attached** content, the payload is
   extracted (straight from the DER, so it works even with no embedded signer cert)
   and inspected: detected type (HTML / XML / JSON / PEM / **.eml** / plain text, or
@@ -693,8 +707,11 @@ the requester, never stored.)*
 - **PKCS#12 / PFX** — build from pasted PEM (key + cert + chain) or re-export from
   an opened PFX, with or without the root; AES-256/PBKDF2 on OpenSSL 3.x (legacy
   scheme forceable for old consumers).
-- **Java KeyStore** — build a `.jks` (or use the PKCS#12 directly on Java 8+), via
-  `keytool`; passwords are passed only through `0600` files, never argv/env.
+- **Java KeyStore** — build a `.jks` or `.jceks` (or use the PKCS#12 directly on
+  Java 8+) for RSA, EC and DSA keys. Built in memory by the tool itself: no
+  Java, no temp file. Non-ASCII passwords are supported for JKS.
+- **EC private keys** are written with the named curve in every download, the
+  form Java, Windows and OpenSSL all read.
 - A red warning is shown whenever no root is present.
 - **PDF report** *(opt-in "Generate PDF report"; needs `PDF::API2`)* — the whole
   result as one PDF, on the **decode**, **PFX**, **JKS** and **live-server** pages:
@@ -768,7 +785,27 @@ behind your network ACL.)*
 - Trust is decided **only** by the configured trust stores and your enterprise
   anchors — the completion cache is never a trust anchor.
 - Pure-Perl trust validation (no shelling out to `openssl verify`).
-- SSRF guard and IP-pinning on all outbound fetches.
+- Nothing secret in a URL: keys, passphrases and the tokens of downloads and PDF
+  reports travel in the body of a POST, so they reach neither the access log
+  nor the browser history.
+- SSRF guard and IP-pinning on all outbound fetches, `http` and `https`: on the
+  direct route the connection goes to the address that was checked.
+- Actions that connect out or write state (lookups, live server check, SSH cipher
+  test, CSR e-mail, CA cache update) run only for a **same-origin form POST**.
+- **Time limit** for every `openssl` process (`EXEC_TIMEOUT`, 30 s by
+  default) and **cost limits** for password-protected key files: the iterations,
+  memory and passes a file asks for are checked before a key is derived. A
+  file above a limit gets a full explanation: what happened, what the number
+  means, what common tools write, and the command that rewrites the file.
+- **Failures are named:** a lookup that fails says which host and why (name
+  not resolved, refused, timed out, HTTP status, proxy, time budget), and a
+  check that could not run is shown as "not checked: reason", never as a
+  negative result.
+- **A keystore costs one key derivation:** the store password is checked
+  first and only the key that is asked for is opened.
+- **No Java, no second program for keystores:** JKS and JCEKS are read and
+  written in the web process; a keystore and its passwords never touch the
+  disk.
 - **Standard length limits enforced** on every name accepted or read: DNS names
   253/63 (RFC 1035), e-mail 64/254 (RFC 5321), common name 64 (X.520), SSH
   identification 255 / packet 35000 (RFC 4253), SSH algorithm names 64
@@ -776,7 +813,9 @@ behind your network ACL.)*
 - In the live-server check, nothing a remote server controls can add
   certificates to the decoded chain, and an unverified stapled OCSP *good* never
   counts as "not revoked".
-- Enterprise trust-anchor directory is admin-owned and read-only to the web user.
+- A trust store is used only when the web server user **cannot write** it
+  (directory and files, public and enterprise). A writable store is left out of
+  trust verification and every page shows a banner that names it.
 - No authentication by design and nothing stored server-side beyond cached public
   intermediates/roots — intended to run behind your network ACL / reverse proxy.
 

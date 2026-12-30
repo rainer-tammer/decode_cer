@@ -127,11 +127,11 @@ WriteMakefile(
     dist      => { COMPRESS => 'gzip -9f', SUFFIX => 'gz' },
     clean     => { FILES => 'Makefile.old decode_cer-*.tar.gz' },
 
-    # Empty-by-default macros so the openssl-backed tests can be pointed at a
+    # Empty-by-default macro so the openssl-backed tests can be pointed at a
     # specific binary (e.g. the AIX /usr/local/openssl 3.5.x build):
     #     make test DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl
-    # MY::test (below) forwards them into the test-harness environment.
-    macro     => { DECODE_CER_OPENSSL => '', DECODE_CER_KEYTOOL => '' },
+    # MY::test (below) forwards it into the test-harness environment.
+    macro     => { DECODE_CER_OPENSSL => '' },
 );
 
 # --- native-install module check (Linux) -----------------------------------
@@ -243,7 +243,7 @@ if ( $^O eq 'linux' ) {
     }
 }
 
-# Forward the DECODE_CER_OPENSSL / DECODE_CER_KEYTOOL make-macros into the
+# Forward the DECODE_CER_OPENSSL make-macro into the
 # environment of the test harness, so `make test DECODE_CER_OPENSSL=/path` runs
 # the openssl-backed tests against that binary. Empty values are harmless (the
 # resolver in t/testlib.pl treats '' as "not set" and falls back to the usual
@@ -255,14 +255,14 @@ if ( $^O eq 'linux' ) {
 #------------------------------------------------------------------------------#
 # function name: MY::test()                                                    #
 #                                                                              #
-# MakeMaker override of the test target: passes DECODE_CER_OPENSSL and         #
-# DECODE_CER_KEYTOOL through to the test run.                                  #
+# MakeMaker override of the test target: passes DECODE_CER_OPENSSL through to  #
+# the test run.                                                                #
 #------------------------------------------------------------------------------#
     sub test
     {
         my $self = shift;
         my $out  = $self->SUPER::test(@_);
-        $out =~ s/(PERL_DL_NONLAZY=1 )/${1}DECODE_CER_OPENSSL="\$(DECODE_CER_OPENSSL)" DECODE_CER_KEYTOOL="\$(DECODE_CER_KEYTOOL)" /g;
+        $out =~ s/(PERL_DL_NONLAZY=1 )/${1}DECODE_CER_OPENSSL="\$(DECODE_CER_OPENSSL)" /g;
         return $out;
     }
 }
@@ -320,7 +320,6 @@ MAKE
 #
 # Pass-through knobs, so `make container` mirrors calling ./build.sh directly.
 # Override on the command line or via the environment:
-#     make container WITH_JAVA=0           # omit the JRE (no JKS tab, smaller image)
 #     make container OPENSSL_SHA256=<hex>  # verify the OpenSSL source checksum
 #     make container BUILD_FORMAT=oci      # OCI image (drops the HEALTHCHECK)
 #
@@ -332,7 +331,6 @@ MAKE
 #                                          # build against an exact digest you chose
 #     make container PIN_BASE=0            # no pinning (build straight from :latest,
 #                                          # e.g. an air-gapped host with a local base)
-WITH_JAVA      ?= 1
 OPENSSL_SHA256 ?=
 BUILD_FORMAT   ?= docker
 BASE_IMAGE     ?=
@@ -343,7 +341,7 @@ IMAGE          ?= decode_cer
 CONTAINER_ENGINE ?= podman
 
 container ::
-	cd container && TAG=$(VERSION) WITH_JAVA=$(WITH_JAVA) OPENSSL_SHA256='$(OPENSSL_SHA256)' BUILD_FORMAT=$(BUILD_FORMAT) BASE_IMAGE='$(BASE_IMAGE)' PIN_BASE='$(PIN_BASE)' ./build.sh
+	cd container && TAG=$(VERSION) OPENSSL_SHA256='$(OPENSSL_SHA256)' BUILD_FORMAT=$(BUILD_FORMAT) BASE_IMAGE='$(BASE_IMAGE)' PIN_BASE='$(PIN_BASE)' ./build.sh
 
 # Run the full test suite INSIDE the built image, against the real runtime it
 # ships (the Perl modules linked as deployed, OpenSSL 3.5.x, perl-core's prove).

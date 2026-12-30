@@ -16,6 +16,7 @@ use Test::More;
 use FindBin ();
 use Time::HiRes ();
 require "$FindBin::Bin/testlib.pl";
+main::load_decls( main::kdf_decls() );
 require MIME::Base64;
 
 our ( $HAVE_PK, $ENABLE_OPENPGP, $_PGP_HAVE ) = ( 1, 1, undef );

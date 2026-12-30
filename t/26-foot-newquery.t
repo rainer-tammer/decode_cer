@@ -25,7 +25,7 @@ no warnings 'redefine', 'once';
 *main::trust_section = sub { $main::TS };
 use warnings 'redefine', 'once';
 
-main::load_decls('sub chain_controls', 'sub _tool_url');
+main::load_decls('sub chain_controls', 'sub _tool_url', 'sub _aia_note');
 
 # The decision page_foot makes (kept in lock-step with the code under review).
 sub foot_shown {

@@ -77,6 +77,10 @@ is( scalar( () = $table_part =~ /st-success/g ), 2, 'two TRUSTED cells styled su
 #        table badges (st-success / rev-unknown / st-failed), CA-capability note
 like( $html, qr{<ul class="rev-detail trust-legend">},
       'the legend renders as a bulleted list' );
+# D2a: right under the heading the section says what the table is, and what it is not
+like( $html, qr{<h2 class="tool-section-title">Trust verification</h2>\n<p class="rev-detail trust-scope">Store membership of the chain\. Identity, purpose, revocation and CT are judged in the Overall assessment\.</p>},
+      'under the heading: the table shows store membership, the rest is judged in the Overall assessment' );
+is( scalar( () = $html =~ /Store membership of the chain\./g ), 1, '... once per trust section' );
 like( $html, qr{<li><span class="st-success">TRUSTED</span> &mdash; a signature-verified},
       'TRUSTED: success colour + self-contained wording' );
 like( $html, qr{<li><span class="rev-unknown">UNTRUSTED</span> &mdash; no path from this},

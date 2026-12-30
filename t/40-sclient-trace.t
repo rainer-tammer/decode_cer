@@ -8,6 +8,7 @@ use strict; use warnings;
 use Test::More;
 use FindBin ();
 require "$FindBin::Bin/testlib.pl";
+main::load_decls( main::exec_decls() );
 
 main::load_decls('sub _parse_sclient_trace');
 

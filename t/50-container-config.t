@@ -133,11 +133,16 @@ SKIP: {
 #--- cannot parse `?=`, so emitting them there breaks `make` / `make test`) ------
 my $mpl = slurp("$dir/Makefile.PL");
 SKIP: {
-    skip 'no Makefile.PL', 2 unless defined $mpl;
+    skip 'no Makefile.PL', 4 unless defined $mpl;
     like( $mpl, qr/return \$doc if \$\^O ne 'linux'/,
           'Makefile.PL emits the container postamble only on Linux' );
-    like( $mpl, qr/WITH_JAVA\s+\?=/,
+    like( $mpl, qr/BUILD_FORMAT\s+\?=/,
           'the Linux-only block still carries the GNU-make knobs' );
+    # the tool needs no Java: no JRE in the image, no knob for one
+    unlike( $mpl, qr/WITH_JAVA/, 'Makefile.PL has no WITH_JAVA knob any more' );
+    my $cf = slurp("$dir/container/Containerfile") // '';
+    my $bs = slurp("$dir/container/build.sh") // '';
+    unlike( "$cf\n$bs", qr/WITH_JAVA|openjdk|jks_probe/, 'the image is built without a JRE and without the keytool probe' );
 }
 
 #--- the container subnet is configurable (no hard dependence on 10.88/16) -------

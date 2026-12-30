@@ -5,7 +5,9 @@ convert and validate X.509 certificates, PKCS#10 CSRs, CRLs and RSA/EC/DSA keys
 — open PKCS#12 and Java keystores, verify a chain's trust across every root
 store, look up revocation via CRL and OCSP, fetch a live server's chain, and
 inspect JSON Web Keys and Tokens (JWK / JWKS / JWT) and OpenPGP keys and
-signatures — all on one page.
+signatures — all on one page. It performs the checks described in
+[Scope and trust model](#scope-and-trust-model) and is not a browser-grade
+path validator.
 
 Author: Rainer Tammer · License: GNU GPL v3 (see `LICENSE`)
 
@@ -465,36 +467,53 @@ per-verdict rules and the "membership is not a browser verdict" note.
     modern AES-256/PBKDF2 and legacy RC2-40/3DES containers), falling back to the
     in-process `Crypt::OpenSSL::PKCS12`. If only a 1.0.2 reader is present and the
     container is modern, a note points the admin at a 3.x `OPENSSL_BIN`.
-- **Java KeyStore import** (`.jks` / `.jceks`). Two interchangeable engines read
-  these keystores: a **built-in pure-Perl codec** (CryptX only, no Java) and a
-  `keytool` bridge. The engine is chosen by `$JKS_ENGINE`
-  (`keytool` | `perl` | `auto`, default `keytool`) and by a per-request
-  **"Do not use Java `keytool`"** checkbox that always forces the pure-Perl one;
-  with no `keytool` installed the pure-Perl engine is used automatically. Both
-  engines present the same two tiers (the `keytool` commands below are skipped
-  entirely by the pure-Perl engine, which parses the store bytes directly).
-  - **Tier A — list all certificates** (`keytool -list -rfc`, store password
-    alone) — in JKS a certificate carries no password of its own (only private keys
-    do), so one password reads a whole truststore, and each cert flows into the
+- **Java KeyStore import** (`.jks` / `.jceks`). The tool reads both formats
+  itself (CryptX); **no Java is needed** on the server and no other program is
+  started. The keystore and its passwords stay in memory.
+  - **Tier A: list all entries** (store password alone). In a keystore a
+    certificate carries no password of its own (only private keys do), so one
+    password reads a whole truststore, and each certificate flows into the
     normal certificate view, chain analysis and trust table. Certificates are
-    **grouped by alias/slot**, each labelled with its alias and whether it is a
+    **grouped by alias**, each labelled with its alias and whether it is a
     private-key entry, so in a multi-key store you can see which alias (and key
-    password) holds which certificate.
-  - **Tier B — extract one private key, by alias** (`keytool -importkeystore` →
-    PKCS#12) — read back with the **openssl binary** (not `Crypt::OpenSSL::PKCS12`,
-    which rejects keytool's IBM `1.3.18.0.2.28.24` bag attribute); its **public
-    parameters are shown over HTTPS just like a PFX decode**, and the **"Allow
-    conversion"** checkbox gates only the download buttons.
-  - **Fields** — *store password* (required), *key password* (optional; blank ⇒
-    store password), *key alias* (optional). `keytool` applies one key password per
-    run, so a keystore holding several keys under **different** key passwords is
-    handled one alias at a time: submit with no alias and the result lists the
-    private-key aliases to choose from.
-  - **Requirements / limits** — needs *either* `keytool` at run time *or* CryptX
-    for the pure-Perl engine (the upload block is hidden only when neither is
-    available); HTTPS is required in both cases. Magic-sniffed (JKS `0xFEEDFEED`,
-    JCEKS `0xCECECECE`); a PKCS#12 is redirected to the PFX upload; BKS/UBER are not
-    supported.
+    password) holds which certificate. A JCEKS can also hold **secret keys**
+    (AES or HMAC keys, as application vaults store them): such an entry is
+    listed with its alias and left alone; it is not opened, shown or converted.
+  - **Tier B: extract one private key, by alias.** Its **public parameters are
+    shown over HTTPS just like a PFX decode**, and the **"Allow conversion"**
+    checkbox gates only the download buttons. RSA, EC and DSA keys are read.
+  - **List entries** (button next to *Import keystore*): shows what the
+    keystore holds without leaving the form. The file stays selected and the
+    passwords stay typed. The *key alias* field becomes a select box of the
+    private keys, and a table lists every entry: alias, type (private key,
+    certificate, secret key), subject, key, valid until. For each private key
+    the tool says which password opens it, and sets the *key password* field
+    for the key you select: greyed out when the store password opens the key,
+    kept when the key password you typed opens it, required when the key has a
+    password of its own. To find that out the tool opens the keys in memory
+    and drops them again; the answer holds no key material, and nothing is
+    stored on the server. A JKS key costs nothing to test; for JCEKS the tool spends at most
+    4,000,000 key-derivation iterations per request on it (20 keys as Java
+    writes them, about 3 seconds); keys beyond that are marked *not tested*
+    and the field stays free. A key above the cost limit is listed as
+    *refused* and cannot be selected. Without JavaScript the same button puts
+    the list into a frame under the form, which also stays as it is; the alias
+    then has to be typed, because only a script can change the field.
+  - **Fields:** *store password* (required), *key password* (optional; blank
+    means the store password), *key alias* (optional). Each key has its own key
+    password, so a keystore holding several keys under **different** key
+    passwords is handled one alias at a time: submit with no alias and the
+    result lists the private-key aliases to choose from. An alias may contain
+    any characters.
+  - **Passwords** may contain non-ASCII characters (`pässwörd`); they are taken
+    as UTF-8, the way a Java VM with a UTF-8 locale reads them.
+  - **Requirements / limits:** CryptX and HTTPS. Magic-sniffed (JKS
+    `0xFEEDFEED`, JCEKS `0xCECECECE`); a PKCS#12 is redirected to the PFX
+    upload; BKS/UBER are not supported. Checked against keystores written by
+    OpenJDK 21 (the reference set `t/data/jks/openjdk21.fix`). A set for
+    another Java, IBM SDK Java 8 for instance, is made on a host that has it
+    with `tools/gen_reference_keystore.pl --run`; the tests then check the
+    reader against it as well.
 - **Chain analysis**: links are matched by *Issuer DN = Subject DN* and drawn
   as a Mermaid diagram (leaf → … → root), with a plain-text fallback. The
   "Analyze chain" button is active only when more than one certificate is
@@ -509,7 +528,9 @@ per-verdict rules and the "membership is not a browser verdict" note.
     proxy.
   - **Result** — per certificate: *good / REVOKED / unknown*; revoked certificates
     are highlighted red in the chain. No revocation of CSRs. A full-page spinner is
-    shown while the form is processed.
+    shown while the form is processed. An *unknown* says why: each distribution
+    point that gave no CRL is named with its cause (see *Revocation (CRL)* under
+    *Validation & check flows*).
   - **Size cap** — a CRL larger than `$CRL_MAX` (8 MB) is reported "not checked" and
     that decision is remembered for `$CRL_TOOBIG_TTL` so it is not re-downloaded
     every request. The first fetch of a large (but under-cap) CRL is slow in pure
@@ -643,8 +664,13 @@ per-verdict rules and the "membership is not a browser verdict" note.
     digest and content-encryption algorithms, attached vs. detached content, and
     per **signer / recipient**: issuer + serial (or subject-key-id), the
     digest / signature / key-encryption algorithm, and the signing time.
-  - **Embedded certificates** — extracted (`openssl pkcs7 -print_certs`) and
-    decoded in full through the normal per-certificate view. Each carries an
+  - **Embedded certificates** — the certificate set of a `SignedData` is read
+    from the message structure by the tool itself and decoded in full through
+    the normal per-certificate view. That works for every form of the signer
+    identifier: issuer and serial, or the subject key identifier of
+    `SignedData` version 3, as code-signing and package signatures use it
+    (the PKCS#7 reader of `openssl` rejects such a message). `openssl` is
+    asked only for a message the tool's reader cannot walk. Each carries an
     **"Open in decoder"** button that re-posts it into the main decoder with trust
     validation on, for a full decode + trust/revocation check in one click (the
     same button appears on certificates shown by the live-server, PFX/JKS,
@@ -850,7 +876,8 @@ per-verdict rules and the "membership is not a browser verdict" note.
   - **How** — the report is built from the same per-certificate model the HTML
     page renders (`cert_fields()`), so the PDF never disagrees with the screen; it
     is generated once from the decoded data, stashed under a short-lived download
-    token, and served as `application/pdf`. Pure-Perl `PDF::API2` with base-14
+    token, and served as `application/pdf`. The button is a small POST form: the
+    token travels in the request body and never in a URL. Pure-Perl `PDF::API2` with base-14
     fonts (no font files), so it renders identically on AIX and in the container.
     No private-key material is involved — the report shows the same public details
     as the page. Degrades silently (no checkbox) when `PDF::API2` is absent.
@@ -867,29 +894,33 @@ per-verdict rules and the "membership is not a browser verdict" note.
   - *From pasted PEM* (private key + its matching certificate + optional chain):
     build a PKCS#12 with or without the root, prompting for the PFX password and
     naming the entry after the certificate CN.
-  - *Java KeyStore:* build a legacy `.jks` (with or without the root), prompting
-    for a keystore password (6-char minimum, as keytool requires) and an entry
-    alias (pre-filled with the CN). The keystore is produced by building a
-    PKCS#12 and converting it with `keytool -importkeystore`; every password is
-    handed to openssl and keytool only through `0600` files (`-pass file:`,
-    `-*pass:file`), never on the command line or the environment. Shown only when
-    both `openssl` and `keytool` (`$KEYTOOL`) are available. `.jks` is the legacy
-    format; on Java 8+ the `.p12` above also loads directly as a keystore of type
+  - *Java KeyStore:* build a `.jks` or `.jceks` (with or without the root),
+    prompting for a keystore password and an entry alias (pre-filled with the
+    CN). The tool writes the keystore itself, in memory: no Java, no temp file.
+    The password protects the store and the key. Two rules apply to a new
+    keystore: at least 6 characters (the minimum of Java's `keytool` for a new
+    password; the Java API and the file format have none, and the tool reads a
+    keystore with a password of any length), and for JCEKS printable ASCII
+    only (Java cannot open a JCEKS key under any other password; JKS has no
+    such limit). RSA, EC and DSA keys
+    can be stored. Shown whenever CryptX is installed. Both are legacy formats;
+    on Java 8+ the `.p12` above also loads directly as a keystore of type
     `PKCS12`.
   - A **red warning** is shown whenever no root certificate is present (the chain
     cannot be verified, so a missing intermediate cannot be detected). Key
     material is produced on the server and streamed only to the requester with
-    `Cache-Control: no-store`; `openssl` (and, for JKS, `keytool`) are driven via
+    `Cache-Control: no-store`; `openssl` is driven via
     an argument list with pass phrases passed through `0600` files, never the
     environment or `argv`. The disk touches are short-lived `0600` temp files
-    during PKCS#12 / keystore generation (the tools need seekable inputs),
+    during PKCS#12 generation (the tool needs seekable inputs),
     unlinked immediately and reaped on a TTL if a crash strands one. Generated
     PKCS#12 files use the host OpenSSL's default algorithms: OpenSSL 1.0.2 emits
     RC2/3DES + SHA-1 MAC (legacy but maximally compatible), while OpenSSL 3.x
     emits AES-256/PBKDF2 + SHA-256 MAC. Set `PFX_EXPORT_LEGACY = 1` to force the
-    old scheme on a 3.x build for ancient consumers. The transient PKCS#12 that
-    the JKS build feeds to `keytool` is always written with the legacy scheme on
-    3.x, so IBM SDK Java 8 `keytool` can read it.
+    old scheme on a 3.x build for ancient consumers. An **EC private key** is
+    always written with the name of its curve (not with the curve's full
+    parameters), in every download: Java, Windows and others read no other
+    form.
 
 ---
 
@@ -953,42 +984,70 @@ cache; missing issuers are filled from the input and the cache, but only after
 the signature is cryptographically verified. When **AIA chasing** is enabled
 (`ENABLE_AIA_FETCH`, opt-in), a missing issuer is first fetched from the
 certificate's **caIssuers** URL and harvested into the cache, so the resolution
-below picks it up (marked *Fetched via AIA*).
+below picks it up (marked *Fetched via AIA*). A fetch that gives nothing is
+said on the page: "Issuer not fetched (AIA) for #1 www.acme.com - aia.acme.com:
+connection refused" (the causes are those of the CRL check below). A signature
+check that could not run (OpenSSL failed or timed out, algorithm not
+supported) ends the chain as well, but the chain status says "signature NOT
+CHECKED" with the reason; "signature does NOT verify" is kept for a signature
+that was checked and is wrong.
 
 ```mermaid
 flowchart TD
   S["decoded certificates"] --> H["harvest CA certs into the cache"]
   S --> A{"AIA chasing enabled?<br/>(ENABLE_AIA_FETCH + opt-in)"}
-  A -->|"yes"| AF["fetch missing issuers from each<br/>caIssuers URL (DER / .p7c)<br/>-> harvest into the CA cache"]
+  A -->|"yes"| AF["fetch missing issuers from each<br/>caIssuers URL (DER / .p7c)"]
   A -->|"no"| R
-  AF --> R["for each cert: find its issuer<br/>(input + CA cache + trust-store &<br/>customer roots)"]
+  AF -->|"certificate received"| AH["harvest into the CA cache"]
+  AF -->|"nothing received"| AN["page line: Issuer not fetched (AIA)<br/>for #n name - host: cause"]
+  AH --> R["for each cert: find its issuer<br/>(input + CA cache + trust-store &<br/>customer roots)"]
+  AN --> R
   R --> M{"candidate matches by<br/>AKI=SKI or issuer DN = subject DN?"}
   M -->|"no"| STOP["chain ends here"]
   M -->|"yes"| V["cert_signed_by():<br/>verify signature (CryptX, openssl fallback)"]
-  V -->|"not verified"| STOP
+  V -->|"signature is wrong"| STOP
+  V -->|"check did not run"| NCK["chain ends here;<br/>status: signature NOT CHECKED (reason)"]
   V -->|"verified"| ADD["add issuer<br/>(mark Cached, or Fetched via AIA)"]
   ADD --> R
   R --> O["order leaf -> intermediate -> root,<br/>draw the chain diagram"]
 ```
 
 **Revocation (CRL).** A CRL is parsed once into a cached serial index; later
-checks reload the index. OCSP is the fast alternative for big-CRL CAs.
+checks reload the index. OCSP is the fast alternative for big-CRL CAs. Up to
+three distribution points of a certificate are tried in turn. One that gives
+no CRL is noted with its cause and the next one is tried; when none gives a
+CRL, the result is *unknown* and the line names each of them: "CRL not
+checked - crl1.acme.com: the host name could not be resolved; crl2.acme.com:
+HTTP 404 Not Found". The causes: the host name could not be resolved,
+connection refused, timed out, no route to the host, the TLS connection
+failed, the proxy refused the connection, an HTTP status, the answer was cut
+off, too many redirects, the CRL could not be parsed, not an http(s) address
+(ldap), blocked by the SSRF guard (internal address), the time budget of this
+request was used up. A CRL whose signature is wrong, or could not be checked,
+is not used and ends the check with that reason.
 
 ```mermaid
 flowchart TD
-  C["CRL check (opt-in)"] --> TB{"'too big' marker still fresh?"}
-  TB -->|"yes"| NC["not checked"]
+  C["CRL check (opt-in)"] --> DP["next distribution point<br/>(at most 3 per certificate)"]
+  DP --> TB{"'too big' marker still fresh?"}
+  TB -->|"yes"| NC["not checked (larger than CRL_MAX)"]
   TB -->|"no"| IX{"fresh serial index cached?"}
   IX -->|"yes"| LK["look up serial (fast)"]
-  IX -->|"no"| FE["fetch on the configured route<br/>(proxy or direct per LOCAL_NETWORK)<br/>max_size = CRL_MAX"]
+  IX -->|"no"| FE["vet the address (SSRF guard), then<br/>fetch on the configured route<br/>(proxy or direct per LOCAL_NETWORK)<br/>max_size = CRL_MAX"]
   FE -->|"connection fails"| FB["flip route once (proxy↔direct),<br/>budget permitting"]
   FB --> FE2["fetch via the other route"]
   FE -->|"over CRL_MAX"| WM["write 'too big' marker -> not checked"]
-  FE -->|"ok"| PA["parse once, cache serial index"]
+  FE -->|"ok"| SG{"CRL signature verifies<br/>against the issuer?"}
   FE2 -->|"over CRL_MAX"| WM
-  FE2 -->|"ok"| PA
-  FE2 -->|"still fails"| NR["not checked (warning)"]
+  FE2 -->|"ok"| SG
+  FE -->|"not fetched: no http(s) address,<br/>blocked, name not resolved,<br/>HTTP error, time budget"| WHY["note the cause<br/>for this distribution point"]
+  FE2 -->|"still fails"| WHY
+  SG -->|"wrong, or the check<br/>did not finish"| NV["not checked (with that reason)"]
+  SG -->|"yes"| PA["parse once, cache serial index"]
+  PA -->|"cannot be parsed"| WHY
   PA --> LK
+  WHY -->|"another one left"| DP
+  WHY -->|"none left"| NR["unknown: CRL not checked -<br/>host: cause; host: cause"]
   LK --> Q{"serial listed?"}
   Q -->|"yes"| REV["REVOKED"]
   Q -->|"no"| GD["good (not revoked)"]
@@ -2190,8 +2249,12 @@ part is still shown.
 
 - **Assessment:** one line with the worst finding (*GOOD*, *LEGACY &ndash; plan
   to replace this key*, *WEAK &ndash; replace this key*, *EXPIRED*, *REVOKED* or
-  *NOT VALID*) and the ratings behind it: primary key, self-signatures,
-  encryption and signing subkeys, cipher preferences and status.
+  *NOT VALID*) and, below it, the ratings behind it, each on its own line:
+  primary key, self-signatures, encryption and signing subkeys, cipher
+  preferences and status. A signature's assessment and the PDF report list
+  their ratings the same way; in the PDF report the rating word has the colour
+  it has on the page (good and valid green, legacy amber, weak, expired and
+  revoked red).
 - **Primary key:** format, key version, algorithm and size (RSA, DSA, ElGamal,
   ECDSA / ECDH on the NIST and brainpool curves, EdDSA, Ed25519 / Ed448,
   X25519 / X448), security rating, **fingerprint** (v4: SHA-1, v6: SHA-256) and
@@ -2446,18 +2509,13 @@ Perl 5 with the following modules.
 
 **Optional – conversion / download:**
 - the `openssl` command-line binary (for PKCS#8, encrypted-key and PKCS#12
-  output); `CryptX` and `Crypt::OpenSSL::PKCS12` as above; `IPC::Open3`,
+  output); `CryptX` and `Crypt::OpenSSL::PKCS12` as above; `POSIX`,
   `File::Temp`, `File::Spec` (all core). Traditional-PEM and plain certificate
   downloads work without `openssl`; the PKCS#8/encrypted/PFX buttons are hidden
   when it is not found.
-- for the **Java KeyStore** features, both the `.jks` download *buttons* and the
-  JKS/JCEKS **import** upload, additionally the `keytool` binary from a JDK/JRE.
-  `$KEYTOOL` defaults to `''` = **auto-discover** (`$PATH`, then the usual JDK
-  layouts: Linux `/usr/lib/jvm/*`, Oracle `/usr/java/*`, AIX `/usr/java*`); set an
-  absolute path to pin one, an explicit config value always wins. Both are hidden
-  when `keytool` is not found. Verified with IBM SDK Java 8 (AIX) and OpenJDK 17–21
-  (Linux). JKS *import* reads the extracted key with the `openssl` binary, not
-  `Crypt::OpenSSL::PKCS12`.
+- for the **Java KeyStore** features (the JKS/JCEKS **import** upload and the
+  keystore download *buttons*): `CryptX`, nothing else. **Java is not needed**;
+  the tool starts no `keytool`.
 
 **Optional – SSH Key-tools (`ENABLE_SSH_KEY`, on by default, HTTPS only):**
 - `CryptX` (`Crypt::PK::RSA`, `Crypt::PK::ECC`, `Crypt::PK::DSA`, `Crypt::PK::Ed25519`,
@@ -2485,6 +2543,25 @@ Perl 5 with the following modules.
 - `Crypt::X509::CRL` (pulls in `Convert::ASN1`, already required by
   `Crypt::X509`)
 - `Digest::MD5`, `File::Path` (both core)
+
+**Minimum versions of the lookup modules (CRL, OCSP, AIA):**
+
+| Module | Minimum | Tested with |
+|---|---|---|
+| `LWP::UserAgent` (libwww-perl) | 6.31 | 6.31, 6.36, 6.76 |
+| `LWP::Protocol::https` | 6.04 | 6.04, 6.06, 6.07, 6.13 |
+| `IO::Socket::SSL` | 2.084 | 2.084, 2.085, 2.099 |
+| `Net::SSLeay` | 1.91 | 1.94 |
+
+The last three are needed for `https` URLs only. On the direct route an `https`
+lookup is tied to the address that passed the SSRF check (see *Security
+notes*); that uses the socket options of exactly these modules, which is why
+the versions matter. The minimum is the lowest version the pin was tested
+with, except for `Net::SSLeay`: 1.91 is what SLES 15 SP7 ships (AIX 7.2 TL5:
+1.96) and was not available to test here. `make test` checks the installed
+versions on the spot: `t/119-https-pin.t` starts a TLS server on the loopback
+address and runs a pinned lookup against it. SLES 15 SP7 (6.31 / 6.06 / 2.084 /
+1.91) and AIX 7.2 TL5 (6.36 / 6.07 / 2.099 / 1.96) meet the minimum.
 
 **Optional – PDF report export:**
 - `PDF::API2` (pure Perl; base-14 fonts only, so no font files and no `Font::TTF`
@@ -2743,8 +2820,11 @@ sanitising, the revocation-timing formatter, and the OpenSSL password-argument
 selector. A source file that fails to compile only because an optional module
 is missing on the build host is skipped rather than failed.
 
-A handful of tests shell out to a real `openssl` (and one to `keytool`) to
-cross-check the pure-Perl parsers; they skip themselves when no binary is found.
+A handful of tests shell out to a real `openssl` to cross-check the pure-Perl
+parsers; they skip themselves when no binary is found. No test starts Java.
+The keystore tests compare the tool with keystores that Java's `keytool`
+wrote, kept as data under `t/data/jks` (see `tools/gen_reference_keystore.pl`
+below).
 By default the binary is resolved as `$DECODE_CER_OPENSSL` → `$OPENSSL` → the
 usual locations (`/usr/bin`, `/usr/local/openssl/bin`, `/opt/freeware/bin`,
 `/usr/local/bin`) → `$PATH`. To run them against a specific build, e.g. the
@@ -2756,8 +2836,6 @@ make test DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl
 # or, equivalently, without regenerating the Makefile:
 DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl prove -I. t/
 ```
-
-(`DECODE_CER_KEYTOOL` does the same for the JKS-import test.)
 
 `make install` deliberately installs nothing (the destinations depend on your
 Apache layout); it just prints a short pointer (`INSTALL.md`) to the
@@ -2894,6 +2972,27 @@ cache **files** inside these directories itself; it never creates the
 directories. The enterprise trust-anchor directory (`$CUSTOMER_TRUSTED_CA_DIR`)
 is a seventh, admin-owned directory — covered next.
 
+**A trust store that the web server user can write is not used.** This holds
+for `trusted-ca.d` (`$TRUSTED_CA_DIR`), for `$CUSTOMER_TRUSTED_CA_DIR` and for
+an extra bundle (`$TRUST_CA`), in every setup; there is no switch for it. The
+tool looks at the directory and at each file it would read from it. If one of
+them is group- or world-writable, or belongs to the user the web server runs
+as and has the owner write bit, the whole store is left out of trust
+verification, and **every page** shows a red banner that names it:
+
+> ⚠ Trust store public (`TRUSTED_CA_DIR`) is WEB server writable!
+
+With both stores affected the banner names both (`public` and `customer`). The
+error log has the path and the reason, once per worker. To put it right:
+
+```sh
+chown root:root /www/certcache/trusted-ca.d && chmod 0755 /www/certcache/trusted-ca.d
+prime_trust.pl --run          # as root: also hands the bundle files back to root
+```
+
+For the customer directory, `chown root:root` and `chmod 0644` its files by
+hand. The banner goes away with the next request.
+
 ### Customer / enterprise trust anchors
 
 `$CUSTOMER_TRUSTED_CA_DIR` is a drop-in **directory** of `*.pem` files, each a
@@ -2913,7 +3012,9 @@ in the diagram. It is deliberately separate from the `$CA_CACHE` completion cach
 
 Because entries here are **trust anchors**, the directory must *not* be
 web-writable; otherwise anyone who could drop a file in it could have their own
-root trusted (a MITM foothold). Recommended permissions:
+root trusted (a MITM foothold). A directory or certificate file that the web
+server user can write is therefore **not used** and reported on every page
+(see *Runtime directories*). Required permissions:
 
 ```sh
 install -d -m 0755 -o root -g root /etc/decode_cer/customer-trusted-ca.d
@@ -2937,7 +3038,6 @@ overridden, **without editing the script**, from an external file at
 ```
 # /etc/decode_cer.cfg
 OPENSSL_BIN = /opt/freeware/bin/openssl
-KEYTOOL     = /usr/java8_64/jre/bin/keytool   # optional; omit to auto-discover
 PROXY       = http://proxy.acme.com:3128
 CRL_MAX     = 8_000_000
 ```
@@ -3009,6 +3109,7 @@ not):
 | `$AIA_MAX_URLS`  | `3`                             | Maximum caIssuers URLs tried per certificate during AIA chasing, so a certificate advertising many slow URLs cannot stall a request |
 | `$ALLOW_CONFIG_DISPLAY` | `0` | `1` enables the read-only **`?config`** viewer (effective configuration, secrets redacted). Off by default; the app has no auth of its own, so enable it **only behind a network ACL**. See *Inspecting the live configuration* |
 | `$ALLOW_CSR_MAIL` | `0`                            | Master switch for the opt-in **"Email this request"** flow on a generated CSR (`0`/`1`). Off by default. The app has no auth of its own, so enable it **only behind a network ACL**. The mail section appears only when this is on **and** the pre-flight passes (mandatory keys set, `Crypt::PKCS10` present, and for `starttls`/`ssl` the TLS modules installed) |
+| `$ALLOW_HEADERLESS_POST` | `0`                     | Lookups (CRL, OCSP, AIA), the CA cache update, the live server check, the SSH cipher test and the CSR e-mail run only for a form POST that comes from the tool's own pages. A browser shows that with a `Sec-Fetch-Site`, `Origin` or `Referer` header. `0` = a POST with **none** of the three (a script) is still decoded, but gets none of these actions. `1` = such a POST is treated as coming from the tool's pages, as before 1.4.9. A script should rather send `Origin: https://<host of the tool>` than rely on this switch. |
 | `$ALLOW_RWPROBE` | `0` | `1` enables the **`?rwprobe=1`** permission / read-only-FS probe: writes a test file as the web user to each cache and trust path and reports owner, writability and verdict (no secrets). Works natively and in a container (the image also honours the `DECODE_CER_RWPROBE` env switch). See *Checking file-system permissions* |
 | `$APPLE_CA`      | `''`                            | PEM bundle of the **Apple** root store (`prime_trust.pl`). When `''`, falls back to `$TRUSTED_CA_DIR/apple_trust.pem`. Validated as its own row when present |
 | `$ASSET_DIR`     | `''`                            | Filesystem dir holding the served assets (counterpart of `$URL_BASE`). When set, each asset's cache-busting `?v=` token is that file's own mtime, so a CSS-only edit busts its cache even if the script is unchanged. `''` = use the script mtime for every asset |
@@ -3019,8 +3120,8 @@ not):
 | `$CIPHER_POLICY_FILE` | `''` → `$TRUSTED_CA_DIR/mozilla-tls.json` | Mozilla TLS-policy JSON used to rate cipher suites on the online check. `''` derives it under `$TRUSTED_CA_DIR`. Primed by `prime_trust.pl`; the rating stays inert until it is present |
 | `$CIPHER_POLICY_URL` | `https://ssl-config.mozilla.org/guidelines/latest.json` | Source URL `prime_trust.pl` fetches into `$CIPHER_POLICY_FILE`. Point it at an internal mirror when the host has no direct Internet access |
 | `$CONTACT_EMAIL` | `change.me@acme.com`            | **Reserved, not shown as of 1.0.1.** The footer contact line was removed; the footer now reads **`decode_cer vX.Y.Z \| openssl vX.Y.Z`** (the `openssl` segment appears when the `$OPENSSL_BIN` binary is present and its version detected). Version, OpenSSL, run mode, copyright and licence moved to the **About dialog** (click the title-bar logo). The key is still parsed. Key name is `CONTACT_EMAIL` (underscore: the parser accepts only `\w+` key names) |
-| `$CONV_BUNDLE_TTL`| `600` (10 min)                 | Seconds a conversion key bundle (`cvb_<token>.dat`) stays valid, so every download button on the page keeps working until then |
-| `$CONV_TMP`      | `/www/certcache/tmp`            | Dir for the brief `0600` PKCS#12 / keystore / token-bundle temp files. Keep it private (`0700`, web-user-owned). `''` = system temp (`File::Spec->tmpdir`)|
+| `$CONV_BUNDLE_TTL`| `600` (10 min)                 | Seconds a download bundle (`cvb_<hash of the token>.dat`, encrypted) stays valid, so every download button on the page keeps working until then. See *Private key handling* |
+| `$CONV_TMP`      | `/www/certcache/tmp`            | Dir for the brief `0600` PKCS#12 / keystore / token-bundle temp files. Keep it private (`0700`, web-user-owned). `''` = system temp (`File::Spec->tmpdir`). If the directory cannot be used (it is missing and cannot be created, it belongs to another user, or group or others can write it), the tool works on with a private directory under the system temp directory, **every page shows a red banner** (*Temporary directory `CONV_TMP` cannot be used: ...*) and the error log names the path and the reason |
 | `$CONV_TMP_TTL`  | `300` (5 min)                   | Seconds after which a crash-stranded conversion temp file (password / p12 / keystore / OCSP) is reaped |
 | `$CRL_CACHE`     | `/www/certcache/crl`            | CRL cache directory (must be writable by the web user). Holds the parsed **serial index** per CRL (`<md5>.idx`) and oversized markers (`<md5>.toobig`)|
 | `$CRL_MAX`       | `8000000` (8 MB)                | Max CRL size (bytes); a larger CRL is reported "not checked". The **first** fetch of a big CRL still parses it in pure Perl (slow), but a parsed serial index is cached so later checks are fast, OCSP stays the quickest path |
@@ -3052,13 +3153,12 @@ not):
 | `$ENABLE_OPENPGP` | `1`                            | The **OpenPGP keys & signatures** tile (read an OpenPGP / GnuPG public key, verify its self-signatures, rate algorithms, hashes and preferences, verify detached and cleartext signatures, optional PDF report). **On by default**; set `0` to hide it and refuse the handler. Public keys only — a secret-key block is refused; entirely local, no key-server lookups, not HTTPS-gated. Needs **CryptX** |
 | `$ENABLE_PROXY`  | `1`                             | Master switch. The proxy is used iff this is true **and** `$PROXY` is non-empty; set `0` to disable a configured proxy quickly |
 | `$ENFORCE_EKU`   | `1`                             | `1` = an EKU-nested path whose leaf is left with **no** usable standard (PKIX `id-kp`) purpose is **REJECTED**; `0` = caution only. A leaf that keeps a usable purpose while carrying an extra standard one its issuer omits is a caution, never a reject; vendor EKUs (Microsoft, Intel AMT, …) are out of nesting scope |
+| `$EXEC_TIMEOUT`   | `30`                            | Longest run of **one** `openssl` process, in seconds. Allowed values are `5` to `300`; anything else gives `30`. A process that is still running then is stopped and the page reports `timed out after N s`. Ordinary files need a fraction of a second; the limit is for input built to keep a process busy. Steps that are slow by nature get more time on their own: reading and verifying a CRL 180 s, generating a key and checking DH parameters 60 s. The live server check has its own limit, `$ONLINE_TIMEOUT`. |
 | `$FONTS_BASE`    | `/fonts`                        | Absolute URL path where the IBM Plex `.woff2`/`.woff` are served (not joined under `$URL_BASE`, since fonts may sit at the server root or beside the tool). The app emits the `@font-face` rules from it; the static CSS has none. `''` disables local web fonts entirely (system stack, no `/fonts` requests). The package ships the fonts under `fonts/` (OFL-1.1); deploy them under this path to use them |
 | `$HELP_BASE`     | `/help`                         | `README.html` sub-path, under `$URL_BASE` → `/help/README.html` by default. The **Help** menu link is shown whenever a help location exists (`$HELP_BASE` or `$URL_BASE` non-empty); set **both** to `''` to omit it |
 | `$HSTS` | `max-age=63072000; includeSubDomains` | `Strict-Transport-Security` value, sent **only on HTTPS** responses (plain-HTTP intranet use unaffected). `''` disables it. Often set at the Apache vhost instead; the app also sends it as defense-in-depth |
 | `$INTERCEPT_CA`  | `''`                            | Names of TLS-intercepting proxy CAs (semicolon-separated, quotes optional). A certificate issued by, or that is, one of these raises a red "intercepting proxy" banner. Matched case-insensitively against Issuer/Subject CN. `''` = off |
-| `$JKS_ENGINE` | `keytool` | Java KeyStore (`.jks`/`.jceks`) engine: `keytool` (shell out to the JDK/JRE tool), `perl` (built-in pure-Perl CryptX codec, no Java) or `auto` (keytool if present, else perl). A per-request **"Do not use Java keytool"** tick always forces the pure-Perl engine, which is also used automatically when no keytool is found |
 | `$JS_BASE`       | `/js`                           | Mermaid sub-path, under `$URL_BASE` (`mermaid.min.js`) |
-| `$KEYTOOL`       | `''` (auto-discover)            | `keytool` binary (JDK/JRE) for Java KeyStore (`.jks`/`.jceks`) import and output. `''` auto-discovers (`$PATH`, then Linux `/usr/lib/jvm/*`, Oracle `/usr/java/*`, AIX `/usr/java*`); an explicit absolute path wins. JKS features are hidden when none is found |
 | `$LOCAL_NETWORK` | `''`                            | Internal hosts/subnets reached **directly** (never via the proxy) and the only private addresses reachable directly. Hostname globs (`*.acme.com`), single IPs, CIDRs (`192.168.0.0/16`, `fc00::/7`). See *Forward proxy and the local network* |
 | `$MAX_BLOCKS`    | `64`                            | Max number of PEM blocks accepted per request (independent of the byte cap); a larger input is refused. Also the number of `x5c` certificates of a JWT and of SSH keys or SSH certificates decoded per request (the rest is reported, not decoded). `0` disables |
 | `$MAX_POST`      | `4194304` (4 MiB)               | Max request-body size (`$CGI::POST_MAX`): caps a PFX upload and the total size of a pasted/uploaded certificate list |
@@ -3073,7 +3173,7 @@ not):
 | `$OPENSSL_VER`   | `''` (auto-detect)              | Normally the version is auto-detected from `openssl version` and drives the capability model (provider env, `-legacy`, export encryption). Set this (`1`, `3`, `3.5.9`) **only** to override a misreporting/patched build; a value disagreeing with the detected major version is honoured but logged |
 | `$PERSIST_FORM_STATE` | `1`                        | Remember form option toggles (checkboxes, selects) in the browser between queries via **localStorage** — never a cookie, never sent to the server. A value is stored only once the user toggles a control, so server-side form defaults are untouched until then. `0` = never remember |
 | `$PFX_EXPORT_LEGACY` | `0`                         | `1` builds the **download** PFX with the old RC2-40/3DES + SHA-1-MAC scheme (adds `-legacy`; 3.x only, ignored on 1.0.2) for ancient consumers (legacy Windows import, old keytool). 3.x otherwise emits AES-256/PBKDF2/SHA-256-MAC. *Reading* old PFX is unaffected, that is handled by the legacy provider |
-| `$PGP_MAX_KEY_COUNT` | `50`                         | Number of OpenPGP keys the **OpenPGP keys & signatures** tool reads from one request, `1` to `250`. The keys beyond it are counted in a note on the page and not shown. A value outside the range is brought into it (`0` reads one key, `500` reads 250). Two further limits follow from it, so that this key alone decides how much of a keyring is shown: one input may hold 400 packets for each key (at least 2000, at most 100000; 20000 by default), and 20 self-signatures for each key are checked in one request (at least 1000; the ones beyond that are listed as *not checked*, with a note). Measured with ECDSA P-256 self-signatures only, the slowest input takes about 1.5 s at `50` and about 5 s at `250` |
+| `$PGP_MAX_KEY_COUNT` | `50`                         | Largest number of OpenPGP keys the **OpenPGP keys & signatures** tool shows from one request. Allowed values are `1` to `250`. A value below `1` is treated as `1` and a value above `250` as `250` (so `0` gives one key and `500` gives 250 keys); a value that is not a whole number is ignored and the default `50` applies. When the input holds more keys than the limit, the first ones are shown and a note says how many the input holds. Two other limits are calculated from this value, so that it alone decides how much of a keyring is shown. **Packets read from one input:** 400 times the value, but at least 2000 and at most 100000 (`50` gives 20000, `250` gives 100000). **Self-signatures checked in one request:** 20 times the value, but at least 1000 (`50` gives 1000, `250` gives 5000); the self-signatures beyond that are listed as *not checked*, with a note. Measured with ECDSA P-256 self-signatures only, the slowest input takes about 1.5 s at `50` and about 5 s at `250` |
 | `$PRIMER_EMAIL_TO` | `''`                          | Default summary recipient (`to=`) for the CLI mailers `prime_trust.pl` **and** `gen_ssh_audit_db.pl`, so a scheduled run can be a bare `--run --email` (with `from=`/`smtp=` from `SMTP_ENVELOPE_FROM`/`SMTP_SERVER`). Not used by the web app |
 | `$PRIMER_EMAIL_FROM` | `''`                        | `From:` **header** for those CLI summaries, independent of the envelope sender. `''` = use `SMTP_ENVELOPE_FROM` for both header and envelope. The envelope `MAIL FROM` is always `SMTP_ENVELOPE_FROM`; a `header_from=` on `--email` overrides this per run. Not used by the web app |
 | `$PROXY`         | `''`                            | Forward proxy URL (`''` = direct). Used by CRL, OCSP and the online check |
@@ -3266,7 +3366,9 @@ sudo perl prime_trust.pl --run --config /etc/decode_cer.cfg
 - **OCSP** now reports **unknown** (not "good") when the responder's signature
   can't be verified or the response is stale/replayed.
 - A Java keystore whose key **alias starts with `-`** is refused for extraction
-  (it was an option-injection vector); normal aliases are unaffected.
+  (it was an option-injection vector); normal aliases are unaffected. (Up to
+  1.4.8 only. Since 1.4.9 the tool starts no `keytool`, and any alias can be
+  extracted.)
 - The per-request trust cache is cleared each request under mod_perl, so a
   replaced anchor takes effect immediately.
 
@@ -3460,6 +3562,46 @@ already use; nothing has to be set to get them. Add `ENABLE_OPENPGP = 0` or
 keys one request may hold; it is optional as well. The Decode box
 reads the new block types (public keys, TRUSTED CERTIFICATE, DH / EC parameters,
 OCSP responses) without any setting.
+
+**Native install: run `prime_trust.pl --run` once as root.** Up to 1.4.8 the
+primer gave the files in `trusted-ca.d` to the web user when `WEB_USER` (or
+`--owner`) was set, although the directory is root-owned. The new primer hands
+them back to root and reports it once (`trust-owner ... handed back to root`).
+Afterwards `ls -l /www/certcache/trusted-ca.d` must show root as the owner of
+every file. The container image is not affected (its config sets no
+`WEB_USER`).
+
+**Trust stores the web server user can write are no longer used.** Up to 1.4.8
+a `trusted-ca.d` or customer directory that belonged to the web user was only
+reported in the error log and still loaded. Now such a store is left out and
+every page shows a red banner (`Trust store ... is WEB server writable!`).
+After the primer run above the public store is in order. Check the customer
+directory yourself: directory `root:root 0755`, files `root:root 0644`. Until
+both are in order the trust table lacks the affected stores.
+
+**Scripts that POST to the tool need an `Origin` header.** A POST without
+`Sec-Fetch-Site`, `Origin` and `Referer` is still decoded, but no longer gets
+lookups (CRL, OCSP, AIA), the live server check, the SSH cipher test or the CSR
+e-mail. Browsers are not affected. For a script, add
+`Origin: https://<host of the tool>` (curl: `-H 'Origin: https://...'`), or set
+`ALLOW_HEADERLESS_POST = 1`.
+
+**Optional: `EXEC_TIMEOUT`** (default `30`, range 5 to 300) limits how long one
+`openssl` process may run. Raise it only if ordinary files time
+out on a very slow host.
+
+**The reference data mail has a new subject.** `prime_trust.pl` now sends
+"[decode_cer] reference data: OK (7 sets)" where it sent "decode_cer reference
+data: ...", the same prefix as the SSH rating mail. Adjust a mail rule that
+matches the old subject.
+
+**Java is no longer needed.** The tool reads and writes Java keystores itself
+and starts no `keytool`. Remove **`KEYTOOL`** and **`JKS_ENGINE`** from your
+config; they are ignored if they stay. If nothing else on the host needs it,
+the JRE can be uninstalled. Container: the build argument `WITH_JAVA` is gone
+and the image no longer contains a JRE, so drop it from your build command.
+The helper `jks_probe.pl` (a diagnosis of keytool's output) was removed with
+it; delete the installed copy.
 
 
 ## OpenSSL 1.0.x and 3.x (providers, legacy PKCS#12)
@@ -3861,10 +4003,10 @@ chowned to the web user automatically — see *Ownership* below):
 > tool trusts), and only root can update them. The primer writes those as root and
 > hands the web-writable caches (the per-cert completion cache and the CRL indexes)
 > to the web user via the ownership rules below. Set `WEB_USER` / `WEB_GROUP` in the
-> config (or `--owner=USER[:GROUP]`) so it knows who the web user is. You *can* run
-> it as the web user instead, but only if you make `trusted-ca.d` web-writable,
-> which gives up that protection — running as root is preferred. On AIX, put the
-> line in **root's crontab** (`crontab -e`); no `su` is needed.
+> config (or `--owner=USER[:GROUP]`) so it knows who the web user is. Running it
+> as the web user is not an option: that needs a web-writable `trusted-ca.d`,
+> and the tool does not use a trust store the web server user can write. On AIX,
+> put the line in **root's crontab** (`crontab -e`); no `su` is needed.
 
 **Options.** Every `prime_trust.pl` option is listed below. All paths and the
 proxy default to the auto-discovered `/etc/decode_cer.cfg`, so a normal run needs
@@ -3910,8 +4052,18 @@ cache dir when on, or `off (set PRIME_CRL=1 or --crl)` when not.
 > and any dir it creates to the **owner of the cache directory**, so a dir
 > pre-created with the right owner just works. If the primer has to create a cache
 > dir itself (or you want it explicit), set `WEB_USER` / `WEB_GROUP` in the config or
-> pass `--owner=USER[:GROUP]`, and it chowns what it writes to that user/group (the
-> root-owned trust-anchor dir is left alone).
+> pass `--owner=USER[:GROUP]`, and it chowns the cache files it writes to that
+> user/group.
+>
+> **The trust-anchor files are never handed over.** Everything the primer writes
+> into `trusted-ca.d` (the trust bundles, the Chrome distrust table, the CT log
+> list and key, the TLS policy) belongs to root, mode `0644`, whatever `WEB_USER`
+> says. The web tool only reads them. A file that the web user owns could be
+> rewritten by anything running as that user, even in a root-owned directory.
+> At the start of every run as root the primer therefore hands any file in
+> `trusted-ca.d` that belongs to another user, or that group or others can
+> write, back to root and lists it in its summary (`trust-owner ... handed back
+> to root: ...`).
 
 **E-mail summary.** With `--email` (and `to=`/`from=`/`smtp=` resolved — see the
 **E-mail options** section for how), a short HTML table is sent after the run,
@@ -3921,6 +4073,12 @@ Toolbox lock logo embedded as an inline `multipart/related` Content-ID image
 (`cid:ctblogo`, no external asset), a blue header, zebra rows, blue "changed" and
 red "FAILED". The script's exit status is non-zero if any store failed, so cron
 can alert on it too. Without `--email` the summary just prints to stdout.
+
+The subject is `[decode_cer] reference data: OK (7 sets)`, or `... 2 FAILED
+(7 sets)` when a set failed, with `, dry-run` added on a dry run. The SSH
+rating mail of `gen_ssh_audit_db.pl` uses the same prefix (`[decode_cer] SSH
+rating table refreshed (no rating changes)`), so one mail rule on
+`[decode_cer]` catches both.
 
 **Which stores do you need?** Mozilla + Chrome cover the two public programs that
 carry the distrust / SCTNotAfter rules the tool highlights. **Microsoft** is
@@ -4048,6 +4206,153 @@ header, zebra rows and a matching footer — rendered reliably across clients
 
 ---
 
+## Private key handling
+
+This section is for the administrator. It says what happens to a private key
+that a user gives to the tool: where it is while the request runs, what stays
+on the server and for how long, and what the tool cannot protect against.
+
+### In short
+
+- A private key is accepted **over HTTPS only**.
+- A page shows **public parameters only**. A private key, a passphrase or a
+  secret is never written into a page.
+- A private key is kept on disk in **one** case: as an encrypted download
+  bundle, for at most `$CONV_BUNDLE_TTL` (10 minutes).
+- While a request runs, the key is in the memory of the web process and, for
+  some steps, for a moment in a file under `$CONV_TMP` that only the web
+  server user can read.
+- The tool never sends a private key anywhere. Revocation lookups, the live
+  server check and the CSR e-mail carry public data only.
+- The tool has **no user accounts**. Whoever can reach it can use it, so who
+  may reach it is decided by your network and your web server.
+
+### Where a private key can enter
+
+| Tool | What the user gives | What the tool does with it |
+|---|---|---|
+| Decode box | a private key (PEM), with its passphrase if it is encrypted | shows type, size and public parameters, and whether it matches a certificate; offers conversion when *Allow conversion* is ticked |
+| PKCS#12 / PFX | the file and its password | opens it, decodes the certificates, shows the key's public parameters; offers conversion |
+| Java KeyStore | the keystore, the store password and, for a key entry, the key password | lists the certificates, shows the key's public parameters; offers conversion |
+| Generate CSR | nothing (the server creates a new key), or an existing key | signs the request; a new key is offered as a download |
+| SSH Key-tools | nothing (new key), or an existing OpenSSH / PuTTY key with its passphrase | creates, converts or inspects the key; the result is offered as a download |
+| JWT / JWS | the HMAC secret of a token | verifies the signature; the secret is not shown again |
+
+Not accepted: an OpenPGP **secret** key (the tool reads public keys only), and
+a private or symmetric JWK in the key field of the JWT decoder. The JWK viewer
+takes a private JWK but does not show its private members.
+
+### On the way in and out
+
+- **HTTPS only.** Over plain HTTP the tools that take a key are hidden and a
+  key that is sent anyway is refused. Behind a reverse proxy that ends TLS, set
+  `$TRUST_FORWARDED_PROTO` only if that proxy is yours.
+- **Nothing secret in a URL.** Keys, passphrases and tokens travel in the body
+  of a POST. They do not appear in the web server's access log or in the
+  browser history.
+- **No caching.** Every page and every download that comes from a key is sent
+  with `Cache-Control: no-store`.
+- **Downloads go through a token.** The result page does not contain the key.
+  It contains a random token; a download button sends the token back, and the
+  server answers with the file.
+
+### While the request runs
+
+- Decoding is done inside the web process (CryptX). The key exists in that
+  process's memory.
+- Java keystores are read and written inside the web process as well; a
+  keystore, its passwords and the key taken from it are never in a file.
+  *List entries* sends the keystore and its passwords a first time, to find
+  out which password opens which key; that answer names aliases, subjects
+  and key types only, and nothing of it is kept on the server.
+- Some steps are done by the `openssl` program: reading and
+  writing PKCS#12, encrypted PKCS#8 output, signing a CSR,
+  creating a key. The program gets its input and its passphrase through files
+  under `$CONV_TMP`, mode `0600`, owned by the web server user. Such a file can
+  hold the private key **unencrypted** for as long as the step runs: usually a
+  fraction of a second, at most `$EXEC_TIMEOUT`. The step deletes it when it
+  ends.
+- A passphrase is never put on a command line or into the environment of a
+  program, where other local users could read it.
+- A key file cannot keep the server busy: see *Time and cost limits for key
+  files* under *Security notes*.
+
+### What stays on disk
+
+Only the **download bundle**. It is written when a user ticks *Allow
+conversion*, or creates a key with the CSR generator or the SSH Key-tools, so
+that the download buttons of the result page have something to deliver.
+
+- It is one file, `cvb_<hash>.dat`, under `$CONV_TMP`, mode `0600`.
+- It is **encrypted**. The key for it is the token: 128 random bits that exist
+  only in the user's page. The file name is the SHA-256 hash of the token, so
+  the name does not give the token away. Someone who gets hold of the file (a
+  backup, a snapshot) cannot open it without the token.
+- It **expires** after `$CONV_BUNDLE_TTL` (default 600 seconds). After that the
+  server refuses the token and deletes the file. The title bar of the page
+  counts the time down.
+- Until it expires it can be used more than once, so that every download
+  button of the page works.
+- It is encrypted, not signed. The server reads it only when the file belongs
+  to the web server user and nobody else can write it.
+
+A PDF report is stored the same way. It holds the decode result, never a key.
+
+### Cleanup
+
+- Every temp file is deleted by the step that created it.
+- If a request is cut off (a crashed worker, a timeout of the web server), a
+  file can be left behind. The tool looks for such files at the start of
+  **every** request and deletes temp files older than `$CONV_TMP_TTL` (300
+  seconds) and bundles older than `$CONV_BUNDLE_TTL`.
+- On a server that gets no request at all, a leftover stays until the next
+  request. A timer job closes that gap, see below.
+
+### What the tool cannot protect against
+
+- **root and the web server user.** Both can read the memory of the web
+  process and every file under `$CONV_TMP` while it exists. That includes any
+  other application that runs as the same web server user.
+- **Memory is not wiped.** Perl does not clear memory after use. Under
+  mod_perl a worker process serves many requests, and bytes of a key can stay
+  in its memory until they are overwritten or the worker ends. Under plain CGI
+  the process ends with the request.
+- **Swap and core dumps** can write memory to disk.
+- **Deleted is not erased.** Deleting a file frees its blocks; it does not
+  overwrite them.
+- **No separation between users.** There are no accounts. A download belongs
+  to whoever holds the token while it is valid.
+- **The path to the server.** A TLS-inspecting proxy between the user and the
+  server sees the key.
+
+A key that must never leave its owner's machine does not belong in a web form,
+this one included. For such keys use `openssl` locally.
+
+### Recommended setup
+
+- **Restrict access.** Allow only the networks or users that should reach the
+  tool (`Require ip ...`, or authentication in the web server).
+- **Do not share the web server user** with applications you trust less.
+- **Put `$CONV_TMP` on a RAM-backed file system**, so that key temp files never
+  reach a disk. Linux example for `/etc/fstab` (use your web server user; 256
+  MB leaves ample room for the default limits):
+
+  ```
+  tmpfs /www/certcache/tmp tmpfs rw,nosuid,nodev,noexec,mode=0700,uid=wwwrun,gid=www,size=256m 0 0
+  ```
+
+- **Encrypt swap** or run without swap.
+- **Keep core dumps off** for the web server: no `CoreDumpDirectory` in the
+  Apache configuration, `fs.suid_dumpable = 0`, and `LimitCORE=0` in the
+  systemd unit.
+- **Under mod_perl, recycle the workers**, for example
+  `MaxConnectionsPerChild 500`, so that no worker keeps old memory for days.
+- **Remove leftovers on an idle server** with a timer job, for example every
+  15 minutes: `find /www/certcache/tmp -type f -mmin +15 -delete`.
+- **No TLS inspection** on the way to this server.
+
+---
+
 ## Security notes
 
 - **Output escaping.** Every value taken from a certificate (DN, SAN, CN,
@@ -4083,16 +4388,23 @@ header, zebra rows and a matching footer — rendered reliably across clients
   `Referrer-Policy: no-referrer`; downloads and error pages are served `nosniff`
   with `Content-Disposition: attachment` and a non-HTML content type, so
   uploaded bytes are never rendered inline. Mermaid runs with
-  `securityLevel: 'strict'` and `htmlLabels: false`.
-- **No shell / no secrets on the command line.** `openssl` is always run via
-  `IPC::Open3` with an argument list (never a shell), and passphrases are passed
+  `securityLevel: 'strict'` and `htmlLabels: false`. The keystore list
+  (*List entries*) is answered as `application/json` (ASCII only, markup
+  characters escaped, `nosniff`, `no-store`) or, without JavaScript, as a
+  page for the frame under the form with `default-src 'none'; style-src
+  'self'`, so it can run no script at all.
+- **No shell / no secrets on the command line.** `openssl` is the only
+  program the tool runs for key files. It is
+  started with `fork` and `exec` and an argument list (never a shell), with a
+  time limit (`$EXEC_TIMEOUT`), and passphrases are passed
   through short-lived `0600` files (`-pass* file:…`), never via the environment
   or `argv`. Private keys are processed only over HTTPS and only their public
   parameters are shown. Conversion key material is never placed in the page:
   when "Allow conversion" is on, the key/cert/chain are stored in a `0600`
   server-side bundle under `$CONV_TMP`, keyed by an unguessable token, and the
   download form carries only that token (the bundle expires after
-  `$CONV_BUNDLE_TTL`).
+  `$CONV_BUNDLE_TTL`). The whole path of a key through the tool, and what the
+  tool cannot protect against, is described in *Private key handling*.
 - **Revocation fetches (SSRF).** When CRL or OCSP checking is enabled, the
   CRL/OCSP URLs come from the submitted certificate and are fetched
   server-side. Each URL is validated before use: `http`/`https` only, no
@@ -4102,7 +4414,60 @@ header, zebra rows and a matching footer — rendered reliably across clients
   re-validated. Fetches are size-capped (`$CRL_MAX`), time-limited
   (`$CRL_TIMEOUT`) and routed per `PROXY` + `LOCAL_NETWORK`, a private
   distribution point is reached directly only when `LOCAL_NETWORK` covers it.
+  On the direct route the connection goes to the address that was checked, not
+  to whatever the name resolves to a moment later: an `http` URL is rewritten to
+  the address (the name travels in the `Host` header), an `https` URL keeps its
+  name and the socket is pinned to the address, with the name still sent as SNI
+  and the certificate still checked against the name. Through the proxy nothing
+  is pinned; the proxy resolves the name and is the egress control.
   Keep CRL/OCSP opt-in and the proxy restrictive on an untrusted network.
+- **Requests that start an action must come from the tool's own pages.**
+  Lookups (CRL, OCSP, AIA), the CA cache update, the live server check, the SSH
+  cipher test and the CSR e-mail run only for a same-origin form POST:
+  `Sec-Fetch-Site: same-origin`, or an `Origin` (failing that a `Referer`) that
+  names this host. A POST from another site is still decoded, without these
+  actions. So is a POST with none of the three headers, which no browser
+  sends; `$ALLOW_HEADERLESS_POST = 1` restores the old behaviour for scripts
+  that cannot send an `Origin` header.
+- **A failed check or lookup says what happened.** A check that did not run
+  is never shown as a negative result: "signature does NOT verify" appears
+  only for a signature that was checked and is wrong; when OpenSSL failed,
+  ran into the time limit, or the algorithm is not supported, the chain view
+  says "signature NOT CHECKED" with the reason, and an OCSP response is
+  *unchecked*, not *unauthorized*. A lookup that failed names its host and
+  the cause: "CRL not checked - crl.acme.com: the host name could not be
+  resolved", "connection refused", "timed out", "HTTP 404 Not Found", "the
+  proxy refused the connection", or that the time budget of the request was
+  used up. An issuer certificate that could not be fetched (AIA) gets a line
+  on the page, "Issuer not fetched (AIA) for #1 www.acme.com - aia.acme.com:
+  timed out", and the same in the chain status. Causes are fixed phrases;
+  text sent by a server is reduced to plain characters and never shown as
+  markup, and a resolved address is not shown.
+- **A keystore costs one key derivation.** The store password is checked
+  before any key is touched, so a wrong one is answered at once. The import
+  opens the one key that was asked for. *List entries* works within a fixed
+  budget (see *Java KeyStore import*). A keystore with thousands of key
+  entries, each stating the highest allowed iteration count, therefore costs
+  seconds, not hours.
+- **Time and cost limits for key files.** No `openssl` process
+  runs longer than `$EXEC_TIMEOUT` (default 30 s; a CRL 180 s, key generation
+  and the DH parameter check 60 s); it is stopped and the page says so. A
+  PKCS#12 that timed out is not handed to the in-process reader. Before any
+  password-protected key is opened, the work it asks for is read from the file
+  and checked: more than 2,000,000 iterations (PBKDF2, PBES1, the PKCS#12
+  schemes and the PKCS#12 integrity check), scrypt above N = 2^20, r = 32 or
+  p = 16, a JCEKS key above 5,000,000 iterations, or a PuTTY v3 key above
+  256 MiB, 256 passes, 16 threads or 8 GiB in all (memory times passes) is
+  refused. The page then says what happened (the passphrase was not tried, the
+  file is unchanged), what the number means and what common tools write, and
+  how to get a file the tool opens, with the command for it. Files written by
+  common tools are far below these limits: OpenSSL writes 2,048 iterations,
+  Java 10,000 (older releases up to 100,000), GnuTLS and NSS / Firefox 600,000,
+  and Windows does not import a PKCS#12 above 600,000. Only a file whose count
+  was raised by hand can be refused; its owner re-encrypts it with a lower
+  count, for example `openssl pkcs8 -topk8 -in key.pem -iter 600000 -out
+  key2.pem`. What the check cannot see is a count inside an encrypted part of
+  a PKCS#12; there the time limit of the `openssl` process applies.
 - **Online check target (SSRF).** The opt-in online certificate check
   (`$ENABLE_ONLINE_CHECK`) connects to a user-supplied `host:port`, so the same
   address guard applies: loopback, link-local, multicast and reserved targets
@@ -4136,9 +4501,11 @@ header, zebra rows and a matching footer — rendered reliably across clients
   read-only to the web user**, directory `0755 root`, files `0644 root`, and
   placed **outside** `$CA_CACHE`. If it were web-writable, the web process (or
   anything running as the web user) could drop in a root and have it trusted, a
-  MITM foothold. The tool only needs **read** access to it; it never writes
-  there. Populate it by hand, `cp` the root's PEM in to trust it, remove the
-  file to untrust it.
+  MITM foothold. The tool enforces this for all trust stores: a store whose
+  directory or files the web server user can write is not used, and every page
+  says so (see *Runtime directories*). The tool only needs **read** access to
+  it; it never writes there. Populate it by hand, `cp` the root's PEM in to
+  trust it, remove the file to untrust it.
 - **Container hardening — what is applied, and what is not.** The shipped Quadlet
   unit runs the image **rootless** (a user-namespace Podman service), with
   `NoNewPrivileges`, a dropped capability set, a **read-only root filesystem**
@@ -4176,7 +4543,7 @@ is required at request time; they are for setup, diagnostics and documentation.
 | `render-doc.pl` | Render a Markdown file (`README.md`, `CHANGELOG.md`) to a self-contained HTML page **and** a plain-text version. Core modules only. See *Documentation*. |
 | `imageconvert.pl` | Encode an image as a base64 blob for embedding in Perl source (used to inline the mail logo in `prime_trust.pl`). See *Embedding an image*. |
 | `diag_cache.pl` | Diagnose why a cached issuer is **not** completing a chain: runs the same lookup/verify logic as `decode_cer.mpl` against the CA cache and a child certificate, and prints each step. Run on the server as the web user. |
-| `jks_probe.pl` | Diagnose Java KeyStore listing on the host, using the exact `keytool` capture `decode_cer.mpl` uses. Shows, per stream, how many certificates `keytool` emits and dumps the raw output, for when a `.jks` imports oddly. |
+| `tools/gen_reference_keystore.pl` | Build the reference keystores of the test suite with Java's `keytool` and write them as one set under `t/data/jks/<set>.fix` (RSA, EC and DSA keys in JKS and JCEKS, two keys under different passwords, secret-key entries, non-ASCII passwords). The only part of the package that needs Java; run by hand on a host with a JDK or JRE: `perl tools/gen_reference_keystore.pl --run` (`--keytool PATH`, `--set NAME`). One set per Java, named after it (`openjdk21`, `ibm8`); add a new file to `MANIFEST`. The tool and its tests need no Java. |
 | `crl_proxy_test.pl` | Fetch a CRL through the forward proxy and optionally parse it / check one serial, independently of the web app. See *Testing the proxy / CRL path*. |
 
 Each script prints usage with `--help` (or run it with no required arguments).

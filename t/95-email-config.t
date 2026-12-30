@@ -71,4 +71,20 @@ die "load _merge_smtp_cfg: $@" if $@;
     ok( !defined $cfg{smtp}, 'smtp= stays unset with no config' );
 }
 
+#--- one subject style for the notification mails -------------------------------
+# prime_trust.pl (reference data) and tools/gen_ssh_audit_db.pl (SSH ratings)
+# both mail a summary. Their subjects start with "[decode_cer] ", so one mail
+# rule catches both.
+{
+    require FindBin;
+    my $slurp = sub { open my $f, '<', "$FindBin::Bin/../$_[0]" or return ''; local $/; my $t = <$f>; return $t };
+    my $prime = $slurp->('prime_trust.pl');
+    my $ssh   = $slurp->('tools/gen_ssh_audit_db.pl');
+    like( $prime, qr/my \$subj = sprintf\( '\[decode_cer\] reference data: %s \(%d set%s%s\)',/,
+          'prime_trust.pl: the mail subject starts with [decode_cer]' );
+    my @subj = ( $prime =~ /\$subj\s*=\s*(?:sprintf\(\s*)?(['"][^\n]*)/g, $ssh =~ /\$subj\s*=\s*(?:sprintf\(\s*)?(['"][^\n]*)/g );
+    cmp_ok( scalar @subj, '>=', 3, 'the subject lines of both scripts were found (' . scalar(@subj) . ')' );
+    is( scalar( grep { !/\A['"]\[decode_cer\] / } @subj ), 0, 'every notification subject of the package starts with "[decode_cer] "' );
+}
+
 done_testing();

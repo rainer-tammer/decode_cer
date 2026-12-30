@@ -84,7 +84,6 @@ INSTALL.md
 INSTALL-additional-Perl-modules-SLES15-SP7
 INSTALL-additional-Perl-modules-SLES15-SP7.html
 INSTALL-additional-Perl-modules-SLES15-SP7.md
-jks_probe.pl
 js/mermaid.min.js
 LICENSE
 Makefile.PL
@@ -218,6 +217,17 @@ t/114-cross-certificate.t
 t/115-render-doc-intro.t
 t/116-changelog-layout.t
 t/117-render-doc-linebreak.t
+t/118-trust-writable.t
+t/119-https-pin.t
+t/120-exec-timeout.t
+t/121-kdf-cost.t
+t/122-conv-tmp-fallback.t
+t/123-ec-named-curve.t
+t/124-keystore-page.t
+t/125-jks-list.t
+t/126-failure-messages.t
+t/jks-fixtures.pl
+t/data/jks/openjdk21.fix
 t/data/decode/ca-trusted.pem
 t/data/decode/ca.pem
 t/data/decode/dh-1024.pem
@@ -339,6 +349,7 @@ test-cert/README.html
 test-cert/README.md
 tools/gen-help-pdf.sh
 tools/gen-syntax-diagrams.py
+tools/gen_reference_keystore.pl
 tools/gen_ssh_audit_db.pl
 tools/syntax-cache/imageconvert.svg
 tools/syntax-cache/prime-trust-email.svg

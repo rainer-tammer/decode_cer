@@ -26,9 +26,9 @@ my @files = qw(
     prime_trust.pl
     render-doc.pl
     tools/gen_ssh_audit_db.pl
+    tools/gen_reference_keystore.pl
     diag_cache.pl
     imageconvert.pl
-    jks_probe.pl
     Makefile.PL
 );
 my $rule = '#' . ( '-' x 78 ) . '#';

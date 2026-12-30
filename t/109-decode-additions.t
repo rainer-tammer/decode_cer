@@ -22,6 +22,7 @@ BEGIN {
 plan skip_all => 'CryptX not installed' unless eval { require Crypt::PK::RSA; require Crypt::PK::ECC; require Crypt::PK::DSA; 1 };
 
 require "$FindBin::Bin/testlib.pl";
+main::load_decls( main::kdf_decls() );
 require MIME::Base64;
 require Digest::SHA;
 my $HAVE_X509 = eval { require Crypt::X509; 1 } ? 1 : 0;      # the delegated-responder checks read the EKU with it
@@ -39,7 +40,7 @@ main::load_decls(
     'sub _cert_ocsp_parts', 'sub _ocsp_hash', 'sub _ocsp_sig_ok', 'sub _ocsp_signer_check', 'sub _ocsp_match_cert',
     'sub _ocsp_freshness', 'sub _ocsp_status_html', 'sub decode_ocsp_resp', 'sub _der_kind', 'sub _attr_short', 'sub _dn_string',
     'sub _spki_from_cert_der', 'sub cert_pubkey', 'sub _pk_edx_classes', 'sub pk_spki_sha256', 'sub ec_spki_sha256',
-    'sub key_pem_spki_sha256', 'sub decode_key', 'sub _spki_hex_pin', 'sub cert_sig_parts', 'sub cert_signed_by',
+    'sub key_pem_spki_sha256', 'sub decode_key', 'sub _spki_hex_pin', 'sub cert_sig_parts', 'sub cert_signed_by', 'sub cert_sig_unchecked',
 );
 no warnings 'redefine', 'once';
 *main::ca_cache_list       = sub { [] };

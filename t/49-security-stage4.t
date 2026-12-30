@@ -43,8 +43,26 @@ main::load_decls('sub _same_origin_post');
   is( _same_origin_post( FakeQ->new(
         method => 'POST', Origin => 'https://tools.local', Host => 'tools.local' ) ), 1,
       'a POST whose Origin host == Host is accepted' );
-  is( _same_origin_post( FakeQ->new( method => 'POST' ) ), 1,
-      'a header-less POST (e.g. a script) is still allowed' );
+  # a POST with none of the three headers: nothing vouches for its origin
+  our $ALLOW_HEADERLESS_POST;
+  like( $src, qr/^our \$ALLOW_HEADERLESS_POST = 0;/m, 'ALLOW_HEADERLESS_POST is off by default' );
+  like( $src, qr/^\s*ALLOW_HEADERLESS_POST\s*=>\s*'b',/m, 'ALLOW_HEADERLESS_POST is a config key (boolean)' );
+  {
+    local $ALLOW_HEADERLESS_POST = 0;
+    is( _same_origin_post( FakeQ->new( method => 'POST' ) ), 0,
+        'a header-less POST (a script) is not same-origin by default' );
+    is( _same_origin_post( FakeQ->new( method => 'POST', Host => 'tools.local' ) ), 0,
+        '... a Host header alone does not change that' );
+    is( _same_origin_post( FakeQ->new( method => 'POST', Origin => 'https://tools.local', Host => 'tools.local' ) ), 1,
+        '... the same script with an Origin header for this host is accepted' );
+    local $ALLOW_HEADERLESS_POST = 1;
+    is( _same_origin_post( FakeQ->new( method => 'POST' ) ), 1,
+        'ALLOW_HEADERLESS_POST = 1: a header-less POST is accepted' );
+    is( _same_origin_post( FakeQ->new( method => 'GET' ) ), 0,
+        '... a GET still is not' );
+    is( _same_origin_post( FakeQ->new( method => 'POST', Origin => 'https://evil.example', Host => 'tools.local' ) ), 0,
+        '... and a POST that names a foreign origin is still rejected' );
+  }
   # an older browser sends no Origin with a form POST, but it does send Referer
   is( _same_origin_post( FakeQ->new(
         method => 'POST', Referer => 'https://evil.example/page', Host => 'tools.local' ) ), 0,
@@ -64,15 +82,15 @@ main::load_decls('sub _same_origin_post');
 }
 
 #--- F7: temp dir and bundle are used only when we own them, not group/world --
-like( $src, qr/if \( \@st && \( \$st\[4\] != \$> \|\| \( \$st\[2\] & 0022 \) \) \)/,
-      'conv_tmp_dir falls back when the dir is foreign-owned or writable' );
+like( $src, qr/: \$st\[4\] != \$>\s+\? 'it does not belong to the web server user'\s+: \( \$st\[2\] & 0022 \) \? 'it is group- or world-writable'/,
+      'conv_tmp_dir falls back when the dir is foreign-owned or writable (run in t/122-conv-tmp-fallback.t)' );
 like( $src, qr/return unless \@st && \$st\[4\] == \$> && !\( \$st\[2\] & 0022 \);/,
       'conv_bundle_load thaws only a bundle we own and that is not world-writable' );
 like( $src, qr/Storable::thaw/,
       'the bundle is deserialised with Storable (hence the ownership guard)' );
 
 #--- L5: a keystore and its store password are HTTPS-only ----------------------
-like( $src, qr/avail => \( is_https\(\$query\) && \( \$HAVE_KEYTOOL \|\| \$HAVE_JKS_PERL \) \),/,
+like( $src, qr/avail => \( is_https\(\$query\) && \$HAVE_JKS \),/,
       'the JKS tile is offered only over HTTPS' );
 like( $src, qr/elsif \( !is_https\(\$query\) \)[\s\S]{0,400}?sent over HTTPS/,
       'the JKS handler refuses a plaintext connection' );

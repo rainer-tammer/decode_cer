@@ -47,6 +47,68 @@ ok(  _conn_failed( conn() ),   'Internal response -> connection failure' );
 ok( !_conn_failed( okresp() ), 'a real server response -> not a connection failure' );
 ok( !_conn_failed( undef ),    'undef (e.g. SSRF-blocked) -> not a connection failure' );
 
+# LWP before 6.45 overwrites the mark on every response when max_redirect is 0
+# (the tool's setting): "Redirect loop detected (max_redirect = 0)". There the
+# peer address tells a server's answer from one LWP made up itself.
+{
+    package FakeResp2; sub new { my ( $c, %h ) = @_; bless {%h}, $c } sub header { $_[0]{ $_[1] } }
+    package main;
+    my $old = 'Redirect loop detected (max_redirect = 0)';
+    ok(  _conn_failed( FakeResp2->new( 'Client-Warning' => $old ) ),
+         'LWP < 6.45: overwritten mark and no peer address -> connection failure' );
+    ok( !_conn_failed( FakeResp2->new( 'Client-Warning' => $old, 'Client-Peer' => '192.0.2.7:80' ) ),
+         'LWP < 6.45: the same mark on an answer from a server (peer address) -> not a connection failure' );
+    ok( !_conn_failed( FakeResp2->new( 'Client-Warning' => $old, 'Client-Peer' => '192.0.2.7:80', 'Location' => 'http://x/' ) ),
+         'LWP < 6.45: a redirect from a server -> not a connection failure' );
+    ok( !_conn_failed( FakeResp2->new( 'Client-Warning' => $old, 'Location' => 'http://x/' ) ),
+         'a response with a Location header is never taken for a connection failure' );
+    ok( !_conn_failed( FakeResp2->new( 'Client-Warning' => 'Redirect loop detected (max_redirect = 7)' ) ),
+         'the warning of a real redirect loop (another max_redirect) -> not a connection failure' );
+    ok(  _conn_failed( FakeResp2->new( 'Client-Warning' => 'Internal response', 'Client-Peer' => '192.0.2.7:80' ) ),
+         'LWP 6.45 and later: the mark alone decides' );
+}
+
+# The same with the LWP installed here, whatever its version: a port nobody
+# listens on, and a server that answers 500, 302 and 200.
+SKIP: {
+    skip 'LWP::UserAgent / IO::Socket::INET not available', 5
+        unless eval { require LWP::UserAgent; require LWP::Protocol::http; require IO::Socket::INET; 1 };
+    my $srv = IO::Socket::INET->new( Listen => 5, LocalAddr => '127.0.0.1', LocalPort => 0, ReuseAddr => 1 );
+    skip 'could not listen on 127.0.0.1', 5 unless $srv;
+    my $port = $srv->sockport;
+    my $free = do { my $s = IO::Socket::INET->new( Listen => 1, LocalAddr => '127.0.0.1', LocalPort => 0 ); my $p = $s ? $s->sockport : 1; close $s if $s; $p };
+    my $pid  = fork;
+    skip 'could not fork', 5 unless defined $pid;
+    if ( !$pid )
+    {
+        while ( my $c = $srv->accept )
+        {
+            my $l = <$c>; my ($path) = ( $l // '' ) =~ m{^\w+ (\S+)};
+            while ( defined( my $h = <$c> ) ) { last if $h =~ /^\r?\n$/ }
+            my ( $st, $extra ) = ( $path // '' ) =~ /redir/ ? ( '302 Found', "Location: http://127.0.0.1:$port/x\r\n" )
+                               : ( $path // '' ) =~ /500/   ? ( '500 Oops', '' ) : ( '200 OK', '' );
+            print $c "HTTP/1.0 $st\r\n${extra}Content-Length: 2\r\nConnection: close\r\n\r\nok";
+            close $c;
+        }
+        exit 0;
+    }
+    close $srv;
+    my $get = sub {
+        local $ENV{PERL_LWP_ENV_PROXY} = 0;
+        my $ua = LWP::UserAgent->new( timeout => 10 );
+        $ua->max_redirect(0);                      # as every user agent of the tool
+        $ua->proxy( [qw(http https)], undef );
+        return $ua->get( $_[0] );
+    };
+    my $v = $LWP::UserAgent::VERSION;
+    ok(  _conn_failed( $get->("http://127.0.0.1:$free/") ),      "LWP $v: a refused connection is a connection failure" );
+    ok( !_conn_failed( $get->("http://127.0.0.1:$port/500") ),   "LWP $v: a 500 from a server is not" );
+    ok( !_conn_failed( $get->("http://127.0.0.1:$port/redir") ), "LWP $v: a redirect from a server is not" );
+    ok( !_conn_failed( $get->("http://127.0.0.1:$port/ok") ),    "LWP $v: a 200 from a server is not" );
+    ok(  _conn_failed( $get->("nosuchscheme://127.0.0.1/") ),    "LWP $v: a request LWP could not even start is" );
+    kill 'TERM', $pid; waitpid $pid, 0;
+}
+
 #--- safe_lwp_get_routed: fallback behaviour ----------------------------------
 our ( @APPLIED, @RESULTS );
 *apply_proxy_to_ua = sub {

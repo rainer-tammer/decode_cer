@@ -90,18 +90,31 @@ sub find_openssl
     return '';
 }
 
-# Same idea for keytool (the JKS import test). Override with
-# DECODE_CER_KEYTOOL=/path or $KEYTOOL.
-sub find_keytool
+# A trust store is used only when the web server user (here: the user running
+# the tests) cannot write it. seal_trust() makes test stores look like a real
+# installation: each file given, and every file in each directory given, becomes
+# read-only (0444) and each directory 0555. unseal_trust() opens a directory
+# again so a test can add or change a file. File::Temp removes sealed
+# directories at exit without help.
+sub seal_trust
 {
-    for my $c ( $ENV{DECODE_CER_KEYTOOL}, $ENV{KEYTOOL}, '/usr/bin/keytool' )
+    for my $p (@_)
     {
-        return $c if defined $c && length $c && -x $c;
+        next unless defined $p && length $p;
+        if ( -d $p )
+        {
+            if ( opendir my $dh, $p )
+            {
+                chmod 0444, grep { -f $_ } map { "$p/$_" } readdir $dh;
+                closedir $dh;
+            }
+            chmod 0555, $p;
+        }
+        elsif ( -e $p ) { chmod 0444, $p; }
     }
-    my $w = `which keytool 2>/dev/null`;
-    return $1 if defined $w && $w =~ /(\S+)/ && -x $1;
-    return '';
+    return 1;
 }
+sub unseal_trust { chmod 0755, grep { defined && -d $_ } @_; return 1 }
 
 # Eval a list of declarations (by name) into the caller's package.
 # The standard-length-limit constants and the two validators built on them.
@@ -114,6 +127,42 @@ sub limit_decls
                  X509_MAX_SERIAL SSH_MAX_IDENT SSH_MAX_PACKET SSH_MAX_ALG_NAME
                  SSH_MAX_LIST_SHOWN HOSTLIST_MAX_BYTES HOSTLIST_MAX_NAMES ) ),
              'sub _dns_name_problem', 'sub _mail_addr_len_ok' );
+}
+
+# What the routines that start OpenSSL need since they have a time
+# limit (openssl_exec, openssl_capture):
+#   main::load_decls( main::exec_decls() );
+sub exec_decls
+{
+    return ( '$EXEC_TIMEOUT', '$HAVE_HIRES', 'sub _now', 'sub _exec_limit', 'sub _exec_timed_out' );
+}
+
+# What the routines that open a password-protected key need since the cost of
+# the key derivation is checked first (load_pk, decode_key, decode_pfx,
+# pfx_components, _ssh_load_any, _ssh_parse_ppk, _jks_cunprotect):
+#   main::load_decls( main::kdf_decls() );
+sub kdf_decls
+{
+    return ( map( { "\$$_" } qw(
+                 KDF_MAX_ITER KDF_MAX_SCRYPT_N KDF_MAX_SCRYPT_R KDF_MAX_SCRYPT_P JKS_MAX_ITER
+                 PPK_MAX_MEM PPK_MAX_PASSES PPK_MAX_PAR PPK_MAX_WORK ) ),
+             '%KDF_OID', 'sub _ber_hdr', 'sub _ber_end', 'sub _ber_uint', 'sub _kdf_costs',
+             'sub _p12_mac_iterations', 'sub _kdf_cost_problem', 'sub _ppk_cost_problem',
+             'sub _num_grp', 'sub _kdf_refusal_reason', 'sub _kdf_refusal_parts', 'sub _kdf_refusal_text' );
+}
+
+# The keystore codec (JKS / JCEKS) with its constants: everything _jks_parse,
+# _jks_build, jks_list and jks_extract_key need. Load after kdf_decls().
+sub jks_decls
+{
+    return ( '$JKS_OID_JKS', '$JKS_OID_JCEKS', '$JKS_OID_RSA', '$JKS_OID_EC', '$JKS_OID_DSA', '$JKS_MAC_SALT',
+             '$JKS_LIST_BUDGET',
+             'sub _jks_dlen', 'sub _jks_der', 'sub _jks_dseq', 'sub _jks_doct', 'sub _jks_dint', 'sub _jks_dtlv', 'sub _jks_oid',
+             'sub _jks_pw_units', 'sub _jks_pw16', 'sub _jks_pw7', 'sub _jks_have',
+             'sub _jks_jprotect', 'sub _jks_junprotect', 'sub _jks_kdf', 'sub _jks_cprotect', 'sub _jks_c_params',
+             'sub _jks_cunprotect', 'sub _jks_epki', 'sub _jks_pkcs8', 'sub _jks_skip_sealed',
+             'sub _jks_scan', 'sub _jks_mac_ok', 'sub _jks_key_cost', 'sub _jks_open_key', 'sub _jks_parse', 'sub _jks_build',
+             'sub _jks_pem', 'sub _jks_pem_cert', 'sub _jks_pem_key', 'sub jks_list', 'sub jks_extract_key' );
 }
 
 sub load_decls

@@ -28,25 +28,29 @@ like( $src, qr/\^\(cvpw\|.*\|cvcrl\|.*\)/,
       'the temp reaper now includes the cvcrl prefix' );
 
 #--- F7: the conv-temp fallback is owned/validated, not used blindly ------------
-like( $src, qr/return \$alt if mkdir \$alt, 0700;/,
+like( $src, qr/if \( mkdir \$alt, 0700 \) \{ \$use = \$alt; \}/,
       'conv_tmp_dir creates the fallback with mkdir (fails on a planted dir)' );
-like( $src, qr/return \$alt if \@as && -d _ && \$as\[4\] == \$> && !\( \$as\[2\] & 0022 \);/,
+like( $src, qr/\$use = \$alt if \@as && -d _ && \$as\[4\] == \$> && !\( \$as\[2\] & 0022 \);/,
       'a pre-existing fallback is reused only when it is ours and not world-writable' );
 like( $src, qr/File::Temp::tempdir\( 'decode_cer-XXXXXX'/,
       'otherwise a fresh private random dir is used, never a foreign one' );
 
-#--- L1: a group/world-writable trust dir is refused (fail closed) --------------
-main::load_decls('sub _trust_path_safe');
+#--- L1: a trust dir the web server user can write is refused (fail closed) -----
+main::load_decls( 'sub _trust_path_safe', 'sub _web_writable' );
 {
     use File::Temp qw(tempdir);
     my $td = tempdir( CLEANUP => 1 );
     no warnings 'once';
-    local %main::TRUST_DIR_WARNED;
+    local ( %main::TRUST_DIR_WARNED, %main::TRUST_UNSAFE );
     local $SIG{__WARN__} = sub { };            # swallow the expected warnings
     chmod 0777, $td;
     is( main::_trust_path_safe($td), 0, 'a world-writable trust dir is refused' );
     chmod 0755, $td;
-    is( main::_trust_path_safe($td), 1, 'a 0755 trust dir is accepted' );
+    is( main::_trust_path_safe($td), 0, 'a trust dir owned by the web server user and writable is refused' );
+    chmod 0555, $td;
+    is( main::_trust_path_safe($td), 1, 'a trust dir the web server user cannot write is accepted' );
+    ok( $main::TRUST_UNSAFE{public}, 'a refusal is recorded for the banner' );
+    unlike( $src, qr/ALLOW_WEB_WRITABLE_TRUST/, 'there is no switch that turns the refusal off' );
 }
 
 #--- F5: trailing dot stripped at the single host parse point -------------------

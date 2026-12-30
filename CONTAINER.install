@@ -79,7 +79,6 @@ which both of the above satisfy.
 -----------
 
     make container                      # from the package root; builds decode_cer:<version>
-    make container WITH_JAVA=0           # omit the JRE (no JKS tab, smaller image)
     make container OPENSSL_SHA256=<hex>  # verify the OpenSSL source checksum
     make container BUILD_FORMAT=oci      # OCI image (drops the HEALTHCHECK)
     make container PIN_BASE=0            # do NOT pin the base image (build from :latest)
@@ -88,14 +87,14 @@ which both of the above satisfy.
 
     # or call build.sh directly (same knobs, as environment variables):
     cd container && ./build.sh
-    WITH_JAVA=0 ./build.sh
     OPENSSL_SHA256=<hex> ./build.sh
 
-make container forwards WITH_JAVA, OPENSSL_SHA256, BUILD_FORMAT, BASE_IMAGE and
-PIN_BASE to build.sh, so the two forms are equivalent (and the environment form,
-WITH_JAVA=0 make container, works too). A JRE is included by default
-(WITH_JAVA=1) so the JKS/JCEKS keystore tab works out of the box; pass
-WITH_JAVA=0 to drop it for a smaller image.
+make container forwards OPENSSL_SHA256, BUILD_FORMAT, BASE_IMAGE and PIN_BASE to
+build.sh, so the two forms are equivalent (and the environment form,
+BUILD_FORMAT=oci make container, works too). The image contains no JRE. The tool
+reads and writes Java keystores (JKS / JCEKS) itself, so the keystore tab works
+without one. The build argument WITH_JAVA of releases up to 1.4.8 is gone; drop
+it from your build command.
 
 The base image is digest-pinned automatically. Every make container run pulls
 the ubi9 base tag, resolves its current registry digest and builds all layers
@@ -235,11 +234,11 @@ set here.
   Key: PGP_MAX_KEY_COUNT
   Edit?: optional
   Notes: Number of OpenPGP keys read from one request, 1 to 250 (default 50).
-	 The keys beyond it are counted in a note and not shown; a value outside
-	 the range is brought into it. The packets read from one input and the
-	 self-signatures checked in one request grow with it. make
-	 container_configure asks for it and refuses anything that is not a
-	 number from 1 to 250
+	 The keys beyond it are counted in a note and not shown. A value below 1
+	 is treated as 1, a value above 250 as 250. The packets read from one
+	 input (400 times the value) and the self-signatures checked in one
+	 request (20 times the value) grow with it. make container_configure
+	 asks for it and refuses anything that is not a number from 1 to 250
 
   Key: ENABLE_JWT
   Edit?: optional
@@ -276,6 +275,18 @@ set here.
   Key: TRUST_FORWARDED_PROTO
   Edit?: if behind a proxy
   Notes: trust X-Forwarded-Proto: https from a front proxy
+
+  Key: ALLOW_HEADERLESS_POST
+  Edit?: optional
+  Notes: 1 lets a form POST without Sec-Fetch-Site, Origin and Referer (a
+	 script) start lookups, the live server check, the SSH cipher test and
+	 the CSR e-mail (default 0: such a POST is decoded without them). A
+	 script should rather send Origin: https://<host>
+
+  Key: EXEC_TIMEOUT
+  Edit?: optional
+  Notes: Longest run of one openssl process in seconds, 5 to 300 (default 30). A
+	 CRL gets 180 s, key generation and the DH parameter check 60 s
 
   Key: VALIDITY_PERIODE, INTERCEPT_CA
   Edit?: optional
@@ -586,6 +597,14 @@ Rules:
 - Admin-owned, read-only to the web user. This is a security requirement: anyone
   who could write here could have their own root trusted. That's why it is a
   separate read-only mount, never the writable cache volume.
+- Not group- or world-writable. The tool goes by the mode bits, also on a
+  read-only mount: a directory or certificate file with group or world write
+  permission (for example after mkdir under umask 002) makes the whole directory
+  unusable as a trust store. It is then left out of trust verification and every
+  page shows a red banner: Trust store customer (CUSTOMER_TRUSTED_CA_DIR) is WEB
+  server writable! Fix: chmod 0755 the directory and chmod 0644 the files. The
+  same rule holds for the primed bundles in trusted-ca.d (banner: public
+  (TRUSTED_CA_DIR)), which the entrypoint and the primer keep at root:root.
 - To untrust a root, remove its file.
 - No rebuild or container restart is needed: the directory is read each request.
 
@@ -998,7 +1017,8 @@ untouched by a rebuild.
 
   Symptom: Internal certs not trusted
   Check: root PEM present in customer-trusted-ca.d, readable, and (SELinux)
-	 relabelled
+	 relabelled; no red banner Trust store ... is WEB server writable! on
+	 the page (if there is: chmod 0755 the directory, chmod 0644 the files)
 
   Symptom: Download never runs
   Check: PRIME_SCHEDULE set? timezone? check podman logs for the schedule line
@@ -1008,7 +1028,8 @@ untouched by a rebuild.
 	 /usr/local/openssl/bin/openssl version
 
   Symptom: JKS won't open
-  Check: rebuild with WITH_JAVA=1
+  Check: the page names the reason (wrong store password, not a JKS/JCEKS file).
+	 No JRE is needed; a .p12 belongs in the PKCS#12 tab
 
 11.1 Read-only root filesystem and its probe
 --------------------------------------------

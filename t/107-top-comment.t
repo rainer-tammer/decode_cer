@@ -21,8 +21,8 @@ use FindBin ();
 
 my $root  = "$FindBin::Bin/..";
 my @files = qw(
-    decode_cer.mpl prime_trust.pl render-doc.pl tools/gen_ssh_audit_db.pl
-    diag_cache.pl imageconvert.pl jks_probe.pl crl_proxy_test.pl Makefile.PL
+    decode_cer.mpl prime_trust.pl render-doc.pl tools/gen_ssh_audit_db.pl tools/gen_reference_keystore.pl
+    diag_cache.pl imageconvert.pl crl_proxy_test.pl Makefile.PL
 );
 my $rule = '#' . ( '-' x 78 ) . '#';
 my $gpl  = join ' ',

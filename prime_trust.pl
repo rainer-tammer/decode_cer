@@ -429,9 +429,10 @@ if ( length $config )
 }
 # Web-server owner for the cache files/dirs this (root) prime writes, so the web
 # app can update them. --owner=USER[:GROUP] wins, else WEB_USER / WEB_GROUP from the
-# shared config. When unset, each written file is chowned to its directory's owner
+# shared config. When unset, each cache file is chowned to its directory's owner
 # (so a dir pre-created with the right owner still works); this makes it explicit
-# and also fixes ownership of any dir the prime has to create itself.
+# and also fixes ownership of any dir the prime has to create itself. The files
+# of the trust-anchor directory are not part of this: they stay with root.
 {
     my ( $u, $g );
     if ( length $web_owner ) { ( $u, $g ) = split /:/, $web_owner, 2; }
@@ -613,13 +614,17 @@ sub _web_chown
 # Atomic write of $content to $path. Returns 1 when the new content differs    #
 # from what is on disk. The temp file is created with O_EXCL|O_NOFOLLOW under  #
 # an unpredictable name in the target directory and renamed over $path; $mode  #
-# sets its permissions. With --dry-run nothing is written. Running as root     #
-# into a directory owned by another user, the new file is handed to that       #
-# owner.                                                                       #
+# sets its permissions. With --dry-run nothing is written.                     #
+# $hand_over says who owns the file when the primer runs as root. True (the    #
+# web-writable CA cache): the file is handed to the web user, or to the owner  #
+# of the target directory when no web user is configured. False (everything    #
+# in the trust-anchor directory): the file stays with root. A trust anchor     #
+# that the web user owns could be rewritten by anything running as that        #
+# user, whatever the mode of the directory.                                    #
 #------------------------------------------------------------------------------#
 sub write_file
 {
-    my ( $path, $content, $mode ) = @_;
+    my ( $path, $content, $mode, $hand_over ) = @_;
     my $old = '';
     if ( open my $f, '<', $path ) { local $/; $old = <$f>; close $f; }
     my $changed = ( $old ne $content ) ? 1 : 0;
@@ -652,11 +657,12 @@ sub write_file
     # fchmod/fchown act on the descriptor we just created, never on a path that
     # could be a symlink.
     chmod $mode, $fh;
-    # Running as root into a directory owned by another user (the web-writable
-    # cache): hand the new file to that owner so it is born correctly owned - the
-    # web app can later update it, and no root-owned file is left behind, so no
-    # recursive chown (which could follow a symlink) is needed.
-    if ( $> == 0 )
+    # Running as root into the web-writable cache ($hand_over): hand the new file
+    # to the web user so it is born correctly owned - the web app can later
+    # update it, and no root-owned file is left behind, so no recursive chown
+    # (which could follow a symlink) is needed. A file for the trust-anchor
+    # directory is never handed over: it stays with root.
+    if ( $> == 0 && $hand_over )
     {
         if ( defined $web_uid ) { _web_chown($fh); }         # explicit web owner
         else { my @ds = stat $d;                             # else inherit the dir owner
@@ -665,6 +671,61 @@ sub write_file
     close $fh          or do { my $e = $!; unlink $tmp; die "close $tmp failed: $e\n"; };
     rename $tmp, $path or do { my $e = $!; unlink $tmp; die "rename to $path failed: $e\n"; };
     return $changed;
+}
+
+#------------------------------------------------------------------------------#
+# function name: trust_owner_repair()                                          #
+#                                                                              #
+# Hand the files of the trust-anchor directory back to root. Versions up to    #
+# 1.4.8 gave every file the primer wrote to the web user as soon as WEB_USER   #
+# or --owner was set, the trust bundles included. Such a file can be           #
+# rewritten by anything that runs as the web user. Running as root, every      #
+# regular file in $td that is not owned by root, or that group or others can   #
+# write, is given to root (with root's group), loses those write bits and      #
+# stays readable for all. The change is made on the opened file and a link     #
+# is never followed. With --dry-run nothing is changed. Returns ( \@fixed,     #
+# \@failed ), the names of the files that were (or would be) corrected and     #
+# of those that could not be. Does nothing unless run as root.                 #
+#------------------------------------------------------------------------------#
+sub trust_owner_repair
+{
+    my ($td) = @_;
+    my ( @fixed, @failed );
+    return ( \@fixed, \@failed ) unless $> == 0 && defined $td && -d $td;
+    require Fcntl;
+    my $NOFOLLOW = eval { Fcntl::O_NOFOLLOW() } || 0;
+    my $rgid = ( getpwuid 0 )[3];
+    $rgid = 0 unless defined $rgid;
+    opendir my $dh, $td or return ( \@fixed, \@failed );
+    for my $e ( sort readdir $dh )
+    {
+        next if $e eq '.' || $e eq '..';
+        my $p = "$td/$e";
+        my @l = lstat $p;
+        next unless @l && -f _;                          # regular files only; never through a link
+        my $owner = $l[4] != 0     ? 1 : 0;
+        my $loose = ( $l[2] & 0022 ) ? 1 : 0;
+        next unless $owner || $loose;
+        if ($dry) { push @fixed, $e; next; }
+        my $ok = 0;
+        if ( sysopen my $fh, $p, Fcntl::O_RDONLY() | $NOFOLLOW )
+        {
+            my @s = stat $fh;
+            # the file that was opened is the one that was examined
+            if ( @s && -f _ && $s[0] == $l[0] && $s[1] == $l[1] )
+            {
+                $ok = 1;
+                $ok = 0 if $owner && !chown( 0, $rgid, $fh );
+                # no write bit for group or others; readable for all, because
+                # the web user is no longer the owner and still has to read it
+                $ok = 0 unless chmod( ( ( $s[2] & 07777 ) & ~0022 ) | 0444, $fh );
+            }
+            close $fh;
+        }
+        push @{ $ok ? \@fixed : \@failed }, $e;
+    }
+    closedir $dh;
+    return ( \@fixed, \@failed );
 }
 
 #------------------------------------------------------------------------------#
@@ -702,6 +763,22 @@ sub chrome_distrust_rows
 my @report;   # { name, label, status, roots, changed, extra, error }
 my %cache_seen;   # fingerprints already placed in the completion cache this run
 
+# Trust-anchor files that belong to another user than root (left by versions up
+# to 1.4.8, see trust_owner_repair) are handed back before anything is written,
+# so that a store which is not refreshed in this run is corrected as well.
+{
+    my ( $fixed, $failed ) = trust_owner_repair($trust_dir);
+    if ( @$fixed || @$failed )
+    {
+        push @report, {
+            name => 'trust-owner', label => 'Trust file ownership', unit => 'files',
+            status => ( @$failed ? 'FAILED' : 'ok' ), roots => scalar @$fixed, changed => 1,
+            extra => ( $dry ? 'would be handed back to root: ' : 'handed back to root: ' ) . join( ', ', @$fixed ),
+            error => 'could not be handed back to root: ' . join( ', ', @$failed )
+                   . ( @$fixed ? '; corrected: ' . join( ', ', @$fixed ) : '' ) };
+    }
+}
+
 for my $name (@sel)
 {
     my $s = $STORE{$name};
@@ -732,7 +809,7 @@ for my $name (@sel)
                 my $fp = Digest::SHA::sha256_hex($der);
                 my $f  = "$dir/$fp.pem";
                 if ( $cache_seen{$fp}++ || -e $f ) { $skip++; next; }
-                write_file( $f, norm_pem($der), 0600 ) unless $dry;
+                write_file( $f, norm_pem($der), 0600, 1 ) unless $dry;      # cache file: hand over
                 $new++;
             }
             push @extra, "cache +$new/$skip";
@@ -871,7 +948,9 @@ if ( defined $email )
         }
     }
     my $html = email_html( \@report );
-    my $subj = sprintf( 'decode_cer reference data: %s (%d set%s%s)',
+    # the same prefix as the other notification of the package (gen_ssh_audit_db.pl),
+    # so one mail rule catches both
+    my $subj = sprintf( '[decode_cer] reference data: %s (%d set%s%s)',
         ( $n_fail ? "$n_fail FAILED" : 'OK' ),
         scalar @report, ( @report == 1 ? '' : 's' ),
         ( $dry ? ', dry-run' : '' ) );

@@ -14,6 +14,7 @@ use warnings;
 use Test::More;
 use FindBin ();
 require "$FindBin::Bin/testlib.pl";
+main::load_decls( main::kdf_decls() );
 
 # CryptX is required for the whole engine.
 unless ( eval { require Crypt::PK::RSA; require Crypt::PK::ECC; require Crypt::PK::Ed25519;

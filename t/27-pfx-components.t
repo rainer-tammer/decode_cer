@@ -27,6 +27,8 @@ our @NFS_ARGS;
 }
 
 require "$FindBin::Bin/testlib.pl";
+main::load_decls( main::exec_decls() );
+main::load_decls( main::kdf_decls() );
 
 no warnings 'redefine', 'once';
 *main::load_pk                  = sub { (1) };

@@ -128,15 +128,15 @@ SKIP: {
       'sub _vidx_sig_customer', 'sub customer_trust_ders', 'sub trust_store_ders',
       'sub cert_der_from_pem', 'sub split_pem', 'sub _fp',
       'sub _self_signed', 'sub cert_is_ca', 'sub _bc_is_ca', 'sub cert_pubkey',
-      'sub _spki_from_cert_der', 'sub _trust_path_safe',
+      'sub _spki_from_cert_der', 'sub _trust_path_safe', 'sub _web_writable',
   );
   our ( $CUSTOMER_TRUSTED_CA_DIR, $HAVE_PK );
   our %TRUST_DER_CACHE;
-  local $SIG{__WARN__} = sub { my $m = shift; warn $m unless $m =~ /writable by the web user/ };
 
   my $dir = File::Temp::tempdir( CLEANUP => 1 );
   system( "$openssl req -x509 -newkey rsa:2048 -nodes -keyout $dir/r.key "
         . "-subj /CN=ACME-Root/O=ACME -days 2 -out $dir/acme-root.pem 2>/dev/null" );
+  main::seal_trust($dir);             # a store is used only when the web user cannot write it
   local $CUSTOMER_TRUSTED_CA_DIR = $dir;
   local $CA_CACHE = '';                 # force compute (no on-disk index here)
   %VIEWER_MEMO = (); %TRUST_DER_CACHE = ();

@@ -77,7 +77,6 @@ which both of the above satisfy.
 
 ```
 make container                      # from the package root; builds decode_cer:<version>
-make container WITH_JAVA=0           # omit the JRE (no JKS tab, smaller image)
 make container OPENSSL_SHA256=<hex>  # verify the OpenSSL source checksum
 make container BUILD_FORMAT=oci      # OCI image (drops the HEALTHCHECK)
 make container PIN_BASE=0            # do NOT pin the base image (build from :latest)
@@ -86,15 +85,15 @@ make container BASE_IMAGE=registry.access.redhat.com/ubi9/ubi@sha256:<hex>
 
 # or call build.sh directly (same knobs, as environment variables):
 cd container && ./build.sh
-WITH_JAVA=0 ./build.sh
 OPENSSL_SHA256=<hex> ./build.sh
 ```
 
-`make container` forwards `WITH_JAVA`, `OPENSSL_SHA256`, `BUILD_FORMAT`,
+`make container` forwards `OPENSSL_SHA256`, `BUILD_FORMAT`,
 `BASE_IMAGE` and `PIN_BASE` to `build.sh`, so the two forms are equivalent (and
-the environment form, `WITH_JAVA=0 make container`, works too). **A JRE is
-included by default** (`WITH_JAVA=1`) so the JKS/JCEKS keystore tab works out of
-the box; pass `WITH_JAVA=0` to drop it for a smaller image.
+the environment form, `BUILD_FORMAT=oci make container`, works too). **The
+image contains no JRE.** The tool reads and writes Java keystores (JKS /
+JCEKS) itself, so the keystore tab works without one. The build argument
+`WITH_JAVA` of releases up to 1.4.8 is gone; drop it from your build command.
 
 **The base image is digest-pinned automatically.** Every `make container` run
 pulls the ubi9 base tag, resolves its current registry digest and builds all
@@ -206,7 +205,7 @@ be set here.
 | `ENABLE_ONLINE_CHECK` | optional | `1` shows the **"Check a live server"** tab (live TLS inspector). Off by default - it makes the container open outbound TLS connections; egress uses the proxy above |
 | `ENABLE_SSH_KEY` | optional | The **"SSH Key-tools"** tab (generate/convert SSH keys, OpenSSH + PuTTY `.ppk`) and the **"SSH Cert-tools"** tab (decode an OpenSSH `*-cert-v01@openssh.com` certificate). **On by default**; set `0` to hide both. Entirely local (no outbound), HTTPS-only. PPK v3 encryption uses `Crypt::Argon2` (installed in the image) |
 | `ENABLE_OPENPGP` | optional | The **"OpenPGP keys & signatures"** tab (inspect an OpenPGP / GnuPG public key, verify its self-signatures, rate algorithms and preferences, verify detached and cleartext signatures). **On by default**; set `0` to hide it. Public keys only, entirely local (no key-server lookups) |
-| `PGP_MAX_KEY_COUNT` | optional | Number of OpenPGP keys read from one request, `1` to `250` (**default 50**). The keys beyond it are counted in a note and not shown; a value outside the range is brought into it. The packets read from one input and the self-signatures checked in one request grow with it. `make container_configure` asks for it and refuses anything that is not a number from 1 to 250 |
+| `PGP_MAX_KEY_COUNT` | optional | Number of OpenPGP keys read from one request, `1` to `250` (**default 50**). The keys beyond it are counted in a note and not shown. A value below 1 is treated as 1, a value above 250 as 250. The packets read from one input (400 times the value) and the self-signatures checked in one request (20 times the value) grow with it. `make container_configure` asks for it and refuses anything that is not a number from 1 to 250 |
 | `ENABLE_JWT` | optional | The **"JWT / JWS"** tab (decode a JSON Web Token and verify its signature with a JWK / JWKS, public key, certificate or, over HTTPS, an HMAC secret). **On by default**; set `0` to hide it. Fetches nothing, stores nothing |
 | `ENABLE_AIA_FETCH` | optional | `1` offers AIA caIssuers fetch of a missing issuer. Off by default (outbound) |
 | `AIA_MAX_URLS`, `AIA_MAX_FETCHES`, `REQ_BUDGET` | optional | bounds on AIA chasing and on one request's total outbound wall-clock time (defaults 3 / 10 / 90 s) |
@@ -214,6 +213,8 @@ be set here.
 | `PROXY_USER`, `PROXY_PASSWD` | if needed | uncomment for an authenticating proxy |
 | `LOCAL_NETWORK` | **recommended** | proxy exclude: internal hosts/subnets reached **directly** (no proxy) for the online check *and* revocation (CRL/OCSP) lookups. Also whitelists which private targets may be reached at all. Set to your internal domain/subnets, e.g. `*.example.com, 10.0.0.0/8` |
 | `TRUST_FORWARDED_PROTO` | if behind a proxy | trust `X-Forwarded-Proto: https` from a front proxy |
+| `ALLOW_HEADERLESS_POST` | optional | `1` lets a form POST without `Sec-Fetch-Site`, `Origin` and `Referer` (a script) start lookups, the live server check, the SSH cipher test and the CSR e-mail (**default 0**: such a POST is decoded without them). A script should rather send `Origin: https://<host>` |
+| `EXEC_TIMEOUT` | optional | Longest run of one `openssl` process in seconds, `5` to `300` (**default 30**). A CRL gets 180 s, key generation and the DH parameter check 60 s |
 | `VALIDITY_PERIODE`, `INTERCEPT_CA` | optional | validity-step warning schedule; intercept-CA issuer match |
 | `CONTACT_EMAIL` | optional | reserved, not shown as of 1.0.1 (the footer contact line was removed; see README) |
 | `HSTS` | optional | leave default unless you have a reason to change it |
@@ -418,6 +419,15 @@ Rules:
 - **Admin-owned, read-only to the web user.** This is a security requirement:
   anyone who could write here could have their own root trusted. That's why it is
   a separate read-only mount, never the writable cache volume.
+- **Not group- or world-writable.** The tool goes by the mode bits, also on a
+  read-only mount: a directory or certificate file with group or world write
+  permission (for example after `mkdir` under umask 002) makes the whole
+  directory unusable as a trust store. It is then left out of trust
+  verification and every page shows a red banner: *Trust store customer
+  (`CUSTOMER_TRUSTED_CA_DIR`) is WEB server writable!* Fix: `chmod 0755` the
+  directory and `chmod 0644` the files. The same rule holds for the primed
+  bundles in `trusted-ca.d` (banner: *public (`TRUSTED_CA_DIR`)*), which the
+  entrypoint and the primer keep at `root:root`.
 - To **untrust** a root, remove its file.
 - No rebuild or container restart is needed: the directory is read each request.
 
@@ -828,10 +838,10 @@ untouched by a rebuild.
 |---------|-------|
 | Container exits immediately | `podman logs decode_cer`, most often the TLS cert/key are missing (section 4.3) |
 | "could not chown cache" warning | the cache volume is fine; only matters if downloads fail to write |
-| Internal certs not trusted | root PEM present in `customer-trusted-ca.d`, readable, and (SELinux) relabelled |
+| Internal certs not trusted | root PEM present in `customer-trusted-ca.d`, readable, and (SELinux) relabelled; no red banner *Trust store ... is WEB server writable!* on the page (if there is: `chmod 0755` the directory, `chmod 0644` the files) |
 | Download never runs | `PRIME_SCHEDULE` set? timezone? check `podman logs` for the schedule line |
 | Legacy PFX won't open | confirm `OPENSSL_VER=3` and the 3.5.9 CLI: `podman exec decode_cer /usr/local/openssl/bin/openssl version` |
-| JKS won't open | rebuild with `WITH_JAVA=1` |
+| JKS won't open | the page names the reason (wrong store password, not a JKS/JCEKS file). No JRE is needed; a `.p12` belongs in the PKCS#12 tab |
 
 ### 11.1 Read-only root filesystem and its probe
 

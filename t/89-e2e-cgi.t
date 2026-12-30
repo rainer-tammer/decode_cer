@@ -63,6 +63,7 @@ if ( -s "$dir/ed.pem" )
 }
 
 # POST a pasted certificate to the CGI and return the rendered HTML
+our $HEADERLESS = 0;      # 1: POST like a script, without an Origin header
 sub decode_pem
 {
     my ( $pem, %extra ) = @_;
@@ -74,6 +75,11 @@ sub decode_pem
     local $ENV{CONTENT_TYPE}      = 'application/x-www-form-urlencoded';
     local $ENV{CONTENT_LENGTH}    = length $body;
     local $ENV{GATEWAY_INTERFACE} = 'CGI/1.1';
+    # a browser names its origin with a form POST; a POST without it gets no
+    # revocation lookups (ALLOW_HEADERLESS_POST = 0, checked further down)
+    local $ENV{HTTP_HOST}   = 'certtool.acme.com';
+    local $ENV{HTTP_ORIGIN} = 'https://certtool.acme.com';
+    delete local $ENV{HTTP_ORIGIN} if $HEADERLESS;
     my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
     return scalar `$^X $inc \Q$script\E < \Q$dir\E/req.body 2>/dev/null`;
 }
@@ -132,20 +138,39 @@ like( decode_pem( $svr, p_purpose => 'codeSigning' ),
 SKIP: {
     system("$openssl req -x509 -newkey rsa:2048 -nodes -keyout $dir/rcp.key "
          . "-subj /CN=rcp.example -days 90 -out $dir/rcp.pem 2>/dev/null");
-    skip 'openssl could not build a recipient cert', 2 unless -s "$dir/rcp.pem";
+    skip 'openssl could not build a recipient cert', 3 unless -s "$dir/rcp.pem";
     system("echo hello | $openssl cms -encrypt -binary -aes-256-cbc -stream "
          . "-recip $dir/rcp.pem -outform PEM -out $dir/ber.p7e 2>/dev/null");
     my $ber = do { local $/; open my $f,'<',"$dir/ber.p7e" or last; <$f> };
-    skip 'openssl could not produce a BER CMS', 2 unless $ber && $ber =~ /BEGIN (?:PKCS7|CMS)/;
+    skip 'openssl could not produce a BER CMS', 3 unless $ber && $ber =~ /BEGIN (?:PKCS7|CMS)/;
     # confirm it really is indefinite-length BER (starts 30 80)
     ( my $b64 = $ber ) =~ s/-----[^\n]+-----|\s//g;
     my $der0 = substr( MIME::Base64::decode_base64($b64), 0, 2 );
-    skip 'fixture is not indefinite-length BER', 2 unless $der0 eq "\x30\x80";
+    skip 'fixture is not indefinite-length BER', 3 unless $der0 eq "\x30\x80";
     my $hc = decode_cms($ber);
     unlike( $hc, qr/does not look like a CMS/,
             'BER (indefinite-length) CMS is not rejected' );
     like( $hc, qr/EnvelopedData/,
           'BER CMS decodes to EnvelopedData via the openssl-normalisation fallback' );
+    unlike( $hc, qr/could not be listed/,
+            'an EnvelopedData is not asked for embedded certificates (no "could not be listed" line)' );
+}
+
+# --- a SignedData whose signer is named by its subject key identifier (SignedData
+# version 3, as code-signing and package signatures use it). OpenSSL's PKCS#7
+# reader cannot read such a message ("wrong tag ... PKCS7_ISSUER_AND_SERIAL");
+# the page reads the certificate set itself and lists it all the same.
+SKIP: {
+    skip 'no signer certificate', 4 unless -s "$dir/rcp.pem" && -s "$dir/rcp.key";
+    system("echo hello | $openssl cms -sign -binary -nodetach -keyid -signer $dir/rcp.pem "
+         . "-inkey $dir/rcp.key -outform PEM -out $dir/kid.p7m 2>/dev/null");
+    my $kid = do { local $/; open my $f,'<',"$dir/kid.p7m" or last; <$f> };
+    skip 'openssl could not sign with -keyid', 4 unless $kid && $kid =~ /BEGIN (?:PKCS7|CMS)/;
+    my $hk = decode_cms($kid);
+    like( $hk, qr/Subject key id/, 'CMS signed with -keyid: the signer is shown by its subject key identifier' );
+    like( $hk, qr/Embedded certificates \(1\)/, '... the certificate carried in the message is listed' );
+    like( $hk, qr/cert-index">Certificate #1/, '... and decoded' );
+    unlike( $hk, qr/could not be listed/, '... with no "could not be listed" line' );
 }
 
 SKIP: {
@@ -195,8 +220,13 @@ SKIP: {
     skip 'openssl could not build the test chain', 9 unless $chain =~ /(?:BEGIN CERTIFICATE.*){3}/s;
 
     # an installation WITHOUT a CA cache, trusting only the test root
+    # (a store is used only when the web server user cannot write it, so the
+    # root goes into a directory of its own that is then sealed)
+    mkdir "$dir/trust";
+    { open my $t, '>', "$dir/trust/r.pem" or die; print $t $slurp->("$dir/r.pem"); close $t; }
+    main::seal_trust("$dir/trust");
     open my $cf, '>', "$dir/e2e.cfg" or die;
-    print $cf "CA_CACHE =\nTRUST_CA = $dir/r.pem\n";
+    print $cf "CA_CACHE =\nTRUST_CA = $dir/trust/r.pem\n";
     close $cf;
     local $ENV{DECODE_CER_CFG} = "$dir/e2e.cfg";
 
@@ -212,13 +242,26 @@ SKIP: {
         like( $h, qr/serial number is 21 octets long/, 'lint: a 21-octet serial number is flagged (RFC 5280: 20)' );
     }
     SKIP: {
-        skip 'no Overall assessment rendered (no trust store available)', 4 unless $h =~ /Overall assessment/;
+        skip 'no Overall assessment rendered (no trust store available)', 7 unless $h =~ /Overall assessment/;
         my ($oa) = $h =~ /(Overall assessment.*?<\/table>)/s;
         unlike( $oa, qr/no revocation endpoint published/,
                 'revocation: an ldap:// CRL distribution point is a published endpoint' );
         like( $oa, qr/could not be determined/, 'revocation: ... whose status could not be determined here' );
         like( $oa, qr/not suitable/,  'overall: the failed purpose check is part of the verdict' );
         like( $oa, qr/NOT VALID/,     'overall: NOT VALID' );
+
+        # the same request from a script that names no origin: decoded, but
+        # without the revocation lookup, unless the installation allows it
+        my @form = ( p_trustseen => 1, p_validatetrust => 1, p_purpose => 'clientAuth',
+                     p_hostname => 'e2e.example', p_ocsp => 1 );
+        local $HEADERLESS = 1;
+        my $s = decode_pem( $chain, @form );
+        like( $s, qr/Overall assessment/, 'header-less POST: the chain is still decoded and assessed' );
+        my ($so) = $s =~ /(Overall assessment.*?<\/table>)/s;
+        unlike( $so, qr/could not be determined/, 'header-less POST: no revocation lookup was attempted' );
+        open my $af, '>>', "$dir/e2e.cfg" or die; print $af "ALLOW_HEADERLESS_POST = 1\n"; close $af;
+        ($so) = decode_pem( $chain, @form ) =~ /(Overall assessment.*?<\/table>)/s;
+        like( $so, qr/could not be determined/, 'ALLOW_HEADERLESS_POST = 1: the lookup is attempted again' );
     }
 }
 

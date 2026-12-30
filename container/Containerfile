@@ -19,10 +19,7 @@ ARG BASE_IMAGE=registry.access.redhat.com/ubi9/ubi:latest
 FROM ${BASE_IMAGE}
 
 ARG OPENSSL_VERSION=3.5.9
-# Install a JRE so JKS keystores can be read via keytool. On by default so the
-# JKS tab works out of the box; build with WITH_JAVA=0 to drop the JRE (JKS is
-# the only feature that needs it) and get a smaller image.
-ARG WITH_JAVA=1
+# No JRE: the tool reads and writes Java keystores (JKS / JCEKS) itself.
 
 LABEL org.opencontainers.image.title="decode_cer" \
       org.opencontainers.image.description="X.509 Certificate Toolbox (Perl CGI)" \
@@ -36,7 +33,6 @@ RUN dnf -y --setopt=install_weak_deps=0 install \
         perl perl-devel perl-core \
         zlib-devel ca-certificates \
         httpd mod_ssl \
- && if [ "${WITH_JAVA}" = "1" ]; then dnf -y install java-17-openjdk-headless; fi \
  && dnf clean all
 
 # NOTE: no system openssl-devel is installed. The base image already carries
@@ -140,7 +136,6 @@ COPY app/data/ssh_audit_db.txt     /opt/decode_cer/data/ssh_audit_db.txt
 COPY app/tools/gen_ssh_audit_db.pl /opt/decode_cer/bin/gen_ssh_audit_db.pl
 COPY app/prime_trust.pl        /opt/decode_cer/bin/prime_trust.pl
 COPY app/diag_cache.pl         /opt/decode_cer/bin/diag_cache.pl
-COPY app/jks_probe.pl          /opt/decode_cer/bin/jks_probe.pl
 
 RUN chmod 0755 /opt/decode_cer/cgi-bin/decode_cer.mpl /opt/decode_cer/bin/*.pl
 

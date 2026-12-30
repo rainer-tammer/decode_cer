@@ -7,36 +7,26 @@ use warnings;
 use Test::More;
 use FindBin;
 require "$FindBin::Bin/testlib.pl";
+main::load_decls( main::exec_decls() );
 
 my $dir = "$FindBin::Bin/..";
 my $src = do { local $/; open my $f, '<', "$dir/decode_cer.mpl" or die $!; <$f> };
 
-#--- F1: _alias_safe accepts real aliases, rejects option-looking ones ---------
-main::load_decls( 'sub _alias_safe', 'sub _jks_alias', 'sub _jks_keytool_err' );
+#--- F1: an alias from a keystore never reaches a command line ------------------
+# Up to 1.4.8 the alias was handed to Java's keytool as an argument, so an alias
+# beginning with "-" had to be refused (_alias_safe). The tool reads keystores
+# itself now: an alias is compared and printed, nothing is run with it.
+main::load_decls( 'sub _jks_alias' );
+unlike( $src, qr/\$KEYTOOL\b|\bkeytool_capture|_alias_safe/, 'no keytool call and no alias guard for one is left' );
+like( $src, qr/sub jks_extract_key \{[\s\S]{0,600}grep \{ \$_->\{kind\} eq 'key' && \$_->\{alias\} eq \$alias \}/,
+      'jks_extract_key finds the entry by comparing the alias' );
+like( $src, qr/<p class="jks-slot">Alias <code>\} \. esc\( \$ent->\{alias\} \)/, 'decode_jks prints an alias escaped' );
+like( $src, qr/\$conv = \{ error => "Alias '\$alias' is not a private-key entry/, '... and an alias in a message goes through esc() with the message' );
+like( $src, qr/\( \$conv->\{error_html\} \/\/ esc\( \$conv->\{error\} \) \)/, '... (the conversion error is escaped where it is printed)' );
 
-ok(  _alias_safe('serverkey'),        'plain alias ok' );
-ok(  _alias_safe('my.key_01'),        'dots/underscores/digits ok' );
-ok(  _alias_safe('host name @site-1'),'spaces/@/hyphen inside ok' );
-ok( !_alias_safe('-J-showversion'),   'leading - rejected (JVM option)' );
-ok( !_alias_safe('-XshowSettings'),   'leading - rejected (settings dump)' );
-ok( !_alias_safe(''),                 'empty rejected' );
-ok( !_alias_safe(undef),              'undef rejected' );
-ok( !_alias_safe('.hidden'),          'leading dot rejected' );
-
-#--- F1: _jks_alias (friendlyName) never starts with '-' -----------------------
-unlike( _jks_alias('-J-XshowSettings', ''), qr/^-/, 'friendlyName strips leading -' );
-is(     _jks_alias('normalalias', ''), 'normalalias',  'normal friendlyName unchanged' );
-
-#--- F1: keytool stderr is sanitised (no temp paths / JVM internals) ------------
-my $leaky = "Illegal option: /www/certcache/tmp/cvpw12ab.txt\njava.home = /usr/lib/jvm/x";
-my $clean = _jks_keytool_err( $leaky, 'keytool failed' );
-unlike( $clean, qr{/www/certcache|/usr/lib/jvm|cvpw}, 'temp paths / jvm home stripped' );
-
-#--- F1: the extraction path guards the alias before keytool -------------------
-like( $src, qr/sub jks_extract_key\b[\s\S]{0,500}unless _alias_safe\(\$alias\)/,
-      'jks_extract_key refuses an unsafe alias up front' );
-like( $src, qr/defined \$target && !_alias_safe\(\$target\)/,
-      'decode_jks refuses an unsafe resolved alias' );
+#--- F1: _jks_alias (the alias the tool writes) never starts with '-' ------------
+unlike( _jks_alias('-J-XshowSettings', ''), qr/^-/, 'an alias for a new keystore loses a leading -' );
+is(     _jks_alias('normalalias', ''), 'normalalias',  'a normal alias is unchanged' );
 
 #--- F3-OCSP: a verified signature is now required -----------------------------
 like( $src, qr/openssl_capture\(\s*\[ 'ocsp', '-respin'[\s\S]{0,200}my \$text/,

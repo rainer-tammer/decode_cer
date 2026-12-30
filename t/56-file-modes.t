@@ -17,7 +17,6 @@ my @exec = qw(
     decode_cer.mpl
     prime_trust.pl
     diag_cache.pl
-    jks_probe.pl
     crl_proxy_test.pl
     imageconvert.pl
     render-doc.pl

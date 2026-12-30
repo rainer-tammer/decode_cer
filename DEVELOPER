@@ -41,19 +41,26 @@ Design constraints that shape everything below:
 2. Distribution layout
 ======================
 
-    decode_cer.mpl       the entire web application (one file, ~16.8k lines)
+    decode_cer.mpl       the entire web application (one file, ~34k lines)
     prime_trust.pl       offline primer: fetch + verify reference data (cron)
     render-doc.pl        core-Perl Markdown -> HTML docs builder (make doc)
     imageconvert.pl      logo/base64 helper
     diag_cache.pl        cache diagnostics helper
+    crl_proxy_test.pl    fetch one CRL through a proxy (diagnosis)
     Makefile.PL          ExtUtils::MakeMaker; adds doc/, container*/ targets
     decode_cer.css       stylesheet (served, not inlined)
     js/                  bundled mermaid.min.js (docs diagrams; no CDN)
     fonts/               self-hosted web fonts
     help/                pre-rendered A3 PDF diagrams (make help-pdf)
+    data/                ssh_audit_db.txt, the SSH rating table
     decode_cer.cfg.sample   annotated config template
     t/                   test suite (prove); testlib.pl is the harness
-    tools/               gen-help-pdf.sh, gen-syntax-diagrams.py, build helpers
+    t/data/jks/          reference keystores written by Java's keytool, as data
+                         (read through t/jks-fixtures.pl; no test starts Java)
+    test-cert/           sample files to try the tools with (its own README)
+    tools/               gen-help-pdf.sh, gen-syntax-diagrams.py (docs);
+                         gen_ssh_audit_db.pl (SSH rating table, cron);
+                         gen_reference_keystore.pl (a new t/data/jks set)
     tools/syntax-cache/  committed railroad (CLI syntax) diagram SVGs
     container/           container build/run assets
     *.md / *.html / *    docs: Markdown source, rendered HTML, plain-text fallback
@@ -162,9 +169,9 @@ function lives and what it returns.
 ---------------------
 
 Every function of decode_cer.mpl and of the helper scripts (prime_trust.pl,
-render-doc.pl, tools/gen_ssh_audit_db.pl, diag_cache.pl, imageconvert.pl,
-jks_probe.pl, Makefile.PL) carries a header box directly in front of its
-definition:
+render-doc.pl, tools/gen_ssh_audit_db.pl, tools/gen_reference_keystore.pl,
+diag_cache.pl, imageconvert.pl, Makefile.PL) carries a header box directly in
+front of its definition:
 
     #------------------------------------------------------------------------------#
     # function name: _parse_menu()                                                 #
@@ -222,10 +229,10 @@ complete licence text.
     $SMTP_* set, and so on).
   - Capability flags probed at startup: $HAVE_PK (CryptX), $HAVE_CRL
     (Crypt::X509::CRL), $HAVE_PKCS12, $HAVE_JSON, $HAVE_OPENSSL and
-    $OPENSSL_VER, $HAVE_KEYTOOL, $HAVE_PDF (PDF::API2, for the PDF report
-    export). Features gate on these so a missing dependency hides a tool instead
-    of crashing it. The SSH Key-tools add two lazy probes used only when
-    $ENABLE_SSH_KEY is set — _ssh_have() (the CryptX key classes +
+    $OPENSSL_VER, $HAVE_JKS (Java keystores, CryptX), $HAVE_PDF (PDF::API2, for
+    the PDF report export). Features gate on these so a missing dependency hides
+    a tool instead of crashing it. The SSH Key-tools add two lazy probes used
+    only when $ENABLE_SSH_KEY is set — _ssh_have() (the CryptX key classes +
     Crypt::Mode::CBC/Crypt::Mac::HMAC/Crypt::PRNG) and _ssh_have_argon2()
     (Crypt::Argon2, required for PuTTY PPK v3 encryption; without it an
     encrypted v3 request degrades to v2). Both are memoised ($_SSH_HAVE,
@@ -326,7 +333,18 @@ last. The relevant functions:
 
 - ca_cache_harvest / ca_cache_list: every CA certificate seen (in input or the
   on-disk cache) is harvested into $CA_CACHE so later requests can complete
-  chains. Harvesting is gated on verified signatures.
+  chains. Harvesting is gated on verified signatures. ca_cache_list reads the
+  directory once per request (@CA_CACHE_CERTS, $CA_CACHE_LOADED). A certificate
+  that ca_cache_harvest stores after that joins the list of the running request
+  (K13): AIA looks for an issuer, which reads the list, then fetches and stores
+  it, and the same page has to build its chain with it. The list mirrors the
+  directory: nothing joins it that was not stored (no write permission for the
+  request, cache full), and no expired certificate.
+- cache_completion_ders / order_cert_pairs: the certificates that complete a
+  chain come as [ $der, $cached, $aia ]; the third element says "fetched via AIA
+  in this request". order_cert_pairs keeps all three, and the callers hand them
+  to decode_one ($cached, $from_aia), so the certificate box and the chain view
+  show the same origin.
 - find_issuer_candidates / find_issuer_der: given a certificate, find candidate
   issuers by AKI=SKI or issuer-DN = subject-DN, across the input, the CA cache,
   and the trust and customer stores.
@@ -374,6 +392,14 @@ silently change existing verdicts).
 - %AIA_FETCHED, $AIA_FETCH_COUNT, $REQ_DEADLINE, $REQ_BUDGET: the network
   budget. _req_over_budget stops slow network work (cold large-CRL fetch, AIA,
   OCSP) from blowing the request time limit.
+- %CERT_SIG_WHY, %CRL_WHY, %AIA_WHY: why a check did not run or a lookup gave
+  nothing, for the page of this request. Keys: the fingerprint pair of child and
+  issuer, the CRL address, the fingerprint of the certificate whose issuer is
+  missing. Plain strings; emptied at the start of every request together with
+  %CERT_SIGNED_MEMO. A memo hit in cert_signed_by keeps its reason, because both
+  live for the same request.
+- $JKS_LIST_BUDGET is no request state but a fixed limit (4,000,000 JCEKS
+  iterations for one "List entries" request). It is not a configuration key.
 
 7. Subsystems and their entry points
 ====================================
@@ -404,8 +430,11 @@ silently change existing verdicts).
   Entry point(s): decode_crl
 
   Area: Chain build
-  Entry point(s): resolve_chain, ca_cache_, find_issuer_, cert_signed_by
-  Notes: section 6.2
+  Entry point(s): resolve_chain, ca_cache_, find_issuer_, cert_signed_by,
+		  cert_signed_by_openssl, cert_sig_unchecked; issuer fetch:
+		  aia_fetch_chain, _aia_fetch_one, _aia_note
+  Notes: section 6.2; cert_signed_by_openssl returns ( $ok, $why ),
+	 _aia_fetch_one returns ( $why, @certs )
 
   Area: Path validation
   Entry point(s): rfc5280_validate
@@ -422,7 +451,10 @@ silently change existing verdicts).
 
   Area: Revocation (CRL)
   Entry point(s): crl_get, crl_status, _crl_load, _crl_verify, _crl_to_index
-  Notes: cached serial index; signature-verified
+  Notes: cached serial index; signature-verified; crl_get answers an index, or
+	 TOOBIG / BLOCKED / UNVERIFIED / nothing, and leaves the cause in
+	 %CRL_WHY; crl_status tries the next distribution point after BLOCKED or
+	 nothing and names every cause; _crl_verify returns ( $ok, $why )
 
   Area: CRL URL manifest
   Entry point(s): _crl_manifest_add, crl_urls_of
@@ -445,14 +477,58 @@ silently change existing verdicts).
 	 store's anchor are judged too ({rev_ca}), NOT VALID when every deciding
 	 store's path holds a revoked CA, a caution when only some do
 
+  Area: Trust store safety
+  Entry point(s): _trust_path_safe, _web_writable, _trust_store_candidates,
+		  trust_store_problems, trust_unsafe_banner
+  Notes: a store the web server user can write (directory or a file read from
+	 it) is not loaded; %TRUST_UNSAFE holds the refused kinds for the
+	 request and page_head prints the banner on every page
+
+  Area: Child processes
+  Entry point(s): openssl_exec, _exec_limit, _exec_timed_out
+  Notes: openssl is the only program run for key files; every run has a time
+	 limit (EXEC_TIMEOUT, or the caller's longer one); exit code -2 =
+	 stopped at the limit
+
+  Area: Key-derivation cost
+  Entry point(s): _kdf_cost_problem, _kdf_costs, _p12_mac_iterations,
+		  _ppk_cost_problem, _ber_hdr / _ber_end / _ber_uint;
+		  _kdf_refusal_reason, _kdf_refusal_parts, _kdf_refusal_html,
+		  _kdf_refusal_text, _kdf_or_esc, _num_grp
+  Notes: reads the iteration count or memory a key file asks for, without the
+	 password, and refuses above the limits before anything is derived; the
+	 refusal sentence is turned into the full message (what happened, what
+	 the number means, what to do) as HTML or as text
+
+  Area: Lookup pinning
+  Entry point(s): _pin_request, _pin_sock_opts, _pinned
+  Notes: direct route only: http by URL rewrite, https at the socket
+
+  Area: Temp directory
+  Entry point(s): conv_tmp_dir, conv_tmp_banner, conv_tmp_reap
+  Notes: CONV_TMP is used only when it can be examined, is ours and is not
+	 group- / world-writable; otherwise a private fallback, with the reason
+	 in $CONV_TMP_PROBLEM, one error-log line per worker and a banner on
+	 every page (page_head)
+
+  Area: PDF export
+  Entry point(s): emit_pdf_report_button, pdf_export_form, pdf_report_download
+  Notes: the report is stored as a bundle; the page carries a POST form with the
+	 token, never a URL; pdf_report_download serves a POST only
+
   Area: CT / SCT
   Entry point(s): _sct_entries, _sct_verify, _sct_badge, _ct_logs,
 		  ct_policy_verdict, _ct_policy_badge
   Notes: display only; section 9
 
   Area: CMS / PKCS#7
-  Entry point(s): cms_summary, _cms_*, cms_decode_page
-  Notes: BER -> DER fallback via openssl cms -cmsout
+  Entry point(s): cms_summary, _cms_*, cms_decode_page; certificates:
+		  _cms_cert_ders, _cms_embedded_certs
+  Notes: BER -> DER fallback via openssl cms -cmsout; the certificate set of a
+	 SignedData is read from the structure (_cms_cert_ders: a list, [] for
+	 none, undef when it cannot walk the message), openssl pkcs7
+	 -print_certs only as the fallback, and no other content type is asked
+	 for certificates
 
   Area: Cisco config extractor
   Entry point(s): _cisco_extract_certs, _cisco_to_pem, _form_cisco
@@ -479,10 +555,28 @@ silently change existing verdicts).
   Notes: HTTPS only; Crypt::OpenSSL::PKCS12 + openssl
 
   Area: Java KeyStore
-  Entry point(s): decode_jks, jks_list, jks_extract_key, _jks_engine,
-		  _jks_parse, _jks_build, make_jks_perl
-  Notes: HTTPS only; two engines selectable per request: the built-in pure-Perl
-	 one (CryptX, no Java) and the keytool bridge
+  Entry point(s): decode_jks, jks_list, jks_extract_key, make_jks, _jks_scan,
+		  _jks_mac_ok, _jks_open_key, _jks_key_cost, _jks_parse,
+		  _jks_build, _jks_pkcs8, _jks_skip_sealed, _jks_pw_units
+  Notes: HTTPS only; read and written by the tool itself (CryptX), in memory, no
+	 Java and no temp file; structure first, store password second, a key
+	 only on demand; RSA, EC and DSA keys; JCEKS secret-key entries are
+	 stepped over and listed
+
+  Area: Java KeyStore: List entries
+  Entry point(s): jks_list_request, jks_inventory, _jks_cert_brief,
+		  _jks_pw_text, _jks_list_table, _json_ascii, _jks_list_script,
+		  _form_jks
+  Notes: the button p_jkslist: JSON for the page script (p_jkslist=json), else a
+	 bare page for the inline frame; password state per key within
+	 $JKS_LIST_BUDGET; no key material in the answer, nothing stored
+
+  Area: Failure reasons
+  Entry point(s): _fetch_fail_reason, _conn_failed, cert_sig_unchecked,
+		  _aia_note, %CERT_SIG_WHY, %CRL_WHY, %AIA_WHY
+  Notes: why a check did not run or a lookup gave nothing, per request; the
+	 pages say "not checked: reason" in place of a negative, and name host
+	 and cause of a failed lookup
 
   Area: Key conversion
   Entry point(s): conversion_panel, key_convert_file, key_to_pkcs8,
@@ -711,11 +805,91 @@ Output is assembled as HTML strings, not through a template engine.
   url_is_safe / _ip_is_blocked / _pin_request and the routing in route_for_host
   / safe_lwp_get_routed. Internal address ranges are blocked unless the host is
   explicitly in $LOCAL_NETWORK. Do not add a raw LWP call; route through these.
+  On the direct route the request goes to the address url_is_safe returned:
+  _pin_request rewrites an http URL to it (name in Host), and for https _pinned
+  runs the request with the socket options of _pin_sock_opts (PeerAddr,
+  SSL_hostname, SSL_verifycn_name: all three, or SNI and the certificate check
+  go wrong) appended to @LWP::Protocol::http::EXTRA_SOCK_OPTS. A new LWP call
+  has to be wrapped in _pinned as well. t/119-https-pin.t proves the pin on the
+  installed modules against a local TLS server.
 - Same-origin write gate. State-changing actions (downloads that write temp
   files, mail) check $REQ_WRITE_OK, set by _same_origin_post, so a cross-origin
   POST cannot trigger them. The verdict comes from Sec-Fetch-Site (only
   same-origin passes), else from the Origin host, else from the Referer host; a
-  POST with none of the three (a script) passes.
+  POST with none of the three (a script) passes only when $ALLOW_HEADERLESS_POST
+  is set. End-to-end tests therefore send HTTP_ORIGIN and HTTP_HOST, as a
+  browser would.
+- Trust stores must not be web-writable. _trust_path_safe decides whether a
+  store may be loaded: the directory and every file read from it are checked
+  with _web_writable (group- or world-writable, or owned by the effective user
+  with the owner write bit). A refused store is recorded in %TRUST_UNSAFE for
+  the request; trust_store_problems runs the same checks for every configured
+  store without parsing anything, and page_head prints trust_unsafe_banner on
+  every page. There is no override. Tests build their stores in a directory of
+  their own and call seal_trust (testlib) on it, because the user running the
+  tests is "the web server user" there.
+- Child processes have a time limit. openssl_exec sets alarm in the child before
+  exec (the timer survives exec; the signal is unblocked and set to its default
+  action first, both are inherited). openssl is the only program the tool
+  executes (t/120 asserts it). A stopped run returns exit code -2
+  (_exec_timed_out); do not retry such a run with other options and do not fall
+  back to an in-process reader (_pfx_extract_cli returns a third value for
+  that). A step that is slow by nature passes { timeout => N }.
+- A keystore is read in three steps, and only as far as needed (K11). _jks_scan
+  reads the structure and derives nothing. _jks_mac_ok checks the store
+  password; with a wrong one nothing else happens. _jks_open_key opens ONE key.
+  The import (jks_extract_key) opens the key that was asked for; the list
+  (jks_inventory) tests passwords within $JKS_LIST_BUDGET JCEKS iterations per
+  request. _jks_parse (scan, store check, keys within a budget) is for tests and
+  tools; no page path calls it (t/125 asserts that). Never add a loop that opens
+  every key of an uploaded keystore: the file states the cost of each one.
+- A check that did not run is not a negative result. cert_signed_by answers 0
+  when nothing was proven, and keeps the reason in %CERT_SIG_WHY when the check
+  did not run (OpenSSL failed or timed out, unknown algorithm). Code that is
+  about to print a negative ("does NOT verify", "was not issued by") asks
+  cert_sig_unchecked first. The same for _crl_verify, which returns ( $ok, $why
+  ). A failed lookup records its cause (%CRL_WHY per URL, %AIA_WHY per
+  certificate) through _fetch_fail_reason, which answers in fixed phrases and
+  passes nothing from a server on except a reduced HTTP status text, and no
+  resolved address. A request the SSRF guard did not send is told by its cause
+  as well: a name that does not resolve is not called "blocked".
+- Java keystores are handled in the web process. _jks_scan reads JKS and JCEKS,
+  _jks_build writes them; nothing is executed and nothing is written to disk
+  (decode_jks, make_jks). An alias is only compared and printed (escaped), so it
+  may contain anything. Passwords become UTF-16 code units the way Java sees
+  them (_jks_pw_units: UTF-8 in, surrogate pairs out). A JCEKS secret-key entry
+  is a Java-serialised object without a length; _jks_skip_sealed follows the
+  object stream to find the next entry and builds no object. make_jks applies
+  Java's password rules (6 characters; JCEKS printable ASCII only), because a
+  store that breaks them cannot be opened by Java (6 characters is keytool's
+  minimum for a new password, not Java's; reading has no minimum). No test
+  starts Java. Java is the reference as data: t/data/jks/<set>.fix holds
+  keystores that keytool wrote, one set per Java, read through t/jks-fixtures.pl
+  (jks_fixture_sets, jks_fixture). A set is made with
+  tools/gen_reference_keystore.pl --run on a host that has Java; it checks every
+  store it writes itself (magic and integrity value, computed in Perl) and
+  leaves out what that Java cannot write. Tests loop over the sets and take what
+  a set holds.
+- EC private keys leave with the named curve. key_traditional asks CryptX for
+  private_short; the plain private form writes the curve's full parameters,
+  which Java and Windows refuse. Every key download starts from key_traditional,
+  so there is one place to keep right.
+- Key derivation is checked before it runs. A password-protected key states its
+  own cost. _kdf_cost_problem reads it from the DER / BER without the password
+  (_kdf_costs: every PBES1, PKCS#12-PBE, PBKDF2 and scrypt parameter block;
+  _p12_mac_iterations: the PKCS#12 integrity check) and returns a refusal
+  sentence above the limits ($KDF_MAX_ITER and friends). Call it before anything
+  that derives in the web process: decode_key, load_pk, _ssh_load_any,
+  decode_pfx, pfx_components. The PuTTY v3 and the JCEKS reader have their own
+  checks (_ppk_cost_problem, $JKS_MAX_ITER). A page does not print the bare
+  sentence: it hands it to _kdf_refusal_html (error box or banner, optional lead
+  such as "Private key #1 was not opened.") or _kdf_refusal_text (a note, a
+  text-only error); both take their content from _kdf_refusal_parts, which
+  recognises the kind of file by the start of the sentence. A caller that
+  receives an error text from below asks _kdf_refusal_reason whether it is a
+  refusal. Numbers in these sentences carry thousands separators (_num_grp).
+  Tests that load one of these routines pull the dependencies with
+  main::kdf_decls(), tests that load a process runner with main::exec_decls().
 - Splitting text is one forward pass. A request may carry megabytes of text, so
   never restart a BEGIN.?END pattern at every BEGIN (m//g with a lazy
   quantifier, or a s/BEGIN.?END// loop) and never write ^\s under /m: on a flood
@@ -726,6 +900,10 @@ Output is assembled as HTML strings, not through a template engine.
   goes into the CryptX key classes (load_pk, _ssh_load_any: one key is under 32
   KiB), and cap the number of items a page decodes. t/112-input-scaling.t runs
   each splitter on 300 KB of such text.
+- Tokens never go into a URL. A bundle token (key download, PDF report) is a
+  bearer secret for its lifetime. Put it into a hidden field of a POST form
+  (cv_token, pdf), never into a link: a URL ends up in the access log and in the
+  browser history. pdf_report_download refuses a GET for that reason.
 - HTTPS-only tools. Key decode, PFX, JKS and key conversion are gated on
   is_https, because they handle private keys. The tiles for them disappear on
   plain HTTP.
@@ -828,9 +1006,9 @@ needs into the test's own package:
 - load_decls('sub a', '%B', ...) evals the named declarations into the caller's
   package under no strict 'vars', so a helper can reference tool globals it does
   not itself declare.
-- find_openssl / find_keytool resolve the external binaries for tests that shell
-  out, honouring DECODE_CER_OPENSSL / DECODE_CER_KEYTOOL and preferring the
-  private /usr/local/openssl 3.x build ahead of an old system openssl.
+- find_openssl resolves the openssl binary for tests that shell out, honouring
+  DECODE_CER_OPENSSL and preferring the private /usr/local/openssl 3.x build
+  ahead of an old system openssl.
 
 The practical consequence: keep top-level subs and our %TABLE declarations in
 the column-0-closing-brace form, or you cannot unit-test them and you may break
@@ -968,26 +1146,34 @@ Trust, chains, hygiene & RFC 5280
 	  test reads its msg field through a local _distrust_msg wrapper)
 
   File: 10-truststore
-  Covers: trust_stores() available-store registry
+  Covers: trust_stores() available-store registry; a store whose directory or
+	  bundle file the web server user can write is refused
+	  (_trust_path_safe, _web_writable) and reported by
+	  trust_store_problems(), per kind (public / configured)
 
   File: 13-chrome-distrust
   Covers: primed chrome_distrust.tsv overrides the curated distrust date
 
   File: 14-trust-table
-  Covers: trust_section() per-leaf TRUSTED/UNTRUSTED table across stores; each
-	  row says where its store ends the chain and which cross-certificate it
-	  ignores; the distrust notes come from the stores that trust the
-	  certificate, a supplied chain that only a non-trusting store walked
-	  gets the cross-certificate caution, and the notes and "Chain ends at"
-	  texts reach the PDF report; a revoked issuing CA on a store path is
-	  recorded for the Overall assessment and explained under the table; the
-	  legend names every path check and the EXPIRED / NOT YET VALID rows
+  Covers: trust_section() per-leaf TRUSTED/UNTRUSTED table across stores; the
+	  line under the heading that says what the table is (store membership)
+	  and where the rest is judged; each row says where its store ends the
+	  chain and which cross-certificate it ignores; the distrust notes come
+	  from the stores that trust the certificate, a supplied chain that only
+	  a non-trusting store walked gets the cross-certificate caution, and
+	  the notes and "Chain ends at" texts reach the PDF report; a revoked
+	  issuing CA on a store path is recorded for the Overall assessment and
+	  explained under the table; the legend names every path check and the
+	  EXPIRED / NOT YET VALID rows
 
   File: 15-ca-detect
   Covers: _bc_is_ca() CA detection from the basicConstraints DER
 
   File: 16-customer-store
-  Covers: $CUSTOMER_TRUSTED_CA_DIR as trust store + chain-completion source
+  Covers: $CUSTOMER_TRUSTED_CA_DIR as trust store + chain-completion source; one
+	  writable certificate file takes the whole customer store out, a
+	  writable file the store never reads does not; public and customer are
+	  both reported
 
   File: 21-missing-intermediate
   Covers: _missing_intermediates() flags non-self-signed backfilled certs
@@ -1067,7 +1253,10 @@ Online check, TLS & network
 	  _staple_verify()
 
   File: 36-ssrf-pin
-  Covers: _pin_request() DNS-rebinding SSRF pin; token RNG fails closed
+  Covers: _pin_request() DNS-rebinding SSRF pin for http; _pin_sock_opts() /
+	  _pinned() for https (address, SNI and certificate name; IPv6 in
+	  brackets; nothing left in the socket options afterwards); token RNG
+	  fails closed
 
   File: 40-sclient-trace
   Covers: _parse_sclient_trace() ClientHello groups + sig algs (first hello);
@@ -1080,13 +1269,20 @@ Online check, TLS & network
   Covers: opt-in TLS protocol/cipher enumeration (spec, OPENSSL_CONF, HTML)
 
   File: 62-aia
-  Covers: AIA parsing (OCSP / caIssuers URLs; a cert or a .p7c bundle)
+  Covers: AIA parsing (OCSP / caIssuers URLs; a cert or a .p7c bundle); K13:
+	  with a stand-in for the fetch, a fetched issuer is stored, completes
+	  the chain of the same request and keeps its "fetched via AIA" mark
+	  through order_cert_pairs to decode_one; the request list mirrors the
+	  cache directory (not same-origin, cache full, expired: not added)
 
   File: 65-timing
   Covers: revocation / online timing line emitted once
 
   File: 76-proxy-fallback
-  Covers: proxy override + CRL/AIA proxy<->direct connection fallback
+  Covers: proxy override + CRL/AIA proxy<->direct connection fallback;
+	  _conn_failed on LWP before and after 6.45 (the overwritten
+	  Client-Warning), and against the installed LWP with a refused port and
+	  a server that answers 500, 302 and 200
 
   File: 83-cipher-rating
   Covers: cipher-suite rating against the Mozilla SST profiles
@@ -1100,16 +1296,33 @@ Online check, TLS & network
 Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 
   File: 05-jks
-  Covers: JKS generation helpers (alias sanitise, availability/password guards)
+  Covers: keystore generation helpers: the alias the tool writes; make_jks
+	  guards (CryptX missing, password shorter than 6 characters for a new
+	  keystore, JCEKS with a non-ASCII or control character); no keytool
+	  path, engine switch or engine tick left in the program; no test looks
+	  for a keytool or starts one
 
   File: 18-jks-import
-  Covers: JKS/JCEKS import bridge (detect, list, extract a key by alias)
+  Covers: reading a JKS that the real keytool wrote, for every reference set
+	  (kt_two.jks): magic detection, jks_list with the store password alone
+	  (two keys under different key passwords plus a trusted certificate,
+	  grouped per alias), jks_extract_key by alias with its own key password
+	  and the right key for each certificate, wrong store and key password
 
   File: 98-jks
-  Covers: Pure-Perl JKS/JCEKS codec (CryptX only): build and parse both formats,
-	  key-protection round-trips, _jks_list_perl / _jks_extract_key_perl,
-	  wrong key password, wrong store password (store MAC), non-keystore
-	  input; a keytool interop block runs only where keytool is on PATH
+  Covers: JKS/JCEKS codec (CryptX only): build and parse both formats,
+	  key-protection round-trips, jks_list / jks_extract_key, wrong key
+	  password, wrong store password (store MAC), non-keystore input;
+	  passwords as UTF-16 code units (_jks_pw_units: UTF-8, euro sign,
+	  surrogate pair); for every reference set under t/data/jks: RSA, EC and
+	  DSA keys in JKS and JCEKS open, belong to their certificate, and the
+	  writer stores the key byte for byte as Java does (RSA, DSA) or with
+	  the same curve name and scalar (EC); non-ASCII store and key password;
+	  a JCEKS with secret-key entries (_jks_skip_sealed, refusals for
+	  cut-off or foreign data, entry type 3 in a JKS); DSA keys as PKCS#8;
+	  make_jks password rules; reading has no minimum password length; an
+	  alias with any characters; a key above the cost limit comes back as a
+	  refusal
 
   File: 27-pfx-components
   Covers: pfx_components() passes DER only to new_from_string
@@ -1124,7 +1337,11 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
   Covers: opt-in CSR mail composer (config, SMTP, validation, multipart, log)
 
   File: 60-cms
-  Covers: CMS / PKCS#7 decoding (cms_summary) + signing-time formatter
+  Covers: CMS / PKCS#7 decoding (cms_summary) + signing-time formatter; the
+	  names of the two authenticated content types; _cms_cert_ders: the
+	  certificate of a message for both signer identifier forms (issuer and
+	  serial, key identifier), detached, without certificates, cut off,
+	  another content type, absurd lengths
 
   File: 66-cms-payload
   Covers: CMS signed-content payload: content-type sniff + extraction
@@ -1193,6 +1410,86 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 	  blank elsewhere, and text inside a code span; the README
 	  $VALIDITY_PERIODE row uses it and matches the default in the code
 
+  File: 118-trust-writable
+  Covers: end-to-end: a trust store the web server user can write is not used
+	  and every page (start page, tools, ?config, result) carries the banner
+	  naming it: public, customer, or both; a writable certificate file is
+	  enough; sealed again, the banner is gone
+
+  File: 119-https-pin
+  Covers: the https pin on the installed LWP / IO::Socket::SSL: safe_lwp_get on
+	  the direct route reaches a TLS server started on the loopback address
+	  although the URL's name (.invalid) cannot resolve, the server receives
+	  the name as SNI, a URL for a name the certificate does not cover is
+	  refused and counts as a connection failure on every LWP
+	  (_conn_failed); the OCSP POST; IPv6 where the host has it
+
+  File: 120-exec-timeout
+  Covers: EXEC_TIMEOUT and _exec_limit; openssl_exec stops a program that runs
+	  past the limit (exit code -2, "timed out after N s"); no -legacy retry
+	  and no in-process reader after a timed-out PKCS#12; a signal death is
+	  a failure; openssl is the only program the tool executes (no keytool
+	  runner is left); the real openssl is stopped as well
+
+  File: 121-kdf-cost
+  Covers: key-derivation cost limits: _kdf_costs on crafted DER and BER
+	  (indefinite lengths, long length forms, salt in pieces) and on files
+	  written by OpenSSL (PBES2, PBE-SHA1-3DES, scrypt, PKCS#12);
+	  _p12_mac_iterations; _kdf_cost_problem at and above each limit;
+	  load_pk, the PuTTY v3 and the JCEKS reader refuse before deriving; end
+	  to end, the key decoder, the PKCS#12 upload and the SSH key decoder
+	  name the value and the limit at once; the full message: _num_grp,
+	  _kdf_refusal_reason for every kind of file, _kdf_refusal_parts
+	  (private key, PKCS#12 with its two commands, scrypt, PuTTY, JCEKS),
+	  the HTML and the text form; the CSR generator refuses an existing key
+	  above the limit
+
+  File: 122-conv-tmp-fallback
+  Covers: conv_tmp_dir(): a CONV_TMP that cannot be examined (missing and not
+	  creatable), is a file, belongs to another user or is group- /
+	  world-writable falls back to a private directory under the system temp
+	  directory; the reason is kept for the request, logged once per worker
+	  and shown by conv_tmp_banner(); a planted fallback directory is not
+	  used; end to end the page is complete and carries the banner
+
+  File: 123-ec-named-curve
+  Covers: K9: key_traditional writes an EC key with the OID of its curve (P-256,
+	  P-384, P-521, secp256k1, brainpoolP256r1), never with explicit
+	  parameters; RSA and Ed25519 unchanged; a curve without a name keeps
+	  the full form; the SSH key tools follow the same rule; with openssl:
+	  the key and its PKCS#8 form are named-curve keys
+
+  File: 124-keystore-page
+  Covers: the Java KeyStore pages through the tool, without Java: listing, key
+	  extraction, wrong store and key password, no engine tick, nothing
+	  written to the temp directory; an alias with a leading dash, blanks
+	  and an umlaut; a JCEKS with a secret-key entry (listed, named, left
+	  alone); a key above the cost limit with the full explanation; "Build
+	  keystore" as JKS and JCEKS read back, the password rules, and every EC
+	  key download with the named curve
+
+  File: 125-jks-list
+  Covers: K11 and "List entries": _jks_scan derives nothing, a wrong store
+	  password ends the request before any key is tried, the import opens
+	  one key (derivations are counted, not timed); the work budget
+	  ($JKS_LIST_BUDGET, _jks_key_cost); jks_inventory: the password state
+	  of every key (store, given, own, untested, refused), kinds and the
+	  certificate summary for RSA, EC and DSA; _json_ascii; through the
+	  tool: the JSON answer, an alias with markup and quotes, the errors,
+	  plain HTTP, the page for the inline frame and its policy, six keys at
+	  the iteration limit; the form: button, frame, the script with the page
+	  nonce that builds elements from text only
+
+  File: 126-failure-messages
+  Covers: what is said when a program run or a lookup fails: the signature check
+	  through OpenSSL has three outcomes (verified, wrong, not run) and the
+	  chain view and the OCSP decoder say "not checked" for the third;
+	  _fetch_fail_reason for every cause, also in the LWP < 6.45 shape; the
+	  CRL status line per distribution point, for LDAP addresses, for the
+	  time budget, for a signature check that did not finish; _crl_verify;
+	  the DH check and the CMS helper step after a time-out; the issuer
+	  fetch and the PKCS#12 reader hand their reason on
+
   File: 108-openpgp
   Covers: OpenPGP keys & signatures against the public-key fixtures in
 	  t/data/openpgp/ (signature samples from GnuPG and OpenPGP.js in
@@ -1206,7 +1503,9 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 	  bad armour checksum, a truncated file, secret-key refusal, the key /
 	  packet / self-signature-check limits that follow from
 	  PGP_MAX_KEY_COUNT, the decoder hint, the HTML renderer and the PDF
-	  report
+	  report; the assessment lists one verdict per line on the page and in
+	  the PDF report, where the verdict word is coloured by its state
+	  (_pgp_dim_parts)
 
 UI, page structure & tiles
 
@@ -1256,7 +1555,8 @@ Security hardening & DoS
 	  labels off, no node class named root (F-03)
 
   File: 45-security-stage1
-  Covers: stage 1 (alias injection, OCSP auth, trust cache, temp reaper)
+  Covers: stage 1 (no alias reaches a command line: no keytool call left, alias
+	  compared and escaped; OCSP auth, trust cache, temp reaper)
 
   File: 47-security-stage2
   Covers: stage 2 (trust-chain hardening, CRL authentication)
@@ -1265,10 +1565,15 @@ Security hardening & DoS
   Covers: stage 3 (DoS, SSRF)
 
   File: 49-security-stage4
-  Covers: stage 4 (CA-cache poisoning/CSRF, Storable thaw, HTTPS-only keystore)
+  Covers: stage 4 (CA-cache poisoning/CSRF, Storable thaw, HTTPS-only keystore);
+	  _same_origin_post including the header-less POST and
+	  ALLOW_HEADERLESS_POST
 
   File: 51-prime-hardening
-  Covers: prime_trust.pl write_file symlink defence (N1)
+  Covers: prime_trust.pl write_file symlink defence (N1); only the CA-cache
+	  write is handed to the web user, files for the trust directory stay
+	  with root, and trust_owner_repair hands existing trust files back to
+	  root without following a link (ownership checks run as root only)
 
   File: 53-security-reaudit
   Covers: 1.0.5 re-audit fixes (F3/F4/F5/F7/L1/L4)
@@ -1284,7 +1589,8 @@ Security hardening & DoS
 
   File: 73-tmpdir-cache
   Covers: conv_tmp_dir owner/mode checks; no false "verified" cache claim
-	  (S6/S7)
+	  (S6/S7); keystores never touch the temp directory (decode_jks,
+	  make_jks)
 
 Validity, email & end-to-end
 
@@ -1295,10 +1601,17 @@ Validity, email & end-to-end
   Covers: prime_trust.pl --email config fallback (_merge_smtp_cfg)
 
   File: 89-e2e-cgi
-  Covers: end-to-end: run the real CGI with a pasted cert, assert the HTML
+  Covers: end-to-end: run the real CGI with a pasted cert, assert the HTML; a
+	  header-less POST is decoded without the revocation lookup unless
+	  ALLOW_HEADERLESS_POST = 1; CMS: a BER message, an EnvelopedData
+	  without a "could not be listed" line, a SignedData signed with -keyid
+	  whose certificate is listed
 
   File: 96-pdf-report
-  Covers: end-to-end PDF report export (cert_fields -> report_pdf -> ?pdf=)
+  Covers: end-to-end PDF report export (cert_fields -> report_pdf -> POST of the
+	  token); Export PDF is a POST form with the token in a hidden field,
+	  the page holds no URL with the token, and a GET with ?pdf=<token> is
+	  not served
 
   File: 97-sshkey
   Covers: SSH Key-tools engine: generate/convert/decode

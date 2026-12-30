@@ -255,6 +255,27 @@ textarea.csr-key{min-height:7em;margin-top:0.4em;}
      border-radius:4px;padding:0.55em 0.8em;font-size:0.95em;margin:1em 0;}
 .cert-error{color:var(--color-danger-text);background:var(--color-danger-bg);border:1px solid var(--color-danger-border);
      border-radius:4px;padding:0.55em 0.8em;font-size:0.95em;margin:1em 0;}
+/* Java KeyStore form: "List entries" (the list under the form, the inline
+   frame used without script, and the hint beside the key password field) */
+.jks-list{margin:0.9em 0 0;}
+.jks-list-head{margin:0 0 0.4em;}
+table.jks-entries{border-collapse:collapse;width:100%;background:#fff;font-size:0.93em;}
+table.jks-entries th,table.jks-entries td{border:1px solid var(--color-border);padding:0.3em 0.55em;text-align:left;vertical-align:top;}
+table.jks-entries th{background:#eaecef;color:var(--color-label);font-weight:600;white-space:nowrap;}
+table.jks-entries tr.jks-row--cert td,table.jks-entries tr.jks-row--secret td{color:var(--color-muted);}
+.jks-kp-hint{font-size:0.9em;color:var(--color-muted);margin:0.25em 0 0;}
+.jks-kp-hint:empty{display:none;}
+.jks-pw--store,.jks-pw--given,.jks-kp-hint--ok{color:var(--color-success);}
+.jks-pw--own,.jks-kp-hint--need{color:var(--color-warn);}
+.jks-pw--refused{color:var(--color-danger);}
+.jks-alias-select{max-width:100%;}
+.jks-list-frame{display:block;width:100%;height:19em;margin:0.9em 0 0;border:1px solid var(--color-border);border-radius:4px;background:#fff;}
+body.jks-frame{margin:0.6em 0.8em;background:#fff;}
+input.pw-input:disabled{background:#eef0f2;color:var(--color-faint);cursor:not-allowed;}
+/* explanation list inside an error box or banner (a key file refused for its cost) */
+.kdf-help{margin:0.45em 0 0 1.3em;padding:0;font-weight:normal;}
+.kdf-help li{margin:0.25em 0;}
+.kdf-help code{white-space:nowrap;}
 .chain-warn{color:var(--color-warn);background:var(--color-warn-bg);border:1px solid var(--color-warn-border);
      border-radius:4px;padding:0.6em 0.85em;font-size:0.95em;margin:1em 0;}
 .chain-warn strong{color:var(--color-warn);}

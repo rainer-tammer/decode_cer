@@ -18,6 +18,7 @@ BEGIN {
 }
 
 require "$FindBin::Bin/testlib.pl";
+main::load_decls( main::exec_decls() );
 
 no warnings 'redefine', 'once';
 *main::esc = sub { my $s = $_[0]; return '' unless defined $s;

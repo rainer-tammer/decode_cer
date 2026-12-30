@@ -22,7 +22,7 @@ operator runbooks.
 |---|---|
 | Registry | **GHCR** — `ghcr.io/rainer-tammer/decode_cer` |
 | Configuration / deploy kit | **In-image deploy kit** (extracted by the image itself) |
-| Image variants | **One image** (no separate `-java` build) |
+| Image variants | **One image** (it contains no JRE; the tool needs none) |
 | Architectures | **amd64 only** |
 | Supply-chain | **cosign signature + SBOM, from the first publish** |
 
@@ -54,8 +54,8 @@ Everything else — including `configure.sh` — is unchanged.
 - **Base:** Red Hat UBI 9 (freely redistributable), **linux/amd64** only.
 - **Contents:** unchanged from today's build — the pinned, from-source OpenSSL
   (`OPENSSL_VERSION`, currently 3.5.9, verified against `known_openssl_sha256`), the
-  CryptX / `Crypt::Argon2` / X.509 Perl stack, Apache, the app, and (because we ship
-  **one** image) the JRE for the JKS tab (`WITH_JAVA=1`).
+  CryptX / `Crypt::Argon2` / X.509 Perl stack, Apache and the app. No JRE: the
+  JKS tab works without Java since 1.4.9.
 - **Tags per release:**
 
   | Tag | Meaning |

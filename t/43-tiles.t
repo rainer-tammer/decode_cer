@@ -17,7 +17,7 @@ BEGIN {
 
 require "$FindBin::Bin/testlib.pl";
 
-our ( $ProgName, $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK, $HAVE_JSON );
+our ( $ProgName, $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_JKS, $ENABLE_ONLINE_CHECK, $HAVE_JSON );
 # SSH Key-tools tile is gated by _ssh_have(), which returns 0 unless
 # $ENABLE_SSH_KEY is set - so the tile stays hidden in these tile tests.
 our ( $ENABLE_SSH_KEY, $_SSH_HAVE );
@@ -98,7 +98,7 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
 
 #--- _tool_defs availability gating -------------------------------------------
 {
-    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 0, 0, 0, 0 );
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_JKS, $ENABLE_ONLINE_CHECK ) = ( 0, 0, 0, 0 );
     local $HAVE_JSON = 0;
     local $CA_VIEWER_ON = 0;                                     # no CA cache
     my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );
@@ -106,7 +106,7 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
                'Decode + Cisco config + Trust Store Viewer (+ always-on Reference data + Glossary) when nothing else is available' );
 }
 {
-    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_JKS, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
     local $HAVE_JSON = 1;
     local $CA_VIEWER_ON = 1;
     my $q = MockQ->new({}); $q->{https} = 1;
@@ -116,7 +116,7 @@ is( _current_tool( MockQ->new({}) ),                   '',       'nothing select
 }
 SKIP: {
     skip 'CryptX (Crypt::Digest) not installed', 4 unless eval { require Crypt::Digest; 1 };
-    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_JKS, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
     local $HAVE_JSON = 1;
     local $CA_VIEWER_ON = 1;
     local $ENABLE_OPENPGP = 1;
@@ -135,14 +135,14 @@ SKIP: {
     ok( !( grep { $_->{id} eq 'pgp' && $_->{avail} } _tool_defs($q) ), 'ENABLE_OPENPGP off: no OpenPGP tile' );
 }
 {
-    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_JKS, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 1, 1 );
     my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );   # not HTTPS
     ok( !( grep { $_->{id} eq 'pfx' } @a ), 'PFX tile hidden without HTTPS' );
 }
 
 #--- _render_tiles output -----------------------------------------------------
 {
-    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 0, 0, 1 );
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_JKS, $ENABLE_ONLINE_CHECK ) = ( 1, 0, 0, 1 );
     local $HAVE_JSON = 0;
     local $CA_VIEWER_ON = 0;
     my @a = grep { $_->{avail} } _tool_defs( MockQ->new({}) );
@@ -168,7 +168,7 @@ SKIP: {
     is( _conv_ttl_human(), '90 seconds', '_conv_ttl_human falls back to seconds for a non-minute TTL' );
     local $CONV_BUNDLE_TTL = 300;
 
-    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_KEYTOOL, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 0, 1 );
+    local ( $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_JKS, $ENABLE_ONLINE_CHECK ) = ( 1, 1, 0, 1 );
     local $HAVE_JSON = 0;
     my $q = MockQ->new({}); $q->{https} = 1;
     my @a = grep { $_->{avail} } _tool_defs($q);

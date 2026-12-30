@@ -12,6 +12,7 @@ use strict; use warnings;
 use Test::More;
 use FindBin ();
 require "$FindBin::Bin/testlib.pl";
+main::load_decls( main::kdf_decls() );
 
 my $src = do { local $/; open my $f, '<', "$FindBin::Bin/../decode_cer.mpl" or die; <$f> };
 my $css = do { local $/; open my $f, '<', "$FindBin::Bin/../decode_cer.css" or die; <$f> };

@@ -9,7 +9,6 @@
 #                                                                              #
 # Usually invoked as `make container`. Direct use:                             #
 #   ./build.sh                      # build :<version> (and :latest)           #
-#   WITH_JAVA=0 ./build.sh          # omit the JRE (no JKS tab, smaller image) #
 #   OPENSSL_SHA256=<hex> ./build.sh # verify the OpenSSL tarball checksum      #
 #                                                                              #
 # Drop your own openssl-3.5.9.tar.gz into ./container to use it as-is (e.g. the#
@@ -28,7 +27,6 @@ IMAGE="${IMAGE:-decode_cer}"
 TAG="${TAG:-$(awk -F"'" '/^our \$VERSION/{print $2; exit}' "$PKG/decode_cer.mpl")}"
 : "${TAG:=1.0.9}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.9}"
-WITH_JAVA="${WITH_JAVA:-1}"
 BASE_IMAGE="${BASE_IMAGE:-registry.access.redhat.com/ubi9/ubi:latest}"
 
 # S8: pin the base image to an immutable digest so every layer builds against a
@@ -104,7 +102,7 @@ cp -f "$PKG/openssl-tls-enum.cnf" "$BUILD/openssl-tls-enum.cnf"
 
 echo ">> staging application files"
 for f in decode_cer.mpl decode_cer.css favicon.ico README.html CHANGELOG.html \
-         CONTAINER.install.html help-pdf.html prime_trust.pl diag_cache.pl jks_probe.pl; do
+         CONTAINER.install.html help-pdf.html prime_trust.pl diag_cache.pl; do
     cp -f "$PKG/$f" "$BUILD/app/$f"
 done
 cp -f "$PKG/js/mermaid.min.js" "$BUILD/app/mermaid.min.js"
@@ -213,22 +211,16 @@ else
     echo ">> reusing OpenSSL base image $OPENSSL_IMAGE (REBUILD_OPENSSL=1 to recompile)"
 fi
 
-echo ">> podman build ${IMAGE}:${TAG} (WITH_JAVA=${WITH_JAVA}, format=${BUILD_FORMAT})"
+echo ">> podman build ${IMAGE}:${TAG} (format=${BUILD_FORMAT})"
 podman build \
     --format "${BUILD_FORMAT}" \
     --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
     --build-arg "OPENSSL_VERSION=${OPENSSL_VERSION}" \
     --build-arg "OPENSSL_IMAGE=${OPENSSL_IMAGE}" \
-    --build-arg "WITH_JAVA=${WITH_JAVA}" \
     -t "${IMAGE}:${TAG}" \
     -t "${IMAGE}:latest" \
     -f "$BUILD/Containerfile" \
     "$BUILD"
 
 echo ">> done: ${IMAGE}:${TAG}"
-if [ "${WITH_JAVA}" != "1" ]; then
-    echo "   note: built WITHOUT Java - the JKS keystore tab will NOT appear."
-    echo "         Rebuild with  make container WITH_JAVA=1  (or WITH_JAVA=1 ./build.sh)"
-    echo "         to include a JRE and enable it."
-fi
 echo "   next: provision cfg + TLS + trust dir, then run (see CONTAINER.install.md)"

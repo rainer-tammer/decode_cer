@@ -34,7 +34,7 @@ my $openssl = find_openssl();
 plan skip_all => 'openssl not found' unless $openssl;
 
 my $d = File::Temp::tempdir( CLEANUP => 1 );
-mkdir "$d/$_" for qw(cache crl tmp cust);
+mkdir "$d/$_" for qw(cache crl tmp cust trust);
 sub sh { my $c = shift; system("cd \Q$d\E && $openssl $c >/dev/null 2>&1") == 0 or die "openssl $c failed\n" }
 sub put { my ( $f, $t ) = @_; open my $h, '>', "$d/$f" or die; print $h $t; close $h }
 sub get { my $f = shift; open my $h, '<', "$d/$f" or die "$f: $!"; local $/; <$h> }
@@ -55,9 +55,11 @@ sh(qq{x509 -req -in leaf.csr -CA sub.pem -CAkey sub.key -CAcreateserial -days 20
 # an unrelated root for a store that trusts nothing in this chain
 sh(qq{req -x509 -newkey rsa:2048 -nodes -keyout other.key -out other.pem -days 3000 -subj "/O=Acme Test/CN=Acme Unrelated Root" -extensions v3_ca -config ca.cnf});
 
-put( 'both.pem',    get('new.pem') . get('old.pem') );      # a browser store that has the new root (and the old one)
-put( 'oldonly.pem', get('old.pem') );                       # a store from before the new root
+put( 'trust/both.pem',    get('new.pem') . get('old.pem') );    # a browser store that has the new root (and the old one)
+put( 'trust/oldonly.pem', get('old.pem') );                     # a store from before the new root
 put( 'cust/other.pem', get('other.pem') );
+# a store is used only when the web server user cannot write it: seal both
+main::seal_trust( "$d/trust", "$d/cust" );
 put( 'cache/old.pem',  get('old.pem') );                    # the CA cache completes the bundle to the old root
 my $bundle = get('leaf.pem') . get('sub.pem') . get('cross.pem');
 
@@ -65,7 +67,7 @@ sub decode
 {
     my ( $input, $chrome ) = @_;
     put( 't.cfg', "CA_CACHE = $d/cache\nCRL_CACHE = $d/crl\nCONV_TMP = $d/tmp\nTRUSTED_CA_DIR = $d/none\n"
-                . "MOZILLA_CA = $d/both.pem\nCHROME_CA = $d/$chrome\nCUSTOMER_TRUSTED_CA_DIR = $d/cust\n" );
+                . "MOZILLA_CA = $d/trust/both.pem\nCHROME_CA = $d/trust/$chrome\nCUSTOMER_TRUSTED_CA_DIR = $d/cust\n" );
     my $enc  = sub { ( my $v = shift ) =~ s/([^A-Za-z0-9_.~-])/sprintf('%%%02X',ord $1)/ge; $v };
     my $body = 'p_query=1&p_cert=' . $enc->($input);
     put( 'req.body', $body );

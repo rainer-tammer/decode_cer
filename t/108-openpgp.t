@@ -244,6 +244,76 @@ ok( !_looks_like_pgp("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE---
     like( _pgp_render_key( $v6, 1, 1 ), qr/<div class="fp">[0-9A-F ]+<br>[0-9A-F ]+<\/div>/, 'html: a v6 subkey fingerprint is split over two lines' );
 }
 
+#--- assessment: one verdict per line -------------------------------------------
+# The verdicts behind the assessment (primary key, self-signatures, subkeys,
+# cipher preferences, status) used to be one run of text joined by middle dots.
+# Each has its own line now, on the page and in the PDF report.
+{
+    my ($k) = one('alice.asc');
+    my $h = _pgp_render_key( $k, 1, 1 );
+    my ($box) = $h =~ m{<div class="cv-dims">(.*?)</div></td></tr>}s;
+    ok( defined $box, 'assessment: the box with the verdicts is there' );
+    my @lines = ( $box // '' ) =~ m{<div class="cv-dim">(.*?)</div>}gs;
+    is( scalar @lines, 6, 'assessment: six verdicts for this key, each in its own line element' );
+    is( join( '', map { qq{<div class="cv-dim">$_</div>} } @lines ), $box, 'assessment: nothing stands between the lines' );
+    ok( !( grep { !/^&middot; / } @lines ), 'assessment: every line starts with a middle dot' );
+    ok( !( grep { /&middot;.*&middot;/ } @lines ), 'assessment: one verdict per line, no second middle dot' );
+    like( $lines[0], qr{^&middot; Primary key <span class="tier-good">good</span> \(Ed25519\)$}, 'assessment: first line is the primary key' );
+    like( $lines[-1], qr{^&middot; Status <span class="[^"]+">valid</span> \(expires \d{4}-\d\d-\d\d\)$}, 'assessment: last line is the status' );
+
+    # the PDF report prints the same verdicts, one per line, as label, verdict
+    # word and detail; the word is coloured by its state as on the page
+    my ( undef, undef, $dims ) = _pgp_assessment($k);
+    my @pp = _pgp_dim_parts($dims);
+    is( scalar @pp, 6, 'pdf: the same six verdicts' );
+    is_deeply( $pp[0], [ 'Primary key: ', 'good', ' (Ed25519)', 'ok' ], 'pdf: label, verdict word, detail and state' );
+    is( join( '', @{ $pp[-1] }[ 0, 1 ] ), 'Status: valid', 'pdf: the status line' );
+    is( $pp[-1][3], 'ok', 'pdf: a valid status is green' );
+    is_deeply( [ map { $_->[3] } _pgp_dim_parts( [ [ 'Primary key', 'good', 'x' ], [ 'Primary key', 'legacy', 'x' ], [ 'Primary key', 'weak', 'x' ],
+                                                   [ 'Cipher preferences', 'none', '' ] ] ) ],
+               [ 'ok', 'warn', 'bad', '' ], 'pdf: good is green, legacy amber, weak red, an unrated word plain' );
+    is_deeply( [ map { $_->[3] } _pgp_dim_parts( [ map { [ 'Status', $_, '' ] } 'valid', 'expired', 'revoked', 'invalid', 'not certified', 'not yet valid' ] ) ],
+               [ 'ok', 'bad', 'bad', 'bad', 'bad', 'warn' ], 'pdf: status valid is green, expired / revoked / invalid red, anything else amber' );
+    is_deeply( [ _pgp_dim_parts( [ [ 'Status', 'revoked', '' ], [ 'X', 'good', undef ] ] ) ],
+               [ [ 'Status: ', 'revoked', '', 'bad' ], [ 'X: ', 'good', '', 'ok' ] ], 'pdf: a verdict without a detail has no empty brackets' );
+    is_deeply( [ _pgp_dim_parts(undef) ], [], 'pdf: no verdicts, no lines' );
+    {
+        # the states are the page's own classes, so page and report cannot drift
+        my ($hk) = one('heidi.asc');
+        my ( undef, undef, $hd ) = _pgp_assessment($hk);
+        my ($st) = grep { $_->[0] eq 'Status: ' } _pgp_dim_parts($hd);
+        is( "$st->[1] $st->[3]", 'expired bad', 'pdf: an expired key has a red status' );
+        like( _pgp_render_key( $hk, 1, 1 ), qr{&middot; Status <span class="st-failed">expired</span>}, 'page: the same word is red there' );
+        my ($lk) = one('legacy.asc');
+        my ( undef, undef, $ld ) = _pgp_assessment($lk);
+        is( join( ' ', map { $_->[3] } _pgp_dim_parts($ld) ), 'bad bad warn bad ok', 'pdf: the states of a weak key with a legacy subkey' );
+    }
+    my $src = tool_src();
+    like( $src, qr/\$dimline->\(\@\$_\) for _pgp_dim_parts\(\$dims\);/, 'pdf: the report prints them one per line' );
+    like( $src, qr/\[ \$word, \$C\{\$state\} \|\| \$C\{label\} \]/, 'pdf: the verdict word takes the colour of its state' );
+    like( $src, qr/my \$dot = "\\x\{b7\} ";/, 'pdf: each line is led by a middle dot' );
+    unlike( $src, qr/join\( '  \|  ', map/, 'pdf: the one-line form joined by bars is gone' );
+  SKIP: {
+    skip 'PDF::API2 not installed', 2 unless eval { require PDF::API2; 1 };
+    local $HAVE_PDF = 1;
+    my ($lk) = one('legacy.asc');
+    my ($hk) = one('heidi.asc');
+    my $pdf = pgp_report_pdf( [ $k, $lk, $hk ], {} );
+    ok( defined $pdf && $pdf =~ /^%PDF-/, 'pdf: a report with good, weak and expired keys is produced' );
+    my $doc = eval { PDF::API2->from_string($pdf) };
+    ok( $doc && $doc->page_count >= 3, 'pdf: it opens' );
+  }
+
+    # a signature assessment is laid out the same way
+    my ($v) = sigcheck( 'carol.asc', 'sig/release.txt.carol.asc', 'sig/release.txt' );
+    my $sh = _pgp_render_sig( $v, 1, 1 );
+    my ($sbox) = $sh =~ m{<div class="cv-dims">(.*?)</div></td></tr>}s;
+    my @sl = ( $sbox // '' ) =~ m{<div class="cv-dim">(.*?)</div>}gs;
+    cmp_ok( scalar @sl, '>=', 4, 'signature assessment: its verdicts are lines as well (' . scalar(@sl) . ')' );
+    ok( !( grep { !/^&middot; / || /&middot;.*&middot;/ } @sl ), 'signature assessment: one verdict per line, each led by a middle dot' );
+    like( $sl[0], qr{^&middot; Signature <span class="[^"]+">valid</span>$}, 'signature assessment: first line is the signature' );
+}
+
 #--- PDF report ---------------------------------------------------------------
 SKIP: {
     skip 'PDF::API2 not installed', 4 unless eval { require PDF::API2; 1 };

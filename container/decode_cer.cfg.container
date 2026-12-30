@@ -116,6 +116,15 @@ PROXY        = http://proxy.acme.com:3128
 # that sets it. 0 = off.
 #TRUST_FORWARDED_PROTO = 0
 
+# Lookups, the live server check, the SSH cipher test and the CSR e-mail run only
+# for a form POST from the tool's own pages (Sec-Fetch-Site, Origin or Referer).
+# 0 = a POST with none of these headers (a script) is decoded without them;
+# 1 = it is treated as coming from the tool's pages (as before 1.4.9).
+#ALLOW_HEADERLESS_POST = 0
+
+# Longest run of one openssl process in seconds (5 - 300, default 30).
+#EXEC_TIMEOUT = 30
+
 # --- policy -----------------------------------------------------------------
 # Warn when a leaf's validity exceeds the CA/Browser Forum step function. Empty =
 # built-in schedule. INTERCEPT_CA = substring match on an issuer CN to flag a

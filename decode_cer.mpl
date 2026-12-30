@@ -68,6 +68,24 @@ our $MAX_BLOCKS = 64;
 # front end - a client could then forge the header and unlock key handling.
 our $TRUST_FORWARDED_PROTO = 0;
 
+# Same-origin gate for form posts (_same_origin_post). Every browser sends at
+# least one of Sec-Fetch-Site, Origin and Referer with a form POST; a POST with
+# none of them comes from a script or from a client that strips them. 0 = such
+# a POST is still decoded, but it gets none of the gated actions (CRL / OCSP /
+# AIA lookups, CA cache update, live server check, SSH cipher test, CSR e-mail).
+# 1 = it is treated as same-origin, as before 1.4.9. A script should rather
+# send "Origin: https://<host of the tool>" than rely on this switch.
+our $ALLOW_HEADERLESS_POST = 0;
+
+# Longest run of ONE OpenSSL process, in seconds (5 - 300; anything else
+# gives 30). A process that is still running then is stopped and the tool
+# reports "timed out after N s". Ordinary files need a fraction of a second; the
+# limit is there for input that is built to keep a process busy (a PKCS#12 with
+# an absurd iteration count). Steps that are slow by nature get more time on
+# their own: reading and verifying a CRL 180 s, generating a key and checking
+# DH parameters 60 s. The live server check has its own limit, ONLINE_TIMEOUT.
+our $EXEC_TIMEOUT = 30;
+
 # RFC 5280 path-validation strictness (both shown in the Path-validation panel).
 # STRICT_CRITICAL_EXT: when 1, a path carrying a *critical* extension the
 #   validator does not process (RFC 5280 6.1.3(f)) is REJECTED; when 0 (default)
@@ -275,7 +293,8 @@ our $ENABLE_SSH_KEY = 1;
 # CryptX. Set 0 to hide the tile and refuse the handler.
 our $ENABLE_OPENPGP = 1;
 # Number of OpenPGP keys read from one request (1 - 250); the keys beyond it are
-# counted in a note and not shown. A value outside the range is brought into it.
+# counted in a note and not shown. A value below 1 is treated as 1, a value
+# above 250 as 250; anything that is not a whole number gives the default.
 our $PGP_MAX_KEY_COUNT = 50;
 # JWT / JWS decoder (decode a JSON Web Token: header, claims, algorithm rating,
 # signature verification with a JWK / JWKS, public key, certificate or - over
@@ -393,7 +412,10 @@ our $CA_CACHE_MAX = 500;               # cap on cached CA .pem files (0 = no cap
 # keys below default to $TRUSTED_CA_DIR/<name> when left ''. SECURITY: this is  #
 # a TRUST ANCHOR dir - it must be owned by root/admin and read-only to the web  #
 # user (never web-writable), with a root-owned parent, so neither it nor its    #
-# files can be replaced by the web process.                                    #
+# files can be replaced by the web process. Enforced by _trust_path_safe: a     #
+# store whose directory or files the web server user can write is not used,     #
+# and every page says so. The same holds for $TRUST_CA and for                  #
+# $CUSTOMER_TRUSTED_CA_DIR below.                                               #
 our $TRUSTED_CA_DIR = '/www/certcache/trusted-ca.d';
 
 # Optional EXTRA "Configured store": an admin-supplied CA bundle (PEM) shown as #
@@ -755,6 +777,12 @@ our $AIA_WANTED = 0;
 # and the wall-clock instant by which this request's outbound work must stop
 # (0 = no budget). Both reset in page_head() each request.
 our $AIA_FETCH_COUNT = 0;
+# Why a check or a lookup did NOT run, for the request at hand. A check that
+# did not run must never read like a negative result, and a failed lookup has
+# to say why: the page takes the reason from here. Reset per request, with %CERT_SIGNED_MEMO.
+our %CERT_SIG_WHY;          # (child_fp:issuer_fp) -> why the signature was not checked
+our %CRL_WHY;               # CRL URL -> why this distribution point gave no CRL
+our %AIA_WHY;               # certificate fingerprint -> why its issuer was not fetched
 our $REQ_DEADLINE    = 0;
 
 # per-REQUEST revocation timing (seconds / count). Re-zeroed on every request
@@ -887,16 +915,6 @@ our $CSR_DEFAULT_RSA_BITS = 3072;      # 2048 | 3072 | 4096 (3072 = 128-bit / CN
 our $CSR_DEFAULT_EC_CURVE = 'P-384';   # P-256 | P-384 | P-521 (P-384 = CNSA 1.0 floor, ahead of the 2030 P-256 deprecation)
 our $CSR_DEFAULT_DIGEST   = 'sha256';  # sha256 | sha384 | sha512
 
-# keytool - produces/reads Java KeyStores (.jks/.jceks). Leave '' to auto-discover
-# the binary ($PATH, then the usual JDK layouts on Linux and AIX); set an absolute
-# path (the JDK/JRE bin) to pin a specific one - an explicit value always wins.
-# Passwords are passed to keytool via :file (0600 temp), the same channel as
-# openssl -pass file:, so they never appear on the process list.
-our $KEYTOOL = '';                     # '' = auto-discover (see _find_keytool)
-our $JKS_ENGINE = 'keytool';           # keystore engine: keytool | perl | auto
-                                       # (a per-request "Do not use Java keytool"
-                                       #  checkbox always forces the pure-Perl one)
-
 #------------------------------------------------------------------------------#
 # External configuration file: /etc/decode_cer.cfg                             #
 #                                                                              #
@@ -932,8 +950,6 @@ our %CFG_VARMAP = (
 # whitelist of settable keys -> type: s = string, i = integer, b = boolean
 our %CFG_TYPE = (
   OPENSSL_BIN             => 's',
-  KEYTOOL                 => 's',
-  JKS_ENGINE              => 's',
   OPENSSL_CONF            => 's',
   OPENSSL_MODULES         => 's',
   OPENSSL_VER             => 's',
@@ -944,6 +960,8 @@ our %CFG_TYPE = (
   MAX_POST                => 'i',
   MAX_BLOCKS              => 'i',
   TRUST_FORWARDED_PROTO   => 'b',
+  ALLOW_HEADERLESS_POST   => 'b',
+  EXEC_TIMEOUT            => 'i',
   STRICT_CRITICAL_EXT     => 'b',
   ENFORCE_EKU             => 'b',
   HSTS                    => 's',
@@ -1056,41 +1074,6 @@ sub _have_exe
     $p = "$f/$p";
   }
   return ( -x $p ) ? 1 : 0;
-}
-
-#------------------------------------------------------------------------------#
-# function name: _find_keytool()                                               #
-#                                                                              #
-# Locate a keytool binary when $KEYTOOL is not set in the config. Returns an   #
-# absolute path, or '' if none is found. An explicit config value always wins  #
-# (this is only consulted when $KEYTOOL is empty). Order: $PATH first          #
-# (respects the admin's chosen JDK / alternatives), then the usual JDK layouts #
-# on Linux (OpenJDK, Oracle) and AIX (IBM SDK). Paths are returned absolute so #
-# exec() does not re-resolve a bare name against a possibly narrower mod_perl  #
-# $PATH.                                                                       #
-#------------------------------------------------------------------------------#
-sub _find_keytool
-{
-  # 1. $PATH, resolved to an absolute path
-  for my $d ( split /:/, ( $ENV{PATH} || '' ) )
-  {
-    next unless length $d;
-    return "$d/keytool" if -x "$d/keytool";
-  }
-  # 2. common fixed locations and JDK layouts (globs expand to absolute paths)
-  my @cand = (
-    '/usr/bin/keytool',                           # alternatives symlink (RHEL/SLES/Debian)
-    ( sort glob '/usr/lib/jvm/*/bin/keytool' ),   # OpenJDK (SLES15, RHEL, Debian)
-    ( sort glob '/usr/java/*/bin/keytool' ),      # Oracle JDK rpm
-    ( sort glob '/usr/java*/jre/bin/keytool' ),   # AIX IBM SDK (jre)
-    ( sort glob '/usr/java*/bin/keytool' ),       # AIX IBM SDK
-    '/opt/java/bin/keytool',
-  );
-  for my $c (@cand)
-  {
-    return $c if defined $c && length $c && -x $c;
-  }
-  return '';
 }
 
 #------------------------------------------------------------------------------#
@@ -1252,11 +1235,8 @@ conv_tmp_reap();
 { no warnings 'once'; $CGI::POST_MAX = $MAX_POST; }
 
 # capability probes must use the (possibly overridden) binary paths.
-# $KEYTOOL: an explicit config value wins; otherwise auto-discover a binary.
-$KEYTOOL = _find_keytool() unless defined $KEYTOOL && length $KEYTOOL;
 our $HAVE_OPENSSL = _have_exe($OPENSSL);
-our $HAVE_KEYTOOL = _have_exe($KEYTOOL);
-our $HAVE_JKS_PERL = _jks_have();      # pure-Perl keystore codec usable (CryptX)
+our $HAVE_JKS     = _jks_have();       # Java keystores (JKS / JCEKS): read and written with CryptX
 
 #------------------------------------------------------------------------------#
 # OpenSSL version / capability model                                           #
@@ -1596,8 +1576,9 @@ sub is_https
 # page cannot drive an intranet user's browser into poisoning the cache or     #
 # triggering fetches (CSRF). Sec-Fetch-Site is honoured when the browser sends #
 # it; otherwise the Origin host must match the request Host, and without an    #
-# Origin the Referer host (older browsers). A request with none of the three   #
-# headers (a non-browser client) is allowed only for POST.                     #
+# Origin the Referer host (older browsers). A POST with none of the three      #
+# headers (a script, or a client that strips them) is not same-origin unless   #
+# $ALLOW_HEADERLESS_POST is set.                                               #
 #------------------------------------------------------------------------------#
 sub _same_origin_post
 {
@@ -1629,7 +1610,9 @@ sub _same_origin_post
     my ($rhost) = $ref =~ m{^https?://([^/]+)}i;
     return ( defined $rhost && lc $rhost eq lc $host ) ? 1 : 0;
   }
-  return 1;           # no Origin / Sec-Fetch-Site / Referer: a plain POST (e.g. a script)
+  # None of the three: no browser posts a form like that, so nothing vouches for
+  # where the request comes from. Refused unless the admin allows it.
+  return $ALLOW_HEADERLESS_POST ? 1 : 0;
 }
 
 #------------------------------------------------------------------------------#
@@ -3439,8 +3422,9 @@ sub _aia_urls
 our %CMS_TYPE = (
   '1.2.840.113549.1.7.1' => 'Data',          '1.2.840.113549.1.7.2' => 'SignedData',
   '1.2.840.113549.1.7.3' => 'EnvelopedData', '1.2.840.113549.1.7.5' => 'DigestedData',
-  '1.2.840.113549.1.7.6' => 'EncryptedData', '1.2.840.113549.1.9.16.1.2' => 'AuthEnvelopedData',
-  '1.2.840.113549.1.9.16.1.23' => 'AuthenticatedData',
+  '1.2.840.113549.1.7.6' => 'EncryptedData',
+  '1.2.840.113549.1.9.16.1.2'  => 'AuthenticatedData',   # id-ct-authData, RFC 5652
+  '1.2.840.113549.1.9.16.1.23' => 'AuthEnvelopedData',   # id-ct-authEnvelopedData, RFC 5083 (AES-GCM S/MIME)
 );
 our %ALG_OID = (
   '2.16.840.1.101.3.4.2.1' => 'SHA-256', '2.16.840.1.101.3.4.2.2' => 'SHA-384',
@@ -4940,6 +4924,10 @@ SPINJS
 $nav</header>
 $about$spinner<main>
 HDR
+  # A trust store the web server user can write is not used; say so on every page.
+  print trust_unsafe_banner();
+  # So does a temp directory that cannot be used (the tool works on with a fallback).
+  print conv_tmp_banner();
 }
 
 #------------------------------------------------------------------------------#
@@ -5369,7 +5357,7 @@ FPJS
       if (act === 'jks' || act === 'jks_root'){
         var jp = form.querySelector('[name="out_jkspass"]');
         if (!jp || jp.value.length < 6){
-          fail('The Java KeyStore password must be at least 6 characters.');
+          fail('A new Java KeyStore needs a password of at least 6 characters.');
           return;
         }
       }
@@ -5784,7 +5772,10 @@ sub _form_jks { my $query = shift;
         . qq{<em>store password</em> alone is enough (certificates carry no password }
         . qq{of their own). To extract a <strong>private key</strong> to PEM/PFX, tick }
         . qq{&ldquo;Allow conversion&rdquo; (HTTPS only) and, if the store holds more }
-        . qq{than one key, name the <em>key alias</em>.</p>\n};
+        . qq{than one key, name the <em>key alias</em>. <strong>List entries</strong> }
+        . qq{shows what the keystore holds without leaving this form: the aliases to choose }
+        . qq{from, and for each private key whether the store password opens it or it needs a }
+        . qq{password of its own.</p>\n};
     print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
     print qq{<div class="pw-field"><label for="p_jks">Keystore file: </label>}
         . qq{<input type="file" name="p_jks" id="p_jks" accept=".jks,.jceks,.keystore,.ks"></div>\n};
@@ -5802,16 +5793,171 @@ sub _form_jks { my $query = shift;
         . qq{<span class="rev-detail">(only when extracting one of several keys)</span>: </label>}
         . qq{<input type="text" name="p_jks_alias" id="p_jks_alias" class="pw-input" maxlength="255" }
         . qq{autocapitalize="off" autocorrect="off" spellcheck="false"></div>\n};
-    print _jks_engine_checkbox($query);
     print validate_trust_checkbox();
     print crl_options_html();
     print pdf_report_checkbox();
     print allowconv_checkbox($query);
     print qq{<div class="action-row">};
     print $query->submit( -name => 'p_jksbtn', -value => 'Import keystore', -class => 'btn' );
+    # "List entries": with script the list is fetched and shown in place (the
+    # script below); without, the same button sends the form into the inline
+    # frame under it. Either way this page, with the chosen file, stays.
+    print qq{<button type="submit" name="p_jkslist" value="frame" formtarget="jkslist" id="jks-list-btn" }
+        . qq{class="btn btn-tools">List entries</button>};
     print qq{</div>\n};
     print $query->end_form;
+    print qq{<div id="jks-list" class="jks-list" aria-live="polite"></div>\n};
+    print qq{<noscript><iframe name="jkslist" class="jks-list-frame" title="Keystore entries"></iframe></noscript>\n};
+    print _jks_list_script();
     print qq{</div>\n};
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jks_list_script()                                            #
+#                                                                              #
+# The page script behind "List entries". It sends the form's file and          #
+# passwords with fetch (p_jkslist=json), turns the alias field into a select   #
+# box of the private keys, sets the key password field for the selected key    #
+# (greyed out when the store password opens it, required when the key has its  #
+# own) and shows the entry table. Elements are built with textContent only;    #
+# nothing from the keystore is ever parsed as markup. When the file or the     #
+# store password changes, the list is dropped and the alias is a text field    #
+# again.                                                                       #
+#------------------------------------------------------------------------------#
+sub _jks_list_script
+{
+  return qq{<script nonce="$CSP_NONCE">\n} . <<'JKSJS' . qq{</script>\n};
+(function(){
+  var btn = document.getElementById('jks-list-btn');
+  var box = document.getElementById('jks-list');
+  if (!btn || !box || !btn.form || !window.fetch || !window.FormData) return;
+  var form  = btn.form;
+  var file  = form.querySelector('[name="p_jks"]');
+  var sp    = form.querySelector('[name="p_jks_storepass"]');
+  var kp    = form.querySelector('[name="p_jks_keypass"]');
+  var alias = form.querySelector('[name="p_jks_alias"]');
+  if (!file || !sp || !kp || !alias) return;
+  var aliasText = alias, sel = null, rows = [], hint = null;
+
+  function el(tag, cls, text){
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  }
+  function clear(){ while (box.firstChild) box.removeChild(box.firstChild); }
+  function say(cls, text){ clear(); box.appendChild(el('div', cls, text)); }
+  function setHint(text, cls){
+    if (!hint){
+      /* a line of its own under the field (the field's wrapper also holds the show-password button) */
+      var holder = kp.closest ? kp.closest('.pw-field') : null;
+      hint = el('div', 'jks-kp-hint');
+      (holder || kp.parentNode).appendChild(hint);
+    }
+    hint.className = 'jks-kp-hint' + (cls ? ' ' + cls : '');
+    hint.textContent = text || '';
+  }
+  /* back to the plain form: alias as a text field, key password free */
+  function reset(){
+    clear(); rows = [];
+    if (sel && sel.parentNode){ sel.parentNode.replaceChild(aliasText, sel); }
+    sel = null;
+    kp.disabled = false; kp.required = false;
+    setHint('');
+  }
+  function rowOf(a){
+    for (var i = 0; i < rows.length; i++){ if (rows[i].kind === 'key' && rows[i].alias === a) return rows[i]; }
+    return null;
+  }
+  /* the key password field follows the selected key */
+  function apply(){
+    var r = sel ? rowOf(sel.value) : null;
+    kp.disabled = false; kp.required = false;
+    if (!r){ setHint(''); return; }
+    if (r.pw === 'store'){
+      kp.value = ''; kp.disabled = true;
+      setHint('not needed: the store password opens this key', 'jks-kp-hint--ok');
+    } else if (r.pw === 'given'){
+      setHint('the key password you entered opens this key', 'jks-kp-hint--ok');
+    } else if (r.pw === 'own'){
+      kp.required = true;
+      setHint('this key has its own password: enter it', 'jks-kp-hint--need');
+      if (!kp.value) kp.focus();
+    } else {
+      setHint('not tested: enter the key password if it differs from the store password');
+    }
+  }
+  function show(d){
+    clear(); rows = d.entries || [];
+    var keys = [], i;
+    for (i = 0; i < rows.length; i++){ if (rows[i].kind === 'key' && rows[i].pw !== 'refused') keys.push(rows[i]); }
+    box.appendChild(el('p', 'jks-list-head', d.type + ' keystore: ' + rows.length + (rows.length === 1 ? ' entry, ' : ' entries, ')
+                      + d.keys + (d.keys === 1 ? ' private key.' : ' private keys.')));
+    if (keys.length){
+      sel = el('select', aliasText.className + ' jks-alias-select');
+      sel.name = 'p_jks_alias'; sel.id = aliasText.id;
+      if (keys.length > 1){ var o0 = el('option', '', 'Choose a key'); o0.value = ''; sel.appendChild(o0); }
+      for (i = 0; i < keys.length; i++){
+        var k = keys[i], extra = [];
+        if (k.key) extra.push(k.key);
+        if (k.subject) extra.push(k.subject);
+        if (k.until) extra.push('valid until ' + k.until);
+        var o = el('option', '', k.alias + (extra.length ? ' (' + extra.join(', ') + ')' : ''));
+        o.value = k.alias; sel.appendChild(o);
+      }
+      aliasText.parentNode.replaceChild(sel, aliasText);
+      sel.addEventListener('change', apply);
+      apply();
+    } else {
+      box.appendChild(el('p', 'rev-detail', d.keys ? 'No private key of this keystore can be opened here; see the last column.'
+                         : 'No private key in this keystore; "Import keystore" lists the certificates.'));
+    }
+    var t = el('table', 'jks-entries'), th = el('thead'), tr = el('tr'), heads = ['Alias', 'Type', 'Subject', 'Key', 'Valid until', 'Key password'];
+    for (i = 0; i < heads.length; i++) tr.appendChild(el('th', '', heads[i]));
+    th.appendChild(tr); t.appendChild(th);
+    var tb = el('tbody');
+    for (i = 0; i < rows.length; i++){
+      var r = rows[i], row = el('tr', 'jks-row jks-row--' + r.kind), td = el('td');
+      td.appendChild(el('code', '', r.alias)); row.appendChild(td);
+      row.appendChild(el('td', '', r.type));
+      row.appendChild(el('td', '', r.subject));
+      row.appendChild(el('td', '', r.key));
+      row.appendChild(el('td', '', r.until));
+      row.appendChild(el('td', 'jks-pw jks-pw--' + (r.pw || 'none'), r.note));
+      tb.appendChild(row);
+    }
+    t.appendChild(tb); box.appendChild(t);
+  }
+  btn.addEventListener('click', function(ev){
+    ev.preventDefault();
+    if (!file.files || !file.files.length){ reset(); say('cert-error', 'Choose a keystore file first.'); return; }
+    if (!sp.value){ reset(); say('cert-error', 'Enter the store password first.'); sp.focus(); return; }
+    var typed = kp.disabled ? '' : kp.value;
+    reset();
+    say('rev-detail', 'Reading the keystore ...');
+    btn.disabled = true;
+    var fd = new FormData();
+    fd.append('p_jkslist', 'json');
+    fd.append('p_jks', file.files[0]);
+    fd.append('p_jks_storepass', sp.value);
+    fd.append('p_jks_keypass', typed);
+    fetch(form.action, { method: 'POST', body: fd, credentials: 'same-origin', cache: 'no-store' })
+      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function(d){
+        btn.disabled = false;
+        if (!d || !d.ok){ say('cert-error', (d && d.error) || 'The keystore could not be read.'); return; }
+        show(d);
+      })
+      .catch(function(e){
+        btn.disabled = false;
+        say('cert-error', 'The list could not be loaded (' + (e && e.message ? e.message : 'no answer') + ').');
+      });
+  });
+  /* a list belongs to one file and one store password */
+  file.addEventListener('change', reset);
+  sp.addEventListener('input', reset);
+})();
+JKSJS
 }
 
 #------------------------------------------------------------------------------#
@@ -6129,30 +6275,110 @@ sub _cms_input_der
 our $PEM_CERT_RE = qr{^(-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END CERTIFICATE-----)\r?$}m;
 
 #------------------------------------------------------------------------------#
+# function name: _cms_cert_ders()                                              #
+#                                                                              #
+# The certificates a SignedData carries (certificates [0], RFC 5652 5.1), as   #
+# a list of DER strings read from the structure itself. Returns [] when the    #
+# message carries none, and undef when $d is not a SignedData this reader      #
+# can walk. Works for every SignedData version: a signer named by its          #
+# subject key identifier (version 3) is no obstacle, as it is for the          #
+# PKCS#7 reader of OpenSSL. Attribute certificates and other formats in        #
+# the set are stepped over.                                                    #
+#------------------------------------------------------------------------------#
+sub _cms_cert_ders
+{
+  my $d = shift;
+  return undef unless defined $d && length($d) >= 2;
+  my ( $t, $hl ) = _tlv( $d, 0 );
+  return undef unless $t == 0x30;
+  my $p = $hl;
+  my ( $ot, $oh, $ol, $otot ) = _tlv( $d, $p );
+  return undef unless $ot == 0x06 && _der_oid( substr( $d, $p + $oh, $ol ) ) eq '1.2.840.113549.1.7.2';
+  $p += $otot;
+  my ( $ct, $ch ) = _tlv( $d, $p );                              # content [0] EXPLICIT
+  return undef unless $ct == 0xA0;
+  my $sp = $p + $ch;
+  my ( $st, $sh, $sl ) = _tlv( $d, $sp );                        # SignedData
+  return undef unless $st == 0x30;
+  my ( $q, $end ) = ( $sp + $sh, $sp + $sh + $sl );
+  for my $want ( 0x02, 0x31, 0x30 )                              # version, digestAlgorithms, encapContentInfo
+  {
+    my ( $xt, undef, undef, $xtot ) = _tlv( $d, $q );
+    return undef unless $xt == $want;
+    $q += $xtot;
+  }
+  my ( @certs, $signers );
+  while ( $q < $end )
+  {
+    my ( $tt, $th, $tl, $tot ) = _tlv( $d, $q );
+    return undef unless $tt;                                     # not a tag: the walk has left the structure
+    if ( $tt == 0xA0 )                                           # certificates [0] IMPLICIT CertificateSet
+    {
+      my ( $k, $ke ) = ( $q + $th, $q + $th + $tl );
+      while ( $k < $ke )
+      {
+        my ( $kt, undef, undef, $ktot ) = _tlv( $d, $k );
+        return undef unless $kt;
+        push @certs, substr( $d, $k, $ktot ) if $kt == 0x30;     # Certificate; [1] to [3] are other formats
+        $k += $ktot;
+      }
+    }
+    $signers = 1 if $tt == 0x31;                                 # signerInfos: the mandatory last field
+    $q += $tot;
+  }
+  return $signers ? \@certs : undef;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _cms_embedded_certs()                                         #
 #                                                                              #
-# Split the certificates carried inside a SignedData out with the openssl      #
-# binary and render each through decode_one(). Empty string when there are     #
-# none (or the binary cannot read the structure, e.g. EnvelopedData).          #
+# Render the certificates carried inside a message, each through               #
+# decode_one(). $type_oid is the content type: only a SignedData (and the      #
+# obsolete signedAndEnvelopedData of PKCS#7) carries a certificate set, so     #
+# nothing is looked for in any other type. The set is read from the            #
+# structure (_cms_cert_ders), without a program run; only when that reader     #
+# cannot walk the message is OpenSSL asked, and only when both fail does       #
+# the page say that the certificates could not be listed. Empty string         #
+# when there are none.                                                         #
 #------------------------------------------------------------------------------#
 sub _cms_embedded_certs
 {
-  my $der = shift;
-  my ( $out, $e, $rc ) =
-      openssl_capture( [ 'pkcs7', '-inform', 'DER', '-print_certs' ], $der );
-  return '' unless defined $out && $rc == 0;
-  my @pem = $out =~ /$PEM_CERT_RE/g;
-  return '' unless @pem;
+  my ( $der, $type_oid ) = @_;
+  $type_oid = '1.2.840.113549.1.7.2' unless defined $type_oid;
+  return '' unless $type_oid eq '1.2.840.113549.1.7.2' || $type_oid eq '1.2.840.113549.1.7.4';
+
+  my @b64;
+  my $ders = $type_oid eq '1.2.840.113549.1.7.2' ? _cms_cert_ders($der) : undef;
+  if ($ders)
+  {
+    @b64 = map { MIME::Base64::encode_base64( $_, '' ) } @$ders;
+  }
+  else
+  {
+    my ( $out, $e, $rc ) =
+        openssl_capture( [ 'pkcs7', '-inform', 'DER', '-print_certs' ], $der );
+    # a step that failed is said, not left out: the message may well hold certificates
+    if ( !defined $out || $rc != 0 )
+    {
+      my $w = _exec_timed_out($rc) ? $e : 'the certificate set of the message could not be read';
+      return qq{<p class="rev-detail note-bad">The certificates embedded in this message could not be listed: }
+           . esc($w) . qq{.</p>\n};
+    }
+    for my $p ( $out =~ /$PEM_CERT_RE/g )
+    {
+      my ($b) = $p =~ /-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----/s;
+      push @b64, $b if defined $b;
+    }
+  }
+  return '' unless @b64;
   my $html = qq{<div class="tool-section">\n}
            . qq{<h2 class="tool-section-title">Embedded certificates (}
-           . scalar(@pem) . qq{)</h2>\n}
+           . scalar(@b64) . qq{)</h2>\n}
            . qq{<p class="rev-detail">Certificates carried inside the message, }
            . qq{decoded in full below.</p>\n</div>\n};
   my $n = 0;
-  for my $p (@pem)
+  for my $b64 (@b64)
   {
-    my ($b64) = $p =~ /-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----/s;
-    next unless defined $b64;
     my ($h) = decode_one( $b64, ++$n, 0, 0, 0 );
     $html .= $h;
   }
@@ -6523,14 +6749,18 @@ sub _render_cms_summary
     my $payload = _cms_econtent_der($der);
     if ( !defined $payload || !length $payload )   # BER/constructed: let openssl try
     {
-      my ($o) = openssl_capture( [ 'cms', '-verify', '-noverify', '-inform', 'DER' ], $der );
+      my ( $o, $oe, $orc ) = openssl_capture( [ 'cms', '-verify', '-noverify', '-inform', 'DER' ], $der );
       $payload = $o if defined $o && length $o;
+      # no content is the normal case for a detached signature; a run that was
+      # stopped is not, and is said
+      $out .= qq{<p class="rev-detail note-bad">The content of this message could not be extracted: }
+            . esc($oe) . qq{.</p>\n} if _exec_timed_out($orc);
     }
     $out .= _cms_content_section( $query, $payload, $r )
         if defined $payload && length $payload;
   }
 
-  $out .= _cms_embedded_certs($der);
+  $out .= _cms_embedded_certs( $der, $r->{type_oid} );
   return $out;
 }
 
@@ -6627,7 +6857,7 @@ sub _tool_defs
       avail => ( is_https($query) && $HAVE_PKCS12 ), render => \&_form_pfx },
     { id => 'jks', title => 'Java KeyStore', icon => 'jks',
       desc  => 'List every certificate in a .jks/.jceks keystore, or extract a private key to PEM/PFX.',
-      avail => ( is_https($query) && ( $HAVE_KEYTOOL || $HAVE_JKS_PERL ) ), render => \&_form_jks },   # HTTPS only; keytool or pure-Perl engine
+      avail => ( is_https($query) && $HAVE_JKS ), render => \&_form_jks },   # HTTPS only; needs CryptX
     { id => 'cms', title => 'CMS / PKCS#7', icon => 'cms',
       desc  => 'Inspect a CMS / PKCS#7 message (SignedData / EnvelopedData): type, algorithms, signers, recipients and embedded certificates.',
       avail => $HAVE_OPENSSL, render => \&_form_cms },
@@ -6741,7 +6971,7 @@ sub _current_tool
   return 'jwt'    if defined $query->param('p_jwt');
   return 'pgp'    if defined $query->param('p_pgp');
   return 'pfx'    if defined $query->param('p_pfxbtn');
-  return 'jks'    if defined $query->param('p_jksbtn');
+  return 'jks'    if defined $query->param('p_jksbtn') || defined $query->param('p_jkslist');
   return 'csr'    if defined $query->param('p_csr_go')
                   || defined $query->param('p_csr_cert')
                   || defined $query->param('p_csr_new')
@@ -8035,10 +8265,8 @@ sub emit_pdf_report_button
   conv_tmp_reap();
   my $tok = conv_bundle_store( { pdf => $bytes, cn => $metas->[0]{cn} } );
   return unless defined $tok;
-  my $url    = '/cgi-bin/' . esc($ProgName) . '?pdf=' . $tok;
   my $detail = $o{detail} // 'Full report of this decode (all certificates, trust, revocation).';
-  print qq{<div class="action-row"><a class="btn" href="$url">Export PDF</a> }
-      . qq{<span class="rev-detail">} . esc($detail) . qq{</span></div>\n};
+  print pdf_export_form( $tok, esc($detail) );
 }
 
 #------------------------------------------------------------------------------#
@@ -8103,25 +8331,6 @@ sub allowconv_checkbox
   return '' unless is_https($query);
   return qq{<label class="checkbox-label"><input type="checkbox" name="p_allowconv" value="1"> }
        . qq{Allow conversion (download certificate / private key, build PFX)</label>\n};
-}
-
-#------------------------------------------------------------------------------#
-# function name: _jks_engine_checkbox()                                        #
-#                                                                              #
-# "Do not use Java keytool" - tick to parse/build keystores with the built-in  #
-# pure-Perl engine instead of shelling out to keytool. Pre-ticked and sticky   #
-# when keytool is not installed (the Perl engine is then the only option).     #
-#------------------------------------------------------------------------------#
-sub _jks_engine_checkbox
-{
-  my $query = shift;
-  my $forced  = ! $HAVE_KEYTOOL;
-  my $checked = ( $forced || ( $query && $query->param('p_jks_perl') ) ) ? ' checked' : '';
-  my $html = qq{<label class="checkbox-label"><input type="checkbox" name="p_jks_perl" value="1"$checked> }
-           . qq{Do not use Java <code>keytool</code> (use the built-in pure-Perl engine)</label>\n};
-  $html .= qq{<p class="rev-detail">No Java <code>keytool</code> was found, so keystores are }
-         . qq{read and written with the pure-Perl engine.</p>\n} if $forced;
-  return $html;
 }
 
 #------------------------------------------------------------------------------#
@@ -11418,8 +11627,11 @@ sub _pgp_render_key
     my $cls = $l eq 'Status' ? _pgp_st_class($t) : _tier_class($t);
     push @dh, esc($l) . qq{ <span class="$cls">} . esc($t) . '</span>' . ( length $det ? ' (' . esc($det) . ')' : '' );
   }
+  # one verdict per line, each led by a middle dot
   $h .= qq{<table class="kv cv-combined"><tbody>\n<tr><th>Assessment</th><td>}
-      . qq{<div class="cv-verdict">$vl</div><div class="cv-dims">} . join( ' &middot; ', @dh ) . qq{</div></td></tr>\n</tbody></table>\n};
+      . qq{<div class="cv-verdict">$vl</div><div class="cv-dims">}
+      . join( '', map { qq{<div class="cv-dim">&middot; $_</div>} } @dh )
+      . qq{</div></td></tr>\n</tbody></table>\n};
 
   # --- primary key
   my ( $pt, $pbits, $pnote ) = _pgp_key_rating($P);
@@ -11995,7 +12207,9 @@ sub _pgp_render_sig
         . qq{<p class="rev-detail">Checked locally against the key in the input; no key server was contacted.</p>\n}
         . qq{<table class="kv cv-combined"><tbody>\n<tr><th>Assessment</th><td><div class="cv-verdict">}
         . $t->( $v->{verdict_cls}, $v->{verdict} ) . ' &ndash; ' . $v->{verdict_txt}
-        . qq{</div><div class="cv-dims">} . join( ' &middot; ', @dims ) . qq{</div></td></tr>\n</tbody></table>\n};
+        . qq{</div><div class="cv-dims">}
+        . join( '', map { qq{<div class="cv-dim">&middot; $_</div>} } @dims )     # one verdict per line
+        . qq{</div></td></tr>\n</tbody></table>\n};
   my ( $kind, $ty ) = _pgp_sig_kind_text($v);
   $h .= qq{<h3 class="result-subhead">Signature</h3>\n<table class="kv"><tbody>\n};
   $h .= row( 'Kind', esc($kind) . ' <span class="muted">(' . esc($ty) . ')</span>' );
@@ -12138,11 +12352,9 @@ sub pgp_decode_page
       my $tok = conv_bundle_store( { pdf => $bytes, cn => $id, pdf_name => "openpgp-report-$id" } );
       if ( defined $tok )
       {
-        my $url = '/cgi-bin/' . esc($ProgName) . '?pdf=' . $tok;
-        print qq{<div class="action-row"><a class="btn" href="$url">Export PDF</a> }
-            . qq{<span class="rev-detail">Full report of this decode: }
+        print pdf_export_form( $tok, 'Full report of this decode: '
             . ( @sv ? 'signatures, ' : '' )
-            . qq{keys, user IDs, subkeys, preferences, security notes and packets.</span></div>\n};
+            . 'keys, user IDs, subkeys, preferences, security notes and packets.' );
       }
     }
   }
@@ -12165,6 +12377,30 @@ sub _looks_like_pgp
   # 2- or 4-octet length, or new format 0xC6), then key version 3, 4, 5 or 6 -
   # never the 0x30 of DER
   return $t =~ /\A(?:\x98.|\x99..|\x9A....|\xC6(?:[\x00-\xBF]|[\xC0-\xDF].|\xFF....))[\x03-\x06]/s ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_dim_parts()                                              #
+#                                                                              #
+# The verdicts behind a key's assessment for the PDF report, one entry for     #
+# each: [ 'Primary key: ', 'good', ' (RSA 4096-bit)', state ]. $dims is the    #
+# third value returned by _pgp_assessment ([ label, verdict, detail ]          #
+# entries). The state says how the verdict word is coloured, as on the page:   #
+# 'ok' (good, valid), 'warn' (legacy, or a status that is neither valid nor    #
+# failed), 'bad' (weak, expired, revoked, invalid) or '' for a word without a  #
+# rating.                                                                      #
+#------------------------------------------------------------------------------#
+sub _pgp_dim_parts
+{
+  my $dims = shift;
+  my %tier = ( 'tier-good' => 'ok', 'tier-legacy' => 'warn', 'tier-weak' => 'bad',
+               'st-success' => 'ok', 'st-warn'    => 'warn', 'st-failed' => 'bad' );
+  return map {
+    my ( $l, $t, $det ) = @$_;
+    $t //= '';
+    my $cls = $l eq 'Status' ? _pgp_st_class($t) : _tier_class($t);
+    [ "$l: ", $t, ( length( $det // '' ) ? " ($det)" : '' ), $tier{$cls} // '' ];
+  } @{ $dims || [] };
 }
 
 #------------------------------------------------------------------------------#
@@ -12272,6 +12508,34 @@ sub pgp_report_pdf
     for my $ln ( $wrap->( $s, $f, $sz, $CW ) ) { $need->( $sz + 2.5 ); $txt->font( $f, $sz ); $txt->fillcolor($c);
       $txt->translate( $ML, $y ); $txt->text($ln); $y -= ( $sz + 2.5 ); }
     $y -= 3;
+  };
+  # One line of the assessment: "· Label: " and the detail in the label colour,
+  # the verdict word between them in the colour of its state (ok / warn / bad).
+  # A line that is too long continues below, indented under the label.
+  my $dimline = sub {
+    my ( $pre, $word, $post, $state ) = @_;
+    my $sz  = 8.5;
+    my $dot = "\x{b7} ";
+    my $ind = $txt->advancewidth( $dot, font => $FN, fontsize => $sz );
+    my $sp  = $txt->advancewidth( ' ',  font => $FN, fontsize => $sz );
+    my @tok = ( ( map { [ $_, $C{label} ] } grep { length } split / /, $dot . $pre ),
+                ( length $word ? [ $word, $C{$state} || $C{label} ] : () ),
+                ( map { [ $_, $C{label} ] } grep { length } split / /, $post ) );
+    $need->( $sz + 2.5 );
+    my $x = $ML;
+    for my $t (@tok)
+    {
+      my $w = $txt->advancewidth( $t->[0], font => $FN, fontsize => $sz );
+      if ( $x > $ML && $x + $sp + $w > $ML + $CW )
+      {
+        $y -= ( $sz + 2.5 ); $need->( $sz + 2.5 );
+        $x = $ML + $ind;
+      }
+      elsif ( $x > $ML ) { $x += $sp; }
+      $txt->font( $FN, $sz ); $txt->fillcolor( $t->[1] ); $txt->translate( $x, $y ); $txt->text( $t->[0] );
+      $x += $w;
+    }
+    $y -= ( $sz + 2.5 );
   };
   my $grid = sub {
     my ( $cols, $rows ) = @_;      # cols: [ [ title, width fraction ], ... ]; rows: [ [ text, colour ], ... ]
@@ -12404,7 +12668,9 @@ sub pgp_report_pdf
     $badge->( $head, $worst eq 'good' ? 'ok' : $worst eq 'legacy' ? 'warn' : 'bad' );
     ( my $rest = $label ) =~ s/^\S+\s*-?\s*//;
     $para->( $rest, color => $C{soft}, size => 9 ) if length $rest;
-    $para->( join( '  |  ', map { $_->[0] . ': ' . $_->[1] . ( length $_->[2] ? " ($_->[2])" : '' ) } @$dims ), size => 8.5, color => $C{label} );
+    # one verdict per line, as on the page, the verdict word in its colour
+    $dimline->(@$_) for _pgp_dim_parts($dims);
+    $y -= 3;
 
     my ( $pt, $pbits, $pnote ) = _pgp_key_rating($P);
     my $fpl = $P->{ver} >= 5 ? 'SHA-256' : $P->{ver} == 4 ? 'SHA-1' : 'MD5';
@@ -14567,6 +14833,9 @@ sub report_pdf
 
   if ( $ctx->{trust} && @{$ctx->{trust}} ) {
     $band->('Trust verification');
+    # what this table is, and what it is not (the same line as on the page)
+    $para->( 'Store membership of the chain. Identity, purpose, revocation and CT are judged in the Overall assessment.',
+             size => 8.5, color => $C{soft} );
     $grid->( ['Trust store','Result','Chain ends at'], $ctx->{trust}, [92,132,$CW-224], state_col=>1 );
     # the notes the page shows under the table (browser distrust, cross-sign
     # fork, a legacy path that no store uses): without them a DISTRUSTED row
@@ -14976,6 +15245,15 @@ sub decode_key
 
   my @args = ( \$pem );
   push @args, $password if defined $password && length $password;
+
+  # S2b: each class below derives a key from the passphrase with the cost the
+  # file states. A file above the limits is refused before the first of them.
+  if ( defined $password && length $password
+       && ( my $why = _kdf_cost_problem( $pem, 'private key' ) ) )
+  {
+    return qq{<div class="cert-error">} . _kdf_refusal_html( $why, "Private key #$n was not opened." )
+         . qq{</div>\n};
+  }
 
   my ( $pk, $cls );
   for my $c (@try)
@@ -15509,13 +15787,19 @@ sub render_chain
         if ( $m->{der} && $byidx{$pidx} && $byidx{$pidx}{der}
              && !cert_signed_by( $m->{der}, $byidx{$pidx}{der} ) )
         {
-          $status = "signature does NOT verify: #$cur is not signed by #$pidx";
+          # a check that did not run is said as such, not as a failed signature
+          my $why = cert_sig_unchecked( $m->{der}, $byidx{$pidx}{der} );
+          $status = defined $why ? "signature NOT CHECKED: #$cur against #$pidx ($why)"
+                                 : "signature does NOT verify: #$cur is not signed by #$pidx";
           last;
         }
         $cur = $pidx; next;
       }
       $status = 'incomplete -> issuer not provided: '
               . chain_label( $missing_issuer{$cur} );
+      # the issuer was looked for (AIA) and not found: say where and why
+      $status .= "  [issuer not fetched - $AIA_WHY{ _fp( $m->{der} ) }]"
+          if $m->{der} && defined $AIA_WHY{ _fp( $m->{der} ) };
       last;
     }
     push @lines, join( ' -> ', @path ) . "  [$status" . ( defined $alt ? '; the chain as supplied' : '' ) . ']';
@@ -16117,9 +16401,9 @@ sub url_is_safe
 # host to the IP url_is_safe validated and carry the original name in Host:,   #
 # so the fetch cannot re-resolve to a different (blocked) address between the  #
 # check and the connection. Returns ( $effective_url, $host_header | undef ).  #
-# Only http is pinned - https would then fail certificate/SNI verification,    #
-# and these transports (CRL, OCSP) are http in practice; via the proxy we do   #
-# NOT pin (the proxy is the egress control and resolves the name itself).      #
+# This rewrite is for http only: an https URL must keep its name, so it is     #
+# pinned at the socket instead (_pin_sock_opts). Via the proxy nothing is      #
+# pinned (the proxy is the egress control and resolves the name itself).       #
 #------------------------------------------------------------------------------#
 sub _pin_request
 {
@@ -16141,12 +16425,63 @@ sub _pin_request
 }
 
 #------------------------------------------------------------------------------#
+# function name: _pin_sock_opts()                                              #
+#                                                                              #
+# Pin an https request to a vetted IP (S1). On the DIRECT path, for a URL      #
+# with a host name, returns the socket options that make LWP connect to the    #
+# address url_is_safe validated, while the name is still sent as SNI and the   #
+# certificate is still checked against the name: ( PeerAddr, SSL_hostname,     #
+# SSL_verifycn_name ). All three are needed: with PeerAddr alone no SNI is     #
+# sent and the certificate is checked against the address. The URL and the     #
+# Host header stay as they are. Returns an empty list where nothing is to pin  #
+# (http, proxy route, IP literal, no vetted IP). _pinned applies the list.     #
+#------------------------------------------------------------------------------#
+sub _pin_sock_opts
+{
+    my ( $url, $ips, $route ) = @_;
+    return () unless $route && $route eq 'direct';
+    return () unless $ips && @$ips;
+    require URI;
+    my $u = eval { URI->new($url) } or return ();
+    return () unless $u->can('scheme') && lc( $u->scheme // '' ) eq 'https';
+    my $h = $u->can('host') ? ( $u->host // '' ) : '';
+    ( my $bare = $h ) =~ s/^\[//; $bare =~ s/\]$//;
+    return () if !length $bare || _looks_like_ip($bare);      # an IP needs no pin
+    $bare = lc $bare;                                         # the name as browsers send it
+    my $ip = $ips->[0];
+    return ( PeerAddr          => ( $ip =~ /:/ ? "[$ip]" : $ip ),   # IPv6 in brackets, as LWP does
+             SSL_hostname      => $bare,
+             SSL_verifycn_name => $bare );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pinned()                                                     #
+#                                                                              #
+# Run $code (one LWP request) with the socket pinned for $url on $route        #
+# (_pin_sock_opts) and return what it returns. The options are appended to     #
+# @LWP::Protocol::http::EXTRA_SOCK_OPTS, which LWP hands to every socket it    #
+# opens, http and https alike, for the duration of the call only.              #
+#------------------------------------------------------------------------------#
+sub _pinned
+{
+    my ( $url, $ips, $route, $code ) = @_;
+    my @pin = _pin_sock_opts( $url, $ips, $route );
+    return $code->() unless @pin;
+    # loaded now, so that the options are in place when LWP opens the socket
+    eval { require LWP::Protocol::http; 1 } or return $code->();
+    no warnings 'once';
+    local @LWP::Protocol::http::EXTRA_SOCK_OPTS = ( @LWP::Protocol::http::EXTRA_SOCK_OPTS, @pin );
+    return $code->();
+}
+
+#------------------------------------------------------------------------------#
 # function name: safe_lwp_get()                                                #
 #                                                                              #
 # GET with a pre-validated URL and per-hop redirect validation. $ua must have  #
 # max_redirect(0) set; we follow redirects manually, re-checking each target.  #
-# $route ('direct'|'proxy') enables IP-pinning on the direct path (F1).        #
-# Returns ( $response, $error_string ). On a blocked URL $response is undef.   #
+# $route ('direct'|'proxy') enables IP-pinning on the direct path: http by URL #
+# rewrite (F1), https at the socket (S1). Returns ( $response, $error_string ) #
+# and on a blocked URL $response is undef.                                     #
 #------------------------------------------------------------------------------#
 sub safe_lwp_get
 {
@@ -16159,7 +16494,9 @@ sub safe_lwp_get
         my ( $ok, $why, $ips ) = url_is_safe($url);
         return ( undef, "blocked URL ($why)" ) unless $ok;
         my ( $eff, $hosthdr ) = _pin_request( $url, $ips, $route );
-        $res = defined $hosthdr ? $ua->get( $eff, 'Host' => $hosthdr ) : $ua->get($eff);
+        $res = _pinned( $url, $ips, $route, sub {
+            defined $hosthdr ? $ua->get( $eff, 'Host' => $hosthdr ) : $ua->get($eff);
+        } );
         if ( $res && $res->is_redirect )
         {
             my $loc = $res->header('Location');
@@ -16180,12 +16517,68 @@ sub safe_lwp_get
 # status. LWP marks these with 'Client-Warning: Internal response'. An HTTP    #
 # 404/403/500 FROM a server is a real answer and must never trigger a          #
 # fallback.                                                                    #
+#                                                                              #
+# LWP before 6.45 loses that mark: with max_redirect(0), which every user      #
+# agent of this tool sets, it overwrites Client-Warning on EVERY response      #
+# with "Redirect loop detected (max_redirect = 0)". There an answer LWP made   #
+# up itself is told from a server's answer by what only the latter carries:    #
+# the address of the peer (Client-Peer, set when a connection was read from).  #
 #------------------------------------------------------------------------------#
 sub _conn_failed
 {
     my ($res) = @_;
     return 0 unless $res;
-    return ( ( $res->header('Client-Warning') // '' ) eq 'Internal response' ) ? 1 : 0;
+    my $w = $res->header('Client-Warning') // '';
+    return 1 if $w eq 'Internal response';
+    return 1 if $w =~ /\ARedirect loop detected \(max_redirect = 0\)/     # LWP < 6.45
+             && !defined $res->header('Client-Peer')
+             && !defined $res->header('Location');
+    return 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _fetch_fail_reason()                                          #
+#                                                                              #
+# Why a lookup gave nothing, in a few words for the page: $res is the LWP      #
+# response (undef when the request was not sent), $err what the SSRF check     #
+# said. A connection that never came about is named by its cause (name not     #
+# resolved, refused, timed out, no route, TLS, proxy); an answer from a        #
+# server by its HTTP status. Nothing from the server goes out unfiltered,      #
+# and no resolved address: the guard's refusal is told in fixed words.         #
+#------------------------------------------------------------------------------#
+sub _fetch_fail_reason
+{
+  my ( $res, $err ) = @_;
+  my $e = defined $err ? $err : '';
+  return 'too many redirects' if $e eq 'too many redirects';
+  if ( !$res )
+  {
+    # the request was not sent: url_is_safe() said no. A name that does not
+    # resolve is no attack, so it is not called one.
+    return 'the host name could not be resolved'                                  if $e =~ /host does not resolve/;
+    return 'blocked by the SSRF guard (the name resolves to an internal address)' if $e =~ /resolves to blocked address/;
+    return 'blocked by the SSRF guard (internal address)'                         if $e =~ /blocked address|internal host name/;
+    return 'blocked by the SSRF guard (this kind of address is not fetched)'      if $e =~ /scheme not allowed|embedded credentials|no host|unparseable URL|empty URL/;
+    return 'blocked by the SSRF guard';
+  }
+  if ( _conn_failed($res) )
+  {
+    my $m = $res->message // '';
+    return 'the host name could not be resolved'
+        if $m =~ /Name or service not known|nodename nor servname|getaddrinfo|Bad hostname|Temporary failure in name resolution|hostname lookup/i;
+    return 'the proxy refused the connection'   if $m =~ /establishing SSL tunnel failed|proxy/i;
+    return 'connection refused'                 if $m =~ /Connection refused/i;
+    return 'timed out'                          if $m =~ /timeout|timed out/i;
+    return 'no route to the host'               if $m =~ /No route to host|Network is unreachable/i;
+    return 'the TLS connection failed'          if $m =~ /SSL|TLS|certificate verify/i;
+    return 'no answer from the server';
+  }
+  return 'the answer was cut off' if $res->header('Client-Aborted');
+  ( my $msg = $res->message // '' ) =~ s{[^A-Za-z0-9 .,:;()_/-]+}{ }g;   # the server's words: plain characters only
+  $msg =~ s/\s+/ /g;
+  $msg =~ s/^\s+|\s+$//g;
+  $msg = substr( $msg, 0, 60 ) if length $msg > 60;
+  return 'HTTP ' . $res->code . ( length $msg ? " $msg" : '' );
 }
 
 #------------------------------------------------------------------------------#
@@ -18670,7 +19063,7 @@ sub _crl_index_via_openssl
     my ($der) = @_;
     return unless $HAVE_OPENSSL && defined $der && length $der;
     my ( $out, undef, $rc ) =
-        openssl_exec( [ 'crl', '-inform', 'DER', '-noout', '-text' ], $der );
+        openssl_exec( [ 'crl', '-inform', 'DER', '-noout', '-text' ], $der, { timeout => 180 } );
     return if !defined $out || ( defined $rc && $rc != 0 );
     return _parse_crl_text($out);
 }
@@ -18683,6 +19076,9 @@ sub _crl_index_via_openssl
 # spoofed DNS answer could forge a CRL (turning revoked into good, or          #
 # poisoning the cache with a far-future nextUpdate). Returns 1 only on a       #
 # cryptographically verified signature from $issuer_der.                       #
+#                                                                              #
+# Returns ( 1, undef ) verified, ( 0, undef ) the signature does not verify,   #
+# ( 0, $why ) the check did not finish or could not run.                       #
 #------------------------------------------------------------------------------#
 sub _crl_verify
 {
@@ -18694,14 +19090,21 @@ sub _crl_verify
     my $inform = ( $crl_der =~ /-----BEGIN/ ) ? 'PEM' : 'DER';
     my ( $cfh, $cf )  = eval { File::Temp::tempfile( 'cvcrlXXXXXX', DIR => $dir, SUFFIX => '.crl', UNLINK => 0 ) };
     my ( $ifh, $iff ) = eval { File::Temp::tempfile( 'cvcrlXXXXXX', DIR => $dir, SUFFIX => '.pem', UNLINK => 0 ) };
-    return 0 unless $cfh && $ifh;
+    return ( 0, 'a temporary file for its signature check could not be created' ) unless $cfh && $ifh;
     binmode $cfh; print $cfh $crl_der; close $cfh;
     print $ifh cert_pem_from_der($issuer_der); close $ifh;
     my ( undef, $err, $rc ) =
-        openssl_exec( [ 'crl', '-in', $cf, '-inform', $inform, '-CAfile', $iff, '-noout' ] );
+        openssl_exec( [ 'crl', '-in', $cf, '-inform', $inform, '-CAfile', $iff, '-noout' ],
+                      undef, { timeout => 180 } );
     unlink $cf, $iff;
     my $text = defined $err ? $err : '';
-    return ( defined $rc && $rc == 0 && $text =~ /verify OK/i ) ? 1 : 0;
+    return ( 1, undef ) if defined $rc && $rc == 0 && $text =~ /verify OK/i;
+    # Checked and wrong is one thing; a run that did not finish or could not
+    # start is another, and the page must not call that a bad signature.
+    return ( 0, "its signature check did not finish: $text" ) if _exec_timed_out($rc);
+    return ( 0, undef ) if $text =~ /verify failure|verification failure|bad signature|signature (?:did not|does not) match/i;
+    return ( 0, 'OpenSSL could not run its signature check' ) unless defined $rc && $rc >= 0 && $text =~ /\S/;
+    return ( 0, undef );
 }
 
 #------------------------------------------------------------------------------#
@@ -18759,7 +19162,12 @@ sub _crl_load
     # horizon DP that the proxy/LOCAL_NETWORK config sends the wrong way)
     my ( $res, $ssrf_err ) =
         safe_lwp_get_routed( $ua, $url, undef, _url_host($url), 0, 0 );   # pin IP on direct (F1)
-    return 'BLOCKED' if defined $ssrf_err && !$res;    # SSRF guard refused it
+    if ( defined $ssrf_err && !$res )                  # SSRF guard refused it
+    {
+        $CRL_WHY{$url} = _fetch_fail_reason( undef, $ssrf_err );
+        return 'BLOCKED';
+    }
+    $CRL_WHY{$url} = _fetch_fail_reason( $res, $ssrf_err ) unless $res && $res->is_success;
     if ( $res && $res->is_success )
     {
         # truncated by max_size, or simply too large -> do not parse. Record a
@@ -18770,7 +19178,11 @@ sub _crl_load
             return 'TOOBIG';
         }
         my ( $der, $enc_err ) = _raw_http_body($res);
-        return 'UNVERIFIED' if $enc_err;      # transfer-encoded -> never inflate
+        if ($enc_err)                         # transfer-encoded -> never inflate
+        {
+            $CRL_WHY{$url} = 'the server sent it with a content encoding, which is not accepted';
+            return 'UNVERIFIED';
+        }
         if ( defined $der && length($der) > $CRL_MAX )
         {
             if ( $CRL_TOOBIG_TTL > 0 && open my $m, '>', $bf ) { close $m; }
@@ -18778,7 +19190,10 @@ sub _crl_load
         }
         # F3: trust the CRL's contents only if it is signed by the expected
         # issuer. An unverifiable CRL is reported as 'unknown', never cached.
-        return 'UNVERIFIED' unless _crl_verify( $der, $issuer_der );
+        {
+            my ( $vok, $vwhy ) = _crl_verify( $der, $issuer_der );
+            if ( !$vok ) { $CRL_WHY{$url} = $vwhy if defined $vwhy; return 'UNVERIFIED'; }
+        }
         # Parse: the fast pure-Perl path first, then the openssl binary as a
         # fallback for the big leaf CRLs Crypt::X509::CRL cannot handle (or if it
         # is not installed at all).
@@ -18810,6 +19225,7 @@ sub _crl_load
             unlink $bf;                                       # no longer oversized
             return $idx;
         }
+        $CRL_WHY{$url} = 'the CRL could not be parsed';
     }
     return $stale;                                            # stale index, else undef
 }
@@ -18843,12 +19259,15 @@ sub crl_status
         unless defined $issuer_der && length $issuer_der;
     @urls = @urls[ 0 .. 2 ] if @urls > 3;   # F4: cap distribution points per certificate
 
+    # Why each distribution point gave nothing: the last line names it, so a
+    # failed lookup says more than that it failed.
+    my ( @why, $out_of_time );
     for my $url (@urls)
     {
-        last if _req_over_budget();              # S4: request wall-clock budget
-        next unless $url =~ m{^https?://};
+        if ( _req_over_budget() ) { $out_of_time = 1; last; }   # S4: request wall-clock budget
+        if ( $url !~ m{^https?://} ) { push @why, 'not an http(s) address (' . ( $url =~ /^([a-z][a-z0-9+.-]*):/i ? lc $1 : 'unknown scheme' ) . ')'; next; }
         my $crl = crl_get( $url, $issuer_der );
-        next unless $crl;
+        if ( !$crl ) { push @why, crl_host($url) . ': ' . ( $CRL_WHY{$url} // 'no CRL could be read' ); next; }
         if ( !ref $crl && $crl eq 'TOOBIG' )
         {
             return ( 'unknown', 'CRL not checked - larger than '
@@ -18856,12 +19275,16 @@ sub crl_status
         }
         if ( !ref $crl && $crl eq 'BLOCKED' )
         {
-            return ( 'unknown', 'CRL not checked - distribution point blocked by '
-                . 'the SSRF guard (' . crl_host($url) . ')' );
+            # not fetched (guard, or a name that does not resolve): the next
+            # distribution point is vetted on its own and may still answer
+            push @why, crl_host($url) . ': ' . ( $CRL_WHY{$url} // 'blocked by the SSRF guard' );
+            next;
         }
         if ( !ref $crl && $crl eq 'UNVERIFIED' )
         {
-            return ( 'unknown', 'CRL not checked - its signature could not be verified '
+            return ( 'unknown', 'CRL not checked - ' . $CRL_WHY{$url} . ' (' . crl_host($url) . ')' )
+                if defined $CRL_WHY{$url};
+            return ( 'unknown', 'CRL not checked - its signature does not verify '
                 . 'against the issuer (' . crl_host($url) . ')' );
         }
 
@@ -18885,7 +19308,32 @@ sub crl_status
         $d .= ' [CRL EXPIRED]' if $expired;
         return ( $expired ? 'unknown' : 'good', $d );
     }
-    return ( 'unknown', 'CRL fetch/parse failed for all distribution points' );
+    push @why, 'the time budget of this request was used up' . ( @why ? '' : ' before a CRL could be fetched' ) if $out_of_time;
+    return ( 'unknown', 'CRL not checked - ' . ( @why ? join( '; ', @why ) : 'no distribution point could be used' ) );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _aia_note()                                                   #
+#                                                                              #
+# One visible line when "Fetch missing issuers via AIA" was asked for and an   #
+# issuer could not be fetched: which certificate, which host, why. The chain   #
+# view says the same, but it is hidden until "Analyze chain" is pressed and    #
+# does not exist for a single certificate, which is the usual case here.       #
+#------------------------------------------------------------------------------#
+sub _aia_note
+{
+  my $meta = shift;
+  return '' unless $AIA_WANTED && %AIA_WHY;
+  my @l;
+  for my $m ( @{ $meta || [] } )
+  {
+    next unless $m->{der};
+    my $why = $AIA_WHY{ _fp( $m->{der} ) };
+    next unless defined $why;
+    push @l, '#' . esc( $m->{idx} // '?' ) . ' ' . esc( chain_label( $m->{cn} ) ) . ' - ' . esc($why);
+  }
+  return '' unless @l;
+  return qq{<p class="rev-detail note-bad">Issuer not fetched (AIA) for } . join( '; ', @l ) . qq{.</p>\n};
 }
 
 #------------------------------------------------------------------------------#
@@ -18919,7 +19367,7 @@ sub chain_controls
 
   $CONTROLS_SHOWN = 1;
   $POST_CONTROLS_CONTENT = 1 if $trust =~ /\S/;
-  return $buttons . $chain . $trust;
+  return $buttons . _aia_note($meta) . $chain . $trust;
 }
 
 #------------------------------------------------------------------------------#
@@ -18946,14 +19394,30 @@ sub decode_pfx
   # Prefer the openssl binary (a 3.x build reads modern AES-256/PBKDF2 and legacy
   # RC2-40 containers, as well as IBM keytool p12); fall back to the in-process
   # XS module (system libcrypto) when the binary is absent or cannot read it.
+  # S2b: a PKCS#12 states its key-derivation cost in the clear. A file above
+  # the limits is refused before either reader derives anything.
+  if ( my $why = _kdf_cost_problem( $der, 'PKCS#12', 1 ) )
+  {
+    return ( qq{<div class="cert-error">} . _kdf_refusal_html( $why, 'The PKCS#12 was not opened.' )
+           . qq{</div>\n}, \@meta );
+  }
   my ( $leaf, $ca, $key, $mac_ok ) = ( '', '', '', 0 );
+  my $pfx_cli_err;                                  # what OpenSSL said when it could not read the file
   if ( $HAVE_OPENSSL )
   {
-    my ( $blocks ) = _pfx_extract_cli( $der, $pass );
+    my ( $blocks, $cli_err, $late ) = _pfx_extract_cli( $der, $pass );
+    $pfx_cli_err = $cli_err;
     if ( $blocks && @$blocks )
     {
       $mac_ok = 1;                                  # openssl decrypted it -> password/MAC ok
       ( $leaf, $ca, $key ) = _pfx_split_blocks($blocks);
+    }
+    elsif ($late)
+    {
+      # S2: stopped at the time limit. The in-process reader below would do the
+      # same work without any limit, so the file is not handed to it.
+      return ( qq{<div class="cert-error">This PKCS#12 could not be read: } . esc($cli_err)
+             . qq{.</div>\n}, \@meta );
     }
   }
   if ( $leaf eq '' && $key eq '' && $HAVE_PKCS12 )
@@ -18974,8 +19438,18 @@ sub decode_pfx
     # If the only reader was 1.0.2 (XS or a 1.0.2 CLI), a modern container is the
     # likely cause - point the admin at a 3.x binary.
     my $note = openssl_cap('modern_p12') ? '' : _openssl_cap_note('Reading this PKCS#12');
+    # Say what OpenSSL said: it names a wrong password ("Mac verify error:
+    # invalid password?") and an algorithm it does not have, which tells the
+    # two apart. Its text is cut to the first lines and shown as text.
+    my $said = '';
+    if ( defined $pfx_cli_err && length $pfx_cli_err )
+    {
+      ( my $t = _clean_err($pfx_cli_err) ) =~ s/\s+/ /g;
+      $t = substr( $t, 0, 240 ) . ' ...' if length $t > 240;
+      $said = qq{<br><span class="rev-detail">OpenSSL: } . esc($t) . qq{</span>} if length $t;
+    }
     return ( qq{<div class="cert-error">Could not extract any content &ndash; }
-           . qq{wrong password, or unsupported encryption.</div>\n} . $note, \@meta );
+           . qq{wrong password, or unsupported encryption.$said</div>\n} . $note, \@meta );
   }
 
   my @blocks = extract_blocks( "$leaf\n$ca" );    # [ label, body ] per CERTIFICATE
@@ -18989,7 +19463,6 @@ sub decode_pfx
               : qq{<span class="rev-unknown">not verified</span>} );
   $out .= row_text( 'Certificates', scalar @blocks );
   $out .= row_text( 'Private key',  ( $key ne '' ? 'present' : 'none' ) );
-
   if ( $key ne '' && @blocks )
   {
     my $key_fp = key_pem_spki_sha256($key);
@@ -19066,10 +19539,374 @@ sub split_pem
 }
 
 #------------------------------------------------------------------------------#
+# Key-derivation cost limits (S2b)                                             #
+#                                                                              #
+# A password-protected key file states how much work it takes to turn the      #
+# password into the key: an iteration count, or memory and passes. The file    #
+# decides, so a file can ask for hours. These limits are checked BEFORE any    #
+# key is derived; a file above them is refused with a message that names the   #
+# value and the limit. Files written by OpenSSL, Java, Windows and PuTTY use   #
+# thousands to hundreds of thousands of iterations and a few megabytes: the    #
+# highest default of a common tool is 600,000 (GnuTLS, NSS), Windows refuses   #
+# a PKCS#12 above 600,000, and Java refuses one above 5,000,000.               #
+#------------------------------------------------------------------------------#
+our $KDF_MAX_ITER     = 2_000_000;     # PBKDF2, PBES1 and PKCS#12 iterations
+our $KDF_MAX_SCRYPT_N = 1_048_576;     # scrypt cost N (2^20) ...
+our $KDF_MAX_SCRYPT_R = 32;            # ... block size r ...
+our $KDF_MAX_SCRYPT_P = 16;            # ... and parallelisation p
+our $JKS_MAX_ITER     = 5_000_000;     # JCEKS key protection (Java writes 200000)
+our $JKS_LIST_BUDGET  = 4_000_000;     # JCEKS iterations spent on testing key passwords in ONE request
+our $PPK_MAX_MEM      = 262_144;       # PuTTY v3 Argon2: memory in KiB (256 MiB)
+our $PPK_MAX_PASSES   = 256;           #   passes
+our $PPK_MAX_PAR      = 16;            #   parallelism
+our $PPK_MAX_WORK     = 8_388_608;     #   memory x passes in KiB (8 GiB in all)
+# The schemes whose parameters start with ( salt, count ): OID content octets.
+our %KDF_OID = (
+  ( map { ( "\x2a\x86\x48\x86\xf7\x0d\x01\x05" . chr($_) => 'iter' ) } 1, 3, 4, 6, 10, 11 ),   # PBES1
+  ( map { ( "\x2a\x86\x48\x86\xf7\x0d\x01\x0c\x01" . chr($_) => 'iter' ) } 1 .. 6 ),        # PKCS#12 PBE
+  "\x2a\x86\x48\x86\xf7\x0d\x01\x05\x0c" => 'iter',                                         # PBKDF2
+  "\x2b\x06\x01\x04\x01\xda\x47\x04\x0b" => 'scrypt',                                       # scrypt
+);
+
+#------------------------------------------------------------------------------#
+# function name: _ber_hdr()                                                    #
+#                                                                              #
+# Header of the BER element at $pos of $$buf: ( $tag, $header_length,          #
+# $length ), $length undef for the indefinite form. Empty list when there is   #
+# no readable header. Long-form lengths need not be minimal (BER), as the      #
+# readers that open the file afterwards accept them too.                       #
+#------------------------------------------------------------------------------#
+sub _ber_hdr
+{
+  my ( $b, $p ) = @_;
+  my $n = length $$b;
+  return () if $p < 0 || $p + 2 > $n;
+  my $tag = ord substr( $$b, $p, 1 );
+  return () if ( $tag & 0x1f ) == 0x1f;           # multi-byte tags do not occur here
+  my $l = ord substr( $$b, $p + 1, 1 );
+  return ( $tag, 2, $l )    if $l < 0x80;
+  return ( $tag, 2, undef ) if $l == 0x80;
+  my $k = $l & 0x7f;
+  return () if $k > 8 || $p + 2 + $k > $n;
+  my $len = 0;
+  $len = $len * 256 + $_ for unpack 'C*', substr( $$b, $p + 2, $k );
+  return ( $tag, 2 + $k, $len );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ber_end()                                                    #
+#                                                                              #
+# Position after the BER element at $pos of $$buf, or undef when it does not   #
+# fit. An element of indefinite length is walked to its end-of-contents        #
+# octets, at most 32 levels deep.                                              #
+#------------------------------------------------------------------------------#
+sub _ber_end
+{
+  my ( $b, $p, $depth ) = @_;
+  $depth ||= 0;
+  return undef if $depth > 32;
+  my ( $tag, $h, $len ) = _ber_hdr( $b, $p ) or return undef;
+  if ( defined $len )
+  {
+    my $e = $p + $h + $len;
+    return $e <= length($$b) ? $e : undef;
+  }
+  return undef unless $tag & 0x20;                # indefinite: constructed only
+  my $q = $p + $h;
+  while (1)
+  {
+    return undef if $q + 2 > length $$b;
+    return $q + 2 if substr( $$b, $q, 2 ) eq "\0\0";
+    $q = _ber_end( $b, $q, $depth + 1 );
+    return undef unless defined $q;
+  }
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ber_uint()                                                   #
+#                                                                              #
+# The non-negative INTEGER at $pos of $$buf: ( $value, $next_position ), or    #
+# an empty list when there is none. A value of more than 48 bits is returned   #
+# as 2**53: it is above every limit, and no arithmetic is done with it.        #
+#------------------------------------------------------------------------------#
+sub _ber_uint
+{
+  my ( $b, $p ) = @_;
+  my ( $tag, $h, $len ) = _ber_hdr( $b, $p ) or return ();
+  return () unless $tag == 0x02 && defined $len && $len >= 1 && $p + $h + $len <= length $$b;
+  my $raw = substr( $$b, $p + $h, $len );
+  return () if ord($raw) & 0x80;                  # negative
+  $raw =~ s/\A\0+//;
+  my $v = 0;
+  if ( length($raw) > 6 ) { $v = 2**53; }
+  else                    { $v = $v * 256 + $_ for unpack 'C*', $raw; }
+  return ( $v, $p + $h + $len );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _kdf_costs()                                                  #
+#                                                                              #
+# The key-derivation cost values a file states in the clear, as a list of      #
+# [ $kind, @values ]: [ 'iter', $count ] for PBKDF2, PBES1 and the PKCS#12     #
+# schemes, [ 'scrypt', $N, $r, $p ] for scrypt. $$buf is DER or BER. Every     #
+# occurrence of one of the scheme OIDs (%KDF_OID) is looked at, wherever it    #
+# stands, so the values inside a nested structure are found as well; what      #
+# follows it must be the parameter SEQUENCE ( salt, count, ... ).              #
+#------------------------------------------------------------------------------#
+sub _kdf_costs
+{
+  my $b = shift;
+  my @found;
+  for my $oid ( sort keys %KDF_OID )
+  {
+    my $at = 0;
+    while ( ( my $i = index( $$b, $oid, $at ) ) >= 0 )
+    {
+      $at = $i + 1;
+      my $p = $i + length $oid;
+      my ( $tag, $h ) = _ber_hdr( $b, $p ) or next;
+      next unless $tag == 0x30;                   # parameters: a SEQUENCE
+      my $q = _ber_end( $b, $p + $h );            # the salt, in whatever form
+      next unless defined $q;
+      my ( $v, $n ) = _ber_uint( $b, $q ) or next;
+      if ( $KDF_OID{$oid} eq 'scrypt' )
+      {
+        my ( $r, $n2 ) = _ber_uint( $b, $n );
+        my ($pp) = defined $n2 ? _ber_uint( $b, $n2 ) : ();
+        push @found, [ 'scrypt', $v, ( defined $r ? $r : 0 ), ( defined $pp ? $pp : 0 ) ];
+      }
+      else { push @found, [ 'iter', $v ]; }
+      last if @found >= 64;                       # more than any real file states
+    }
+  }
+  return @found;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _p12_mac_iterations()                                         #
+#                                                                              #
+# The iteration count of the integrity check (MacData.iterations) of a         #
+# PKCS#12 in $$buf: PFX ::= SEQUENCE { version, authSafe, macData OPTIONAL },  #
+# MacData ::= SEQUENCE { mac, macSalt, iterations DEFAULT 1 }. It stands in    #
+# the clear at the end of the file and is used before the password is known    #
+# to be right. Returns undef when there is no MacData to read.                 #
+#------------------------------------------------------------------------------#
+sub _p12_mac_iterations
+{
+  my $b = shift;
+  my ( $tag, $h ) = _ber_hdr( $b, 0 ) or return undef;
+  return undef unless $tag == 0x30;
+  my $p = _ber_end( $b, $h );                     # version
+  $p = _ber_end( $b, $p ) if defined $p;          # authSafe
+  return undef unless defined $p;
+  my ( $mt, $mh ) = _ber_hdr( $b, $p ) or return undef;
+  return undef unless $mt == 0x30;                # macData
+  my $q = _ber_end( $b, $p + $mh );               # mac (DigestInfo)
+  $q = _ber_end( $b, $q ) if defined $q;          # macSalt
+  return undef unless defined $q;
+  my ($v) = _ber_uint( $b, $q );
+  return defined $v ? $v : 1;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _kdf_cost_problem()                                           #
+#                                                                              #
+# S2b: does this key file ask for more key-derivation work than the tool is    #
+# willing to do? $data is PEM text (every block is looked at) or DER / BER;    #
+# $what names the file in the message ('PKCS#12', 'private key'); $p12 adds    #
+# the PKCS#12 integrity check. Returns '' when the file is within the limits,  #
+# else a sentence that names the value and the limit. Nothing is derived       #
+# here; only numbers that stand in the clear are read.                         #
+#------------------------------------------------------------------------------#
+sub _kdf_cost_problem
+{
+  my ( $data, $what, $p12 ) = @_;
+  return '' unless defined $data && length $data;
+  my $bin = $data;
+  if ( $data =~ /-----BEGIN [^-]+-----/ )
+  {
+    $bin = '';
+    while ( $data =~ /-----BEGIN [^-]+-----(.*?)-----END [^-]+-----/sg )
+    {
+      my $body = $1;
+      $body =~ s/^[^\n:]+:[^\n]*\n(?:[ \t][^\n]*\n)*//mg;      # Proc-Type / DEK-Info lines
+      $body =~ tr{A-Za-z0-9+/=}{}cd;
+      $bin .= MIME::Base64::decode_base64($body);
+    }
+  }
+  return '' unless length $bin;
+  my @c = _kdf_costs( \$bin );
+  if ($p12)
+  {
+    my $m = _p12_mac_iterations( \$bin );
+    push @c, [ 'iter', $m ] if defined $m;
+  }
+  for my $c (@c)
+  {
+    my ( $kind, @v ) = @$c;
+    my $n = sub { my $x = shift; return $x >= 2**53 ? 'more than 2^48' : _num_grp($x) };
+    if ( $kind eq 'iter' )
+    {
+      next unless $v[0] > $KDF_MAX_ITER;
+      return "This $what asks for " . $n->( $v[0] ) . " key-derivation iterations; "
+           . 'more than ' . _num_grp($KDF_MAX_ITER) . ' are refused.';
+    }
+    next unless $v[0] > $KDF_MAX_SCRYPT_N || $v[1] > $KDF_MAX_SCRYPT_R || $v[2] > $KDF_MAX_SCRYPT_P;
+    return "This $what asks for scrypt with N = " . $n->( $v[0] ) . ", r = " . $n->( $v[1] )
+         . ", p = " . $n->( $v[2] ) . '; more than N = ' . _num_grp($KDF_MAX_SCRYPT_N)
+         . ", r = $KDF_MAX_SCRYPT_R, p = $KDF_MAX_SCRYPT_P is refused.";
+  }
+  return '';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _num_grp()                                                    #
+#                                                                              #
+# A whole number with thousands separators, for messages: 2147483647 becomes   #
+# 2,147,483,647. Anything that is not a plain number is returned as it is.     #
+#------------------------------------------------------------------------------#
+sub _num_grp
+{
+  my $n = shift;
+  return $n unless defined $n && $n =~ /\A\d+\z/;
+  1 while $n =~ s/^(\d+)(\d{3})/$1,$2/;
+  return $n;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _kdf_refusal_reason()                                         #
+#                                                                              #
+# The refusal sentence that $text starts with, as _kdf_cost_problem,           #
+# _ppk_cost_problem and the JCEKS reader word it ("This private key asks       #
+# for ... refused."), or undef when $text is some other error. Lets a page     #
+# that receives an error text show the full explanation for a refusal.         #
+#------------------------------------------------------------------------------#
+sub _kdf_refusal_reason
+{
+  my $t = shift;
+  return undef unless defined $t;
+  return $1 if $t =~ /\A(This (?:private key|PKCS#12|PuTTY key|keystore) asks for .*? (?:are|is) refused\.)/s;
+  return undef;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _kdf_refusal_parts()                                          #
+#                                                                              #
+# What a user has to be told when a key file was refused for its cost, taken   #
+# from the refusal sentence $reason: ( $happened, $means, $do, \@commands,     #
+# $after ). $happened says that nothing was tried, $means explains the         #
+# number, $do says how to get a file the tool opens, @commands are the         #
+# commands for it and $after is a closing remark (may be '').                  #
+#------------------------------------------------------------------------------#
+sub _kdf_refusal_parts
+{
+  my $reason = shift;
+  my $happened = 'The passphrase was not tried and the file was not changed.';
+  my $own      = 'on your own computer and submit the new file';
+  my ( $means, $do, @cmd, $after );
+  $after = '';
+  if ( $reason =~ /\AThis PuTTY key/ )
+  {
+    $means = 'A PuTTY key states how much memory, how many passes and how many threads turn the '
+           . 'passphrase into the key (Argon2). PuTTY writes ' . _num_grp(8192) . ' KiB, a few passes '
+           . 'and one thread. Whoever saves the key chooses the values, and values as high as these '
+           . 'would keep the server busy or fill its memory, so the tool does not start.';
+    $do    = "Open the key in PuTTYgen on your own computer, save it again with the default "
+           . 'parameters and submit the new file.';
+  }
+  elsif ( $reason =~ /\AThis keystore/ )
+  {
+    $happened = 'The key password was not tried and the file was not changed.';
+    $means = 'A JCEKS keystore states how often the key password is hashed before it can open a '
+           . 'key. Java writes ' . _num_grp(200_000) . ' and accepts a setting of up to '
+           . _num_grp(5_000_000) . '. A higher count would keep the server busy for a long time, '
+           . 'so the tool does not start.';
+    $do    = "Create the keystore again with keytool $own.";
+  }
+  elsif ( $reason =~ /scrypt/ )
+  {
+    $means = 'scrypt turns the passphrase into the key at a cost the file states: N and r set the '
+           . 'memory and the time, p the number of runs. Whoever writes the file chooses them; '
+           . 'OpenSSL writes N = ' . _num_grp(16384) . ', r = 8, p = 1. Values as high as these would '
+           . 'keep the server busy or fill its memory, so the tool does not start.';
+    $do    = "If the values were set on purpose, write the key again with lower ones $own:";
+    @cmd   = ('openssl pkcs8 -topk8 -in key.pem -scrypt -out key2.pem');
+  }
+  else
+  {
+    $means = 'The iteration count says how often the passphrase is hashed before it can open the '
+           . 'key. Whoever writes the file chooses it: OpenSSL writes ' . _num_grp(2048) . ', Java '
+           . _num_grp(10_000) . ', GnuTLS and Firefox ' . _num_grp(600_000) . '. A count as high as '
+           . 'this one would keep the server busy for a long time, so the tool does not start.';
+    if ( $reason =~ /\AThis PKCS#12/ )
+    {
+      $do    = "If the count was set on purpose, write the file again with a lower one $own:";
+      @cmd   = ( 'openssl pkcs12 -in file.p12 -nodes -out all.pem',
+                 'openssl pkcs12 -export -in all.pem -iter 600000 -out file2.p12' );
+      $after = 'Delete all.pem afterwards: it holds the key without protection.';
+    }
+    else
+    {
+      $do  = "If the count was set on purpose, write the key again with a lower one $own:";
+      @cmd = ('openssl pkcs8 -topk8 -in key.pem -iter 600000 -out key2.pem');
+    }
+  }
+  return ( $happened, $means, $do, \@cmd, $after );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _kdf_refusal_html()                                           #
+#                                                                              #
+# The full refusal message as HTML, for inside an error box: $lead (HTML,      #
+# optional, e.g. "Private key #1 was not opened."), the refusal sentence       #
+# $reason, and three points: what happened, what the number means, what to     #
+# do, with the commands.                                                       #
+#------------------------------------------------------------------------------#
+sub _kdf_refusal_html
+{
+  my ( $reason, $lead ) = @_;
+  my ( $happened, $means, $do, $cmd, $after ) = _kdf_refusal_parts($reason);
+  my $c = join '', map { '<br><code>' . esc($_) . '</code>' } @$cmd;      # one command per line
+  return ( defined $lead && length $lead ? "<strong>$lead</strong> " : '' ) . esc($reason)
+       . qq{\n<ul class="kdf-help">\n}
+       . '<li><strong>What happened:</strong> ' . esc($happened) . qq{</li>\n}
+       . '<li><strong>What the number means:</strong> ' . esc($means) . qq{</li>\n}
+       . '<li><strong>What you can do:</strong> ' . esc($do) . $c
+       . ( length $after ? '<br>' . esc($after) : '' ) . qq{</li>\n</ul>};
+}
+
+#------------------------------------------------------------------------------#
+# function name: _kdf_refusal_text()                                           #
+#                                                                              #
+# The full refusal message as one paragraph of plain text, for the places      #
+# that print an error as text (a note, an alias message).                      #
+#------------------------------------------------------------------------------#
+sub _kdf_refusal_text
+{
+  my $reason = shift;
+  my ( $happened, $means, $do, $cmd, $after ) = _kdf_refusal_parts($reason);
+  return join ' ', grep { length } ( $reason, $happened, $means, $do, @$cmd, $after );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _kdf_or_esc()                                                 #
+#                                                                              #
+# An error text as HTML: the full refusal message when $text starts with a     #
+# refusal sentence (_kdf_refusal_reason), else the escaped text itself.        #
+#------------------------------------------------------------------------------#
+sub _kdf_or_esc
+{
+  my $text = shift;
+  my $r = _kdf_refusal_reason($text);
+  return defined $r ? _kdf_refusal_html($r) : esc($text);
+}
+
+#------------------------------------------------------------------------------#
 # function name: load_pk()                                                     #
 #                                                                              #
 # load a private key (any format, optionally encrypted) via CryptX; returns    #
-# ($pk_object, $class) or (undef, undef)                                       #
+# ($pk_object, $class) or (undef, undef). An encrypted key that asks for more  #
+# key-derivation work than the limits allow is not opened (_kdf_cost_problem). #
 #------------------------------------------------------------------------------#
 sub load_pk
 {
@@ -19079,6 +19916,10 @@ sub load_pk
   # of the key classes take time that grows with the square of the input on text
   # made of BEGIN lines, so anything larger is not a key and is not given to them.
   return ( undef, undef ) if length($pem) > 32768;
+  # S2b: with a passphrase the key classes derive a key, once per class, with
+  # the cost the file states. A file above the limits is not given to them.
+  return ( undef, undef )
+      if defined $pass && length $pass && _kdf_cost_problem( $pem, 'private key' );
   for my $cls (qw(Crypt::PK::RSA Crypt::PK::ECC Crypt::PK::DSA))
   {
     my $pk = eval {
@@ -19094,9 +19935,23 @@ sub load_pk
 #------------------------------------------------------------------------------#
 # function name: key_traditional()                                             #
 #                                                                              #
-# traditional (PKCS#1 / SEC1) PEM for a loaded key                             #
+# Traditional (PKCS#1 / SEC1) PEM for a loaded key. An EC key is written with  #
+# the name of its curve (the OID), the form every reader accepts: CryptX's     #
+# plain 'private' writes the curve's full parameters instead, and Java,        #
+# Windows and others refuse such a key. Every download (traditional, PKCS#8,   #
+# PKCS#12, keystore) starts from this text. A curve that has no name keeps     #
+# the full parameters.                                                         #
 #------------------------------------------------------------------------------#
-sub key_traditional { my $pk = shift; return eval { $pk->export_key_pem('private') }; }
+sub key_traditional
+{
+  my $pk = shift;
+  if ( ref($pk) eq 'Crypt::PK::ECC' )
+  {
+    my $pem = eval { $pk->export_key_pem('private_short') };
+    return $pem if defined $pem && length $pem;
+  }
+  return eval { $pk->export_key_pem('private') };
+}
 
 #------------------------------------------------------------------------------#
 # function name: cert_cn_selfsigned()                                          #
@@ -19138,6 +19993,31 @@ sub safe_name
 }
 
 #------------------------------------------------------------------------------#
+# function name: _exec_limit()                                                 #
+#                                                                              #
+# Time limit in seconds for one OpenSSL process: $EXEC_TIMEOUT                 #
+# (5 - 300; anything else gives 30), or $atleast when that is longer (a step   #
+# that is slow by nature, such as reading a large CRL).                        #
+#------------------------------------------------------------------------------#
+sub _exec_limit
+{
+  my $atleast = shift;
+  my $n = $EXEC_TIMEOUT;
+  $n = 30 unless defined $n && $n =~ /\A\d+\z/ && $n >= 5 && $n <= 300;
+  $n = $atleast if defined $atleast && $atleast > $n;
+  return $n;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _exec_timed_out()                                             #
+#                                                                              #
+# True when an exit code returned by openssl_exec says that the process was    #
+# stopped at the time limit. Such a run must not be repeated with other        #
+# options.                                                                     #
+#------------------------------------------------------------------------------#
+sub _exec_timed_out { my $rc = shift; return ( defined $rc && $rc == -2 ) ? 1 : 0 }
+
+#------------------------------------------------------------------------------#
 # function name: openssl_exec()                                                #
 #                                                                              #
 # run openssl with stdin -> stdout; returns ($out, $err). Passphrases are      #
@@ -19151,11 +20031,18 @@ sub safe_name
 # files via dup2 (raw fds, immune to the tie), exec openssl, then read the     #
 # output back from the files. Returns ( stdout, stderr, exit-code ). Works     #
 # identically under plain CGI and mod_perl.                                    #
+#                                                                              #
+# The run is limited to _exec_limit( $opt->{timeout} ) seconds (S2): the child #
+# sets an alarm before exec, the timer survives exec, and the kernel ends      #
+# openssl when it fires. The exit code is then -2 (_exec_timed_out) and the    #
+# error text says "timed out after N s". A process ended by any other signal   #
+# is reported as failed as well (128 + signal), never as exit code 0.          #
 #------------------------------------------------------------------------------#
 sub openssl_exec
 {
   my ( $args, $stdin, $opt ) = @_;
   return ( '', 'OpenSSL not available', -1 ) unless $HAVE_OPENSSL;
+  my $limit = _exec_limit( $opt ? $opt->{timeout} : undef );
   # raw_env (used by the version probe) skips provider-env injection to avoid a
   # detection cycle; every other call gets OPENSSL_CONF/MODULES in the child.
   my $cenv = ( $opt && $opt->{raw_env} ) ? {} : _openssl_child_env();
@@ -19179,15 +20066,23 @@ sub openssl_exec
     POSIX::dup2( fileno($co), 1 );
     POSIX::dup2( fileno($ce), 2 );
     $ENV{$_} = $cenv->{$_} for keys %$cenv;   # provider env, child only (3.x binary)
+    # S2: time limit. An ignored or blocked SIGALRM would be inherited from the
+    # web server through exec, so both are reset before the timer is set.
+    $SIG{ALRM} = 'DEFAULT';
+    eval { POSIX::sigprocmask( POSIX::SIG_UNBLOCK(), POSIX::SigSet->new( POSIX::SIGALRM() ) ) };
+    alarm($limit);
     { exec( $OPENSSL, @$args ) };     # block form avoids the "unreachable" warning
     POSIX::_exit(127);                # only reached if exec() fails
   }
   waitpid( $pid, 0 );
-  my $rc = $? >> 8;
+  my $sig = $? & 127;
+  my $rc  = $sig ? ( $sig == POSIX::SIGALRM() ? -2 : 128 + $sig ) : $? >> 8;
   my ( $out, $e ) = ( '', '' );
   if ( open my $r, '<:raw', $outf ) { local $/; my $d = <$r>; close $r; $out = $d if defined $d; }
   if ( open my $r, '<',     $errf ) { local $/; my $d = <$r>; close $r; $e   = $d if defined $d; }
   unlink $inf, $outf, $errf;
+  if    ( _exec_timed_out($rc) ) { $e = "OpenSSL timed out after $limit s and was stopped (EXEC_TIMEOUT)"; }
+  elsif ( $sig && $e !~ /\S/ )   { $e = "OpenSSL was ended by signal $sig"; }
   return ( $out, $e, $rc );
 }
 
@@ -19214,7 +20109,9 @@ sub openssl_run
 # is read back. On a 3.x binary a first attempt uses the configured providers; #
 # if that fails it retries with -legacy, which force-loads the legacy provider #
 # even when OPENSSL_CONF is not set (covers old RC2-40/3DES containers). On    #
-# 1.0.2 the single attempt reads legacy containers natively.                   #
+# 1.0.2 the single attempt reads legacy containers natively. When openssl was  #
+# stopped at the time limit there is no second attempt and a third value, 1,   #
+# is returned: the caller must not hand the file to another reader either.     #
 #------------------------------------------------------------------------------#
 sub _pfx_extract_cli
 {
@@ -19230,7 +20127,7 @@ sub _pfx_extract_cli
   my ( $passarg, $pwf ) = _pass_arg( defined $pass ? $pass : '', $dir );   # file:PATH
 
   my @tries = openssl_cap('legacy_flag') ? ( [], [ '-legacy' ] ) : ( [] );
-  my ( @blocks, $err );
+  my ( @blocks, $err, $late );
   for my $extra (@tries)
   {
     my ( $out, $e, $rc ) = openssl_capture(
@@ -19243,8 +20140,10 @@ sub _pfx_extract_cli
       last if @blocks;
     }
     else { $err = $e; }
+    if ( _exec_timed_out($rc) ) { $late = 1; last; }      # S2: do not spend the time limit twice
   }
   unlink grep { defined } ( $p12, $pwf );
+  return ( undef, $err, 1 ) if $late && !@blocks;
   return @blocks ? ( \@blocks, undef ) : ( undef, $err || 'could not read PKCS#12' );
 }
 
@@ -19395,16 +20294,28 @@ sub chain_to_p7b_der
 # variable ..."), whereas a file is always readable by the child.
 # Directory for all short-lived conversion temp files. '' -> system temp.
 our $CONV_TMP_RANDOM;          # cached last-resort fallback dir (F7), per process
+our $CONV_TMP_PROBLEM = '';    # why $CONV_TMP is not used ('' = it is); set by every conv_tmp_dir call
+our %CONV_TMP_WARNED;          # error-log line once per worker
 
 #------------------------------------------------------------------------------#
 # function name: conv_tmp_dir()                                                #
 #                                                                              #
 # Directory for all short-lived conversion temp files: $CONV_TMP, created 0700 #
 # on demand, else the system temp directory.                                   #
+#                                                                              #
+# $CONV_TMP is used only when it can be examined, belongs to the user this     #
+# process runs as and is not group- or world-writable (F7). Otherwise a        #
+# private directory under the system temp directory takes its place, so the    #
+# tool keeps working, and the reason is kept in $CONV_TMP_PROBLEM: page_head   #
+# shows it on every page (conv_tmp_banner) and the error log gets one line     #
+# per worker. A directory that cannot be examined at all (it is missing and    #
+# cannot be created, or a directory above it is closed) used to be returned    #
+# as it was, and the first temp file then ended the request (K8).              #
 #------------------------------------------------------------------------------#
 sub conv_tmp_dir
 {
   require File::Spec;
+  $CONV_TMP_PROBLEM = '';
   return File::Spec->tmpdir unless length $CONV_TMP;
   # A configured CONV_TMP (e.g. a 0700 subdir of the cache dir such as
   # /www/certcache/spool) is created on demand, so every temp writer can rely on
@@ -19417,23 +20328,34 @@ sub conv_tmp_dir
   }
   # F7: refuse to use a temp dir that is not owned by us or is group/world-
   # writable - otherwise another local user could plant a file for us to read
-  # (e.g. a forged conversion bundle). Fall back to a private per-uid subdir of
-  # the system temp if the configured dir is unsafe.
-  my @st = stat $CONV_TMP;
-  if ( @st && ( $st[4] != $> || ( $st[2] & 0022 ) ) )
+  # (e.g. a forged conversion bundle). K8: a directory that cannot be examined
+  # is no better. Fall back to a private per-uid subdir of the system temp.
+  my @st  = stat $CONV_TMP;
+  my $err = @st ? '' : "$!";
+  my $why = !@st              ? 'it does not exist or cannot be reached'
+          : !-d _             ? 'it is not a directory'
+          : $st[4] != $>      ? 'it does not belong to the web server user'
+          : ( $st[2] & 0022 ) ? 'it is group- or world-writable'
+          :                     '';
+  return $CONV_TMP unless length $why;
+
+  my $use;
+  my $alt = File::Spec->catdir( File::Spec->tmpdir, "decode_cer-$>" );
+  # F7: own the fallback. mkdir(0700) creates it when absent and fails if it
+  # already exists; a pre-existing dir is used ONLY when it is ours and not
+  # group/world-writable - never one another local user may have planted
+  # (e.g. mode 0777) to read our short-lived key/password temps. If neither is
+  # safe, fall back to a fresh private random dir (persistence across requests
+  # is then lost, so a download may need re-decoding, but no secret is ever
+  # written into a directory we do not exclusively own).
+  if ( mkdir $alt, 0700 ) { $use = $alt; }
+  else
   {
-    require File::Spec;
-    my $alt = File::Spec->catdir( File::Spec->tmpdir, "decode_cer-$>" );
-    # F7: own the fallback. mkdir(0700) creates it when absent and fails if it
-    # already exists; a pre-existing dir is used ONLY when it is ours and not
-    # group/world-writable - never one another local user may have planted
-    # (e.g. mode 0777) to read our short-lived key/password temps. If neither is
-    # safe, fall back to a fresh private random dir (persistence across requests
-    # is then lost, so a download may need re-decoding, but no secret is ever
-    # written into a directory we do not exclusively own).
-    return $alt if mkdir $alt, 0700;
     my @as = stat $alt;
-    return $alt if @as && -d _ && $as[4] == $> && !( $as[2] & 0022 );
+    $use = $alt if @as && -d _ && $as[4] == $> && !( $as[2] & 0022 );
+  }
+  unless ( defined $use )
+  {
     # Last resort: ONE fresh private random dir, cached for the life of the
     # process. conv_tmp_dir is called separately by the reaper, the bundle
     # store/load and each converter, so it must return the SAME dir every time -
@@ -19447,17 +20369,43 @@ sub conv_tmp_dir
       $CONV_TMP_RANDOM = File::Temp::tempdir( 'decode_cer-XXXXXX',
                                               DIR => File::Spec->tmpdir, CLEANUP => 0 );
     }
-    return $CONV_TMP_RANDOM;
+    $use = $CONV_TMP_RANDOM;
   }
-  return $CONV_TMP;
+  $CONV_TMP_PROBLEM = $why;
+  warn "decode_cer: CONV_TMP ($CONV_TMP) is not used: $why" . ( length $err ? " ($err)" : '' )
+     . ". Temporary files go to $use instead. Create $CONV_TMP for the web server "
+     . "user (owner only, mode 0700) or correct CONV_TMP.\n"
+      unless $CONV_TMP_WARNED{"$CONV_TMP:$why"}++;
+  return $use;
+}
+
+#------------------------------------------------------------------------------#
+# function name: conv_tmp_banner()                                             #
+#                                                                              #
+# The red banner that every page carries while the configured $CONV_TMP        #
+# cannot be used (conv_tmp_dir says why), or '' when all is in order. The      #
+# tool keeps working with a private directory under the system temp            #
+# directory; the banner tells the administrator what to correct. The path is   #
+# in the error log, not on the page.                                           #
+#------------------------------------------------------------------------------#
+sub conv_tmp_banner
+{
+  conv_tmp_dir();                       # states the problem for this request
+  return '' unless length $CONV_TMP_PROBLEM;
+  return page_banner( 'error',
+      '&#9888; Temporary directory <code>CONV_TMP</code> cannot be used: ' . esc($CONV_TMP_PROBLEM)
+    . '. A private directory under the system temp directory is used instead. Create the '
+    . 'configured directory for the web server user (owner only, mode 0700) or correct '
+    . '<code>CONV_TMP</code>; the error log names the path.' );
 }
 
 #------------------------------------------------------------------------------#
 # function name: conv_rand_token()                                             #
 #                                                                              #
-# Cryptographically strong random hex token. Prefers CryptX's CSPRNG, falls    #
-# back to /dev/urandom, and only as a last resort to a weaker PID/time/rand    #
-# mix.                                                                         #
+# Cryptographically strong random hex token of $n bytes (default 16), from     #
+# CryptX's CSPRNG, else from /dev/urandom. There is no weaker source: when     #
+# neither delivers, the routine returns undef and the caller goes without a    #
+# token (the download panel is left out; page_head ends the request).          #
 #------------------------------------------------------------------------------#
 sub conv_rand_token
 {
@@ -19484,9 +20432,11 @@ sub conv_rand_token
 # Best-effort reaper for stranded conversion temp files. The normal flow       #
 # unlinks each temp explicitly; this catches anything a crash (SIGKILL) left   #
 # behind on an earlier request. It only ever touches files this tool creates   #
-# (fixed name prefixes) and only once they are past their TTL, so it is safe   #
-# to call at the top of any conversion request. Password/PFX/signature temps   #
-# use $CONV_TMP_TTL; token bundles their own, longer $CONV_BUNDLE_TTL.         #
+# (fixed name prefixes) and only once they are past their TTL. It runs at the  #
+# start of EVERY request (the call stands right after the configuration is     #
+# loaded) and again before a bundle is stored, so a leftover stays only until  #
+# the first request of any kind after its age limit. Password/PFX/signature    #
+# temps use $CONV_TMP_TTL; token bundles their own, longer $CONV_BUNDLE_TTL.   #
 #------------------------------------------------------------------------------#
 sub conv_tmp_reap
 {
@@ -19498,7 +20448,9 @@ sub conv_tmp_reap
   {
     # L4: include every temp prefix actually created, so a killed request never
     # strands an unencrypted key or password file (cvcsr covers cvcsrk; cvcnf
-    # openssl.cnf; cvsc s_client out/err; ktout/kterr keytool out/err).
+    # openssl.cnf; cvsc s_client out/err). cvjks, ktout and kterr were written
+    # by the keytool runs of releases up to 1.4.8; nothing creates them any
+    # more, they stay in the list so that leftovers of an update are removed.
     next unless $e =~ /^(cvpw|cvpfx|cvp12|cvjks|cvp7b|cvcnv|cvcnf|cvcsr|cvsc|cvx|cvcrl|ktout|kterr|decsig_|cvb_|ocsp_)/;
     my $kind = $1;
     my $p    = "$dir/$e";
@@ -19660,17 +20612,38 @@ sub conv_bundle_remaining
 }
 
 #------------------------------------------------------------------------------#
+# function name: pdf_export_form()                                             #
+#                                                                              #
+# The "Export PDF" row of a result page: a small POST form whose hidden        #
+# field carries the report token, with $detail (HTML) beside the button. The   #
+# token travels in the request body, so it reaches neither the access log      #
+# nor the browser history (K7). pdf_report_download serves the report.         #
+#------------------------------------------------------------------------------#
+sub pdf_export_form
+{
+  my ( $tok, $detail ) = @_;
+  return qq{<form method="post" action="} . esc( _form_action() ) . qq{" class="action-row pdf-export">}
+       . qq{<input type="hidden" name="pdf" value="$tok">}
+       . qq{<button type="submit" class="btn">Export PDF</button> }
+       . qq{<span class="rev-detail">$detail</span></form>\n};
+}
+
+#------------------------------------------------------------------------------#
 # function name: pdf_report_download()                                         #
 #                                                                              #
-# Serve a previously-rendered PDF report by token (?pdf=<token>). The bytes    #
-# were stashed in a conv bundle at decode time; this streams them as           #
-# application/pdf. No private-key / p_allowconv gate: the report is only a     #
-# formatted view of the decode result the page already showed.                 #
+# Serve a previously-rendered PDF report by token. The bytes were stashed in   #
+# a conv bundle at decode time; this streams them as application/pdf. The      #
+# token is taken from the body of a POST only (the Export PDF form): a token   #
+# in a URL would be written to the access log and kept in the browser history, #
+# so a GET with ?pdf=<token> is not served (K7). No private-key / p_allowconv  #
+# gate: the report is only a formatted view of the decode result the page      #
+# already showed.                                                              #
 #------------------------------------------------------------------------------#
 sub pdf_report_download
 {
   my ($query) = @_;
   return 0 unless $HAVE_PDF;
+  return 0 unless uc( eval { $query->request_method } || $ENV{REQUEST_METHOD} || '' ) eq 'POST';
   my $tok = $query->param('pdf');
   return 0 unless defined $tok && $tok =~ /\A[a-f0-9]{32}\z/;
   my $c = conv_bundle_load($tok);
@@ -19858,48 +20831,6 @@ sub make_pfx
 }
 
 #------------------------------------------------------------------------------#
-# function name: keytool_capture()                                             #
-#                                                                              #
-# Run keytool and capture ( stdout, stderr, exit-code ). We never rely on      #
-# keytool's stdout for the result (we read the output keystore file); this     #
-# just runs it with no stdin (all passwords are supplied via :file +           #
-# -noprompt, so keytool never blocks on a prompt) and surfaces stderr on       #
-# failure.                                                                     #
-#------------------------------------------------------------------------------#
-sub keytool_capture
-{
-  my ($args) = @_;
-  return ( '', 'keytool not available', -1 ) unless $HAVE_KEYTOOL;
-  require IPC::Open3; require Symbol;
-  my ( $wtr, $rdr, $err ) = ( undef, undef, Symbol::gensym() );
-  my $pid = eval { IPC::Open3::open3( $wtr, $rdr, $err, $KEYTOOL, @$args ) };
-  return ( '', "exec failed: $@", -1 ) unless $pid;
-  close $wtr;                      # no stdin: keytool must not wait on a prompt
-  local $/;
-  my $out = <$rdr>; $out = '' unless defined $out;
-  my $e   = <$err>; $e   = '' unless defined $e;
-  waitpid( $pid, 0 );
-  return ( $out, $e, $? >> 8 );
-}
-
-#------------------------------------------------------------------------------#
-# function name: _alias_safe()                                                 #
-#                                                                              #
-# True when an alias is safe to hand keytool as an argv value (F1). The JDK    #
-# launcher treats ANY argument beginning with '-' as a flag, wherever it       #
-# stands (e.g. -J-showversion in an option-value position), so an alias read   #
-# from an untrusted keystore that starts with '-' could inject JVM options -   #
-# code execution as the web user. Require a leading alphanumeric and a         #
-# conservative character set that still covers real-world aliases.             #
-#------------------------------------------------------------------------------#
-sub _alias_safe
-{
-  my $a = shift;
-  return 0 unless defined $a && length $a;
-  return ( $a =~ /\A[A-Za-z0-9][A-Za-z0-9._ \@-]*\z/ ) ? 1 : 0;
-}
-
-#------------------------------------------------------------------------------#
 # function name: _jks_alias()                                                  #
 #                                                                              #
 # keystore alias: user value, else the leaf CN, else a constant; reduced to a  #
@@ -19919,11 +20850,13 @@ sub _jks_alias
 }
 
 #===========================================================================#
-# Pure-Perl Java KeyStore (JKS / JCEKS) codec - a CryptX-only alternative to  #
-# the external `keytool`. The format is the documented, stable Sun keystore:  #
-# a FEEDFEED/CECECECE header, length-prefixed entries, and a trailing SHA-1    #
-# store MAC. JKS protects private keys with Sun's SHA-1 keystream; JCEKS with  #
-# PBEWithMD5AndTripleDES. Validated byte-for-byte against keytool both ways.   #
+# Java KeyStore (JKS / JCEKS) codec, written in Perl on CryptX. The tool reads #
+# and writes both formats itself; no Java is involved. The format is the      #
+# documented, stable Sun keystore: a FEEDFEED/CECECECE header, length-prefixed #
+# entries, and a trailing SHA-1 store MAC. JKS protects private keys with      #
+# Sun's SHA-1 keystream; JCEKS with PBEWithMD5AndTripleDES. Checked against    #
+# keystores Java's keytool wrote (t/data/jks, read by t/98-jks.t; the sets are #
+# made with tools/gen_reference_keystore.pl, the only part that needs Java).   #
 #===========================================================================#
 
 # Minimal DER (the only shapes a keystore needs: SEQUENCE, OCTET STRING,       #
@@ -20000,17 +20933,37 @@ our $JKS_OID_JKS   = pack('C*', 0x2B,6,1,4,1,0x2A,2,0x11,1,1);   # 1.3.6.1.4.1.4
 our $JKS_OID_JCEKS = pack('C*', 0x2B,6,1,4,1,0x2A,2,0x13,1);     # 1.3.6.1.4.1.42.2.19.1
 our $JKS_OID_RSA   = pack('C*', 0x2A,0x86,0x48,0x86,0xF7,0x0D,1,1,1);   # rsaEncryption
 our $JKS_OID_EC    = pack('C*', 0x2A,0x86,0x48,0xCE,0x3D,2,1);         # id-ecPublicKey
+our $JKS_OID_DSA   = pack('C*', 0x2A,0x86,0x48,0xCE,0x38,4,1);         # id-dsa (1.2.840.10040.4.1)
 our $JKS_MAC_SALT  = 'Mighty Aphrodite';
 
 # Password encodings: UTF-16BE for JKS keystream + the store MAC; 7-bit chars
 # for the JCEKS PBE (how SunJCE's PBEKey encodes a password).
 
 #------------------------------------------------------------------------------#
+# function name: _jks_pw_units()                                               #
+#                                                                              #
+# A password as the list of UTF-16 code units Java works on. The form sends    #
+# UTF-8, so the octets are decoded first: "ä" is one unit (0x00E4), not        #
+# two, and a character outside the BMP is a surrogate pair. Octets that are    #
+# not valid UTF-8 are taken as one character each.                             #
+#------------------------------------------------------------------------------#
+sub _jks_pw_units {
+    my $pw = defined $_[0] ? $_[0] : '';
+    utf8::decode($pw) if !utf8::is_utf8($pw) && $pw =~ /[\x80-\xff]/;   # stays as it is when not UTF-8
+    my @u;
+    for my $c ( map { ord } split //, $pw ) {
+        if ( $c > 0xFFFF ) { $c -= 0x10000; push @u, 0xD800 + ( $c >> 10 ), 0xDC00 + ( $c & 0x3FF ); }
+        else { push @u, $c; }
+    }
+    return @u;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _jks_pw16()                                                   #
 #                                                                              #
 # Password as UTF-16BE bytes (JKS key protection and the store MAC).           #
 #------------------------------------------------------------------------------#
-sub _jks_pw16 { join '', map { pack 'n', ord $_ } split //, ( defined $_[0] ? $_[0] : '' ); }
+sub _jks_pw16 { join '', map { pack 'n', $_ } _jks_pw_units( $_[0] ); }
 
 #------------------------------------------------------------------------------#
 # function name: _jks_pw7()                                                    #
@@ -20018,7 +20971,7 @@ sub _jks_pw16 { join '', map { pack 'n', ord $_ } split //, ( defined $_[0] ? $_
 # Password reduced to 7-bit characters, the way SunJCE's PBEKey encodes it     #
 # (JCEKS PBE).                                                                 #
 #------------------------------------------------------------------------------#
-sub _jks_pw7  { join '', map { chr( ord($_) & 0x7f ) } split //, ( defined $_[0] ? $_[0] : '' ); }
+sub _jks_pw7  { join '', map { chr( $_ & 0x7f ) } _jks_pw_units( $_[0] ); }
 
 #------------------------------------------------------------------------------#
 # function name: _jks_have()                                                   #
@@ -20103,18 +21056,39 @@ sub _jks_cprotect {
 }
 
 #------------------------------------------------------------------------------#
+# function name: _jks_c_params()                                               #
+#                                                                              #
+# ( salt, iteration count ) of a JCEKS key protection, from its parameter      #
+# block. S2b: the count comes from the keystore and _jks_kdf loops that        #
+# often, so a count above $JKS_MAX_ITER dies here with the refusal sentence,   #
+# before anything is derived.                                                  #
+#------------------------------------------------------------------------------#
+sub _jks_c_params {
+    my ($params) = @_;
+    my ( undef, $pseq, undef )  = _jks_dtlv($params,0);
+    my ( undef, $salt, $so )    = _jks_dtlv($pseq,0);
+    my ( undef, $iterb, undef ) = _jks_dtlv($pseq,$so);
+    die 'This keystore asks for more than 2^48 key-derivation iterations; more than '
+      . _num_grp($JKS_MAX_ITER) . " are refused.\n"
+        if length($iterb) > 6;
+    my $iter = 0; $iter = ($iter << 8) | $_ for unpack 'C*', $iterb;
+    die 'This keystore asks for ' . _num_grp($iter) . ' key-derivation iterations; more than '
+      . _num_grp($JKS_MAX_ITER) . " are refused.\n"
+        if $iter > $JKS_MAX_ITER;
+    return ( $salt, $iter );
+}
+
+#------------------------------------------------------------------------------#
 # function name: _jks_cunprotect()                                             #
 #                                                                              #
 # Reverse of _jks_cprotect: decrypt a JCEKS protected key with the key         #
-# password.                                                                    #
+# password. A key that asks for more than $JKS_MAX_ITER iterations is refused  #
+# before anything is derived (S2b).                                            #
 #------------------------------------------------------------------------------#
 sub _jks_cunprotect {
     my ( $enc, $params, $keypass ) = @_;
     require Crypt::Mode::CBC;
-    my ( undef, $pseq, undef ) = _jks_dtlv($params,0);
-    my ( undef, $salt, $so )   = _jks_dtlv($pseq,0);
-    my ( undef, $iterb, undef )= _jks_dtlv($pseq,$so);
-    my $iter = 0; $iter = ($iter << 8) | $_ for unpack 'C*', $iterb;
+    my ( $salt, $iter ) = _jks_c_params($params);      # S2b: dies above the cost limit
     my ( $key, $iv ) = _jks_kdf( _jks_pw7($keypass), $salt, $iter );
     my $pt = eval { Crypt::Mode::CBC->new('DES_EDE')->decrypt( $enc, $key, $iv ) };  # unpads
     die "wrong key password (JCEKS decrypt failed)\n"
@@ -20180,72 +21154,253 @@ sub _jks_pkcs8 {
                                defined $pub ? $pub : () );
         return _jks_dseq( _jks_dint(0), $alg, _jks_doct($inner) );
     }
-    return $der;                                      # DSA / other: best effort
+    if ( $ref =~ /DSA/ ) {                            # OpenSSL DSAPrivateKey -> PKCS#8
+        # DSAPrivateKey ::= SEQ { version, p, q, g, y, x }. PKCS#8 carries p, q
+        # and g as the parameters of the algorithm and x alone as the key
+        # (RFC 3279 2.3.2, RFC 5958); Java reads nothing else from a keystore.
+        my ( undef, $seq, undef ) = _jks_dtlv($der,0);
+        my ( $o, @int ) = (0);
+        while ( $o < length $seq ) {
+            my ( $tt, $cc, $no ) = _jks_dtlv($seq,$o); $o = $no;
+            push @int, $cc if $tt == 0x02;
+        }
+        die "unexpected DSA private key layout\n" unless @int == 6;
+        my ( undef, $p, $q, $g, undef, $x ) = @int;
+        return _jks_dseq( _jks_dint(0),
+            _jks_dseq( _jks_der(0x06,$JKS_OID_DSA), _jks_dseq( map { _jks_der(0x02,$_) } $p, $q, $g ) ),
+            _jks_doct( _jks_der(0x02,$x) ) );
+    }
+    return $der;                                      # any other key type: as CryptX writes it
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jks_skip_sealed()                                            #
+#                                                                              #
+# Step over one Java-serialised object in $$buf at offset $p and return the    #
+# offset behind it. A JCEKS keystore stores a secret key as a serialised       #
+# SealedObject without a length, so the object stream has to be read to find   #
+# the next entry. Only the structure is followed (class descriptions, field    #
+# lists, arrays, strings, block data); no object is built and nothing is       #
+# decrypted. Dies on anything that is not such a stream.                       #
+#------------------------------------------------------------------------------#
+sub _jks_skip_sealed {
+    my ( $b, $p ) = @_;
+    my $len  = length $$b;
+    my $need = sub { die "truncated secret-key entry in keystore\n" if $p + $_[0] > $len; };
+    my $u1   = sub { $need->(1); my $v = ord substr( $$b, $p, 1 );         $p += 1; $v };
+    my $u2   = sub { $need->(2); my $v = unpack 'n', substr( $$b, $p, 2 ); $p += 2; $v };
+    my $u4   = sub { $need->(4); my $v = unpack 'N', substr( $$b, $p, 4 ); $p += 4; $v };
+    my $skip = sub { $need->( $_[0] ); $p += $_[0]; };
+    my $bad  = sub { die "secret-key entry in keystore is not a serialised Java object ($_[0])\n" };
+    $need->(4);
+    $bad->('stream header') unless substr( $$b, $p, 4 ) eq "\xAC\xED\x00\x05";
+    $p += 4;
+    my %size  = ( B => 1, C => 2, D => 8, F => 4, I => 4, J => 8, S => 2, Z => 1 );   # primitive fields
+    my @h;                                 # handles: a class description, or 0 for anything else
+    my $depth = 0;
+    my ( $desc, $content, $annot );
+    # contents up to TC_ENDBLOCKDATA (what a class or a writeObject method added)
+    $annot = sub { while (1) { $need->(1); if ( ord( substr( $$b, $p, 1 ) ) == 0x78 ) { $p++; last; } $content->(); } };
+    # a class description: { name, flags, fields => [type codes], super }, or undef for TC_NULL
+    $desc = sub {
+        my $t = $u1->();
+        return undef if $t == 0x70;                                         # TC_NULL
+        if ( $t == 0x71 ) {                                                 # TC_REFERENCE
+            my $r = $u4->() - 0x7E0000;
+            $bad->('class reference') unless $r >= 0 && $r < @h && ref $h[$r];
+            return $h[$r];
+        }
+        $bad->('class description') unless $t == 0x72;                      # TC_CLASSDESC
+        my %d = ( fields => [] );
+        my $nl = $u2->(); $need->($nl); $d{name} = substr( $$b, $p, $nl ); $p += $nl;
+        $skip->(8);                                                         # serialVersionUID
+        push @h, \%d;
+        $d{flags} = $u1->();
+        for ( 1 .. $u2->() ) {
+            my $ty = chr $u1->();
+            $skip->( $u2->() );                                             # field name
+            if    ( $ty eq 'L' || $ty eq '[' ) { $content->(); }            # its type: a string or a reference
+            elsif ( !$size{$ty} )              { $bad->('field type'); }
+            push @{ $d{fields} }, $ty;
+        }
+        $annot->();
+        $d{super} = $desc->();
+        return \%d;
+    };
+    # one element of the stream; returns its type code
+    $content = sub {
+        $bad->('nested too deeply') if ++$depth > 32;
+        my $t = $u1->();
+        if    ( $t == 0x70 ) { }                                            # TC_NULL
+        elsif ( $t == 0x71 ) { $skip->(4); }                                # TC_REFERENCE
+        elsif ( $t == 0x74 ) { push @h, 0; $skip->( $u2->() ); }            # TC_STRING
+        elsif ( $t == 0x7C ) { push @h, 0; $bad->('string length') if $u4->(); $skip->( $u4->() ); }   # TC_LONGSTRING
+        elsif ( $t == 0x77 ) { $skip->( $u1->() ); }                        # TC_BLOCKDATA
+        elsif ( $t == 0x7A ) { $skip->( $u4->() ); }                        # TC_BLOCKDATALONG
+        elsif ( $t == 0x75 ) {                                              # TC_ARRAY
+            my $d = $desc->() or $bad->('array without a class');
+            push @h, 0;
+            my $n  = $u4->();
+            my $el = length( $d->{name} ) > 1 ? substr( $d->{name}, 1, 1 ) : '';
+            if ( $size{$el} ) { $skip->( $n * $size{$el} ); }
+            else              { $need->($n); $content->() for 1 .. $n; }
+        }
+        elsif ( $t == 0x73 ) {                                              # TC_OBJECT
+            my $d = $desc->() or $bad->('object without a class');
+            push @h, 0;
+            my @cls;
+            for ( my $c = $d; $c; $c = $c->{super} ) { unshift @cls, $c; $bad->('class chain') if @cls > 32; }
+            for my $c (@cls) {
+                $bad->('externalizable class') if $c->{flags} & 0x04;       # SC_EXTERNALIZABLE
+                next unless $c->{flags} & 0x02;                             # SC_SERIALIZABLE
+                for my $ty ( @{ $c->{fields} } ) { if ( $size{$ty} ) { $skip->( $size{$ty} ); } else { $content->(); } }
+                $annot->() if $c->{flags} & 0x01;                           # SC_WRITE_METHOD
+            }
+        }
+        else { $bad->( sprintf 'element 0x%02x', $t ); }
+        $depth--;
+        return $t;
+    };
+    $bad->('no object') unless $content->() == 0x73;
+    return $p;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jks_scan()                                                   #
+#                                                                              #
+# Read the structure of a keystore: { type, version, entries, body, mac }.     #
+# An entry is { kind => 'key', alias, created, prot (the protected key as      #
+# stored), chain => [DER..] }, { kind => 'cert', alias, created, der } or      #
+# { kind => 'secret', alias, created }. Nothing is decrypted and no password   #
+# is needed (K11): keys are opened one at a time by _jks_open_key. body is     #
+# the length the integrity value covers, mac that value. Dies on a file        #
+# that is cut off or is no keystore.                                           #
+#------------------------------------------------------------------------------#
+sub _jks_scan {
+    my ($buf) = @_;
+    my $len  = length $buf;
+    my $p    = 0;
+    my $need = sub { die "truncated keystore\n" if $p + $_[0] > $len; };
+    my $u4   = sub { $need->(4); my $v = unpack( 'N', substr( $buf, $p, 4 ) ); $p += 4; $v };
+    my $u2   = sub { $need->(2); my $v = unpack( 'n', substr( $buf, $p, 2 ) ); $p += 2; $v };
+    my $take = sub { $need->( $_[0] ); my $v = substr( $buf, $p, $_[0] ); $p += $_[0]; $v };
+    my $magic = sprintf '%08x', $u4->();
+    my $type  = $magic eq 'feedfeed' ? 'JKS' : $magic eq 'cececece' ? 'JCEKS'
+              : die "not a Java KeyStore (bad magic)\n";
+    my $ver = $u4->();
+    die "unsupported keystore version $ver\n" unless $ver == 1 || $ver == 2;
+    my $cnt = $u4->();
+    die "keystore entry count looks wrong\n" if $cnt < 0 || $cnt > 100000;
+    my $cert = sub {                                   # one certificate: (type name,) length, DER
+        $take->( $u2->() ) if $ver >= 2;
+        return $take->( $u4->() );
+    };
+    my @ent;
+    for ( 1 .. $cnt ) {
+        my $tag   = $u4->();
+        my $alias = $take->( $u2->() );
+        my ( $dhi, $dlo ) = unpack 'N2', $take->(8);                  # 8-byte creation date (ms)
+        my $created = $dhi * 4294967296 + $dlo;
+        if ( $tag == 1 ) {
+            my $prot = $take->( $u4->() );
+            my $nc   = $u4->();
+            die "keystore certificate chain looks wrong\n" if $nc > 1000;
+            my @chain = map { $cert->() } 1 .. $nc;
+            push @ent, { kind=>'key', alias=>$alias, prot=>$prot, chain=>\@chain, created=>$created };
+        }
+        elsif ( $tag == 2 ) {
+            push @ent, { kind=>'cert', alias=>$alias, der=>$cert->(), created=>$created };
+        }
+        elsif ( $tag == 3 && $type eq 'JCEKS' ) {
+            # L1: a secret-key entry, a Java-serialised SealedObject with no
+            # length in front. It is stepped over and listed, never opened.
+            $p = _jks_skip_sealed( \$buf, $p );
+            push @ent, { kind=>'secret', alias=>$alias, created=>$created };
+        }
+        else { die "unknown keystore entry type $tag\n"; }
+    }
+    $need->(20);
+    return { type=>$type, version=>$ver, entries=>\@ent, body=>$p, mac=>substr( $buf, $p, 20 ) };
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jks_mac_ok()                                                 #
+#                                                                              #
+# True when $storepass is the store password: the integrity value of the       #
+# scanned keystore (_jks_scan) fits. One SHA-1 over the file; this is the      #
+# first thing done with a keystore, before any key is touched.                 #
+#------------------------------------------------------------------------------#
+sub _jks_mac_ok {
+    my ( $buf, $scan, $storepass ) = @_;
+    require Crypt::Digest::SHA1;
+    return Crypt::Digest::SHA1::sha1( _jks_pw16($storepass) . $JKS_MAC_SALT . substr( $buf, 0, $scan->{body} ) )
+           eq $scan->{mac} ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jks_key_cost()                                               #
+#                                                                              #
+# What one attempt to open the key entry $ent costs, in key-derivation         #
+# iterations: 0 for JKS (one SHA-1 pass over the key), the stated count for    #
+# JCEKS. Dies with the refusal sentence when the count is above the limit,     #
+# and for a protection the tool does not know.                                 #
+#------------------------------------------------------------------------------#
+sub _jks_key_cost {
+    my ($ent) = @_;
+    my ( $oid, $params ) = _jks_epki( $ent->{prot} );
+    return 0 if $oid eq $JKS_OID_JKS;
+    die "unsupported key-protection algorithm in keystore\n" unless $oid eq $JKS_OID_JCEKS;
+    return ( _jks_c_params($params) )[1];
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jks_open_key()                                               #
+#                                                                              #
+# Open ONE key entry with $password: ( $pkcs8, undef ) or ( undef, $error ).   #
+# $error is the refusal sentence for a key above the cost limit. This is the   #
+# only place a keystore key is derived; callers decide which key and how       #
+# many (the import: the selected one; the list: within $JKS_LIST_BUDGET).      #
+#------------------------------------------------------------------------------#
+sub _jks_open_key {
+    my ( $ent, $password ) = @_;
+    my ( $pkcs8, $err );
+    eval {
+        my ( $oid, $params, $enc ) = _jks_epki( $ent->{prot} );
+        $pkcs8 = $oid eq $JKS_OID_JKS   ? _jks_junprotect( $enc, $password )
+               : $oid eq $JKS_OID_JCEKS ? _jks_cunprotect( $enc, $params, $password )
+               : die "unsupported key-protection algorithm in keystore\n";
+        1;
+    } or do { $err = $@; $err =~ s/\n.*//s; $err ||= 'the key could not be opened'; };
+    return defined $pkcs8 ? ( $pkcs8, undef ) : ( undef, $err );
 }
 
 #------------------------------------------------------------------------------#
 # function name: _jks_parse()                                                  #
 #                                                                              #
-# Parse a whole keystore. Returns { type, version, entries=>[{kind,alias,      #
-# der|pkcs8,chain}], mac_ok } or dies on a malformed store.                    #
+# A whole keystore with its keys opened, as far as the work budget allows:     #
+# { type, version, entries, mac_ok }. A key entry gets pkcs8, or keyerr (why   #
+# it was not opened) and untested => 1 when the budget was used up. Order:     #
+# structure, then the store password, then the keys. With a wrong store        #
+# password no key is tried (K11). $budget is in JCEKS iterations (default      #
+# $JKS_LIST_BUDGET); JKS keys cost nothing. The import does not use this:      #
+# it opens the one key it needs (jks_extract_key).                             #
 #------------------------------------------------------------------------------#
 sub _jks_parse {
-    my ( $buf, $storepass, $keypass ) = @_;
-    require Crypt::Digest::SHA1;
+    my ( $buf, $storepass, $keypass, $budget ) = @_;
     $storepass = '' unless defined $storepass;
     $keypass   = $storepass unless defined $keypass && length $keypass;
-    my $p = 0;
-    my $magic = sprintf '%08x', unpack('N',substr($buf,$p,4)); $p += 4;
-    my $type  = $magic eq 'feedfeed' ? 'JKS' : $magic eq 'cececece' ? 'JCEKS'
-              : die "not a Java KeyStore (bad magic)\n";
-    my $ver = unpack('N',substr($buf,$p,4)); $p += 4;
-    die "unsupported keystore version $ver\n" unless $ver == 1 || $ver == 2;
-    my $cnt = unpack('N',substr($buf,$p,4)); $p += 4;
-    die "keystore entry count looks wrong\n" if $cnt < 0 || $cnt > 100000;
-    my @ent;
-    for ( 1 .. $cnt ) {
-        my $tag = unpack('N',substr($buf,$p,4)); $p += 4;
-        my $al  = unpack('n',substr($buf,$p,2)); $p += 2;
-        my $alias = substr($buf,$p,$al); $p += $al;
-        my ( $dhi, $dlo ) = unpack 'N2', substr($buf,$p,8); $p += 8;   # 8-byte creation date (ms)
-        my $created = $dhi * 4294967296 + $dlo;
-        if ( $tag == 1 ) {
-            my $kl = unpack('N',substr($buf,$p,4)); $p += 4;
-            my $prot = substr($buf,$p,$kl); $p += $kl;
-            my $nc = unpack('N',substr($buf,$p,4)); $p += 4;
-            my @chain;
-            for ( 1 .. $nc ) {
-                if ( $ver >= 2 ) { my $tl = unpack('n',substr($buf,$p,2)); $p += 2 + $tl; }
-                my $cl = unpack('N',substr($buf,$p,4)); $p += 4;
-                push @chain, substr($buf,$p,$cl); $p += $cl;
-            }
-            # Decrypt the key with the key password. A wrong/absent key
-            # password must NOT abort the whole parse: the chain certs are
-            # stored in clear and listing a store needs only the store
-            # password (keytool behaves the same). So capture a per-entry
-            # error and leave pkcs8 undef; the extractor reports it, the
-            # lister ignores it.
-            my ( $oid, $params, $enc ) = _jks_epki($prot);
-            my ( $pkcs8, $kerr );
-            eval {
-                $pkcs8 = $oid eq $JKS_OID_JKS   ? _jks_junprotect($enc,$keypass)
-                       : $oid eq $JKS_OID_JCEKS ? _jks_cunprotect($enc,$params,$keypass)
-                       : die "unsupported key-protection algorithm in keystore\n";
-                1;
-            } or do { $kerr = $@; $kerr =~ s/\n.*//s; };
-            push @ent, { kind=>'key', alias=>$alias, pkcs8=>$pkcs8, chain=>\@chain, keyerr=>$kerr, created=>$created };
-        }
-        elsif ( $tag == 2 ) {
-            if ( $ver >= 2 ) { my $tl = unpack('n',substr($buf,$p,2)); $p += 2 + $tl; }
-            my $cl = unpack('N',substr($buf,$p,4)); $p += 4;
-            push @ent, { kind=>'cert', alias=>$alias, der=>substr($buf,$p,$cl), created=>$created }; $p += $cl;
-        }
-        else { die "unknown keystore entry type $tag\n"; }
+    $budget    = $JKS_LIST_BUDGET unless defined $budget;
+    my $st = _jks_scan($buf);
+    my $ok = _jks_mac_ok( $buf, $st, $storepass );
+    for my $e ( grep { $_->{kind} eq 'key' } @{ $st->{entries} } ) {
+        if ( !$ok ) { $e->{keyerr} = 'not opened: the store password is wrong'; next; }
+        my $cost = eval { _jks_key_cost($e) };
+        if ( !defined $cost ) { ( $e->{keyerr} = $@ ) =~ s/\n.*//s; next; }
+        if ( $cost > $budget ) { $e->{keyerr} = 'not opened: the work budget of this request is used up'; $e->{untested} = 1; next; }
+        $budget -= $cost;
+        ( $e->{pkcs8}, $e->{keyerr} ) = _jks_open_key( $e, $keypass );
     }
-    my $mac  = substr($buf,$p,20);
-    my $body = substr($buf,0,$p);
-    my $ok = Crypt::Digest::SHA1::sha1( _jks_pw16($storepass) . $JKS_MAC_SALT . $body ) eq $mac ? 1 : 0;
-    return { type=>$type, version=>$ver, entries=>\@ent, mac_ok=>$ok };
+    return { type=>$st->{type}, version=>$st->{version}, entries=>$st->{entries}, mac_ok=>$ok };
 }
 
 #------------------------------------------------------------------------------#
@@ -20285,7 +21440,7 @@ sub _jks_build {
 }
 
 #---------------------------------------------------------------------------#
-# Integration glue between the pure-Perl codec and the decode/export paths.  #
+# Integration glue between the codec and the decode/export paths.            #
 #---------------------------------------------------------------------------#
 
 #------------------------------------------------------------------------------#
@@ -20315,34 +21470,21 @@ sub _jks_pem_cert { _jks_pem( 'CERTIFICATE', $_[0] ); }
 sub _jks_pem_key  { _jks_pem( 'PRIVATE KEY', $_[0] ); }   # PKCS#8
 
 #------------------------------------------------------------------------------#
-# function name: _jks_engine()                                                 #
+# function name: jks_list()                                                    #
 #                                                                              #
-# Which keystore engine to use for this request: an explicit "Do not use Java  #
-# keytool" tick (p_jks_perl) forces pure-Perl; otherwise $JKS_ENGINE decides   #
-# (keytool | perl | auto), and a missing keytool always falls back to Perl.    #
+# List a keystore: ( \@certs_pem, \@key_aliases, \@all_aliases, $err,          #
+# $entries ), $entries being [ { alias, is_key, is_secret, certs => [PEM] } ]  #
+# in the order of the store. Needs the store password only: certificates are   #
+# stored in clear. No key is opened (K11). A secret-key entry (JCEKS) is       #
+# listed without content.                                                      #
 #------------------------------------------------------------------------------#
-sub _jks_engine {
-    my $query = shift;
-    return 'perl' if $query && $query->param('p_jks_perl');
-    my $cfg = lc( $JKS_ENGINE // 'keytool' );
-    return 'perl'    if $cfg eq 'perl'    && $HAVE_JKS_PERL;
-    return 'keytool' if $cfg eq 'keytool' && $HAVE_KEYTOOL;
-    return $HAVE_KEYTOOL ? 'keytool' : ( $HAVE_JKS_PERL ? 'perl' : 'keytool' );
-}
-
-#------------------------------------------------------------------------------#
-# function name: _jks_list_perl()                                              #
-#                                                                              #
-# Pure-Perl parallel to jks_list(): same 5-tuple contract                      #
-# ( \@certs_pem, \@key_aliases, \@all_aliases, $err, $entries ).               #
-#------------------------------------------------------------------------------#
-sub _jks_list_perl {
+sub jks_list {
     my ( $der, $type, $store_pass, $key_pass ) = @_;
-    return ( undef, undef, undef, 'pure-Perl keystore engine needs CryptX' ) unless _jks_have();
-    my $st = eval { _jks_parse( $der, $store_pass, $key_pass ) };
+    return ( undef, undef, undef, 'reading a keystore needs CryptX' ) unless _jks_have();
+    my $st = eval { _jks_scan($der) };                  # K11: structure only, no key is opened
     if ( $@ ) { ( my $e = $@ ) =~ s/\n.*//s; return ( undef, undef, undef, $e || 'could not read the keystore' ); }
     return ( undef, undef, undef, 'wrong store password (keystore integrity check failed)' )
-        unless $st->{mac_ok};
+        unless _jks_mac_ok( $der, $st, defined $store_pass ? $store_pass : '' );
     my ( @certs, @ka, @all, @entries );
     for my $e ( @{ $st->{entries} } ) {
         push @all, $e->{alias};
@@ -20351,6 +21493,9 @@ sub _jks_list_perl {
             my @pem = map { _jks_pem_cert($_) } @{ $e->{chain} };
             push @entries, { alias => $e->{alias}, is_key => 1, certs => \@pem };
             push @certs, @pem;
+        }
+        elsif ( $e->{kind} eq 'secret' ) {            # L1: listed, never opened
+            push @entries, { alias => $e->{alias}, is_key => 0, is_secret => 1, certs => [] };
         }
         else {
             my $pem = _jks_pem_cert( $e->{der} );
@@ -20362,34 +21507,59 @@ sub _jks_list_perl {
 }
 
 #------------------------------------------------------------------------------#
-# function name: _jks_extract_key_perl()                                       #
+# function name: jks_extract_key()                                             #
 #                                                                              #
-# Pure-Perl parallel to jks_extract_key()+jks_p12_components(): returns the    #
-# pfx_components()-shaped hashref for one key alias, or ( undef, $error ).     #
+# The private key of one alias with its certificate chain, as the              #
+# pfx_components()-shaped hashref, or ( undef, $error ). $error is the         #
+# refusal sentence when the key asks for more than the cost limit.             #
 #------------------------------------------------------------------------------#
-sub _jks_extract_key_perl {
+sub jks_extract_key {
     my ( $der, $store_pass, $key_pass, $alias ) = @_;
-    $key_pass = $store_pass unless defined $key_pass && length $key_pass;
-    my $st = eval { _jks_parse( $der, $store_pass, $key_pass ) };
+    $store_pass = '' unless defined $store_pass;
+    $key_pass   = $store_pass unless defined $key_pass && length $key_pass;
+    my $st = eval { _jks_scan($der) };
     if ( $@ ) { ( my $e = $@ ) =~ s/\n.*//s; return ( undef, $e || 'could not read the keystore' ); }
+    return ( undef, 'wrong store password (keystore integrity check failed)' )
+        unless _jks_mac_ok( $der, $st, $store_pass );
     my ($ent) = grep { $_->{kind} eq 'key' && $_->{alias} eq $alias } @{ $st->{entries} };
     return ( undef, "no private-key entry for alias '$alias'" ) unless $ent;
-    return ( undef, 'Wrong key password for this alias.' ) if $ent->{keyerr} || !defined $ent->{pkcs8};
-    my @blocks = ( _jks_pem_key( $ent->{pkcs8} ), map { _jks_pem_cert($_) } @{ $ent->{chain} } );
+    # K11: this one key is opened, no other.
+    my ( $pkcs8, $kerr ) = _jks_open_key( $ent, $key_pass );
+    # S2b: a key refused for its cost is not a wrong password; hand back the
+    # refusal sentence, the page adds the explanation (_kdf_refusal_html)
+    if ( defined( my $why = _kdf_refusal_reason($kerr) ) ) { return ( undef, $why ); }
+    return ( undef, 'Wrong key password for this alias.' ) unless defined $pkcs8;
+    my @blocks = ( _jks_pem_key($pkcs8), map { _jks_pem_cert($_) } @{ $ent->{chain} } );
     my $c = pem_components( \@blocks, undef );
     return $c ? ( $c, undef ) : ( undef, "could not assemble the key for alias '$alias'" );
 }
 
 #------------------------------------------------------------------------------#
-# function name: make_jks_perl()                                               #
+# function name: make_jks()                                                    #
 #                                                                              #
-# Pure-Perl parallel to make_jks(): build a JKS (or JCEKS) store from PEM      #
-# input. Same ( $bytes, $error ) contract. $store_type is 'JKS' (default) or   #
-# 'JCEKS'.                                                                     #
+# Build a JKS (or JCEKS) keystore from PEM input: the private key with its     #
+# certificate chain under one alias, store and key protected by $pass.         #
+# Returns ( $bytes, undef ) or ( undef, $error ). $store_type is 'JKS'         #
+# (default) or 'JCEKS'. Works in memory: no temp file, no other program.       #
 #------------------------------------------------------------------------------#
-sub make_jks_perl {
+sub make_jks {
     my ( $key, $leaf, $chain, $cn, $pass, $alias, $store_type ) = @_;
-    return ( undef, 'pure-Perl keystore engine needs CryptX' ) unless _jks_have();
+    return ( undef, 'building a keystore needs CryptX' ) unless _jks_have();
+    # The password as Java counts it (UTF-16 code units). Two rules for a NEW
+    # keystore; reading has neither, a store opens with whatever password it
+    # has. 6 characters is the minimum of Java's keytool for a new password
+    # (the Java API and the file format have none); it is kept so that the
+    # password can be set and changed with keytool later. The JCEKS key
+    # protection takes printable ASCII only: Java itself cannot open a JCEKS
+    # key under any other password.
+    my @unit  = _jks_pw_units($pass);
+    my $jceks = ( $store_type && uc $store_type eq 'JCEKS' ) ? 1 : 0;
+    return ( undef, 'A new keystore needs a password of at least 6 characters '
+                  . '(the minimum of Java\'s keytool for a new keystore).' )
+        unless @unit >= 6;
+    return ( undef, 'A JCEKS keystore takes only printable ASCII characters in the password of a key; '
+                  . 'Java refuses any other. Choose the JKS format or another password.' )
+        if $jceks && grep { $_ < 0x20 || $_ > 0x7E } @unit;
     my ( $pk ) = load_pk( $key, undef );         # load_pk returns ( $pk, $class )
     return ( undef, 'could not read the private key' ) unless $pk;
     my $pkcs8 = eval { _jks_pkcs8($pk) };
@@ -20402,8 +21572,7 @@ sub make_jks_perl {
     return ( undef, 'no leaf certificate to store with the key' ) unless @chain_der;
     my $ent = [ { kind => 'key', alias => _jks_alias( $alias, $cn ),
                   pkcs8 => $pkcs8, chain => \@chain_der } ];
-    my $bytes = eval { _jks_build( ( $store_type && uc $store_type eq 'JCEKS' ) ? 'JCEKS' : 'JKS',
-                                   $ent, defined $pass ? $pass : '', defined $pass ? $pass : '' ) };
+    my $bytes = eval { _jks_build( $jceks ? 'JCEKS' : 'JKS', $ent, $pass, $pass ) };
     return ( undef, 'keystore serialisation failed' ) unless defined $bytes && length $bytes;
     return ( $bytes, undef );
 }
@@ -20411,15 +21580,15 @@ sub make_jks_perl {
 #------------------------------------------------------------------------------#
 # function name: _jks_make_dispatch()                                          #
 #                                                                              #
-# Export-path shim: pick the keytool or pure-Perl builder, and pass the chosen #
-# store format (JKS default, JCEKS). Both builders take $store_type last.      #
+# Build the keystore for a download: reads the chosen store format from the    #
+# request (JKS by default, JCEKS) and hands on to make_jks().                  #
 #------------------------------------------------------------------------------#
 sub _jks_make_dispatch {
     my ( $query, @args ) = @_;
     my $fmt = uc( scalar $query->param('out_jksfmt') // 'JKS' );
     $fmt = 'JKS' unless $fmt eq 'JCEKS';
     push @args, $fmt;
-    return _jks_engine($query) eq 'perl' ? make_jks_perl(@args) : make_jks(@args);
+    return make_jks(@args);
 }
 
 #------------------------------------------------------------------------------#
@@ -20433,156 +21602,18 @@ sub _jks_fmt_ext {
 }
 
 #------------------------------------------------------------------------------#
-# function name: make_jks()                                                    #
-#                                                                              #
-# Build a legacy Java KeyStore (.jks) containing the private key + its         #
-# certificate chain. keytool cannot import loose PEM, so we first build a      #
-# PKCS#12 with openssl (as for the PFX download) and then convert it with      #
-# keytool -importkeystore. The same user-supplied password protects the        #
-# transient p12, the JKS store and the key entry; it is handed to both tools   #
-# only through 0600 files (openssl -pass file:, keytool -*pass:file). Returns  #
-# ( $bytes, undef ) or ( undef, $error ).                                      #
-#------------------------------------------------------------------------------#
-sub make_jks
-{
-  my ( $key, $leaf, $chain, $cn, $pass, $alias, $store_type ) = @_;
-  return ( undef, 'OpenSSL not available' )  unless $HAVE_OPENSSL;
-  return ( undef, 'keytool not available (set $KEYTOOL)' ) unless $HAVE_KEYTOOL;
-  my $dest = ( $store_type && uc $store_type eq 'JCEKS' ) ? 'JCEKS' : 'JKS';
-  $pass = '' unless defined $pass;
-  return ( undef, 'A keystore password of at least 6 characters is required (JKS/keytool minimum).' )
-      unless length $pass >= 6;
-
-  $alias = _jks_alias( $alias, $cn );
-
-  require File::Temp;
-  require File::Spec;
-  my $dir = conv_tmp_dir();      # S7: owner/mode-checked, safe fallback
-  my $combined = join( "\n", grep { defined && length } ( $key, $leaf, $chain ) ) . "\n";
-
-  my ( $pfh,   $ppath ) = eval { File::Temp::tempfile( 'cvjksXXXXXX', DIR => $dir, SUFFIX => '.pem', UNLINK => 0 ) };
-  return ( undef, "temp file error: $@" ) unless $pfh;
-  my ( $p12fh, $p12 )   = eval { File::Temp::tempfile( 'cvjksXXXXXX', DIR => $dir, SUFFIX => '.p12', UNLINK => 0 ) };
-  close $p12fh if $p12fh;
-  my ( $jfh,   $jks )   = eval { File::Temp::tempfile( 'cvjksXXXXXX', DIR => $dir, SUFFIX => '.jks', UNLINK => 0 ) };
-  close $jfh if $jfh;
-
-  my ( $passarg, $pwf ) = _pass_arg( $pass, $dir );   # ( "file:PATH", PATH )
-  my ( $bytes, $errmsg );
-  eval {
-    binmode $pfh; print $pfh $combined; close $pfh;
-
-    # 1) PEM -> PKCS#12. This p12 is transient and immediately re-imported by
-    #    keytool; on a 3.x openssl, build it with the legacy scheme so IBM SDK
-    #    Java 8 keytool can read it (its PKCS#12 support predates PBES2/AES-256).
-    my @leg = openssl_cap('legacy_flag') ? ( '-legacy' ) : ();
-    my ( undef, $e1, $rc1 ) = openssl_capture(
-        [ 'pkcs12', '-export', '-in', $ppath, '-name', $alias,
-          '-passout', $passarg, '-out', $p12, @leg ] );
-    if ( $rc1 != 0 || !( -s $p12 ) )
-    {
-      ( $errmsg = ( defined $e1 ? $e1 : '' ) ) =~ s/\s+/ /g;
-      $errmsg =~ s/^\s+|\s+$//g;
-      $errmsg ||= 'pkcs12 export failed';
-      die "pfx\n";
-    }
-
-    # 2) PKCS#12 -> JKS. keytool would try to LOAD an existing dest file, so
-    #    remove the empty temp first and let keytool create a fresh keystore.
-    unlink $jks;
-    my ( undef, $e2, $rc2 ) = keytool_capture(
-        [ '-importkeystore', '-noprompt',
-          '-srckeystore',  $p12, '-srcstoretype',  'PKCS12',
-          '-srcstorepass:file', $pwf, '-srckeypass:file',  $pwf,
-          '-destkeystore', $jks, '-deststoretype', $dest,
-          '-deststorepass:file', $pwf, '-destkeypass:file', $pwf,
-          '-alias', $alias ] );
-    if ( $rc2 != 0 || !( -s $jks ) )
-    {
-      ( $errmsg = ( defined $e2 ? $e2 : '' ) ) =~ s/\s+/ /g;
-      $errmsg =~ s/^\s+|\s+$//g;
-      # keytool's JKS "proprietary format" note is informational, not an error.
-      $errmsg =~ s/\bWarning:.*$//;
-      $errmsg =~ s/^\s+|\s+$//g;
-      $errmsg ||= 'keytool import failed';
-      die "jks\n";
-    }
-
-    open my $r, '<:raw', $jks or die "cannot read keystore output: $!";
-    local $/; $bytes = <$r>; close $r;
-  };
-  my $ex = $@;
-  unlink grep { defined } ( $ppath, $p12, $jks, $pwf );   # key, p12, jks, password
-  return ( undef, $errmsg ) if defined $errmsg;
-  return ( undef, $ex ) if $ex && !defined $bytes;
-  return ( $bytes, undef );
-}
-
-#------------------------------------------------------------------------------#
-# function name: keytool_capture_out()                                         #
-#                                                                              #
-# Run keytool capturing its STDOUT and STDERR via temp-file redirection (not   #
-# an IPC::Open3 pipe). Unlike keytool_capture(), this is used where we         #
-# actually consume keytool's STDOUT (the JKS import listing): under mod_perl   #
-# the standard handles are tied to Apache and an Open3 stdout pipe can come    #
-# back empty, so we fork/exec with STDOUT/STDERR redirected to 0600 temp files #
-# and read them back. Returns ( $stdout, $stderr, $exit_code ).                #
-#------------------------------------------------------------------------------#
-sub keytool_capture_out
-{
-  my ($args) = @_;
-  return ( '', 'keytool not available', -1 ) unless $HAVE_KEYTOOL;
-  require File::Temp;
-  require POSIX;
-  my $dir = conv_tmp_dir();
-  my ( $ofh, $op ) = eval { File::Temp::tempfile( 'ktoutXXXXXX', DIR => $dir, UNLINK => 0 ) };
-  my ( $efh, $ep ) = eval { File::Temp::tempfile( 'kterrXXXXXX', DIR => $dir, UNLINK => 0 ) };
-  unless ( $ofh && $efh ) { unlink grep { defined } ( $op, $ep ); return ( '', "temp file error: $@", -1 ); }
-  chmod 0600, $op, $ep;
-
-  my $pid = fork();
-  if ( !defined $pid )
-  {
-    close $ofh; close $efh; unlink $op, $ep;
-    return ( '', "fork failed: $!", -1 );
-  }
-  if ( $pid == 0 )
-  {
-    # child: redirect the real OS descriptors 0/1/2 to the temp files, so the
-    # exec'd keytool inherits them. Under mod_perl the Perl STD* handles are tied
-    # and need not sit on fds 0/1/2, so we dup at the fd level (POSIX::dup2),
-    # not via `open STDOUT` - otherwise keytool's stdout would still go to Apache.
-    open my $dn, '<', '/dev/null';
-    POSIX::dup2( fileno($dn),  0 ) if $dn;
-    POSIX::dup2( fileno($ofh), 1 );
-    POSIX::dup2( fileno($efh), 2 );
-    { exec( $KEYTOOL, @$args ) };      # block form avoids the "unreachable" warning
-    POSIX::_exit(127);                 # exec failed; _exit avoids mod_perl END/DESTROY
-  }
-  close $ofh; close $efh;
-  waitpid( $pid, 0 );
-  my $rc = $? >> 8;
-  my $out = do { local $/; open my $r, '<', $op or return ( '', "read failed: $!", -1 ); my $d = <$r>; close $r; defined $d ? $d : '' };
-  my $e   = do { local $/; open my $r, '<', $ep or return ( '', "read failed: $!", -1 ); my $d = <$r>; close $r; defined $d ? $d : '' };
-  unlink $op, $ep;
-  return ( $out, $e, $rc );
-}
-
-#------------------------------------------------------------------------------#
 # Java KeyStore (JKS / JCEKS) IMPORT                                           #
 #                                                                              #
-# There is no OpenSSL / pure-Perl reader for these proprietary Java formats, so#
-# import is a keytool bridge:                                                  #
-#   Tier A - every certificate, with the STORE password alone:                 #
-#            keytool -list -rfc  ->  PEM certs  ->  the normal decode_one path.#
-#            In JKS a certificate carries no password (only private keys do),  #
-#            so one store password lists a whole truststore.                   #
-#   Tier B - one private key BY ALIAS (conversion-gated, HTTPS only):          #
-#            keytool -importkeystore -srcalias A  ->  PKCS#12  ->  the existing#
-#            PFX component / conversion path. keytool applies ONE -srckeypass  #
-#            per run, so a store with several keys under different passwords is#
-#            handled one alias at a time (the inventory lists the key aliases).#
-# All passwords reach keytool only through 0600 files (:file), never argv/env. #
+# The tool reads both formats itself (_jks_parse); no Java is involved.        #
+#   Tier A - every certificate, with the STORE password alone: the             #
+#            certificates of a keystore are stored in clear, so one store      #
+#            password lists a whole truststore (jks_list).                     #
+#   Tier B - one private key BY ALIAS (HTTPS only): each key is protected      #
+#            with its own key password, so a store with several keys under     #
+#            different passwords is handled one alias at a time                #
+#            (jks_extract_key). The key goes on to the same component and      #
+#            conversion path as a key from a PKCS#12.                          #
+# The keystore and its passwords stay in memory; nothing is written to disk.   #
 #------------------------------------------------------------------------------#
 
 #------------------------------------------------------------------------------#
@@ -20603,251 +21634,258 @@ sub jks_detect_type
 }
 
 #------------------------------------------------------------------------------#
-# function name: _keytool_en()                                                 #
+# function name: _jks_cert_brief()                                             #
 #                                                                              #
-# keytool invocations are locale-forced to English so our parsing of the entry #
-# listing never depends on the server's JVM locale.                            #
+# ( subject, key, valid until ) of a certificate (DER) for the entry list:     #
+# "CN=..." or the whole subject, the key as "RSA 2048" / "EC P-256" /          #
+# "DSA 2048", and the last day of validity as YYYY-MM-DD. Empty strings for    #
+# a certificate that cannot be read.                                           #
 #------------------------------------------------------------------------------#
-sub _keytool_en
+sub _jks_cert_brief
 {
-  return ( '-J-Duser.language=en', '-J-Duser.country=US' );
-}
-
-#------------------------------------------------------------------------------#
-# function name: _jks_extract_certs()                                          #
-#                                                                              #
-# Extract every PEM certificate from keytool output. keytool is inconsistent   #
-# about streams (errors on stdout; IBM Java 8 emits -rfc certs on stderr while #
-# OpenJDK uses stdout), so callers pass stdout and stderr concatenated.        #
-#------------------------------------------------------------------------------#
-sub _jks_extract_certs
-{
-  my ($text) = @_;
-  $text = '' unless defined $text;
-  my @c;
-  while ( $text =~ /$PEM_CERT_RE/g )
-  { push @c, $1; }
-  return \@c;
-}
-
-#------------------------------------------------------------------------------#
-# function name: _jks_inventory()                                              #
-#                                                                              #
-# Parse a plain `keytool -list` listing into ( \@all_aliases, \@key_aliases ). #
-# Entry-type token varies by vendor: OpenJDK/Oracle say "PrivateKeyEntry", IBM #
-# Java 8 (IBMJCE) says "keyEntry"; both mean a private-key entry. The alias is #
-# the first comma-delimited field (date fields contain commas too).            #
-#------------------------------------------------------------------------------#
-sub _jks_inventory
-{
-  my ($text) = @_;
-  $text = '' unless defined $text;
-  my ( @all, @keys );
-  for my $ln ( split /\n/, $text )
+  my $der = shift;
+  my $d = eval { Crypt::X509->new( cert => $der ) };
+  return ( '', '', '' ) if !$d || $d->error;
+  my $cn      = eval { $d->subject_cn };
+  my $rdn     = eval { $d->Subject };
+  my $subject = ( defined $cn && length $cn ) ? "CN=$cn" : join( ', ', ref $rdn eq 'ARRAY' ? @$rdn : () );
+  my $na      = eval { $d->not_after };
+  my $until   = defined $na ? _ymd($na) : '';
+  my $alg     = eval { $d->PubKeyAlg };
+  my $aoid    = eval { $d->pubkey_algorithm };
+  $alg = $ALG_OID{ defined $aoid ? $aoid : '' } unless defined $alg && length $alg;
+  my $key = defined $alg ? $alg : '';
+  my ( $curve ) = _ec_curve_info($der);
+  my $dsa = _dsa_key_bits($der);
+  if    ( defined $curve && length $curve ) { $key = "EC $curve"; }
+  elsif ( defined $dsa )                    { $key = "DSA $dsa"; }
+  elsif ( $key =~ /RSA/i )
   {
-    next unless $ln =~ /\b(PrivateKeyEntry|keyEntry|trustedCertEntry)\b/;
-    my $tok = $1;
-    my ($alias) = $ln =~ /^\s*(.+?),\s/;
-    $alias = $ln unless defined $alias;
-    $alias =~ s/^\s+|\s+$//g;
-    next unless length $alias;
-    push @all, $alias;
-    push @keys, $alias if $tok eq 'PrivateKeyEntry' || $tok eq 'keyEntry';
+    # modulus size from the SubjectPublicKeyInfo: BIT STRING { SEQUENCE { n, e } }
+    my $bits = eval {
+      my $spki = _spki_from_cert_der($der);
+      my ( undef, $sh ) = _tlv( $spki, 0 );
+      my ( undef, undef, undef, $atot ) = _tlv( $spki, $sh );
+      my ( undef, $bh ) = _tlv( $spki, $sh + $atot );
+      my $in = $sh + $atot + $bh + 1;                       # behind the unused-bits octet
+      my ( undef, $qh ) = _tlv( $spki, $in );
+      my ( $it, $ih, $il ) = _tlv( $spki, $in + $qh );
+      die "no modulus\n" unless $it == 0x02;
+      ( my $n = substr( $spki, $in + $qh + $ih, $il ) ) =~ s/\A\x00+//;
+      length($n) ? length($n) * 8 - ( 8 - length( sprintf '%b', ord $n ) ) : undef;
+    };
+    $key = defined $bits ? "RSA $bits" : 'RSA';
   }
-  return ( \@all, \@keys );
+  return ( $subject, $key, $until );
 }
 
 #------------------------------------------------------------------------------#
-# function name: _jks_entries()                                                #
+# function name: jks_inventory()                                               #
 #                                                                              #
-# Group `keytool -list -rfc` output into per-alias "slots" so the certificate  #
-# display can be labelled with the alias each cert belongs to - essential when #
-# a store holds several keys and the user must know which alias (and key       #
-# password) to extract. Returns [ { alias, is_key, certs => [PEM,...] }, ... ] #
-# in listing order. "Alias name:" is locale-forced to English (see             #
-# _keytool_en).                                                                #
+# The entries of a keystore for "List entries": ( \@rows, undef, $type ) or    #
+# ( undef, $error ). A row is { alias, kind (key | cert | secret), created     #
+# (YYYY-MM-DD), chain (number of certificates), subject, key, until, pw }.     #
+# pw says, for a private key, which password opens it:                         #
+#   store    - the store password                                              #
+#   given    - the key password that was entered                               #
+#   own      - neither: the key has a password of its own                      #
+#   untested - not tried, the work budget of the request was used up           #
+#   refused  - the key asks for more than the cost limit (why: the sentence)   #
+# The store password is checked first; with a wrong one nothing is tried.      #
+# Trying costs nothing for JKS; for JCEKS each attempt counts with its         #
+# iterations against $JKS_LIST_BUDGET, so the request has a fixed ceiling      #
+# however many keys the file holds and whatever counts it states.              #
 #------------------------------------------------------------------------------#
-sub _jks_entries
+sub jks_inventory
 {
-  my ( $text, $key_set ) = @_;
-  $text    = ''  unless defined $text;
-  $key_set = {}  unless ref $key_set eq 'HASH';
-  my @entries;
-  my @parts = split /^Alias name:[ \t]*/m, $text;
-  shift @parts;                                  # preamble before the first alias
-  for my $p (@parts)
+  my ( $der, $type, $store_pass, $key_pass ) = @_;
+  return ( undef, 'reading a keystore needs CryptX' ) unless _jks_have();
+  $store_pass = '' unless defined $store_pass;
+  my $st = eval { _jks_scan($der) };
+  if ($@) { ( my $e = $@ ) =~ s/\n.*//s; return ( undef, $e || 'could not read the keystore' ); }
+  return ( undef, 'wrong store password (keystore integrity check failed)' )
+      unless _jks_mac_ok( $der, $st, $store_pass );
+  my $have_kp = ( defined $key_pass && length $key_pass && $key_pass ne $store_pass ) ? 1 : 0;
+  my $budget  = $JKS_LIST_BUDGET;
+  my @rows;
+  for my $e ( @{ $st->{entries} } )
   {
-    my ($alias) = $p =~ /\A(.*)/;                 # first line is the alias name
-    $alias = '' unless defined $alias;
-    $alias =~ s/\s+\z//;
-    my @certs;
-    while ( $p =~ /$PEM_CERT_RE/g )
-    { push @certs, $1; }
-    next unless @certs;
-    push @entries, { alias => $alias, is_key => ( $key_set->{$alias} ? 1 : 0 ), certs => \@certs };
-  }
-  return \@entries;
-}
-
-#------------------------------------------------------------------------------#
-# function name: _jks_keytool_err()                                            #
-#                                                                              #
-# Map a keytool failure (stderr) to a short, safe message.                     #
-#------------------------------------------------------------------------------#
-sub _jks_keytool_err
-{
-  my ( $e, $default ) = @_;
-  $e = '' unless defined $e;
-  $e =~ s/^Picked up JAVA_TOOL_OPTIONS:.*$//mg;   # JVM launcher noise, not an error
-  ( my $flat = $e ) =~ s/\s+/ /g;
-  $flat =~ s/^\s+|\s+$//g;
-  return 'Wrong store password, or the keystore integrity check failed.'
-      if $flat =~ /password was incorrect|tampered|integrity|HMAC|failed to decrypt safe contents/i;
-  return 'Wrong key password for this alias.'
-      if $flat =~ /Cannot recover key|Get Key failed|UnrecoverableKey|recover.*key/i;
-  $flat =~ s/\bWarning:.*$//;                 # drop keytool's "proprietary format" note
-  # Never echo temp paths or launcher internals to the browser (F1): strip our
-  # temp-file paths, common filesystem roots and any "Illegal option" / JVM
-  # property echo before returning an unmatched message.
-  $flat =~ s{\S*/(?:cv\w+|ocsp_\w+|ktout|kterr)\S*}{<temp file>}gi;
-  $flat =~ s{/(?:tmp|var|www|home|opt|usr|etc)/\S+}{<path>}gi;
-  $flat =~ s{\bIllegal option:.*$}{invalid keytool argument}i;
-  $flat =~ s{\b(?:java\.home|user\.(?:name|dir)|os\.version)\s*=\s*\S+}{}gi;
-  $flat =~ s/^\s+|\s+$//g;
-  return length $flat ? $flat : ( $default || 'keytool failed' );
-}
-
-#------------------------------------------------------------------------------#
-# function name: jks_list()                                                    #
-#                                                                              #
-# Tier A: list a keystore with the store password only.                        #
-# Returns ( \@cert_pems, \@key_aliases, \@all_aliases, undef, \@entries )      #
-#      or ( undef, undef, undef, $error ).                                     #
-# \@entries groups the certificates by alias.                                  #
-#------------------------------------------------------------------------------#
-sub jks_list
-{
-  my ( $jks_path, $type, $store_pass ) = @_;
-  return ( undef, undef, undef, 'keytool not available (set $KEYTOOL)' ) unless $HAVE_KEYTOOL;
-  my $dir = conv_tmp_dir();
-  my $spf = _pw_file( defined $store_pass ? $store_pass : '', $dir );
-
-  my @common = ( '-keystore', $jks_path, '-storetype', $type,
-                 '-storepass:file', $spf, _keytool_en() );
-
-  my ( @certs, @key_aliases, @all_aliases, $entries, $err );
-  eval {
-    # certificates (RFC/PEM) - store password only, no key password needed
-    my ( $out, $e, $rc ) = keytool_capture_out( [ '-list', '-rfc', @common ] );
-    # keytool is inconsistent about streams (errors on stdout; IBM Java 8 puts
-    # -rfc certs on stderr, OpenJDK on stdout), so scan both for certs and errors.
-    my $both = "$out\n$e";
-    if ( $rc != 0 ) { $err = _jks_keytool_err( $both, 'could not read the keystore' ); die "x\n"; }
-    @certs = @{ _jks_extract_certs($both) };
-
-    # entry inventory (plain -list): one line per alias, ending in the entry type.
-    my ( $lout, $le, $lrc ) = keytool_capture_out( [ '-list', @common ] );
-    if ( $lrc == 0 )
+    my %r = ( alias => $e->{alias}, kind => $e->{kind}, pw => '',
+              created => ( $e->{created} ? _ymd( int( $e->{created} / 1000 ) ) : '' ),
+              chain => ( $e->{kind} eq 'key' ? scalar @{ $e->{chain} } : $e->{kind} eq 'cert' ? 1 : 0 ) );
+    my $cert = $e->{kind} eq 'key' ? $e->{chain}[0] : $e->{kind} eq 'cert' ? $e->{der} : undef;
+    @r{qw/subject key until/} = defined $cert ? _jks_cert_brief($cert) : ( '', '', '' );
+    if ( $e->{kind} eq 'key' )
     {
-      ( my $all, my $keys ) = _jks_inventory( "$lout\n$le" );
-      @all_aliases = @$all;
-      @key_aliases = @$keys;
-    }
-    $entries = _jks_entries( $both, { map { $_ => 1 } @key_aliases } );
-  };
-  unlink $spf if defined $spf;
-  return ( undef, undef, undef, $err ) if defined $err;
-  return ( \@certs, \@key_aliases, \@all_aliases, undef, $entries );
-}
-
-#------------------------------------------------------------------------------#
-# function name: jks_extract_key()                                             #
-#                                                                              #
-# Tier B: extract ONE private-key entry (by alias) to an in-memory PKCS#12.    #
-# Returns ( $p12_bytes, $p12_pass, undef ) or ( undef, undef, $error ).        #
-# The destination PKCS#12 password is an ephemeral random token - it never     #
-# leaves the server and is handed straight to pfx_components().                #
-#------------------------------------------------------------------------------#
-sub jks_extract_key
-{
-  my ( $jks_path, $type, $store_pass, $key_pass, $alias ) = @_;
-  return ( undef, undef, 'keytool not available (set $KEYTOOL)' ) unless $HAVE_KEYTOOL;
-  # F1: never pass an option-looking alias to keytool as -srcalias.
-  return ( undef, undef, 'alias contains characters that cannot be safely passed to keytool' )
-      unless _alias_safe($alias);
-  $key_pass = ( defined $key_pass && length $key_pass ) ? $key_pass : $store_pass;
-  my $dir  = conv_tmp_dir();
-  my $dpw  = conv_rand_token(16);           # ephemeral PKCS#12 password (>=6 for keytool)
-  return ( undef, undef, 'no secure randomness available' ) unless defined $dpw;
-
-  my $spf  = _pw_file( defined $store_pass ? $store_pass : '', $dir );
-  my $kpf  = _pw_file( defined $key_pass   ? $key_pass   : '', $dir );
-  my $dpf  = _pw_file( $dpw, $dir );
-
-  require File::Temp;
-  my ( $p12fh, $p12 ) = eval { File::Temp::tempfile( 'cvjksXXXXXX', DIR => $dir, SUFFIX => '.p12', UNLINK => 0 ) };
-  close $p12fh if $p12fh;
-
-  my ( $bytes, $err );
-  eval {
-    unlink $p12;                             # let keytool create a fresh dest
-    my ( $out, $e, $rc ) = keytool_capture_out(
-        [ '-importkeystore', '-noprompt',
-          '-srckeystore',  $jks_path, '-srcstoretype', $type,
-          '-srcstorepass:file', $spf, '-srcalias', $alias, '-srckeypass:file', $kpf,
-          '-destkeystore', $p12, '-deststoretype', 'PKCS12',
-          '-deststorepass:file', $dpf, '-destkeypass:file', $dpf,
-          _keytool_en() ] );
-    if ( $rc != 0 || !( -s $p12 ) ) { $err = _jks_keytool_err( "$out\n$e", 'key extraction failed' ); die "x\n"; }
-    # Some keytool builds exit 0 on a wrong source key password and still create a
-    # destination keystore that holds no recoverable private key. Confirm a private
-    # key is actually present; if not, report it as a key-password failure so a bad
-    # password never yields bytes. The check uses the openssl binary rather than
-    # "keytool -list": keytool localizes and varies the entry-type label by vendor
-    # (the IBM JDK on AIX does not print "PrivateKeyEntry"), which rejected valid
-    # extractions. It is fail-safe: only a clean openssl read (rc 0) that finds no
-    # PRIVATE KEY block counts as a failure; if openssl is unavailable or cannot
-    # parse the p12, the extraction is trusted (keytool already returned 0).
-    if ( $HAVE_OPENSSL )
-    {
-        my ( $vout, $ve, $vrc ) = openssl_exec(
-            [ 'pkcs12', '-in', $p12, '-nocerts', '-nodes',
-              '-passin', 'file:' . $dpf ] );
-        if ( defined $vrc && $vrc == 0
-             && ( !defined $vout
-                  || $vout !~ /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/ ) )
+      my $cost = eval { _jks_key_cost($e) };
+      if ( !defined $cost ) { $r{pw} = 'refused'; ( $r{why} = $@ ) =~ s/\n.*//s; }
+      else
+      {
+        $r{pw} = 'own';
+        for my $try ( [ store => $store_pass ], ( $have_kp ? [ given => $key_pass ] : () ) )
         {
-            $err = 'Wrong key password for this alias.';
-            die "x\n";
+          if ( $cost > $budget ) { $r{pw} = 'untested'; last; }
+          $budget -= $cost;
+          my ($p8) = _jks_open_key( $e, $try->[1] );
+          if ( defined $p8 ) { $r{pw} = $try->[0]; last; }
         }
+      }
     }
-    open my $r, '<:raw', $p12 or die "cannot read extracted keystore: $!";
-    local $/; $bytes = <$r>; close $r;
-  };
-  unlink grep { defined } ( $spf, $kpf, $dpf, $p12 );
-  return ( undef, undef, $err ) if defined $err;
-  return ( $bytes, $dpw, undef );
+    push @rows, \%r;
+  }
+  return ( \@rows, undef, $st->{type} );
 }
 
 #------------------------------------------------------------------------------#
-# function name: jks_p12_components()                                          #
+# function name: _json_ascii()                                                 #
 #                                                                              #
-# Read key + certificates out of a PKCS#12 using the openssl BINARY (not       #
-# Crypt::OpenSSL::PKCS12). keytool's p12 carries an IBM bag attribute          #
-# (1.3.18.0.2.28.24 = IBM_SDK_JAVA_8_PKCS12) that the Perl XS module chokes    #
-# on, while the openssl command-line reads it fine - and openssl_exec()        #
-# already captures reliably under mod_perl (fork/exec + temp files). Returns   #
-# the same component hashref pfx_components() does, or undef.                  #
+# A JSON string in plain ASCII: the octets are read as UTF-8 (as Latin-1       #
+# when they are not), and every character outside printable ASCII is           #
+# written as \uXXXX, a surrogate pair above the BMP. So an alias with any      #
+# content gives valid JSON and cannot end the string.                          #
 #------------------------------------------------------------------------------#
-sub jks_p12_components
+sub _json_ascii
 {
-  my ( $der, $pass ) = @_;
-  return undef unless $HAVE_OPENSSL && defined $der && length $der;
-  # _pfx_extract_cli drives the openssl binary (with the 3.x -legacy retry for
-  # keytool's older PBE) and returns the key + certificate PEM blocks; the key
-  # material only ever lands in its 0600 temp output, never the page.
-  my ( $blocks ) = _pfx_extract_cli( $der, $pass );
-  return ( $blocks && @$blocks ) ? pem_components( $blocks, undef ) : undef;
+  my $s = shift;
+  $s = '' unless defined $s;
+  utf8::decode($s) if !utf8::is_utf8($s);                  # stays octets (Latin-1) when not UTF-8
+  my $o = '';
+  for my $c ( map { ord } split //, $s )
+  {
+    if    ( $c == 0x22 || $c == 0x5C || $c < 0x20 || $c > 0x7E || $c == 0x3C || $c == 0x3E || $c == 0x26 )
+    {
+      if ( $c > 0xFFFF ) { $c -= 0x10000; $o .= sprintf( '\\u%04x\\u%04x', 0xD800 + ( $c >> 10 ), 0xDC00 + ( $c & 0x3FF ) ); }
+      else               { $o .= sprintf( '\\u%04x', $c ); }
+    }
+    else { $o .= chr $c; }
+  }
+  return '"' . $o . '"';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jks_pw_text()                                                #
+#                                                                              #
+# What the entry list says in the column "Key password" for a row of           #
+# jks_inventory, as plain text.                                                #
+#------------------------------------------------------------------------------#
+sub _jks_pw_text
+{
+  my $r = shift;
+  return '' unless $r->{kind} eq 'key';
+  return 'store password opens it'                    if $r->{pw} eq 'store';
+  return 'the key password you entered opens it'      if $r->{pw} eq 'given';
+  return 'has its own password'                       if $r->{pw} eq 'own';
+  return 'not tested'                                 if $r->{pw} eq 'untested';
+  return 'refused: above the cost limit'              if $r->{pw} eq 'refused' && defined _kdf_refusal_reason( $r->{why} );
+  return 'refused: ' . ( $r->{why} // 'cannot be opened' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: jks_list_request()                                            #
+#                                                                              #
+# Answer the button "List entries" of the Java KeyStore form. The upload is    #
+# read, the store password checked and the entries listed (jks_inventory);     #
+# no key leaves the server, nothing is stored and nothing is decoded.          #
+# p_jkslist=json (sent by the page script): a JSON object { ok, type,          #
+# entries: [ { alias, kind, subject, key, until, created, chain, pw, note }    #
+# ], keys } or { ok: false, error }. Any other value (the button itself,       #
+# without script): a small HTML page with the same list as a table, made for   #
+# the inline frame under the form, so the form with its file stays as it is.   #
+#------------------------------------------------------------------------------#
+sub jks_list_request
+{
+  my $query = shift;
+  my $json  = ( ( $query->param('p_jkslist') // '' ) eq 'json' ) ? 1 : 0;
+  my ( $rows, $err, $type );
+  if ( !$HAVE_JKS )
+  {
+    $err = 'Java KeyStore import is unavailable: it needs the Perl module CryptX, which is not installed.';
+  }
+  elsif ( !is_https($query) )
+  {
+    $err = 'A keystore and its store password must be sent over HTTPS. This connection is not secure, '
+         . 'so the keystore was not processed.';
+  }
+  else
+  {
+    my $fh  = eval { $query->upload('p_jks') };
+    my $der = '';
+    if ($fh) { local $/; binmode $fh; $der = <$fh>; $der = '' unless defined $der; }
+    my $kind = jks_detect_type($der);
+    if    ( $der eq '' )    { $err = 'Choose a keystore file first.'; }
+    elsif ( !defined $kind )
+    {
+      $err = 'This is not a JKS or JCEKS keystore (bad magic number). '
+           . ( substr( $der, 0, 1 ) eq "\x30" ? 'It looks like a PKCS#12 file: use the PKCS#12 / PFX tool for it.'
+                                               : 'BKS/UBER and other provider formats are not supported.' );
+    }
+    else
+    {
+      ( $rows, $err, $type ) = jks_inventory( $der, $kind, scalar $query->param('p_jks_storepass'),
+                                              scalar $query->param('p_jks_keypass') );
+      $err = ucfirst $err if defined $err;
+    }
+  }
+  my $nkeys = $rows ? scalar( grep { $_->{kind} eq 'key' } @$rows ) : 0;
+  my %kind  = ( key => 'private key', cert => 'certificate', secret => 'secret key' );
+
+  if ($json)
+  {
+    print $query->header( -type => 'application/json', -charset => 'UTF-8', -X_Content_Type_Options => 'nosniff',
+                          '-Cache-Control' => 'no-store', -Pragma => 'no-cache' );
+    if ( defined $err ) { print '{"ok":false,"error":' . _json_ascii($err) . "}\n"; return; }
+    print '{"ok":true,"type":' . _json_ascii($type) . ',"keys":' . $nkeys . ',"entries":['
+        . join( ',', map {
+            my $r = $_;
+            '{' . join( ',', ( map { '"' . $_ . '":' . _json_ascii( $r->{$_} ) } qw(alias kind subject key until created pw) ),
+                        '"type":' . _json_ascii( $kind{ $r->{kind} } ), '"chain":' . ( $r->{chain} + 0 ),
+                        '"note":' . _json_ascii( _jks_pw_text($r) ) ) . '}'
+          } @$rows )
+        . "]}\n";
+    return;
+  }
+
+  # Without script: a page for the inline frame under the form. No script, no
+  # form; styles from the tool's stylesheet only.
+  print $query->header( -type => 'text/html', -charset => 'UTF-8', -X_Content_Type_Options => 'nosniff',
+                        -X_Frame_Options => 'SAMEORIGIN', -Referrer_Policy => 'no-referrer',
+                        -Content_Security_Policy => "default-src 'none'; style-src 'self'; frame-ancestors 'self'",
+                        '-Cache-Control' => 'no-store', -Pragma => 'no-cache' );
+  my $css = url_join( $URL_BASE, $CSS_BASE, 'decode_cer.css' ) . '?v=' . asset_ver( $CSS_BASE, 'decode_cer.css' );
+  print qq{<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>Keystore entries</title>\n}
+      . qq{<link rel="stylesheet" href="} . esc($css) . qq{"></head>\n<body class="jks-frame">\n};
+  if ( defined $err ) { print qq{<div class="cert-error">} . esc($err) . qq{</div>\n</body></html>\n}; return; }
+  print _jks_list_table( $rows, $type, $nkeys );
+  print qq{<p class="rev-detail">}
+      . ( $nkeys > 1 ? 'To extract a key, type its alias into &ldquo;Key alias&rdquo; above; the last column says '
+                       . 'whether the key needs a password of its own.'
+        : $nkeys == 1 ? 'This keystore holds one private key; &ldquo;Import keystore&rdquo; extracts it without an alias.'
+        :               'No private key in this keystore; &ldquo;Import keystore&rdquo; lists the certificates.' )
+      . qq{</p>\n</body></html>\n};
+  return;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _jks_list_table()                                             #
+#                                                                              #
+# The entry list as an HTML table (the page without script): alias, type,      #
+# subject, key, valid until, key password.                                     #
+#------------------------------------------------------------------------------#
+sub _jks_list_table
+{
+  my ( $rows, $type, $nkeys ) = @_;
+  my %kind = ( key => 'private key', cert => 'certificate', secret => 'secret key' );
+  my $h = qq{<p class="jks-list-head"><strong>} . esc($type) . qq{</strong> keystore: } . scalar(@$rows)
+        . ( @$rows == 1 ? ' entry' : ' entries' ) . qq{, $nkeys private } . ( $nkeys == 1 ? 'key' : 'keys' ) . qq{.</p>\n}
+        . qq{<table class="jks-entries">\n<thead><tr><th>Alias</th><th>Type</th><th>Subject</th><th>Key</th>}
+        . qq{<th>Valid until</th><th>Key password</th></tr></thead>\n<tbody>\n};
+  for my $r (@$rows)
+  {
+    $h .= qq{<tr class="jks-row jks-row--$r->{kind}"><td><code>} . esc( $r->{alias} ) . qq{</code></td><td>} . esc( $kind{ $r->{kind} } )
+        . qq{</td><td>} . esc( $r->{subject} ) . qq{</td><td>} . esc( $r->{key} ) . qq{</td><td>} . esc( $r->{until} )
+        . qq{</td><td class="jks-pw jks-pw--} . esc( $r->{pw} || 'none' ) . qq{">} . esc( _jks_pw_text($r) ) . qq{</td></tr>\n};
+  }
+  return $h . qq{</tbody>\n</table>\n};
 }
 
 #------------------------------------------------------------------------------#
@@ -20862,26 +21900,16 @@ sub jks_p12_components
 #------------------------------------------------------------------------------#
 sub decode_jks
 {
-  my ( $der, $type, $store_pass, $key_pass, $alias, $do_crl, $https, $engine ) = @_;
+  my ( $der, $type, $store_pass, $key_pass, $alias, $do_crl, $https ) = @_;
   $do_crl    = 0  unless $do_crl;
   $https     = 0  unless $https;
   $alias     = '' unless defined $alias;
-  $engine    = 'keytool' unless defined $engine && $engine eq 'perl';
   my @meta;
-
-  require File::Temp;
-  my $dir = conv_tmp_dir();
-  my ( $kfh, $kpath ) = eval { File::Temp::tempfile( 'cvjksXXXXXX', DIR => $dir, SUFFIX => '.ks', UNLINK => 0 ) };
-  return ( qq{<div class="cert-error">Temporary file error.</div>\n}, \@meta, undef )
-      unless $kfh;
-  binmode $kfh; print $kfh $der; close $kfh;
 
   my ( $html, $conv );
   {
     my ( $certs, $key_aliases, $all_aliases, $err, $entries ) =
-        $engine eq 'perl'
-        ? _jks_list_perl( $der, $type, $store_pass, $key_pass )
-        : jks_list( $kpath, $type, $store_pass );
+        jks_list( $der, $type, $store_pass, $key_pass );
     if ( defined $err )
     {
       $html = qq{<div class="cert-error">} . esc($err) . qq{</div>\n};
@@ -20899,6 +21927,8 @@ sub decode_jks
       $html .= row_text( 'Entries',     scalar @$all_aliases ) if @$all_aliases;
       $html .= row_text( 'Certificates', $ncert );
       $html .= row_text( 'Private keys', $nkey );
+      my $nsec = $entries ? scalar( grep { $_->{is_secret} } @$entries ) : 0;
+      $html .= row_text( 'Secret keys', $nsec ) if $nsec;
       if ($nkey)
       {
         $html .= row( 'Key aliases',
@@ -20927,9 +21957,15 @@ sub decode_jks
       {
         for my $ent (@$entries)
         {
-          my $kind = $ent->{is_key} ? 'private-key entry' : 'trusted certificate';
+          my $kind = $ent->{is_key}    ? 'private-key entry'
+                   : $ent->{is_secret} ? 'secret-key entry'
+                   :                     'trusted certificate';
           $html .= qq{<p class="jks-slot">Alias <code>} . esc( $ent->{alias} )
                  . qq{</code> &mdash; $kind</p>\n};
+          # L1: a secret key has no certificate and is never opened
+          $html .= qq{<p class="rev-detail">A symmetric key, sealed with its key password. It is listed }
+                 . qq{only: the tool does not open, show or convert secret keys.</p>\n}
+              if $ent->{is_secret};
           for my $pem ( @{ $ent->{certs} } )
           {
             for my $b ( extract_blocks($pem) )
@@ -20980,40 +22016,26 @@ sub decode_jks
           {
             $conv = { error => "This keystore holds $nkey private keys ("
                              . join( ', ', @$key_aliases )
-                             . '). keytool applies one key password per run, so enter one of these in the "Key alias" field (with its key password) to extract it.' };
+                             . '). Each key has its own key password, so enter one of these in the "Key alias" field (with its key password) to extract it.' };
           }
 
-          # F1: refuse an option-looking alias before it reaches keytool argv.
-          if ( defined $target && !_alias_safe($target) )
+          if ( defined $target )
           {
-            $conv   = { error => "Alias '" . esc($target) . "' contains characters that "
-                      . 'cannot be safely passed to keytool and is not supported for extraction.' };
-            $target = undef;
-          }
-
-          if ( defined $target && $engine eq 'perl' )
-          {
-            my ( $c, $e2 ) = _jks_extract_key_perl( $der, $store_pass, $key_pass, $target );
-            if ( defined $e2 ) { $conv = { error => "Alias '$target': " . $e2 }; }
-            else { $conv = { components => $c, alias => $target }; }
-          }
-          elsif ( defined $target )
-          {
-            my ( $p12, $p12pass, $e2 ) = jks_extract_key( $kpath, $type, $store_pass, $key_pass, $target );
-            if ( defined $e2 ) { $conv = { error => "Alias '$target': " . $e2 }; }
-            else
+            my ( $c, $e2 ) = jks_extract_key( $der, $store_pass, $key_pass, $target );
+            if ( defined $e2 && defined _kdf_refusal_reason($e2) )
             {
-              my $c = jks_p12_components( $p12, $p12pass );
-              undef $p12;                    # drop key material from memory asap
-              $conv = $c ? { components => $c, alias => $target }
-                         : { error => "Could not read the key extracted for alias '$target'." };
+              # a key above the cost limit: the full explanation, not one line
+              $conv = { error      => "Alias '$target': " . _kdf_refusal_text($e2),
+                        error_html => _kdf_refusal_html( $e2, 'The key of alias &quot;' . esc($target)
+                                                              . '&quot; was not opened.' ) };
             }
+            elsif ( defined $e2 ) { $conv = { error => "Alias '$target': " . $e2 }; }
+            else { $conv = { components => $c, alias => $target }; }
           }
         }
       }
     }
   }
-  unlink $kpath if defined $kpath;
   return ( $html, \@meta, $conv );
 }
 
@@ -21634,7 +22656,7 @@ sub _csr_newkey
     @args = ( 'ecparam', '-name', ( $c{$curve} || 'prime256v1' ), '-genkey', '-noout', '-out', $kf );
   }
   else { @args = ( 'genrsa', '-out', $kf, ( $bits + 0 ) ); }
-  my ( undef, $err, $rc ) = openssl_capture( \@args );
+  my ( undef, $err, $rc ) = openssl_capture( \@args, undef, { timeout => 60 } );
   if ( $rc != 0 || !( -s $kf ) ) { unlink $kf; return ( undef, _clean_err($err) || 'key generation failed' ); }
   return ( $kf, undef );
 }
@@ -21984,6 +23006,13 @@ sub csr_generate_page
     $kp =~ s/\r//g;
     return $fail->('Paste a PEM private key, or choose "Generate a new private key".')
         unless $kp =~ /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+    # S2b: openssl would derive the key with the cost the file states and run
+    # into the time limit; refuse a key above the limits here, with the reason.
+    {
+      my $kpw = scalar $query->param('p_csr_keypass');
+      if ( defined $kpw && length $kpw && ( my $why = _kdf_cost_problem( $kp, 'private key' ) ) )
+      { return $fail->( _kdf_refusal_text($why) ); }
+    }
     require File::Temp;
     my ( $kfh, $kf ) =
         File::Temp::tempfile( 'cvcsrkXXXXXX', DIR => $dir, SUFFIX => '.key', UNLINK => 0 );
@@ -23863,6 +24892,37 @@ sub _ssh_ppk_blk {
 }
 
 #------------------------------------------------------------------------------#
+# function name: _ppk_cost_problem()                                           #
+#                                                                              #
+# S2b: the Argon2 cost of an encrypted PuTTY v3 key (the Argon2-Memory in      #
+# KiB, Argon2-Passes and Argon2-Parallelism header lines). Returns '' when     #
+# it is within the limits, else a sentence that names the value and the        #
+# limit. Memory and passes are limited each and as a product, because the      #
+# time grows with memory x passes. PuTTY writes 8192 KiB and the number of     #
+# passes that takes about 100 ms.                                              #
+#------------------------------------------------------------------------------#
+sub _ppk_cost_problem
+{
+    my ( $mem, $passes, $par ) = @_;
+    for my $f ( [ 'Argon2-Memory', $mem ], [ 'Argon2-Passes', $passes ], [ 'Argon2-Parallelism', $par ] )
+    {
+        return "This PuTTY key has no usable $f->[0] value." unless defined $f->[1] && $f->[1] =~ /\A[0-9]{1,12}\z/ && $f->[1] > 0;
+    }
+    my ( $gm, $gp ) = ( _num_grp( $mem + 0 ), _num_grp( $passes + 0 ) );
+    return "This PuTTY key asks for $gm KiB of memory (Argon2-Memory); more than "
+         . _num_grp($PPK_MAX_MEM) . ' KiB is refused.'
+        if $mem > $PPK_MAX_MEM;
+    return "This PuTTY key asks for $gp passes (Argon2-Passes); more than $PPK_MAX_PASSES are refused."
+        if $passes > $PPK_MAX_PASSES;
+    return 'This PuTTY key asks for ' . _num_grp( $par + 0 ) . " threads (Argon2-Parallelism); more than $PPK_MAX_PAR are refused."
+        if $par > $PPK_MAX_PAR;
+    return "This PuTTY key asks for $gp passes over $gm KiB of memory (" . _num_grp( $mem * $passes )
+         . ' KiB in all); more than ' . _num_grp($PPK_MAX_WORK) . ' KiB in all is refused.'
+        if $mem * $passes > $PPK_MAX_WORK;
+    return '';
+}
+
+#------------------------------------------------------------------------------#
 # function name: _ssh_parse_ppk()                                              #
 #                                                                              #
 # Parse a PuTTY .ppk (v2 or v3): decrypt the private blob with the passphrase  #
@@ -23888,11 +24948,13 @@ sub _ssh_parse_ppk {
     } elsif ($ver==3) {
         $machash='SHA256'; $mackey="\0"x32;
         if ($enc eq 'aes256-cbc') {
+            # S2b: the file states the Argon2 cost. Check it before anything is derived.
+            my ( $a2m, $a2t, $a2p ) = map { _ssh_ppk_fld( $text, "Argon2-$_" ) } qw(Memory Passes Parallelism);
+            if ( my $why = _ppk_cost_problem( $a2m, $a2t, $a2p ) ) { die "$why\n"; }
             die "this encrypted PPK v3 needs Crypt::Argon2 (not installed)\n" unless _ssh_have_argon2();
             require Crypt::Argon2; Crypt::Argon2->import('argon2id_raw');
             my $salt = pack('H*', _ssh_ppk_fld($text,'Argon2-Salt'));
-            my $blk = argon2id_raw($pass, $salt, _ssh_ppk_fld($text,'Argon2-Passes'),
-                                   _ssh_ppk_fld($text,'Argon2-Memory').'k', _ssh_ppk_fld($text,'Argon2-Parallelism'), 80);
+            my $blk = argon2id_raw($pass, $salt, $a2t, $a2m.'k', $a2p, 80);
             ($ck,$iv,$mackey) = (substr($blk,0,32),substr($blk,32,16),substr($blk,48,32));
         }
     } else { die "unsupported PPK version $ver\n"; }
@@ -23981,6 +25043,9 @@ sub _ssh_load_any {
     # OpenSSH (openssh-key-v1, unencrypted) or PEM PKCS#1/PKCS#8 (incl. encrypted
     # PKCS#8); CryptX handles these. Encrypted openssh-key-v1 (bcrypt) is not
     # supported by CryptX and lands in the die below.
+    # S2b: with a passphrase each class derives a key with the cost the file
+    # states; a file above the limits is refused before the first of them.
+    if ( length($pass) && ( my $why = _kdf_cost_problem( $data, 'private key' ) ) ) { die "$why\n"; }
     for my $cls (qw(Crypt::PK::Ed25519 Crypt::PK::Ed448 Crypt::PK::ECC Crypt::PK::DSA Crypt::PK::RSA)) {
         my $pk = eval {
             my $x = $cls->new;
@@ -24024,7 +25089,11 @@ sub _ssh_emit {
         }
         else
         {
-            my $pem = eval { $a{pk}->export_key_pem('private', $pass, 'AES-256-CBC') };
+            # an EC key with the name of its curve, see key_traditional()
+            my $pem = $cls eq 'Crypt::PK::ECC'
+                    ? eval { $a{pk}->export_key_pem('private_short', $pass, 'AES-256-CBC') } : undef;
+            $pem = eval { $a{pk}->export_key_pem('private', $pass, 'AES-256-CBC') }
+                unless defined $pem && length $pem;
             if ( defined $pem && length $pem ) { $priv = $pem; $priv_enc = 1; $priv_fmt = 'pem'; }
             else { $priv_note = 'enc_failed'; }
         }
@@ -25259,9 +26328,7 @@ sub ssh_audit_page {
             ( my $hn = $host ) =~ s/[^A-Za-z0-9._-]+/_/g;
             my $tok = conv_bundle_store( { pdf => $bytes, cn => $hn, pdf_name => "ssh-cipher-report-$hn" } );
             if ( defined $tok ) {
-                my $url = '/cgi-bin/' . esc($ProgName) . '?pdf=' . $tok;
-                print qq{<div class="action-row"><a class="btn" href="$url">Export PDF</a> }
-                    . qq{<span class="rev-detail">Full report of this scan: algorithms, ratings and security notes.</span></div>\n};
+                print pdf_export_form( $tok, 'Full report of this scan: algorithms, ratings and security notes.' );
             }
         }
     }
@@ -25371,7 +26438,10 @@ sub _ssh_decode_meta {
             if   ($ok) { $m{mac} = 'ok'; }
             else {
                 my $e = $@ || 'verification failed';
-                if ( $e =~ /Argon2/i ) { $m{mac} = 'unverified';
+                if ( $e =~ /^This PuTTY key / ) { $m{mac} = 'refused'; chomp $e;      # S2b: cost limit
+                    push @{ $m{notes} }, 'The private key is not unlocked; public parameters are shown. '
+                                       . _kdf_refusal_text($e); }
+                elsif ( $e =~ /needs Crypt::Argon2/ ) { $m{mac} = 'unverified';
                     push @{ $m{notes} }, 'Encrypted PPK v3 needs Crypt::Argon2 to verify '
                         . 'and unlock here (not installed); public parameters are shown.'; }
                 else { $m{mac} = 'failed'; chomp $e;
@@ -25449,6 +26519,7 @@ sub _ssh_decode_meta {
     # ---- OpenSSH / PEM private key (CryptX reads these) ----
     my ( $pk, $cmt );
     my $loaded = eval { ( $pk, $cmt ) = _ssh_load_any( $data, $pass ); 1 };
+    my $refused = ( !$loaded && $@ =~ /^(This private key asks for .*)$/m ) ? $1 : undef;   # S2b: cost limit
     if ( $loaded && $pk ) {
         my ( $alg, $pub ) = _ssh_blobs_for($pk);
         my ( $kt, $label ) = _ssh_pub_info($pub);
@@ -25523,6 +26594,7 @@ sub _ssh_decode_meta {
         }
     }
 
+    die "$refused\n" if defined $refused;
     die "could not read this key (unsupported format, or wrong passphrase)\n";
 }
 
@@ -25745,7 +26817,11 @@ sub _sshkey_err
   return _tool_unavailable( $query, 'sshkey', $msg ) if $kind eq 'unavail';
   return _tool_form_again( $query, 'sshkey', 'warn', 'No input was provided &ndash; add your input below and try again.' )
       if $kind eq 'empty';
-  return _tool_form_again( $query, 'sshkey', 'error', '&#9888; ' . esc( ucfirst $msg ) );
+  # a key refused for its cost gets the full explanation, any other error its text
+  my $r = _kdf_refusal_reason($msg);
+  return _tool_form_again( $query, 'sshkey', 'error',
+                           '&#9888; ' . ( defined $r ? _kdf_refusal_html( $r, 'The key was not opened.' )
+                                                     : esc( ucfirst $msg ) ) );
 }
 
 #------------------------------------------------------------------------------#
@@ -26031,7 +27107,8 @@ sub _sshkey_result_section
   {
     my %mt = ( ok         => '<span class="t-ok">OK &ndash; verified</span>',
                failed     => '<span class="t-bad">verification failed</span>',
-               unverified => '<span class="muted">not verified (passphrase needed)</span>' );
+               unverified => '<span class="muted">not verified (passphrase needed)</span>',
+               refused    => '<span class="muted">not verified (the key was not opened, see the note above)</span>' );
     push @rows, [ 'Private-MAC', $mt{ $meta->{mac} } // esc( $meta->{mac} ) ];
   }
   push @rows, [ 'Fingerprint (SHA256)', '<code>' . esc( $meta->{fp256} ) . '</code>' ] if defined $meta->{fp256};
@@ -27441,7 +28518,7 @@ sub conversion_panel
   # leaf certificate and the chain shown above. Name it and say so plainly, so a
   # user who imported a multi-entry keystore is not surprised the other entries
   # are not carried across.
-  if ( $HAVE_OPENSSL || $HAVE_KEYTOOL || $HAVE_JKS_PERL )
+  if ( $HAVE_OPENSSL || $HAVE_JKS )
   {
     my $id_cn = ( defined $c->{cn} && length $c->{cn} ) ? $c->{cn} : 'this certificate';
     print qq{<div class="conv-row"><strong>Store exports below carry one identity:</strong> }
@@ -27469,10 +28546,8 @@ sub conversion_panel
   }
 
   #--- Java KeyStore (JKS) block --------------------------------------------
-  # The keytool builder needs openssl (PEM -> PKCS#12) and keytool
-  # (PKCS#12 -> JKS); the pure-Perl builder needs only CryptX, so the block is
-  # offered whenever either route is available.
-  if ( ( $HAVE_OPENSSL && $HAVE_KEYTOOL ) || $HAVE_JKS_PERL )
+  # The keystore is built by the tool itself (make_jks); it needs CryptX only.
+  if ($HAVE_JKS)
   {
     print qq{<div class="conv-block"><span class="conv-label">Java KeyStore</span>\n};
     print qq{<div class="conv-row"><label class="checkbox-label inline-field">Keystore password: }
@@ -27483,7 +28558,6 @@ sub conversion_panel
         . qq{<select name="out_jksfmt" class="pw-input pw-sm">}
         . qq{<option value="JKS" selected>JKS</option>}
         . qq{<option value="JCEKS">JCEKS</option></select></label></div>\n};
-    print qq{<div class="conv-row">} . _jks_engine_checkbox($query) . qq{</div>\n};
     $item->( 'jks', 'Build keystore (no root)', 'Java KeyStore (<code>.jks</code>) or <code>.jceks</code> with key + leaf + intermediates. Password min. 6 chars.' );
     $item->( 'jks_root', 'Build keystore (with root)', 'Keystore including the root certificate.' )
         if $has_root;
@@ -27510,14 +28584,16 @@ sub pfx_components
 
   # Prefer the openssl binary (3.x reads modern + legacy + IBM keytool p12); the
   # XS module (system libcrypto) is the fallback. Both yield the same hashref.
+  return undef if _kdf_cost_problem( $der, 'PKCS#12', 1 );      # S2b: decode_pfx says why
   if ( $HAVE_OPENSSL )
   {
-    my ( $blocks ) = _pfx_extract_cli( $der, $pass );
+    my ( $blocks, undef, $late ) = _pfx_extract_cli( $der, $pass );
     if ( $blocks && @$blocks )
     {
       my $c = pem_components( $blocks, undef );
       return $c if $c;
     }
+    return undef if $late;             # S2: no second, unlimited reader after a timeout
   }
 
   return undef unless $HAVE_PKCS12;
@@ -27764,9 +28840,15 @@ sub cert_signed_by
   return $CERT_SIGNED_MEMO{$mk} if exists $CERT_SIGNED_MEMO{$mk};
 
   my ( $tbs, $oid, $sig ) = cert_sig_parts($child_der);
-  return $CERT_SIGNED_MEMO{$mk} = 0 unless defined $sig;
+  # Not checked is not "does not verify": the reason is kept (cert_sig_unchecked)
+  # and the pages say "not checked". The answer stays 0: nothing was proven.
+  if ( !defined $sig ) { $CERT_SIG_WHY{$mk} = 'the signature could not be read from the certificate'; return $CERT_SIGNED_MEMO{$mk} = 0; }
   my $alg = $SIGALG{$oid};
-  return $CERT_SIGNED_MEMO{$mk} = 0 unless $alg;     # unknown algorithm -> do not trust
+  if ( !$alg )                                       # unknown algorithm -> do not trust
+  {
+    $CERT_SIG_WHY{$mk} = 'the signature algorithm ' . ( defined $oid && length $oid ? $oid : '(none)' ) . ' is not supported';
+    return $CERT_SIGNED_MEMO{$mk} = 0;
+  }
   my ( $type, $hash ) = @$alg;
 
   if ($HAVE_PK)
@@ -27802,8 +28884,24 @@ sub cert_signed_by
   # fallback: openssl dgst -verify against the issuer's public key. Reached only
   # when CryptX is absent, the issuer key would not load, or CryptX threw on a
   # type-matched pair - never merely because the key type differed.
-  return $CERT_SIGNED_MEMO{$mk} =
-      cert_signed_by_openssl( $child_der, $issuer_der, $tbs, $sig, $hash );
+  my ( $ok, $why ) = cert_signed_by_openssl( $child_der, $issuer_der, $tbs, $sig, $hash );
+  $CERT_SIG_WHY{$mk} = $why if defined $why;
+  return $CERT_SIGNED_MEMO{$mk} = ( $ok ? 1 : 0 );
+}
+
+#------------------------------------------------------------------------------#
+# function name: cert_sig_unchecked()                                          #
+#                                                                              #
+# Why the signature of $child_der could NOT be checked against $issuer_der,    #
+# or undef when it was checked. cert_signed_by answers 0 in both cases, since  #
+# nothing was proven; a page that is about to say "does not verify" asks       #
+# here first and says "not checked: reason" when there is one.                 #
+#------------------------------------------------------------------------------#
+sub cert_sig_unchecked
+{
+  my ( $child_der, $issuer_der ) = @_;
+  return undef unless defined $child_der && defined $issuer_der;
+  return $CERT_SIG_WHY{ _fp($child_der) . ':' . _fp($issuer_der) };
 }
 
 #------------------------------------------------------------------------------#
@@ -27813,6 +28911,10 @@ sub cert_signed_by
 # (PEM), the tbsCertificate bytes and the signature to short-lived 0600 temp   #
 # files and runs `openssl dgst -<hash> -verify pub -signature sig tbs`.  No    #
 # key material.                                                                #
+#                                                                              #
+# Returns ( $ok, $why ): ( 1, undef ) verified, ( 0, undef ) checked and it    #
+# does not verify, ( 0, $why ) the check did not run (OpenSSL failed, timed    #
+# out, or could not read the issuer key). Only the second is a negative.       #
 #------------------------------------------------------------------------------#
 sub cert_signed_by_openssl
 {
@@ -27824,11 +28926,13 @@ sub cert_signed_by_openssl
   # issuer public key as PEM (via openssl, no temp file needed for this step)
   my ( $pub, $perr, $prc ) =
       openssl_capture( [qw(x509 -pubkey -noout)], cert_pem_from_der($issuer_der) );
-  return 0 unless $prc == 0 && $pub =~ /PUBLIC KEY/;
+  return ( 0, _exec_timed_out($prc) ? $perr : 'OpenSSL could not read the key of the issuer certificate' )
+      unless $prc == 0 && $pub =~ /PUBLIC KEY/;
 
   my $dir = conv_tmp_dir();      # S7: owner/mode-checked, safe fallback
   my @tmp;
   my $ok = 0;
+  my $why = 'OpenSSL could not run the signature check';
   my $write = sub {
     my ( $suf, $data ) = @_;
     my ( $fh, $pn ) = File::Temp::tempfile(
@@ -27845,10 +28949,14 @@ sub cert_signed_by_openssl
     my $dg = lc $hash;                             # sha1 / sha256 / sha384 / sha512
     my ( $out, $err, $rc ) =
         openssl_capture( [ 'dgst', "-$dg", '-verify', $pubf, '-signature', $sigf, $tbsf ] );
-    $ok = 1 if $rc == 0 && $out =~ /Verified\s+OK/i;
+    my $said = join "\n", grep { defined } $out, $err;
+    if    ( $rc == 0 && $out =~ /Verified\s+OK/i ) { $ok = 1; $why = undef; }
+    elsif ( $said =~ /Verification\s+Failure/i )   { $why = undef; }            # checked: it does not verify
+    elsif ( _exec_timed_out($rc) )                 { $why = $err; }
+    else  { my $e = _clean_err($err); $e =~ s/\s+/ /g; $why .= length $e ? ' (' . substr( $e, 0, 120 ) . ')' : ''; }
   };
   unlink @tmp if @tmp;
-  return $ok;
+  return ( $ok, $why );
 }
 
 #------------------------------------------------------------------------------#
@@ -28355,7 +29463,8 @@ sub _dh_safe_prime_check
   my ( $der, $bits ) = @_;
   return ( undef, 'not checked (OpenSSL not available)' ) unless $HAVE_OPENSSL;
   return ( undef, 'not checked (larger than 4096 bits)' ) if $bits > 4096;
-  my ( $out, $err, $rc ) = openssl_exec( [qw(dhparam -inform DER -check -noout)], $der );
+  my ( $out, $err, $rc ) = openssl_exec( [qw(dhparam -inform DER -check -noout)], $der, { timeout => 60 } );
+  return ( undef, "not checked ($err)" ) if _exec_timed_out($rc);
   my $t = join "\n", grep { defined } $out, $err;
   return ( 'no', 'p is not a safe prime' )            if $t =~ /not a safe prime|p value is not prime|q value is not/i;
   return ( 'no', 'the generator is not suitable' )    if $t =~ /not a (?:suitable )?generator|unable to check the generator/i;
@@ -28774,7 +29883,8 @@ sub _ocsp_signer_check
   if ( $issuer && $subject )
   {
     my ( undef, $soid ) = cert_sig_parts( $subject->{der} );
-    $tie = !$SIGALG{ $soid // '' } ? 'unknown' : cert_signed_by( $subject->{der}, $issuer->{der} ) ? 'ok' : 'no';
+    $tie = !$SIGALG{ $soid // '' } ? 'unknown' : cert_signed_by( $subject->{der}, $issuer->{der} ) ? 'ok'
+         : defined cert_sig_unchecked( $subject->{der}, $issuer->{der} ) ? 'unknown' : 'no';
     return { verdict => 'unauthorized', signer => 'CA <span class="v-mono">' . esc( $label->($issuer) ) . '</span>' . $idx->( $issuer->{der} ),
              detail => "the CA key the response names did not sign Certificate #$subject->{idx}, so the response is not about that certificate" }
         if $tie eq 'no';
@@ -28816,9 +29926,15 @@ sub _ocsp_signer_check
     return { verdict => 'unchecked', signer => $sig,
              detail => 'signature matches the responder certificate; its issuer (the CA) is not in the input or cache, so the delegation was not checked' }
         unless $issuer;
-    return { verdict => 'unauthorized', signer => $sig,
-             detail => 'the responder certificate was not issued by the CA of the checked certificate' }
-        unless cert_signed_by( $cd, $issuer->{der} );
+    if ( !cert_signed_by( $cd, $issuer->{der} ) )
+    {
+      my $why = cert_sig_unchecked( $cd, $issuer->{der} );
+      return { verdict => 'unchecked', signer => $sig,
+               detail => 'the responder certificate could not be checked against the CA of the checked certificate: ' . esc($why) }
+          if defined $why;
+      return { verdict => 'unauthorized', signer => $sig,
+               detail => 'the responder certificate was not issued by the CA of the checked certificate' };
+    }
     return { verdict => 'unchecked', signer => $sig . ' (OCSP Signing, issued by ' . esc( $label->($issuer) ) . ')', detail => $loose } unless $anchored;
     return { verdict => 'valid', signer => $sig . ' (OCSP Signing, issued by ' . esc( $label->($issuer) ) . ')',
              detail => 'the response signature matches the authorised responder' };
@@ -29110,6 +30226,9 @@ sub ca_bundle_fps
 # function name: ca_cache_harvest()                                            #
 #                                                                              #
 # store a CA certificate in the cache (deduplicated by SHA-256 fingerprint)    #
+# and make it known to the running request, when that request has already      #
+# read the cache (ca_cache_list): an issuer fetched via AIA completes the      #
+# chain of the page that fetched it.                                           #
 #------------------------------------------------------------------------------#
 sub ca_cache_harvest
 {
@@ -29160,6 +30279,22 @@ sub ca_cache_harvest
         print $fh cert_pem_from_der($der);
         if ( close $fh ) { rename $tmp, $f or unlink $tmp; }
         else             { unlink $tmp; }             # short write -> discard
+      }
+    }
+    # K13: ca_cache_list() reads the directory once per request. AIA looks for
+    # an issuer (which reads the list), fetches it and stores it here; without
+    # this the chain of that very page was built from the old list, and only
+    # the next request found the issuer. A certificate that is in the cache
+    # directory now joins the list that was already read. Same rule as the
+    # loader: no expired certificate.
+    if ( $CA_CACHE_LOADED && -e $f && !grep { $_->{der} eq $der } @CA_CACHE_CERTS )
+    {
+      my $d  = eval { Crypt::X509->new( cert => $der ) };
+      my $na = ( $d && !$d->error ) ? eval { $d->not_after } : undef;
+      if ( $d && !$d->error && !( defined $na && $na =~ /^\d+$/ && time > $na ) )
+      {
+        my ( $sub, $ski ) = _cert_subj_ski($der);
+        push @CA_CACHE_CERTS, { der => $der, subject => $sub, ski => $ski };
       }
     }
   };
@@ -29417,13 +30552,15 @@ sub _aia_fetch_one
   # failure fallback to the other route, so a split-horizon issuer URL still resolves
   my ( $res, $ssrf_err ) =
       safe_lwp_get_routed( $ua, $url, undef, _url_host($url), $no_proxy, 0 );   # pin IP on direct
-  return () unless $res && $res->is_success;
-  return () if $res->header('Client-Aborted');
+  # first element: why nothing came of it (undef when certificates follow)
+  return ( _fetch_fail_reason( $res, $ssrf_err ) ) unless $res && $res->is_success;
+  return ('the answer was cut off (too large)') if $res->header('Client-Aborted');
   my ( $body, $enc_err ) = _raw_http_body($res);
-  return () if $enc_err;                 # transfer-encoded -> never inflate
-  return () unless defined $body && length $body;
-  return () if length($body) > $CRL_MAX;
-  return _aia_parse_certs($body);
+  return ('the server sent it with a content encoding, which is not accepted') if $enc_err;   # never inflate
+  return ('the answer was empty') unless defined $body && length $body;
+  return ('the answer was too large') if length($body) > $CRL_MAX;
+  my @certs = _aia_parse_certs($body);
+  return @certs ? ( undef, @certs ) : ('the answer holds no certificate');
 }
 
 #------------------------------------------------------------------------------#
@@ -29464,16 +30601,26 @@ sub aia_fetch_chain
       my $max_fetches = ( $AIA_MAX_FETCHES && $AIA_MAX_FETCHES > 0 ) ? $AIA_MAX_FETCHES : 10;
       my @urls = @{ $ca || [] };
       @urls = @urls[ 0 .. $max_urls - 1 ] if @urls > $max_urls;
-      my @fetched;
+      my ( @fetched, @why );
+      push @why, 'the certificate names no address for its issuer' unless @urls;
       for my $url (@urls)
       {
-        last if _req_over_budget();
-        last if $AIA_FETCH_COUNT >= $max_fetches;
+        if ( $url !~ m{^https?://}i )           # LDAP and the like: named, not fetched, not counted
+        {
+          push @why, 'not an http(s) address (' . ( $url =~ /^([a-z][a-z0-9+.-]*):/i ? lc $1 : 'unknown scheme' ) . ')';
+          next;
+        }
+        if ( _req_over_budget() )               { push @why, 'the time budget of this request was used up'; last; }
+        if ( $AIA_FETCH_COUNT >= $max_fetches ) { push @why, "the limit of $max_fetches issuer fetches per request was reached"; last; }
         $AIA_FETCH_COUNT++;
-        @fetched = _aia_fetch_one( $url, $no_proxy );
+        my $w;
+        ( $w, @fetched ) = _aia_fetch_one( $url, $no_proxy );
         last if @fetched;
+        push @why, ( _url_host($url) // 'issuer address' ) . ': ' . ( $w // 'no certificate in the answer' );
       }
-      last unless @fetched;                          # issuer could not be fetched
+      # the chain view says why the issuer is missing (issuer could not be fetched)
+      $AIA_WHY{ _fp($cur) } = join( '; ', @why ) if !@fetched && @why;
+      last unless @fetched;
       for my $c (@fetched)
       {
         ca_cache_harvest($c);                        # make it available to chain building
@@ -29620,14 +30767,15 @@ sub cache_completion_ders
 #------------------------------------------------------------------------------#
 # function name: order_cert_pairs()                                            #
 #                                                                              #
-# Order [ der, cached ] pairs as a chain: leaf -> intermediate(s) -> root.     #
-# Certificates that are not part of any chain keep their original relative     #
-# order and follow the chain(s).  Matching uses the normalised DN key so       #
-# different DN-string formats still link.                                      #
+# Order [ der, cached, aia ] entries as a chain: leaf -> intermediate(s) ->    #
+# root. Certificates that are not part of any chain keep their original        #
+# relative order and follow the chain(s).  Matching uses the normalised DN key #
+# so different DN-string formats still link. The two marks (completed from the #
+# CA cache, fetched via AIA in this request) stay with their certificate.      #
 #------------------------------------------------------------------------------#
 sub order_cert_pairs
 {
-  my $pairs = shift;                               # arrayref of [ der, cached ]
+  my $pairs = shift;                               # arrayref of [ der, cached, aia ]
   my @info;
   for my $p (@$pairs)
   {
@@ -29640,7 +30788,7 @@ sub order_cert_pairs
       $ik = _dnkey( ( $i && @$i ) ? join( ',', @$i ) : '' );
       $ss = _self_signed($d) ? 1 : 0;
     }
-    push @info, { der => $p->[0], cached => $p->[1],
+    push @info, { der => $p->[0], cached => $p->[1], aia => $p->[2],
                   subj => $sk, iss => $ik, self => $ss, fp => _fp( $p->[0] ) };
   }
   my %bysubj;
@@ -29665,7 +30813,7 @@ sub order_cert_pairs
   # append anything not yet emitted (strays / extra roots) in original order
   for my $x (@info) { push @ordered, $x unless $used{ $x->{fp} }++; }
 
-  return [ map { [ $_->{der}, $_->{cached} ] } @ordered ];
+  return [ map { [ $_->{der}, $_->{cached}, $_->{aia} ] } @ordered ];   # the marks travel with the certificate
 }
 
 #------------------------------------------------------------------------------#
@@ -29707,8 +30855,8 @@ sub cache_complete_components
 #------------------------------------------------------------------------------#
 sub openssl_capture
 {
-  my ( $args, $stdin ) = @_;
-  return openssl_exec( $args, $stdin );
+  my ( $args, $stdin, $opt ) = @_;
+  return openssl_exec( $args, $stdin, $opt );
 }
 
 #------------------------------------------------------------------------------#
@@ -29892,11 +31040,13 @@ sub _ocsp_do
       my ( $ua, $route ) = proxied_ua( _url_host($uri), $np, $fp );
       my ( $eff, $hosthdr ) = _pin_request( $uri, $ips, $route );   # pin IP on direct (F1)
       my $resp = eval {
-        defined $hosthdr
-          ? $ua->post( $eff, 'Host' => $hosthdr,
-                       'Content-Type' => 'application/ocsp-request', Content => $req )
-          : $ua->post( $eff,
-                       'Content-Type' => 'application/ocsp-request', Content => $req );
+        _pinned( $uri, $ips, $route, sub {                          # https: pin the socket (S1)
+          defined $hosthdr
+            ? $ua->post( $eff, 'Host' => $hosthdr,
+                         'Content-Type' => 'application/ocsp-request', Content => $req )
+            : $ua->post( $eff,
+                         'Content-Type' => 'application/ocsp-request', Content => $req );
+        } );
       };
       if ( $@ || !$resp ) { $last_connfail = 1; return ( 'transport', 'responder unreachable' ); }
       unless ( $resp->is_success ) {
@@ -30117,48 +31267,150 @@ sub _fmt_secs
 # offers a "Validate trust against" selector.
 # L1: a trust anchor must live where the web user cannot write it, or an
 # attacker with a web-user write primitive could plant a root and defeat the
-# whole trust model. Refuse (and warn once per worker) to load anchors from a
-# directory that is owned-and-writable by us or group/world-writable - which is
-# exactly the symptom of a wrong migration (trust dir left web-owned).
-our %TRUST_DIR_WARNED;
+# whole trust model. A store whose directory or files the web user can write is
+# therefore not loaded, in any setup: there is no switch for it. The reason is
+# logged once per worker and every page carries a banner (trust_unsafe_banner).
+our %TRUST_DIR_WARNED;                 # error-log line once per worker
+our %TRUST_UNSAFE;                     # request-scoped: kind of a refused store => 1
+
+#------------------------------------------------------------------------------#
+# function name: _web_writable()                                               #
+#                                                                              #
+# Can the web server user write $path? Returns the reason, or '' when it       #
+# cannot (or the path cannot be examined): group- or world-writable, or owned  #
+# by the user this process runs as with the owner write bit set.               #
+#------------------------------------------------------------------------------#
+sub _web_writable
+{
+  my @s = stat shift;
+  return '' unless @s;
+  return 'group- or world-writable' if $s[2] & 0022;
+  return 'owned by the web server user and writable' if $s[4] == $> && ( $s[2] & 0200 );
+  return '';
+}
 
 #------------------------------------------------------------------------------#
 # function name: _trust_path_safe()                                            #
 #                                                                              #
-# L1: may a trust-anchor path be loaded? A group- or world-writable directory  #
-# is refused (fail closed); one that the web user owns and can write only      #
-# triggers a warning. Returns 1 when the store may be loaded.                  #
+# L1: may a trust-anchor path be loaded? $path is a PEM bundle or a directory  #
+# of certificate files; $kind names the store for the banner ('public',        #
+# 'customer' or 'configured'). The directory and the file or files that would  #
+# be read are examined with _web_writable. If the web server user can write    #
+# any of them, the store is refused (fail closed, no override): the reason     #
+# goes to the error log once per worker and the kind is recorded in            #
+# %TRUST_UNSAFE for the banner. Returns 1 when the store may be loaded.        #
 #------------------------------------------------------------------------------#
 sub _trust_path_safe
 {
-  my $path = shift;
+  my ( $path, $kind ) = @_;
   return 0 unless defined $path && length $path;
   require File::Basename;
-  my $d = ( -d $path ) ? $path : File::Basename::dirname($path);
-  my @s = stat $d;
-  return 1 unless @s;                              # cannot stat: -r checks decide
-  # Group- or world-writable: ANY local user can plant a trust anchor. This is
-  # unambiguously unsafe, so fail closed (the store is simply not loaded).
-  if ( $s[2] & 0022 )
+  my $isdir = ( -d $path ) ? 1 : 0;
+  my $d = $isdir ? $path : File::Basename::dirname($path);
+  # the directory first, then the file or files that would be read from it
+  my @files = ($path);
+  if ($isdir)
   {
-    warn "decode_cer: trust-anchor directory $d is group/world-writable; "
-       . "refusing to trust its contents (L1). Make it 0755 root:root.\n"
-        unless $TRUST_DIR_WARNED{$d}++;
-    return 0;
+    @files = ();
+    if ( opendir my $dh, $path )
+    {
+      # the same names trust_store_ders reads from a drop-in directory
+      @files = map { "$path/$_" } sort grep { /\.(?:pem|crt|cer|cert|der)$/i } readdir $dh;
+      closedir $dh;
+    }
   }
-  # Owned-and-writable by the user we run as: the classic wrong-migration symptom
-  # (trust dir left owned by the web user instead of root). A write primitive in
-  # the app could then plant an anchor. Warn loudly so it gets fixed, but do not
-  # fail closed - a legitimate single-user/dev deployment runs the app as the
-  # directory's owner, and refusing would break trust verification entirely.
-  if ( $s[4] == $> && ( $s[2] & 0200 ) )
+  my ( $what, $why );
+  for my $c ( [ 'directory', $d ], map { [ 'file', $_ ] } @files )
   {
-    warn "decode_cer: trust-anchor directory $d is writable by the web user "
-       . "($>). For the L1 guarantee make it root-owned and read-only to the web "
-       . "user, and run prime_trust.pl as root.\n"
-        unless $TRUST_DIR_WARNED{"w:$d"}++;
+    my $r = _web_writable( $c->[1] ) or next;
+    ( $what, $why ) = ( "$c->[0] $c->[1]", $r );
+    last;
   }
-  return 1;
+  return 1 unless defined $what;
+  $kind = 'public' unless defined $kind && length $kind;
+  $TRUST_UNSAFE{$kind} = 1;
+  warn "decode_cer: the $kind trust store is not used: $what is $why (L1). A trust "
+     . "anchor must not be writable by the web server user: make the directory and "
+     . "its files root-owned (directory 0755, files 0644); prime_trust.pl run as "
+     . "root does that for the public store.\n"
+      unless $TRUST_DIR_WARNED{"$kind:$what:$why"}++;
+  return 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _trust_store_candidates()                                     #
+#                                                                              #
+# The configured trust stores, whether or not they can be used, each as        #
+# [ key, label, path, kind, is_dir ]: the optional extra bundle ($TRUST_CA,    #
+# kind 'configured'), the vendor stores ($<X>_CA or                            #
+# $TRUSTED_CA_DIR/<name>_trust.pem, kind 'public') and the customer directory  #
+# (kind 'customer').                                                           #
+#------------------------------------------------------------------------------#
+sub _trust_store_candidates
+{
+  my @c;
+  push @c, [ 'configured', 'Configured store', $TRUST_CA, 'configured', 0 ]
+      if defined $TRUST_CA && length $TRUST_CA;
+  # Vendor stores: $<X>_CA if set, else $TRUSTED_CA_DIR/<name>_trust.pem (primed).
+  for my $st ( [ 'mozilla',   $MOZILLA_CA,   'mozilla',   'Mozilla (CCADB)'   ],
+               [ 'chrome',    $CHROME_CA,    'chrome',    'Chrome Root Store' ],
+               [ 'microsoft', $MICROSOFT_CA, 'microsoft', 'Microsoft (CCADB)' ],
+               [ 'apple',     $APPLE_CA,     'apple',     'Apple (CCADB)'     ] )
+  {
+    my ( $key, $cfg, $file, $label ) = @$st;
+    my $path = ( defined $cfg && length $cfg )
+             ? $cfg
+             : ( length( $TRUSTED_CA_DIR // '' ) ? "$TRUSTED_CA_DIR/${file}_trust.pem" : '' );
+    push @c, [ $key, $label, $path, 'public', 0 ] if length $path;
+  }
+  push @c, [ 'customer', 'Customer / Enterprise', $CUSTOMER_TRUSTED_CA_DIR, 'customer', 1 ]
+      if defined $CUSTOMER_TRUSTED_CA_DIR && length $CUSTOMER_TRUSTED_CA_DIR;
+  return @c;
+}
+
+#------------------------------------------------------------------------------#
+# function name: trust_store_problems()                                        #
+#                                                                              #
+# The kinds of trust store ('public', 'customer', 'configured') that exist but #
+# are refused because the web server user can write them. Only the ownership   #
+# and mode checks run here, nothing is parsed, so every page can afford it.    #
+# The result is kept for the request.                                          #
+#------------------------------------------------------------------------------#
+sub trust_store_problems
+{
+  unless ( $TRUST_UNSAFE{'.checked'} )
+  {
+    for my $c ( _trust_store_candidates() )
+    {
+      my ( undef, undef, $path, $kind, $isdir ) = @$c;
+      next unless $isdir ? -d $path : -e $path;
+      _trust_path_safe( $path, $kind );
+    }
+    $TRUST_UNSAFE{'.checked'} = 1;
+  }
+  return grep { $TRUST_UNSAFE{$_} } qw(public customer configured);
+}
+
+#------------------------------------------------------------------------------#
+# function name: trust_unsafe_banner()                                         #
+#                                                                              #
+# The red banner that every page carries while a trust store is refused        #
+# (trust_store_problems), naming each store with its config key, or '' when    #
+# all stores are in order.                                                     #
+#------------------------------------------------------------------------------#
+sub trust_unsafe_banner
+{
+  my @k = trust_store_problems() or return '';
+  my %name = ( public     => 'public (<code>TRUSTED_CA_DIR</code>)',
+               customer   => 'customer (<code>CUSTOMER_TRUSTED_CA_DIR</code>)',
+               configured => 'configured (<code>TRUST_CA</code>)' );
+  my @n    = map { $name{$_} } @k;
+  my $list = @n > 1 ? join( ', ', @n[ 0 .. $#n - 1 ] ) . ' and ' . $n[-1] : $n[0];
+  return page_banner( 'error',
+      '&#9888; Trust store' . ( @n > 1 ? 's ' : ' ' ) . $list . ( @n > 1 ? ' are' : ' is' )
+    . ' WEB server writable! ' . ( @n > 1 ? 'They are' : 'It is' )
+    . ' not used for trust verification until the directory and its files belong to '
+    . 'root and the web server user cannot write them.' );
 }
 
 #------------------------------------------------------------------------------#
@@ -30170,31 +31422,23 @@ sub _trust_path_safe
 sub trust_stores
 {
   my @s;
-  # Optional extra admin bundle (not the Mozilla store).
-  push @s, { key => 'configured', label => 'Configured store', path => $TRUST_CA }
-      if defined $TRUST_CA && length $TRUST_CA && -r $TRUST_CA && _trust_path_safe($TRUST_CA);
-  # Vendor stores: $<X>_CA if set, else $TRUSTED_CA_DIR/<name>_trust.pem (primed).
-  for my $st ( [ 'mozilla',   $MOZILLA_CA,   'mozilla',   'Mozilla (CCADB)'   ],
-               [ 'chrome',    $CHROME_CA,    'chrome',    'Chrome Root Store' ],
-               [ 'microsoft', $MICROSOFT_CA, 'microsoft', 'Microsoft (CCADB)' ],
-               [ 'apple',     $APPLE_CA,     'apple',     'Apple (CCADB)'     ] )
+  for my $c ( _trust_store_candidates() )
   {
-    my ( $key, $cfg, $file, $label ) = @$st;
-    my $path = ( defined $cfg && length $cfg )
-             ? $cfg
-             : ( length $TRUSTED_CA_DIR ? "$TRUSTED_CA_DIR/${file}_trust.pem" : '' );
-    push @s, { key => $key, label => $label, path => $path }
-        if length $path && -r $path && _trust_path_safe($path);
-  }
-  # Customer / enterprise trust anchors: a drop-in directory of *.pem roots.
-  # Listed last; included only when the dir exists, is readable, and holds at
-  # least one *.pem (an empty dir is not a store).
-  if ( defined $CUSTOMER_TRUSTED_CA_DIR && length $CUSTOMER_TRUSTED_CA_DIR
-       && -d $CUSTOMER_TRUSTED_CA_DIR && -r _ && _trust_path_safe($CUSTOMER_TRUSTED_CA_DIR) )
-  {
-    push @s, { key => 'customer', label => 'Customer / Enterprise',
-               path => $CUSTOMER_TRUSTED_CA_DIR, dir => 1 }
-        if @{ trust_store_ders($CUSTOMER_TRUSTED_CA_DIR) };
+    my ( $key, $label, $path, $kind, $isdir ) = @$c;
+    if ($isdir)
+    {
+      # Customer / enterprise trust anchors: a drop-in directory of certificate
+      # files. Listed last; included only when the dir exists, is readable, and
+      # holds at least one certificate (an empty dir is not a store).
+      next unless -d $path && -r _ && _trust_path_safe( $path, $kind );
+      push @s, { key => $key, label => $label, path => $path, dir => 1 }
+          if @{ trust_store_ders($path) };
+    }
+    else
+    {
+      push @s, { key => $key, label => $label, path => $path }
+          if -r $path && _trust_path_safe( $path, $kind );
+    }
   }
   return @s;
 }
@@ -32224,6 +33468,8 @@ sub trust_section
 
   return qq{<div class="tool-section">\n}
        . qq{<h2 class="tool-section-title">Trust verification</h2>\n}
+       . qq{<p class="rev-detail trust-scope">Store membership of the chain. Identity, }
+       . qq{purpose, revocation and CT are judged in the Overall assessment.</p>\n}
        . $blocks
        . qq{<p class="rev-detail">The chain is built with signature-verified }
        . qq{issuer resolution and checked against each available trust store.</p>\n}
@@ -32262,7 +33508,9 @@ sub trust_section
 # Under mod_perl the interpreter persists between requests, so without this a
 # replaced or removed anchor would stay "trusted" until Apache reloaded.
 %TRUST_DER_CACHE = ();
+%TRUST_UNSAFE    = ();   # refused trust stores are looked up again for every request
 %CERT_SIGNED_MEMO = ();   # F4 signature-verification memo (bounded per request)
+%CERT_SIG_WHY = (); %CRL_WHY = (); %AIA_WHY = ();   # reasons of this request only
 %REQ_SUBJ_SKI = ();       # L4 per-request subject/SKI decode cache
 
 # A POST larger than $MAX_POST makes CGI.pm abort parsing and set cgi_error (a
@@ -32503,6 +33751,14 @@ if ( defined $pfx_name && length $pfx_name )
 
   page_foot( $query, new_query => 1 );
 }
+elsif ( defined $query->param('p_jkslist') )
+{
+  #-----------------------------------------------------------------------#
+  # Java KeyStore: "List entries". Answers with JSON (page script) or a    #
+  # small page for the inline frame (no script); the form is not left.     #
+  #-----------------------------------------------------------------------#
+  jks_list_request($query);
+}
 elsif ( length( $query->param('p_jks') // '' ) )
 {
   #-----------------------------------------------------------------------#
@@ -32514,11 +33770,10 @@ elsif ( length( $query->param('p_jks') // '' ) )
   page_head( $query, no_store => 1 );
   print _result_header( $query, 'Java KeyStore (JKS / JCEKS) import' );
 
-  if ( !$HAVE_KEYTOOL && !$HAVE_JKS_PERL )
+  if ( !$HAVE_JKS )
   {
     print qq{<div class="cert-error">Java KeyStore import is unavailable &ndash; }
-        . qq{neither <code>keytool</code> (set <code>\$KEYTOOL</code>) nor the }
-        . qq{pure-Perl engine (CryptX) is available.</div>\n};
+        . qq{it needs the Perl module CryptX, which is not installed.</div>\n};
   }
   elsif ( !is_https($query) )
   {
@@ -32558,7 +33813,7 @@ elsif ( length( $query->param('p_jks') // '' ) )
           scalar $query->param('p_jks_storepass'),
           scalar $query->param('p_jks_keypass'),
           scalar $query->param('p_jks_alias'),
-          $do_crl, is_https($query), _jks_engine($query) );
+          $do_crl, is_https($query) );
       print intercept_banner( [ map { $_->{der} } grep { $_->{der} } @{ $meta || [] } ] );
       print $h;
 
@@ -32615,7 +33870,7 @@ elsif ( length( $query->param('p_jks') // '' ) )
         {
           print qq{<div class="tool-section conv-section">\n}
               . qq{<h2 class="tool-section-title">Conversion / download</h2>\n}
-              . qq{<div class="conv-caution">} . esc( $conv->{error} ) . qq{</div>\n}
+              . qq{<div class="conv-caution">} . ( $conv->{error_html} // esc( $conv->{error} ) ) . qq{</div>\n}
               . qq{</div>\n};
         }
         elsif ( $conv->{components} )
@@ -33005,8 +34260,9 @@ elsif ( defined $cert_in && length $cert_in )
     my $cert_n = 0;
     for my $cp ( @$ordered )
     {
+      # $cp->[1]: completed from the CA cache; $cp->[2]: fetched via AIA in this request
       my ( $h, $meta ) = decode_one(
-          MIME::Base64::encode_base64( $cp->[0] ), ++$cert_n, $do_crl, $cp->[1] );
+          MIME::Base64::encode_base64( $cp->[0] ), ++$cert_n, $do_crl, $cp->[1], 0, $cp->[2] );
       print $h;
       push @cert_meta, $meta if $meta;
     }
