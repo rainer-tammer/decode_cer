@@ -40,6 +40,7 @@ URI and mail name constraints follow RFC 5280; the checks fail closed.
 - **Tests: `t/121` and `t/122` are skipped without `CGI.pm`**; they failed.
   `t/114` would have failed from 2027-04-15 on, the day a root of the
   built-in distrust list is fully distrusted; it passes on either side now.
+  A test run no longer shows the progress output of `openssl`.
 
 ### Added
 

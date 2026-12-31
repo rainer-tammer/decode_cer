@@ -50,7 +50,7 @@ SKIP: {
 
     # a self-signed signer/recipient certificate
     my $subj = '/C=DE/O=ACME/CN=Alice Signer';
-    system( $openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+    main::quiet_run( $openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
         '-keyout', $key, '-out', $crt, '-days', '2', '-subj', $subj,
         '-sha256' ) == 0 or skip 'openssl req failed', 30;
     open my $mh, '>', $msg or skip 'write msg failed', 30;
@@ -69,7 +69,7 @@ SKIP: {
     #--- SignedData, detached (-nodetach omitted => detached) -------------------
     SKIP: {
         my $p7 = "$dir/signed.p7m";
-        system( $openssl, 'cms', '-sign', '-binary', '-in', $msg,
+        main::quiet_run( $openssl, 'cms', '-sign', '-binary', '-in', $msg,
             '-signer', $crt, '-inkey', $key, '-md', 'sha256',
             '-outform', 'DER', '-out', $p7 ) == 0
             or skip 'openssl cms -sign failed', 8;
@@ -89,7 +89,7 @@ SKIP: {
     #--- SignedData, attached (-nodetach) --------------------------------------
     SKIP: {
         my $p7 = "$dir/signed_att.p7m";
-        system( $openssl, 'cms', '-sign', '-binary', '-nodetach', '-in', $msg,
+        main::quiet_run( $openssl, 'cms', '-sign', '-binary', '-nodetach', '-in', $msg,
             '-signer', $crt, '-inkey', $key, '-md', 'sha256',
             '-outform', 'DER', '-out', $p7 ) == 0
             or skip 'openssl cms -sign -nodetach failed', 2;
@@ -148,7 +148,7 @@ SKIP: {
     #--- EnvelopedData ---------------------------------------------------------
     SKIP: {
         my $p7 = "$dir/env.p7m";
-        system( $openssl, 'cms', '-encrypt', '-binary', '-aes-256-cbc',
+        main::quiet_run( $openssl, 'cms', '-encrypt', '-binary', '-aes-256-cbc',
             '-in', $msg, '-outform', 'DER', '-out', $p7, $crt ) == 0
             or skip 'openssl cms -encrypt failed', 5;
         my $s = main::cms_summary( $der_of->($p7) );

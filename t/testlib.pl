@@ -241,6 +241,43 @@ sub check_tool_stderr
     return $n;
 }
 
+# Run a helper program like system() in list form (no shell) and keep what it
+# writes to the error output off the screen. openssl prints its progress there
+# (the dots of a key generation, "writing RSA key", "Certificate request
+# self-signature ok"), which only clutters a test run. Returns what system()
+# returns and leaves $? as system() set it. When the program fails, its error
+# output is printed after all, so a failure still shows its reason.
+# Not for the tool: its error output is part of what the tests check (cgi_run,
+# tool_out), and quiet_run refuses to run it.
+sub quiet_run
+{
+    my @cmd = @_;
+    die "quiet_run: not for the tool, its error output is checked (use tool_out or cgi_run)\n"
+        if grep { defined $_ && /decode_cer\.mpl|prime_trust\.pl/ } @cmd;
+    require File::Temp;
+    my $keep = File::Temp->new( UNLINK => 1 );          # removed when it goes out of scope
+    my $file = $keep->filename;
+    my $saved;
+    unless ( open( $saved, '>&', \*STDERR ) && open( STDERR, '>', $file ) )
+    {
+        open( STDERR, '>&', $saved ) if $saved;         # no redirection here: run it as it is
+        return system(@cmd);
+    }
+    my $rc     = system(@cmd);
+    my $status = $?;
+    open( STDERR, '>&', $saved ) or die "quiet_run: cannot restore the error output: $!\n";
+    close $saved;
+    if ( $rc != 0 && open( my $h, '<', $file ) )
+    {
+        local $/;
+        my $said = <$h>;
+        close $h;
+        print STDERR $said if defined $said && length $said;
+    }
+    $? = $status;
+    return $rc;
+}
+
 # Run the tool and return what it prints, like backticks. $cmd is the command
 # line without a redirection of the error output; that goes to "$dir/tool.err"
 # and is checked with check_tool_stderr. For tests with a runner of their own:

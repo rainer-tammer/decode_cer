@@ -59,10 +59,10 @@ authorityInfoAccess=OCSP;URI:http://ocsp.example-ca.com,caIssuers;URI:http://cer
 CNF
     my $crt = "$dir/leaf.crt";
     my $der = "$dir/leaf.der";
-    system( $o, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', "$dir/k.pem",
+    main::quiet_run( $o, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', "$dir/k.pem",
         '-out', $crt, '-days', '2', '-config', $cnf, '-sha256' ) == 0
         or skip 'openssl req failed', 4;
-    system( $o, 'x509', '-in', $crt, '-outform', 'DER', '-out', $der ) == 0
+    main::quiet_run( $o, 'x509', '-in', $crt, '-outform', 'DER', '-out', $der ) == 0
         or skip 'openssl der failed', 4;
     local $/; open my $df, '<:raw', $der or skip 'read der', 4; my $d = <$df>; close $df;
 
@@ -93,17 +93,17 @@ SKIP: {
     local $main::HAVE_OPENSSL = 1;
 
     my $dir = File::Temp::tempdir( CLEANUP => 1 );
-    system( $o, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', "$dir/rk.pem",
+    main::quiet_run( $o, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', "$dir/rk.pem",
         '-out', "$dir/root.crt", '-days', '2', '-subj', '/CN=T Root', '-sha256' ) == 0
         or skip 'root', 3;
-    system( $o, 'req', '-newkey', 'rsa:2048', '-nodes', '-keyout', "$dir/ik.pem",
+    main::quiet_run( $o, 'req', '-newkey', 'rsa:2048', '-nodes', '-keyout', "$dir/ik.pem",
         '-out', "$dir/i.csr", '-subj', '/CN=T Int' ) == 0 or skip 'int csr', 3;
-    system( $o, 'x509', '-req', '-in', "$dir/i.csr", '-CA', "$dir/root.crt",
+    main::quiet_run( $o, 'x509', '-req', '-in', "$dir/i.csr", '-CA', "$dir/root.crt",
         '-CAkey', "$dir/rk.pem", '-CAcreateserial', '-days', '2', '-out', "$dir/int.crt" ) == 0
         or skip 'int sign', 3;
-    system( $o, 'x509', '-in', "$dir/int.crt", '-outform', 'DER', '-out', "$dir/int.der" ) == 0
+    main::quiet_run( $o, 'x509', '-in', "$dir/int.crt", '-outform', 'DER', '-out', "$dir/int.der" ) == 0
         or skip 'int der', 3;
-    system( $o, 'crl2pkcs7', '-nocrl', '-certfile', "$dir/int.crt", '-certfile', "$dir/root.crt",
+    main::quiet_run( $o, 'crl2pkcs7', '-nocrl', '-certfile', "$dir/int.crt", '-certfile', "$dir/root.crt",
         '-outform', 'DER', '-out', "$dir/bundle.p7c" ) == 0 or skip 'p7c', 3;
 
     my $slurp = sub { local $/; open my $f, '<:raw', $_[0] or return undef; my $x = <$f>; close $f; $x };

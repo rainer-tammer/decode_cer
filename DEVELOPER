@@ -1318,6 +1318,12 @@ needs into the test's own package:
   error output to /dev/null; a test that sets $SIG{__WARN__} for the whole file
   hands what it does not want to main::pass_warning($m). A test that expects a
   warning catches it with local $SIG{__WARN__}.
+- quiet_run( @command ) runs a helper program like system() in list form and
+  keeps its error output off the screen: openssl prints the dots of a key
+  generation and lines such as "Certificate request self-signature ok" there.
+  The return value and $? are those of system(); when the program fails, its
+  error output is printed after all. Use it for every openssl call that makes
+  test material. It refuses to run the tool, whose error output is checked.
 - seal_trust / unseal_trust make a directory look root-owned for the user
   running the tests (files 0444, directory 0555): needed for every trust store
   and reference file a test wants the tool to read.
@@ -1985,7 +1991,10 @@ Security hardening & DoS
 	  through a handler of the test's own, and raised by the tool in cgi_run
 	  / tool_out / check_tool_stderr each fail the script; no warning, a
 	  caught warning, other warnings and a skipped test pass; every test
-	  file loads testlib.pl, none discards the tool's error output
+	  file loads testlib.pl, none discards the tool's error output;
+	  quiet_run keeps the error output of a helper program back, shows it
+	  when the program fails, restores the error output and refuses to run
+	  the tool
 
   File: 128-key-token-post
   Covers: _key_tokens_post_only (GET, HEAD and the rest lose dl, cv_token,

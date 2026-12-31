@@ -44,7 +44,8 @@ Fixed
   gives "not valid" or "not reached", never a pass.
 - Tests: t/121 and t/122 are skipped without CGI.pm; they failed. t/114 would
   have failed from 2027-04-15 on, the day a root of the built-in distrust list
-  is fully distrusted; it passes on either side now.
+  is fully distrusted; it passes on either side now. A test run no longer shows
+  the progress output of openssl.
 
 Added
 -----

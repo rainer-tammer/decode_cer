@@ -176,4 +176,37 @@ my $U = q{my $never; my $s = "value: " . $never;};          # raises the warning
     is( "@deaf", '', 'no test runs the tool with its error output sent to /dev/null' );
 }
 
+#--- quiet_run: the progress output of a helper program stays off the screen ------------------
+# openssl writes dots and "... ok" lines to the error output while it makes the
+# material for a test. quiet_run keeps them back unless the program fails.
+{
+    my $seen = sub {                         # what reaches the error output while $code runs
+        my $code = shift;
+        open my $saved, '>&', \*STDERR or die $!;
+        open STDERR, '>', "$d/stderr.txt" or die $!;
+        my @r = $code->();
+        open STDERR, '>&', $saved or die $!;
+        close $saved;
+        open my $h, '<', "$d/stderr.txt" or die $!;
+        my $t = do { local $/; <$h> };
+        close $h;
+        return ( ( defined $t ? $t : '' ), @r );
+    };
+    my ( $out, $rc, $status ) = $seen->( sub { my $r = main::quiet_run( $^X, '-e', 'print STDERR "....+...+ noise\n"; exit 0' ); return ( $r, $? ) } );
+    is( $rc, 0,     'quiet_run: a program that succeeds returns 0, as system() does' );
+    is( $status, 0, '... and $? is 0' );
+    is( $out, '',   '... and nothing of its error output is shown' );
+    ( $out, $rc, $status ) = $seen->( sub { my $r = main::quiet_run( $^X, '-e', 'print STDERR "the reason\n"; exit 3' ); return ( $r, $? ) } );
+    isnt( $rc, 0,        'quiet_run: a program that fails returns what system() returns' );
+    is( $status >> 8, 3, '... $? holds its exit status' );
+    is( $out, "the reason\n", '... and its error output is shown after all' );
+    ( $out, $rc ) = $seen->( sub { my $r = main::quiet_run( "$d/no-such-program", 'x' ); return ($r) } );
+    isnt( $rc, 0, 'quiet_run: a program that does not exist: not 0' );
+    # afterwards the error output is that of the test again
+    ( $out ) = $seen->( sub { print STDERR "after quiet_run\n"; return () } );
+    is( $out, "after quiet_run\n", 'quiet_run hands the error output back' );
+    ok( !eval { main::quiet_run( $^X, "$d/decode_cer.mpl" ); 1 }, 'quiet_run refuses to run the tool: its error output is checked' );
+    like( $@, qr/not for the tool/, '... and says why' );
+}
+
 done_testing;

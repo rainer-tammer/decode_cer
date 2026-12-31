@@ -76,7 +76,7 @@ SKIP: {
     my $o = main::find_openssl();
     skip 'openssl not found', 4 unless $o;
     my $dir = File::Temp::tempdir( CLEANUP => 1 );
-    my $run = sub { system( $o, @_ ) == 0 };
+    my $run = sub { main::quiet_run( $o, @_ ) == 0 };
     $run->( 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', "$dir/k.key",
         '-out', "$dir/k.crt", '-days', '2', '-subj', '/CN=S', '-sha256' ) or skip 'req', 4;
     open my $pf, '>', "$dir/p.html"; print $pf "<!DOCTYPE html>\n<html>ok</html>\n"; close $pf;

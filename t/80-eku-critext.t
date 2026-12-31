@@ -33,7 +33,7 @@ main::load_decls(
 );
 
 my $dir = tempdir( CLEANUP => 1 );
-sub ossl { my @a = @_; system( $OSSL, @a ) == 0 or die "openssl @a failed: $?"; }
+sub ossl { my @a = @_; main::quiet_run( $OSSL, @a ) == 0 or die "openssl @a failed: $?"; }
 sub writ { my ( $f, $c ) = @_; open my $h, '>', "$dir/$f" or die $!; print $h $c; close $h; }
 # the parsers want DER - convert the PEM cert and read the bytes
 sub der {

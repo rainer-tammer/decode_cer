@@ -63,7 +63,7 @@ my $OSSL = main::find_openssl();
 SKIP: {
   skip 'no usable openssl', 1 unless $OSSL;
   my $dir = tempdir( CLEANUP => 1 );
-  sub ossl { my @a=@_; system($OSSL,@a)==0 or die "openssl @a: $?"; }
+  sub ossl { my @a=@_; main::quiet_run($OSSL,@a)==0 or die "openssl @a: $?"; }
   sub slurp { my $f=shift; open my $h,'<',$f or die $!; binmode $h; local $/; <$h> }
   sub der { my $n=shift; ossl(qw/x509 -in/,"$dir/$n.pem",qw/-outform DER -out/,"$dir/$n.der"); slurp("$dir/$n.der") }
 

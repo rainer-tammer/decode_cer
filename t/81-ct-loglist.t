@@ -112,7 +112,7 @@ SKIP: {
     { no warnings 'redefine','once'; eval $vsub; die "load: $@" if $@; }   ## no critic
 
     my $td = tempdir( CLEANUP => 1 );
-    sub o { my @a=@_; system($OSSL,@a)==0 or die "openssl @a: $?"; }
+    sub o { my @a=@_; main::quiet_run($OSSL,@a)==0 or die "openssl @a: $?"; }
     sub rd { my $f=shift; open my $h,'<',$f or die $!; binmode $h; local $/; <$h> }
     my $data = "the exact bytes that were signed\n";
     open my $df,'>',"$td/data" or die $!; binmode $df; print $df $data; close $df;
