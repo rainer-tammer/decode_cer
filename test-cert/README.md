@@ -12,7 +12,7 @@ Paste or upload a file into **Decode PEM / DER**.
 | File | Shows |
 |------|-------|
 | `all-in-one.txt` | Everything below at once: the leaf, the CA as a TRUSTED CERTIFICATE, public keys, a private Ed25519 key, DH and EC parameters and an OCSP response; the **Key / request match** section links the leaf and its public key |
-| `leaf.pem` | Leaf certificate `www.acme.com`, issued by the test CA, valid until 2028-01-29. Without trust stores (a fresh installation before the first primer run) it shows one expected warning: its 397 days exceed the CA/B Forum maximum for certificates issued after 2026-03-15. With trust stores the test CA is found in none of them, so the certificate counts as internal and the page says that the validity-period check was skipped |
+| `leaf.pem` | Leaf certificate `www.acme.com`, issued by the test CA, valid until 2028-01-29. Without trust stores (a fresh installation before the first primer run) it shows one expected warning: its 398 days (counted as the Baseline Requirements do, both ends included) exceed the CA/B Forum maximum for certificates issued after 2026-03-15. With trust stores the test CA is found in none of them, so the certificate counts as internal and the page says that the validity-period check was skipped |
 | `ca.pem` | The test CA `Acme Test Root CA` (self-signed, valid until 2036) |
 | `ca-trusted.pem` | The same CA as an OpenSSL **TRUSTED CERTIFICATE**: trusted for serverAuth and clientAuth, rejected for emailProtection, alias `Acme Test Root CA` |
 | `pub-rsa2048-leaf.pem` | `PUBLIC KEY` (SPKI) of the leaf – **matches** `leaf.pem` |
@@ -52,9 +52,9 @@ The `.der` files are binary: upload them as files rather than pasting them.
 
 | File | Shows |
 |------|-------|
-| `alice.asc` | Ed25519 + Cv25519 + signing subkey with back-signature, certified by Bob – GOOD |
+| `alice.asc` | Ed25519 + Cv25519 + signing subkey with back-signature, certified by Bob – LEGACY (elliptic curves below 384 bits, deprecated by NIST) |
 | `bob.asc` | RSA 3072, no expiry |
-| `carol.asc` | ECDSA / ECDH NIST P-256, expires 2027-12-28 – signer of the signature samples |
+| `carol.asc` | ECDSA / ECDH NIST P-256, expires 2027-12-28 – LEGACY for the same reason; signer of the signature samples |
 | `legacy.asc` | A key as GnuPG 1.x made them around 2000: DSA 1024, SHA-1, CAST5 / 3DES / IDEA – WEAK, five security notes |
 | `heidi.asc` | Expired (2020) |
 | `ivan.asc` | Revoked key, plus a revoked second user ID |

@@ -242,6 +242,11 @@ t/139-verdict-policy.t
 t/140-ocsp-root-cisco.t
 t/141-render-doc-nav.t
 t/142-readme-structure.t
+t/143-policy-path.t
+t/144-pdf-reports.t
+t/145-internal-hosts.t
+t/146-nist-dates.t
+t/147-download-chain.t
 t/jks-fixtures.pl
 t/data/jks/openjdk21.fix
 t/data/decode/ca-trusted.pem

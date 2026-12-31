@@ -22,7 +22,8 @@ $SSH_AUDIT_TARGET_CIDRS = '';
 $SSH_AUDIT_DB           = "$FindBin::Bin/../data/ssh_audit_db.txt";
 
 main::load_decls( main::limit_decls() );
-main::load_decls('sub _ssh_alg_name_ok');
+main::load_decls( '$NIST_TIMELINE_REF', 'sub _ssh_alg_name_ok' );
+main::load_decls( main::pdf_decls() );
 main::load_decls( map { "sub $_" } qw(
     _ssh_audit_port_ok _ssh_in_cidr _ssh_audit_ip_blocked
     _ssh_audit_db _ssh_audit_db_path _ssh_audit_rate
@@ -198,8 +199,8 @@ SKIP: {
     mac     => [qw(hmac-sha2-256-etm@openssh.com hmac-sha2-512 hmac-sha2-256 hmac-sha1 hmac-md5)],
   };
   my %by = map { $_->{id} => $_ } main::_ssh_audit_issues($res);
-  is_deeply( $by{nistp}{affected}, [qw(ecdsa-sha2-nistp256 ecdh-sha2-nistp256)],
-             'issues: NIST P-curves grouped from host-key and kex' );
+  is_deeply( $by{ec256}{affected}, [qw(ssh-ed25519 ecdsa-sha2-nistp256 curve25519-sha256 ecdh-sha2-nistp256)],
+             'issues: 256-bit curves grouped from host-key and kex' );
   is_deeply( $by{sha1}{affected},
              [qw(ssh-rsa diffie-hellman-group14-sha1 diffie-hellman-group1-sha1 hmac-sha1)],
              'issues: SHA-1 (incl. ssh-rsa) grouped across categories' );
@@ -211,7 +212,7 @@ SKIP: {
   # encrypt-and-MAC: every non-ETM hmac/umac, and ONLY those
   is_deeply( $by{eam}{affected}, [qw(hmac-sha2-512 hmac-sha2-256 hmac-sha1 hmac-md5)],
              'issues: encrypt-and-MAC lists non-ETM MACs only (ETM excluded)' );
-  is( $by{nistp}{sev}, 'warn', 'issues: NIST curves are advisory (warn)' );
+  is( $by{ec256}{sev}, 'warn', 'issues: 256-bit curves are advisory (warn)' );
   is( $by{sha1}{sev},  'weak', 'issues: SHA-1 is weak' );
   ok( @{ $by{sha1}{refs} } >= 1 && $by{sha1}{refs}[0][1] =~ m{^https://},
       'issues: each note carries a reference URL' );
@@ -219,12 +220,28 @@ SKIP: {
 # a clean, modern offer raises no advisories
 {
   my $res = {
-    hostkey => [qw(ssh-ed25519 rsa-sha2-512)],
-    kex     => [qw(curve25519-sha256 sntrup761x25519-sha512@openssh.com)],
+    hostkey => [qw(ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 rsa-sha2-512)],
+    kex     => [qw(mlkem768x25519-sha256 sntrup761x25519-sha512@openssh.com ecdh-sha2-nistp384 ecdh-sha2-nistp521
+                   diffie-hellman-group16-sha512)],
     enc     => [qw(chacha20-poly1305@openssh.com aes256-gcm@openssh.com)],
     mac     => [qw(hmac-sha2-256-etm@openssh.com hmac-sha2-512-etm@openssh.com)],
   };
-  is_deeply( [ main::_ssh_audit_issues($res) ], [], 'issues: a modern offer raises no advisories' );
+  is_deeply( [ main::_ssh_audit_issues($res) ], [], 'issues: a modern offer raises no advisories (P-384, P-521 and the hybrids with X25519 are no 256-bit curves)' );
+}
+# the note on 256-bit curves: every spelling of such a host key and key exchange
+{
+  my @hk = qw(ssh-ed25519 ssh-ed25519-cert-v01@openssh.com sk-ssh-ed25519@openssh.com sk-ssh-ed25519-cert-v01@openssh.com
+              ecdsa-sha2-nistp256 ecdsa-sha2-nistp256-cert-v01@openssh.com sk-ecdsa-sha2-nistp256@openssh.com
+              webauthn-sk-ecdsa-sha2-nistp256@openssh.com x509v3-ecdsa-sha2-nistp256);
+  my @kx = qw(curve25519-sha256 curve25519-sha256@libssh.org ecdh-sha2-nistp256 ecdh-sha2-curve25519);
+  my ($n) = grep { $_->{id} eq 'ec256' } main::_ssh_audit_issues( { hostkey => \@hk, kex => \@kx } );
+  is_deeply( $n->{affected}, [ @hk, @kx ], 'issues: every 256-bit host key and key exchange is named' );
+  # an advice must not name what another note warns of
+  for my $i ( main::_ssh_audit_issue_defs() )
+  {
+    my @bad = grep { !/^(?:mlkem|sntrup)/ } $i->{sol} =~ /([\w.-]*(?:25519|nistp256)[\w.-]*)/g;
+    is( "@bad", '', "issues: the advice of '$i->{id}' does not recommend a 256-bit curve" );
+  }
 }
 
 # --- PDF report of a scan ---------------------------------------------------

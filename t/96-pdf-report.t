@@ -98,6 +98,16 @@ cmp_ok( length $out, '>', 1500, 'PDF payload is non-trivial' );
 my $plain = run_cgi( body => 'p_cert=' . $enc->($pem) );
 unlike( $plain, qr/Export PDF/, 'no pill when the PDF checkbox is unticked' );
 
+# 3b) ticked, but nothing to report on: the page says so instead of just lacking the button
+{
+    my $csr = do { local $/; open my $f, '<', "$dir/leaf.csr" or die; <$f> };
+    my $no  = run_cgi( body => 'p_cert=' . $enc->($csr) . '&p_pdfreport=1' );
+    unlike( $no, qr/Export PDF/, 'a request alone: no Export PDF button' );
+    like( $no, qr/There is no PDF report for this input: it needs at least one certificate/, '... and the page says why' );
+    my $q = run_cgi( body => 'p_cert=' . $enc->($csr) );
+    unlike( $q, qr/There is no PDF report/, '... not when no report was asked for' );
+}
+
 # 4) a malformed / unknown token yields no PDF (graceful, not a crash)
 my $bad = run_cgi( body => 'pdf=' . ( 'f' x 32 ) );
 unlike( $bad, qr/%PDF-1\./, 'unknown token does not stream a PDF' );

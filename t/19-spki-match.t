@@ -116,7 +116,8 @@ our @PDF_MATCH_ROWS;
           'and prints the command for the certificate' );
     like( $m, qr/openssl pkey -in key\.pem -pubout -outform DER \| openssl dgst -sha256 -binary \| openssl base64/,
           'and the command for the key' );
-    is_deeply( $PDF_MATCH_ROWS[0], [ 'Signing request matches certificate', 'yes', $want ], 'PDF: the match row carries the pin in a column of its own' );
+    is_deeply( $PDF_MATCH_ROWS[0], [ 'Signing request matches certificate', 'yes', "the-cn\nsame public key, SPKI pin (pin-sha256) $want" ],
+               'PDF: the match row has the name and the pin of the page' );
 
     my $n = match_check_section( [ $cert_a, $csr_b ], [], 0 );
     unlike( $n, qr/same public key &ndash; SPKI pin/, 'no pin on a row that does not match' );

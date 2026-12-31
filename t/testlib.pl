@@ -266,6 +266,14 @@ sub limit_decls
              'sub _dns_name_problem', 'sub _mail_addr_len_ok' );
 }
 
+# The drawing part of the PDF reports: everything report_pdf, pgp_report_pdf and
+# ssh_report_pdf need besides their own data:
+#   main::load_decls( main::pdf_decls() );
+sub pdf_decls
+{
+    return map { "sub $_" } qw( _pdf_kit _pdf_chars _pdf_text _pdf_state _html_plain );
+}
+
 # What the routines that start OpenSSL need since they have a time
 # limit (openssl_exec, openssl_capture):
 #   main::load_decls( main::exec_decls() );

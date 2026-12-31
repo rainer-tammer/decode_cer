@@ -249,9 +249,11 @@ is( main::_wildcard_suffix_risk('host.example'),  undef,   'L8: non-wildcard not
 }
 {
   our %REQ_LEAF_VERDICTS;
-  local %REQ_LEAF_VERDICTS = ( main::_fp($D{GOOD}) => { validity => 'valid', path_warn => 1 } );
+  local %REQ_LEAF_VERDICTS = ( main::_fp($D{GOOD}) => { validity => 'valid', path_warn => 'caution: Certificate policies' } );
   my $m = main::_combined_verdict_model( $D{GOOD}, [ { verdict => 'TRUSTED', vstate => 'trusted' } ], '' );
   is( $m->{worst}, 1, 'M4: an RFC 5280 path-validation caution pulls the aggregate to caution' );
+  my ($d) = grep { $_->[0] eq 'Path validation' } @{ $m->{dims} };
+  is( $d->[2], 'caution: Certificate policies (see Path validation)', 'M4: ... and the row names the check and the heading to look at' );
 }
 {
   our %REQ_LEAF_VERDICTS;

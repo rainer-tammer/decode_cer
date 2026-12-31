@@ -318,8 +318,10 @@ Usage: perl $0 [options]
                     hosts/subnets reached DIRECTLY (never via the proxy), comma or
                     semicolon separated: hostname globs, single IPs or CIDRs, e.g.
                     "*.acme.com,10.0.0.0/8;192.168.0.0/16". Added to LOCAL_NETWORK
-                    from --config. A CRL on an internal host needs no entry: when
-                    the proxy does not deliver it, the host is asked directly.
+                    from --config. For a CRL this list is evaluated first; if
+                    the host cannot be reached directly, the proxy is tried. A
+                    CRL on an internal host needs no entry: when the proxy does
+                    not deliver it, the host is asked directly.
                     With --crl a list also limits which internal hosts an
                     address from an upload may name (see --crl), with or
                     without a proxy.
@@ -361,7 +363,8 @@ Usage: perl $0 [options]
                     loopback, link-local or reserved address. Internal
                     addresses are limited only when LOCAL_NETWORK (or
                     --proxy-exclude) is set: then to the hosts it covers and
-                    to addresses from certificates of a trusted CA.
+                    to addresses from certificates of a trusted CA. The same
+                    limit always holds for the ranges in PRIVATE_NETWORK.
   --crl-cache=DIR   CRL cache dir (default: CRL_CACHE from --config, else
                     /www/certcache/crl - must match decode_cer.mpl's CRL_CACHE)
   --force-crl       re-fetch a CRL even if its cached index is still fresh
@@ -1388,9 +1391,10 @@ sub _ct_resolve_pubkey
 #                                                                              #
 # Parse a Google v3 CT log list (JSON) into TSV lines:                         #
 #   logid_hex \t base64-SPKI-key \t state \t description \t operator           #
-# The 5th column (operator) is additive - a decoder reading only the first     #
-# four columns is unaffected; it drives the CT-policy operator-diversity       #
-# check.                                                                       #
+# and, for a retired log, a 6th column with the time of its retirement as the  #
+# list gives it (YYYY-MM-DDThh:mm:ssZ). The operator drives the check for      #
+# different operators; the time lets the tool count an SCT that is older than  #
+# the retirement, as Chrome does.                                              #
 #------------------------------------------------------------------------------#
 sub _ct_json_to_tsv
 {
@@ -1415,7 +1419,10 @@ sub _ct_json_to_tsv
             next if $seen{$hex}++;
             my $state = ref $log->{state} eq 'HASH' ? ( ( sort keys %{ $log->{state} } )[0] // '' ) : '';
             ( my $desc = $log->{description} // '' ) =~ s/[\t\r\n]+/ /g;
-            push @lines, join( "\t", $hex, $key, $state, $desc, $opname );
+            my $since = $state eq 'retired' && ref $log->{state}{retired} eq 'HASH'
+                      ? ( $log->{state}{retired}{timestamp} // '' ) : '';
+            push @lines, join( "\t", $hex, $key, $state, $desc, $opname,
+                               $since =~ /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\z/ ? $since : () );
         }
     }
     return @lines;
@@ -2037,8 +2044,8 @@ sub _apply_proxy
 # function name: _pn_in()                                                      #
 #                                                                              #
 # True when the textual address $ip lies in PRIVATE_NETWORK of the config:     #
-# internal ranges in public address space, which the web tool treats like      #
-# private ranges. The list is parsed once per value.                           #
+# ranges the administrator limits access to (public address space used inside, #
+# for example). The list is parsed once per value.                             #
 #------------------------------------------------------------------------------#
 sub _pn_in
 {
@@ -2074,12 +2081,11 @@ sub _pn_in
 #------------------------------------------------------------------------------#
 # function name: _crl_addr_kind()                                              #
 #                                                                              #
-# Class of a textual address for the fetch of a CRL address that comes from an #
-# upload, by the rule of the web tool (_ip_is_blocked): 'never' for loopback,  #
-# link-local, multicast, reserved and unspecified addresses and for the        #
-# transition prefixes; 'private' for the private ranges, the unique local IPv6 #
-# range and PRIVATE_NETWORK; else 'public'. An IPv4 address carried in an IPv6 #
-# address is judged as that IPv4 address. What is not an address is 'never'.   #
+# Class of a target address: 'never' (loopback, link-local, multicast,         #
+# reserved, the transition prefixes that can carry them, or no address at      #
+# all), 'listed' (in PRIVATE_NETWORK), 'private' (RFC 1918, carrier-grade NAT, #
+# IPv6 unique local) or 'public'. An IPv4 address written as IPv6 counts as    #
+# what it is in IPv4.                                                          #
 #------------------------------------------------------------------------------#
 sub _crl_addr_kind
 {
@@ -2107,8 +2113,8 @@ sub _crl_addr_kind
         return 'never' if $b[0] == 0x20 && $b[1] == 0x02;                    # 2002::/16
         return 'never' if $b[0] == 0x00 && $b[1] == 0x64 && $b[2] == 0xFF
                           && $b[3] == 0x9B && !grep { $_ } @b[ 4 .. 11 ];    # 64:ff9b::/96
+        return 'listed'  if _pn_in($ip);                                     # PRIVATE_NETWORK
         return 'private' if ( $b[0] & 0xFE ) == 0xFC;                        # fc00::/7
-        return 'private' if _pn_in($ip);
         return 'public';
     }
     my $n = unpack 'N', $pk;
@@ -2119,11 +2125,11 @@ sub _crl_addr_kind
     return 'never' if ( $n & 0xF0000000 ) == 0xF0000000;   # 240.0.0.0/4
     return 'never' if ( $n & 0xFFFFFF00 ) == 0xC0000000;   # 192.0.0.0/24
     return 'never' if ( $n & 0xFFFE0000 ) == 0xC6120000;   # 198.18.0.0/15
+    return 'listed'  if _pn_in($ip);                       # PRIVATE_NETWORK
     return 'private' if ( $n & 0xFF000000 ) == 0x0A000000; # 10.0.0.0/8
     return 'private' if ( $n & 0xFFF00000 ) == 0xAC100000; # 172.16.0.0/12
     return 'private' if ( $n & 0xFFFF0000 ) == 0xC0A80000; # 192.168.0.0/16
     return 'private' if ( $n & 0xFFC00000 ) == 0x64400000; # 100.64.0.0/10
-    return 'private' if _pn_in($ip);
     return 'public';
 }
 
@@ -2170,12 +2176,14 @@ sub _crl_host_ips
 # Rule: http or https only, no user name in the address. An address of class   #
 # 'never' (loopback, link-local, reserved) is refused, always. An internal     #
 # address (class 'private') is limited only when a list of internal            #
-# destinations is configured (LOCAL_NETWORK or --proxy-exclude): then it is    #
-# fetched when the list covers the host or the address is marked "trusted-ca". #
-# With no list nothing internal is refused: an installation is not asked to    #
-# enumerate its networks. A name that does not resolve here is left to the     #
-# proxy, which resolves it and has its own egress rule; without a proxy the    #
-# fetch of such a name fails by itself.                                        #
+# destinations is configured (LOCAL_NETWORK or --proxy-exclude), one of class  #
+# 'listed' (PRIVATE_NETWORK) always: then it is fetched when the list covers   #
+# the host or the address is marked "trusted-ca". With neither setting nothing #
+# internal is refused: an installation is not asked to enumerate its networks. #
+# The web tool has the same rule (_internal_rule), without the mark. A list    #
+# whose entries cannot be read counts as set. A name that does not resolve     #
+# here is left to the proxy, which resolves it and has its own egress rule;    #
+# without a proxy the fetch of such a name fails by itself.                    #
 #------------------------------------------------------------------------------#
 sub _crl_url_refused
 {
@@ -2188,7 +2196,7 @@ sub _crl_url_refused
     return ( 'address without a host', [] ) unless length $host;
     my @ips = _crl_host_ips($host);
     return ( '', [] ) unless @ips;
-    my $limited = ( @PX_GLOBS || @PX_NETS ) ? 1 : 0;      # a list of internal destinations is set
+    my $limited = ( $PX_SRC =~ /[^\s,;\0]/ ) ? 1 : 0;      # a list of internal destinations is set
     my $local   = ( $limited && _px_host_is_local($host) ) ? 1 : 0;
     for my $ip (@ips)
     {
@@ -2196,7 +2204,7 @@ sub _crl_url_refused
         return ( "target address not allowed: $ip", \@ips ) if $kind eq 'never';
         return ( "internal address $ip: LOCAL_NETWORK does not cover it and no certificate "
                . "of a trusted CA names this address", \@ips )
-            if $kind eq 'private' && $limited && !$local && !$trusted;
+            if ( $kind eq 'listed' || ( $kind eq 'private' && $limited ) ) && !$local && !$trusted;
     }
     return ( '', \@ips );
 }
@@ -2207,16 +2215,18 @@ sub _crl_url_refused
 # One GET for a CRL. Returns ( $response, $route ), $route is 'proxy' or       #
 # 'direct'. $ips are the addresses the host resolves to here; on the direct    #
 # route the connection is pinned to the first of them, so it goes to the       #
-# address that was judged. $direct forces the direct route; else _apply_proxy  #
-# decides. $follow: LWP follows redirects by itself (an address of             #
-# PRIME_CRL_URLS only).                                                        #
+# address that was judged. $force names the route ('direct' or 'proxy');       #
+# without it _apply_proxy decides (the exclude list first, then the proxy).    #
+# $follow: LWP follows redirects by itself (an address of PRIME_CRL_URLS       #
+# only).                                                                       #
 #------------------------------------------------------------------------------#
 sub _crl_get_once
 {
-    my ( $url, $ips, $direct, $follow ) = @_;
+    my ( $url, $ips, $force, $follow ) = @_;
     my $ua = LWP::UserAgent->new( timeout => $timeout,
                                   agent   => "prime_trust/$VERSION crl" );
-    my $route = $direct ? 'direct' : _apply_proxy( $ua, $url );
+    my $route = $force || _apply_proxy( $ua, $url );
+    $ua->proxy( [ 'http', 'https' ], $proxy ) if ( $force // '' ) eq 'proxy';
     $ua->max_size( 25_000_000 );
     $ua->max_redirect(0) unless $follow;
     if ( $route eq 'env' )                           # no proxy option: what the environment says
@@ -2268,6 +2278,58 @@ sub _crl_body
 }
 
 #------------------------------------------------------------------------------#
+# function name: _conn_failed()                                                #
+#                                                                              #
+# True when LWP got no answer of a server at all (name not resolved, refused,  #
+# timed out, TLS failure), as opposed to an HTTP status, which is an answer.   #
+# The same rule as _conn_failed() of decode_cer.mpl.                           #
+#                                                                              #
+# LWP marks a response it made up itself with 'Client-Warning: Internal        #
+# response'. Before 6.45 (SLES 15) it loses that mark: with max_redirect(0) it #
+# writes "Redirect loop detected (max_redirect = 0)" into EVERY response.      #
+# There the address of the peer (Client-Peer) tells the two apart, which only  #
+# a server's answer has.                                                       #
+#------------------------------------------------------------------------------#
+sub _conn_failed
+{
+    my ($res) = @_;
+    return 0 unless $res;
+    my $w = $res->header('Client-Warning') // '';
+    return 1 if $w eq 'Internal response';
+    return 1 if $w =~ /\ARedirect loop detected \(max_redirect = 0\)/     # LWP < 6.45
+             && !defined $res->header('Client-Peer')
+             && !defined $res->header('Location');
+    return 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_other_route()                                            #
+#                                                                              #
+# The route to try after $route ('direct' or 'proxy') gave no CRL, or '' for   #
+# none. $resp is the failed response, $ips the addresses of the host.          #
+#                                                                              #
+# direct -> proxy: a proxy is configured and the host could not be reached     #
+# (name not resolved, refused, timed out, TLS failure). A host that answers    #
+# with an HTTP status has answered; the proxy would get the same.              #
+#                                                                              #
+# proxy -> direct: every address of the host is internal. Here any failure     #
+# counts, because a proxy reports an unreachable host with a status or a page  #
+# of its own. Without this, a site with a proxy would have to list its         #
+# internal networks. A public host is not tried directly.                      #
+#------------------------------------------------------------------------------#
+sub _crl_other_route
+{
+    my ( $route, $resp, $ips ) = @_;
+    if ( $route eq 'direct' )
+    {
+        return '' unless length $proxy;
+        return !$resp || _conn_failed($resp) ? 'proxy' : '';
+    }
+    return '' if !@$ips || grep { _crl_addr_kind($_) !~ /\A(?:private|listed)\z/ } @$ips;
+    return 'direct';
+}
+
+#------------------------------------------------------------------------------#
 # function name: _crl_fetch_der()                                              #
 #                                                                              #
 # Fetch one CRL as raw bytes (proxy-aware, binary - NOT fetch(), which         #
@@ -2280,12 +2342,10 @@ sub _crl_body
 # guard first (_crl_url_refused has the rule); a redirect is not followed by   #
 # LWP: each hop (five at most) passes the guard again.                         #
 #                                                                              #
-# Route: LOCAL_NETWORK and --proxy-exclude go direct, everything else through  #
-# the proxy when one is configured. A proxy often cannot reach an internal     #
-# host. So when the proxy does not deliver the CRL of a host whose addresses   #
-# are all internal, the primer asks that host once directly. Without this, a   #
-# site with a proxy would have to list its internal networks. A public host is #
-# not tried directly.                                                          #
+# Route: the exclude list (LOCAL_NETWORK, --proxy-exclude) is evaluated first. #
+# A host in it is asked directly, every other host through the proxy when one  #
+# is configured. When that route fails, the other one is tried once            #
+# (_crl_other_route has the conditions).                                       #
 #------------------------------------------------------------------------------#
 sub _crl_fetch_der
 {
@@ -2307,17 +2367,18 @@ sub _crl_fetch_der
         }
         else { $ips = [ _crl_host_ips( _url_host($cur) ) ]; }
 
-        my ( $resp, $route ) = _crl_get_once( $cur, $ips, 0, !$guarded );
+        my ( $resp, $route ) = _crl_get_once( $cur, $ips, undef, !$guarded );
         my $moved = ( $resp && $resp->is_redirect ) ? 1 : 0;
         my ( $der, $why ) = $moved ? () : _crl_body($resp);
-        if ( !$moved && !defined $der && $route eq 'proxy' && @$ips
-             && !grep { _crl_addr_kind($_) ne 'private' } @$ips )
+        my $other = ( $moved || defined $der ) ? '' : _crl_other_route( $route, $resp, $ips );
+        if ($other)
         {
+            my %said = ( proxy => 'through the proxy', direct => 'directly' );
             my $first = $why;
-            ($resp) = _crl_get_once( $cur, $ips, 1, !$guarded );
+            ($resp) = _crl_get_once( $cur, $ips, $other, !$guarded );
             $moved = ( $resp && $resp->is_redirect ) ? 1 : 0;
             ( $der, $why ) = $moved ? () : _crl_body($resp);
-            $why = "through the proxy: $first; directly: $why" if defined $why;
+            $why = "$said{$route}: $first; $said{$other}: $why" if defined $why;
         }
         return defined $der ? ($der) : ( undef, $why ) unless $moved;
 
@@ -2523,6 +2584,20 @@ sub _crl_idx_read_fresh
 }
 
 #------------------------------------------------------------------------------#
+# function name: _other_groups()                                               #
+#                                                                              #
+# The number of groups in $list ("$( $)", all group IDs of the process) that   #
+# are not $gid. Group IDs have 32 bits, and the same one can be written in two #
+# ways: AIX gives 'nobody' as 4294967294 and as -2. So the 32 bits are         #
+# compared, not the numbers.                                                   #
+#------------------------------------------------------------------------------#
+sub _other_groups
+{
+    my ( $gid, $list ) = @_;
+    return scalar grep { ( $_ & 0xFFFFFFFF ) != ( $gid & 0xFFFFFFFF ) } map { int } split ' ', $list;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _crl_idx_fresh()                                              #
 #                                                                              #
 # True when the cached CRL index $idxf is still fresh, so that this run need   #
@@ -2550,7 +2625,8 @@ sub _crl_idx_fresh
         my @nb = getpwnam('nobody');
         ( $uid, $gid ) = @nb ? ( $nb[2], $nb[3] ) : ( 65534, 65534 );
     }
-    $gid = $uid unless defined $gid && $gid =~ /^\d+$/ && $gid > 0;
+    $_ &= 0xFFFFFFFF for ( $uid, $gid );             # AIX: 'nobody' can come as -2
+    $gid = $uid unless $gid;
     my $pid = fork();
     return 0 unless defined $pid;
     if ( !$pid )
@@ -2563,7 +2639,7 @@ sub _crl_idx_fresh
             $) = "$gid $gid";
             POSIX::setgid($gid);
             POSIX::setuid($uid);
-            my $extra = grep { $_ != $gid } split ' ', "$( $)";
+            my $extra = _other_groups( $gid, "$( $)" );
             ( $> != 0 && $< != 0 && !POSIX::setuid(0) && !$extra ) ? 1 : 0;
         };
         POSIX::_exit(3) unless $ok;

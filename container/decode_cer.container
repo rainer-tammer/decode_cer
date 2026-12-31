@@ -43,10 +43,13 @@ EnvironmentFile=/etc/decode_cer/decode_cer.env
 # Podman's default 10.88.0.0/16 bridge, which breaks if your LAN routes that
 # range. Change the subnet in decode_cer.network, not here.
 Network=decode_cer.network
-Volume=decode_cer-cache.volume:/www/certcache:Z
-Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,Z
+# SELinux labels: lower-case z (shared) for everything the prime and ssh-audit
+# units mount too. An upper-case Z gives the files to the container that started
+# last and locks the others out. tls is used by this container only.
+Volume=decode_cer-cache.volume:/www/certcache:z
+Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,z
 Volume=/etc/decode_cer/tls:/etc/decode_cer/tls:ro,Z
-Volume=/etc/decode_cer/customer-trusted-ca.d:/etc/decode_cer/customer-trusted-ca.d:ro,Z
+Volume=/etc/decode_cer/customer-trusted-ca.d:/etc/decode_cer/customer-trusted-ca.d:ro,z
 
 # S8 hardening: no privilege escalation, and drop every Linux capability except
 # the few this image's root entrypoint needs - set up / own the cache dir

@@ -158,7 +158,8 @@ is_deeply( [ main::_addr_list_ok('a@x.com, bogus') ], [],
            'one bad address rejects the whole field' );
 
 #--- collect + validate -------------------------------------------------------
-main::load_decls( 'sub _mail_collect', 'sub _csr_text_summary', 'sub safe_name',
+main::load_decls( 'sub _nist_key_status', 'sub _nist_csr_args',
+                  'sub _mail_collect', 'sub _csr_text_summary', 'sub safe_name',
     'sub _csr_pem_parses', 'sub _tlv', 'sub _csr_mail_sender_domains',
     'sub _csv_list', 'sub _rcpt_allowed' );
 our ( $SMTP_ENVELOPE_FROM, $SMTP_REPLY_TO,

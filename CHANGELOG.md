@@ -7,7 +7,11 @@ the project aims to follow [Semantic Versioning](https://semver.org/).
 The `$VERSION` string in `decode_cer.mpl` is the authoritative build number and
 is stamped into the rendered documentation.
 
-## [1.4.11] - unreleased
+## [1.4.11] - 2026-12-31
+
+Second round of the security review, SSH keys in the current OpenSSH format,
+PDF reports that match the page, and lookups that reach internal hosts
+without a list.
 
 ### Security
 
@@ -23,11 +27,9 @@ is stamped into the rendered documentation.
 - **`prime_trust.pl` as root no longer reads a CRL index** (a Storable
   file in a directory of the web user); a child without root does. In the
   cache directories it opens regular files only, no link and no pipe.
-- **CRL priming: an address from the CA cache or the manifest is never
-  fetched from a loopback, link-local or reserved address**, a redirect
-  included; a refused one is listed. Internal addresses are limited only
-  where `LOCAL_NETWORK` is set, and never for a certificate of a trusted
-  CA: the web tool marks its CRL address in the manifest.
+- **CRL priming has an address guard.** An address from the CA cache or the
+  manifest is never fetched from a loopback, link-local or reserved
+  address, a redirect included; a refused one is listed.
 - **An OpenSSH private key with a passphrase is written as
   `openssh-key-v1`** (aes256-ctr, bcrypt), no longer as PEM with one MD5
   round. Needs CryptX 0.088 or later; an older one keeps the PEM form,
@@ -39,67 +41,124 @@ is stamped into the rendered documentation.
 
 - **Discard now** on every panel that offers a private key: deletes the
   server copy at once.
-- **`PRIVATE_NETWORK`**: internal ranges in public address space. The SSRF
-  guard treats them like `10.0.0.0/8`, refused unless `LOCAL_NETWORK` covers
-  the target. Empty by default, and empty limits nothing.
+- **`PRIVATE_NETWORK`**: ranges that are reached only when `LOCAL_NETWORK`
+  covers the target, for public address space used inside. Empty by
+  default, and empty limits nothing.
 - **SSH Key-tools read a passphrase-protected OpenSSH key** (bcrypt, AES
-  in CTR or CBC mode) themselves in *Decode key* and *Convert*, and tell a
-  wrong passphrase from a cipher they cannot handle.
+  in CTR or CBC mode) in *Decode key* and *Convert*. The page shows cipher
+  and key derivation and tells a missing or wrong passphrase from a cipher
+  it cannot handle.
+- **Outlook in the Overall assessment** of a public certificate, page and
+  PDF: how long it stays accepted and why it cannot be renewed in this form
+  (dates of the root, a CA key on P-256, more than serverAuth, the maximum
+  validity). Information only.
+- **NIST status** of the key in the certificate, CSR and key boxes, with the
+  dates of 2026-12-30: P-256 and Ed25519 are disallowed after 2027.
 - **Help pages: the sidebar lists the sections of each chapter.**
-  `render-doc.pl --served-in=DIR` for links that also work in the
-  repository; the A3 diagrams are linked that way.
 - **`--help`** for `diag_cache.pl` and `crl_proxy_test.pl`.
-- **README**: web server limits, who may reach the tool, keeping the whole
-  path of a trust directory root-owned; an upgrade section for 1.3.0 to
-  1.4.7.
+- **README**: how to install from git; web server limits, who may reach the
+  tool, keeping the whole path of a trust directory root-owned; CryptX
+  0.093 is the recommended version; an upgrade section for 1.3.0 to 1.4.7.
 
 ### Fixed
 
-- **Temp files of a request that ends in mid-step are removed** when the
-  request ends, under CGI and mod_perl. They used to stay until the reaper
-  found them.
-- **Generate CSR: a key that cannot be read gets a clear message** (wrong
-  or missing password, damaged key). OpenSSL's own text with the path of a
-  temp file is no longer shown, here and in failed conversions.
-- **The comment of an OpenSSH private key** is shown by *Decode key* and
-  kept in a conversion; for an encrypted key that takes its passphrase.
-- **Decode key: an encrypted OpenSSH key shows its cipher and key
-  derivation**, and the page says whether the passphrase is missing or
-  wrong.
-- **Generate CSR: a SAN entry that is not valid for its type is named.**
-  It used to be left out without a word.
+- **Certificate policies: no caution any more for a path that is in order.**
+  The check follows RFC 5280 section 6.1 now, mappings and constraints
+  included, and leaves the root out. A caution only when a CA requires a
+  policy and none is valid.
 - **Overall assessment counts the cautions of the trust panel**: a validity
-  period above the maximum, and the dual-use EKU for a leaf issued on or
-  after 2027-03-15. For an older leaf that note is information and the
-  assessment stays.
+  period above the maximum, and more than serverAuth in a leaf issued on or
+  after 2027-03-15.
+- **The serverAuth-only rule has its right source**, the Chrome Root Program
+  Policy (it named ballot SC-081), and covers every other purpose, not only
+  clientAuth. Chrome acts on the root of the CA, not on the certificate.
+- **Validity in days is counted as the Baseline Requirements do**, with both
+  ends: 200 days and one second are 201. It was one day short.
+- **CT policy as in Chrome**: an SCT of a log that was retired later counts,
+  so a good certificate no longer reads "not CT-compliant".
+- **Browser distrust is red only when it applies to the certificate**; a date
+  that is still ahead is information.
+- **CRL of a self-signed root reads "not applicable"**, no longer "unknown".
+- **Downloads keep the chain of the input.** With a complete chain in a PFX,
+  a cross-certificate and the root above it were replaced by a root of the
+  CA cache. The cache fills gaps only now; the page says how to get the
+  other chain.
+- **A key out of a PFX or keystore names its source.** It read "Stored
+  encrypted: no", although the file protects it.
+- **Security notes and glossary**: outdated or wrong statements and
+  references corrected (RFC 9325 for TLS, HMAC-SHA-1, SCT, OpenPGP, others).
+- **Key size of RSASSA-PSS and DSA keys** is the real one, and the weak-key
+  warning covers RSASSA-PSS. Ed25519 and Ed448 keys are named, and
+  "critical" is no longer listed as an extended key usage.
+- **PDF reports say what the page says.**
+  - New in the certificate report: RFC 5280 path checks, CRL and OCSP results
+    with their reasons, all notes of the trust table, SCT and CT policy
+    results, the requested host name and purpose, policy constraints and
+    mappings, path length, signing requests, keys that could not be read.
+  - One assessment and path per server certificate; CA certificates added
+    from the cache or via AIA are marked.
+  - The cover uses the words of the Overall assessment, and "NOT JUDGED"
+    where there is none. It used to say VALID after a look at the dates.
+  - Umlauts are printed, characters the fonts do not have by number
+    (`<U+8A3C>`); long table cells are wrapped, no longer cut.
+  - If a report cannot be made, the page says so and the error log has the
+    reason.
+- **Lookups behind a proxy.** The direct retry of a CRL or AIA lookup went
+  to the proxy again. An internal host the proxy does not deliver is asked
+  directly, by the lookups, the live server check and the CRL priming.
+- **A subnet in `LOCAL_NETWORK` covers hosts of internal domains too**
+  (`.local`, `.corp`, ...). They were refused by their name.
 - **CRL priming works for an internal CA that is only in the customer
   store.** Its CRL was dropped as "not verified". Two CA certificates of
   the same name (a renewed CA) no longer get in each other's way.
-- **CRL priming behind a proxy: an internal host the proxy does not
-  deliver is asked directly**, without an entry in `LOCAL_NETWORK`.
-- **Container: `decode_cer-prime.container` mounts the customer store.**
 - **OCSP: a root that is only in a trust store is found** (was "unknown"
   when the CA cache did not hold it).
-- **Cisco: a configuration without a certificate gets its own message.**
-- **Syntax diagram of `prime_trust.pl`** shows all options.
+- **Generate CSR: clear messages** for a key that cannot be read (wrong or
+  missing password, damaged key) and for a SAN entry that is not valid for
+  its type. The entry used to be left out without a word.
+- **The comment of an OpenSSH private key** is shown by *Decode key* and
+  kept in a conversion; for an encrypted key that takes its passphrase.
+- **Temp files of a request that ends in mid-step are removed** when the
+  request ends. They used to stay until the reaper found them.
+- **Cisco: a configuration without a certificate gets its own message.** So
+  does a download the page cannot deliver (it was an empty file).
+- **Container: `decode_cer-prime.container` mounts the customer store.** On
+  SELinux hosts the units share the cache volume, the configuration and the
+  customer store (label `z`), and `decode_cer-ctl.sh` passes valid volume
+  options.
 - **`diag_cache.pl`** looks in the CA cache directory by default.
-- **A download the page cannot deliver** (a hand-built request) gets a
-  message, never an empty file.
-- **Two notes in the conversion panel** read as paragraphs again.
 
 ### Changed
 
+- **An empty `LOCAL_NETWORK` limits nothing internal.** Lookups, the live
+  server check and the CRL priming reach private addresses; loopback,
+  link-local, multicast and reserved ones stay refused. Set, the list
+  limits as before; the CRL priming also fetches what a certificate of a
+  trusted CA names.
+- **Elliptic curves below 384 bits are "legacy"** in the ratings of SSH and
+  OpenPGP keys (Ed25519, P-256, Curve25519). The advice is P-384 or RSA with
+  3072 bits and more; the SSH cipher test no longer warns of P-384 and P-521.
 - **CMS: at most `MAX_BLOCKS` embedded certificates are decoded** (default
   64), as in the Decode box. A warning names how many were left out;
   `MAX_BLOCKS = 0` lifts the limit for all inputs.
-- **Container: OpenSSL 3.5.10** (was 3.5.9), the release of 2026-12-01 with
-  a security fix. The next `make container` compiles the new OpenSSL image
-  once. `perl Makefile.PL` recommends 3.5.10 for the tests as well.
+- **Container: OpenSSL 3.5.10** (was 3.5.9), with a security fix. The next
+  `make container` compiles the new OpenSSL image once.
 - **Tests: an "uninitialized value" warning fails the test file**, whether
   a test raises it or the tool does in a test run.
 - **README reordered**: overview, the tools in the order of their tiles,
   the checks, setup, security, upgrading, reference. The feature list is an
   overview now; its details moved into the chapters.
+
+> **Upgrade note.** Open to the Internet with an empty `LOCAL_NETWORK`: set
+> it, or whoever may use the tool can make it contact internal hosts.
+> `PRIVATE_NETWORK` with the private ranges restores the old limit. The
+> assessment of a certificate can change, without a switch: no policy caution
+> for a path in order, a caution for a validity period above the maximum, a
+> warning for a weak RSASSA-PSS key, "legacy" for Ed25519 and P-256 keys. Run
+> `prime_trust.pl` once, for the dates of retired CT logs. A script that
+> fetches a download must send the token by POST. A reference file outside
+> `trusted-ca.d` must belong to root. Container: install the new units and
+> `decode_cer-ctl.sh`. Details: README, *Upgrading*.
 
 ## [1.4.10] - 2026-12-30
 

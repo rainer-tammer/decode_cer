@@ -111,10 +111,14 @@ SKIP: {
     is( _fetch_fail_reason($cut), 'the answer was cut off', 'an answer that was cut off' );
     is( _fetch_fail_reason( undef, 'blocked URL (host does not resolve (direct egress cannot be vetted))' ), 'the host name could not be resolved',
         'a request that was not sent because the name does not resolve: said as that, not as a blocked address' );
-    is( _fetch_fail_reason( undef, 'blocked URL (resolves to blocked address: 10.1.2.3)' ), 'blocked by the SSRF guard (the name resolves to an internal address)',
-        'a name that resolves to an internal address: the guard, without the address' );
-    is( _fetch_fail_reason( undef, 'blocked URL (blocked address: 127.0.0.1)' ), 'blocked by the SSRF guard (internal address)', 'an internal address' );
-    is( _fetch_fail_reason( undef, 'blocked URL (internal host name)' ), 'blocked by the SSRF guard (internal address)', 'an internal host name' );
+    is( _fetch_fail_reason( undef, 'blocked URL (resolves to blocked address: 127.0.0.1)' ), 'blocked by the SSRF guard (the name resolves to a loopback, link-local or reserved address)',
+        'a name that resolves to an address that is never fetched: the guard, without the address' );
+    is( _fetch_fail_reason( undef, 'blocked URL (resolves to blocked address: 10.1.2.3 (not in LOCAL_NETWORK))' ),
+        'blocked by the SSRF guard (the name resolves to an internal address that is not in LOCAL_NETWORK)', '... to an internal address outside the list: says what is missing' );
+    is( _fetch_fail_reason( undef, 'blocked URL (blocked address: 127.0.0.1)' ), 'blocked by the SSRF guard (loopback, link-local or reserved address)', 'loopback' );
+    is( _fetch_fail_reason( undef, 'blocked URL (blocked address: 10.1.2.3 (not in LOCAL_NETWORK))' ), 'blocked by the SSRF guard (internal address, not in LOCAL_NETWORK)', 'an internal address outside the list' );
+    is( _fetch_fail_reason( undef, 'blocked URL (internal host name)' ), 'blocked by the SSRF guard (loopback, link-local or reserved address)', 'localhost' );
+    is( _fetch_fail_reason( undef, 'blocked URL (internal host name (not in LOCAL_NETWORK))' ), 'blocked by the SSRF guard (internal address, not in LOCAL_NETWORK)', 'a name of an internal domain outside the list' );
     is( _fetch_fail_reason( undef, 'blocked URL (embedded credentials not allowed)' ), 'blocked by the SSRF guard (this kind of address is not fetched)', 'credentials in the address' );
     is( _fetch_fail_reason( undef, 'something new' ), 'blocked by the SSRF guard', 'any other refusal of the guard' );
     is( _fetch_fail_reason( HTTP::Response->new( 302, 'Found' ), 'too many redirects' ), 'too many redirects', 'a redirect chain that does not end' );

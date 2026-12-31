@@ -229,13 +229,46 @@ for my $t ( sort keys %made )
         my ( $s3 ) = _ssh_openssh_v1_decrypt( $e->{priv}, $PW );
         ok( defined $s3, 'the private section of the CTR file is opened' ) or skip( 'no section', 3 );
         my $kiv = Crypt::KeyDerivation::bcrypt_pbkdf( $PW, $salt, $SSH_BCRYPT_ROUNDS, 'SHA512', 48 );
-        my $ct  = Crypt::Mode::CBC->new( 'AES', 0 )->encrypt( $s3, substr( $kiv, 0, 32 ), substr( $kiv, 32, 16 ) );
+        my ( $ck, $civ ) = ( substr( $kiv, 0, 32 ), substr( $kiv, 32, 16 ) );      # plain strings, see 3b
+        my $ct  = Crypt::Mode::CBC->new( 'AES', 0 )->encrypt( $s3, $ck, $civ );
         my $cbc = v1_file( 'aes256-cbc', $kdf, $kopt, $pub, $ct );
         my ( $pk, $cmt ) = eval { _ssh_load_any( $cbc, $PW ) };
         ok( $pk && $pk->is_private, 'an aes256-cbc file is read' ) or diag($@);
         is( $cmt, 'user@acme ed25519', '... with its comment' );
         is( _ssh_decode_meta( $cbc, $PW )->{cipher}, 'aes256-cbc', '... and Decode key shows the cipher of the file' );
     }
+}
+
+#--- 3b. an older CryptX (0.091) takes plain strings only ------------------------------------------------
+# A substr() written straight into a call hands over a reference into the string
+# (an LVALUE), which those releases refuse. Wrappers play that CryptX, so it is
+# seen with a newer one as well.
+{
+    no strict 'refs';
+    no warnings 'redefine';
+    my $refused = 0;
+    my %orig;
+    for my $f (qw(Crypt::KeyDerivation::bcrypt_pbkdf Crypt::Mode::CTR::encrypt Crypt::Mode::CTR::decrypt
+                  Crypt::Mode::CBC::encrypt Crypt::Mode::CBC::decrypt))
+    {
+        my $xs = $orig{$f} = \&{$f};
+        *{$f} = sub { for my $i ( 0 .. $#_ ) { if ( ref( \$_[$i] ) eq 'LVALUE' ) { $refused++; die "$f: argument $i is no plain string\n" } } goto &$xs };
+    }
+    my $probe = 'x' x 32;
+    ok( !eval { Crypt::Mode::CTR->new( 'AES', 1 )->encrypt( 'text', substr( $probe, 0, 32 ), 'i' x 16 ); 1 } && $refused == 1, 'the wrappers refuse a substr() as argument' );
+    for my $ppk ( 2, 3 )
+    {
+        next if $ppk == 3 && !_ssh_have_argon2();
+        my $e = _ssh_emit( pk => mkkey('nistp256'), comment => 'c', pass => $PW, ppkver => $ppk );
+        ok( $e->{priv_enc} && !defined $e->{priv_note}, "PPK v$ppk and OpenSSH key written with plain strings only" ) or diag( $e->{priv_note} // '' );
+        for my $file ( $e->{priv}, $e->{ppk} )
+        {
+            my ($pk) = eval { _ssh_load_any( $file, $PW ) };
+            ok( $pk && $pk->is_private, '... and read back' ) or diag($@);
+        }
+    }
+    is( $refused, 1, '... no other call passes one' );
+    *{$_} = $orig{$_} for keys %orig;
 }
 
 #--- 4. without bcrypt in CryptX: the old way, and the result says so -----------------------------------

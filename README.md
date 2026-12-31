@@ -65,11 +65,10 @@ extension set.
   **handshake/OCSP-delivered SCTs** remain out of scope. So the SCT badge reports
   signature validity, and the separate CT-policy line reports decode_cer's read of
   the policy — neither is a browser's final accept/reject.
-- **Full certificate-policy-tree processing** — policy OIDs are decoded and their
-  leaf→root continuity is shown, but policy mappings/constraints and the valid-
-  policy-tree are not processed (open item). **EKU nesting** and
-  **unknown-critical-extension** handling *are* now applied in the path check
-  (configurable — see the trust-flow section).
+- **Certificate policy enforcement**: policies are evaluated along the path as
+  RFC 5280 asks for (mappings and constraints included) and shown, but they
+  **never change the trust verdict**. Which policies are acceptable is the
+  decision of the relying party.
 - **Issuance** (self-sign, sign-a-CSR, ACME) and **private-key storage**
   (PKCS#11 / HSM).
 
@@ -423,8 +422,9 @@ certificates among them are judged is the subject of *Checks on a certificate*,
   X25519 and X448**.
   - **Reports** — type, key size / curve, and **public parameters only** (RSA
     modulus + exponent, EC public point, DSA p/q/g/y, the Ed / X public key)
-    plus a public-key SHA-256. Encrypted keys are decoded with the passphrase
-    field.
+    plus a public-key SHA-256 and the **NIST status** of the key type
+    (*[Key types and the NIST dates](#key-types-and-the-nist-dates)*). Encrypted keys
+    are decoded with the passphrase field.
   - **Safety** — **processed over HTTPS only**; the private scalar is never
     displayed; PEM and PFX inputs are never mixed.
   - **Passphrase fields** — native masked `type=password` inputs; to stop the
@@ -435,7 +435,7 @@ certificates among them are judged is the subject of *Checks on a certificate*,
   PKCS#1, or a binary DER file): RSA, RSA-PSS, EC (named curve, explicit
   parameters), DSA, Ed25519, Ed448, X25519, X448. A **Public key #n** box in the
   layout of the private-key box shows the type, format, size and public values,
-  the SPKI SHA-256 and the SPKI pin (copy button), with security warnings for
+  the NIST status, the SPKI SHA-256 and the SPKI pin (copy button), with security warnings for
   RSA / DSA below 2048 bits, an invalid RSA exponent, DSA as such, explicit EC
   parameters, curves below 256 bits (weak below 224) and a key whose length does
   not fit its type. Not HTTPS-gated: the input is public.
@@ -957,8 +957,10 @@ part is still shown.
   keys or signatures, a solution and references &ndash; for example a key below
   112-bit security (RSA or DSA under 2048 bits), SHA-1 or MD5 self-signatures,
   self-signatures that do not verify, a signing subkey without a valid
-  back-signature, cipher preferences without AES, legacy DSA / ElGamal keys, an
-  obsolete v3 key, or a key with no expiry, key flags or features.
+  back-signature, cipher preferences without AES, legacy DSA / ElGamal keys, keys on
+  an elliptic curve below 384 bits (Ed25519, Curve25519, P-256: legacy, see
+  *[Key types and the NIST dates](#key-types-and-the-nist-dates)*), an obsolete v3
+  key, or a key with no expiry, key flags or features.
 - **Packet structure:** every packet with its offset, tag, length and content,
   and for each signature its type, algorithm, issuer and result.
 
@@ -1128,18 +1130,18 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
   | Tier | Colour | Meaning |
   |---|---|---|
   | **good** | green | Meets the modern 128-bit (or higher) target; recommended. |
-  | **legacy** | amber | Still works, but below the 128-bit target &ndash; plan to replace. |
+  | **legacy** | amber | Still works, but below the 128-bit target, or of a type NIST has deprecated &ndash; plan to replace. |
   | **weak** | red | Avoid / effectively broken or removed from current SSH. |
 
   The mapping is:
 
   | Key type | Algorithm id | Size | Security (bits) | Rating |
   |---|---|---|---|---|
-  | Ed25519 | `ssh-ed25519` | fixed | ~128 | **good** |
+  | Ed25519 | `ssh-ed25519` | fixed | ~128 | **legacy** |
   | Ed448 | `ssh-ed448` | fixed | ~224 | **good** |
   | ECDSA P-521 | `ecdsa-sha2-nistp521` | 521 | 256 | **good** |
   | ECDSA P-384 | `ecdsa-sha2-nistp384` | 384 | 192 | **good** |
-  | ECDSA P-256 | `ecdsa-sha2-nistp256` | 256 | 128 | **good** |
+  | ECDSA P-256 | `ecdsa-sha2-nistp256` | 256 | 128 | **legacy** |
   | RSA | `ssh-rsa` / `rsa-sha2-*` | &ge; 3072 | 128 (4096 a little above) | **good** |
   | RSA | `ssh-rsa` / `rsa-sha2-*` | 2048 | 112 | **legacy** |
   | RSA | &mdash; | &le; 1024 | &le; 80 | **weak** |
@@ -1157,17 +1159,18 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
     is deprecated &ndash; modern servers sign with `rsa-sha2-256`/`rsa-sha2-512` using this
     same key. The decoded key does not record which signature algorithm a server negotiates,
     so this stays advisory and never lowers the key's rating.
-  - **DSA** is `ssh-dss`, SHA-1, 1024-bit only, and removed from current OpenSSH; it is
+  - **DSA** is `ssh-dss`, SHA-1, 1024-bit only, and removed in OpenSSH 10.0; it is
     always **weak**.
+  - **Ed25519 and ECDSA P-256** have 128-bit strength and are **legacy** all the same:
+    NIST deprecated elliptic curves below 384 bits on 2026-12-30 and disallows them for
+    new signatures after 2027. The rating names the date. See
+    *[Key types and the NIST dates](#key-types-and-the-nist-dates)*.
   - **Scope.** The rating judges a **standalone key** (type + size). It is *not* a live
     server audit &ndash; it says nothing about the ciphers, key-exchange or MAC algorithms a
     server negotiates. It is **display only**.
-  - **Relationship to the key-type advisory.** The rating reflects **classical** NIST
-    strength, under which the NIST curves rate *good*. The separate, dated
-    **Key-type advisory** below the *Generate* menu is a distinct, forward-looking caution
-    about 256-bit elliptic curves &ndash; the two are deliberately independent: a key can be
-    *good* by classical strength while the advisory still suggests RSA-3072+/P-384/Ed448 for
-    long-lived keys.
+  - **Relationship to the key-type advisory.** The dated **Key-type advisory** below the
+    *Generate* menu says the same for a key that is about to be made: RSA 3072+ or ECDSA
+    nistp384/521.
 - **Generate** — **RSA** (2048/3072/4096), **DSA** (ssh-dss, 1024-bit),
   **ECDSA** (nistp256/384/521) and **EdDSA** (**Ed25519** or **Ed448**), with an
   optional passphrase and a choice of PPK **v3** (modern; Argon2id + HMAC-SHA-256,
@@ -1190,13 +1193,12 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
   **OpenSSH does not** (no ssh-ed448, as of 2026). Its `.ppk` works with PuTTY;
   its private key is emitted as a **PKCS#8 PEM** (OpenSSL 1.1.1+/3.x and other
   libraries) rather than a dead `openssh-key-v1`.
-- **Key-type advisory** — following the December 2026 NSA/industry advisories about
-  a possible classical weakness in 256-bit elliptic curves, no type is tagged
-  "recommended"; a short dated note above the key-type menu summarises the situation
-  (nothing is publicly broken; for long-lived keys consider RSA 3072+, ECDSA
-  nistp384/521 or Ed448; OpenSSH's development branch moved its `ssh-keygen` default to
-  ECDSA nistp384; some platforms, e.g. AWS, reject P-384 keys). Edit or clear the note
-  via `$SSH_KEYTYPE_ADVISORY`.
+- **Key-type advisory**: a short dated note above the key-type menu, after the NIST
+  dates and the joint statement of ODNI, ONCD, NSA, CISA and NIST of 2026-12-30: Ed25519
+  and ECDSA nistp256 are not allowed for new signatures after 2027, so use RSA 3072+ or
+  ECDSA nistp384/521. `ssh-keygen` of OpenSSH 10.7 creates ECDSA nistp384 by default; some
+  platforms, e.g. AWS, reject P-384 keys. Edit or clear the note via
+  `$SSH_KEYTYPE_ADVISORY`.
 - The **default key type is RSA 4096** — untouched by the EC advisory, accepted
   everywhere (legacy and enterprise included), and supported for the long term; the
   cost is a slower keygen (a few seconds) and larger keys. All other types stay
@@ -1367,15 +1369,20 @@ does not apply.
   proxy for this target, even one that would be proxied); **Force proxy** (route
   *via* the proxy even if the target is in `LOCAL_NETWORK` — for a split-horizon
   internal host the proxy can reach but a direct connection cannot).
+- **Internal servers behind a proxy:** with *Auto*, an internal server (all
+  its addresses private) that is not in `LOCAL_NETWORK` is asked through the
+  proxy first. If the proxy does not deliver it, the check connects directly,
+  and the cipher enumeration uses the same way. *Force proxy* never does that.
 - **Revocation routing + fallback** — revocation lookups ignore the override and
   always follow `PROXY` + `LOCAL_NETWORK`, but gain an **automatic fallback**: if
-  a CRL/AIA fetch cannot connect on the route the config picked, it retries once
-  via the other route (proxy↔direct), so a split-horizon distribution point still
-  resolves without a manual switch. A real HTTP status (404, 403, …) is a
-  definitive answer and never triggers the fallback.
-- **SSRF guard** — on the direct path (including a direct fallback), loopback,
-  link-local and multicast are **always** refused, and a private
-  (RFC1918/CGNAT/ULA) target is refused unless `LOCAL_NETWORK` covers it. The
+  a CRL/OCSP/AIA lookup cannot connect on the route the config picked, it retries
+  once via the other route (proxy↔direct), so a split-horizon distribution point
+  still resolves without a manual switch. A real HTTP status (404, 403, …) is a
+  definitive answer and triggers no fallback, except for an internal host asked
+  through the proxy: there the status can be the proxy's own.
+- **SSRF guard** — on every route, loopback, link-local, multicast and reserved
+  addresses are **always** refused. Private targets (RFC1918/CGNAT/ULA) are
+  reached unless `LOCAL_NETWORK` is set; then the list must cover them. The
   direct path also **pins the vetted IP**: the connection is made to the address
   that passed the guard, not by re-resolving the name, so DNS rebinding between
   the check and the connection cannot redirect it (the CRL/OCSP `http` fetches pin
@@ -1583,7 +1590,8 @@ in the tarball at `data/ssh_audit_db.txt`; build or refresh it with
 Joe Testa; see `COPYING`).
 
 **Grouped security notes.** Below the per-algorithm tables the result groups the
-offered algorithms by the weakness they share: NIST P-curves, SHA-1, Triple-DES,
+offered algorithms by the weakness they share: 256-bit elliptic curves (P-256 and
+Curve25519, not the hybrids with a post-quantum algorithm), SHA-1, Triple-DES,
 CBC-mode ciphers, RC4/arcfour, MD5 MACs, encrypt-and-MAC MACs and the 1024-bit
 `diffie-hellman-group1-sha1` group. Each note explains the weakness, lists the
 affected algorithms, names a fix and links a reference (opened in a new tab).
@@ -1641,14 +1649,31 @@ report, so the file is available for `CONV_BUNDLE_TTL` seconds.
 - **PDF report export** (opt-in checkbox **"Generate PDF report"**; shown only
   when `PDF::API2` is installed).
   - **What** — ticking the box on the **decode**, **PFX**, **JKS** or
-    **live-server** form renders the whole result as a single PDF: every
-    certificate in the chain (leaf → intermediate → root) in full, plus the
-    certification path, the per-store **Trust verification** table, **revocation**
-    results, any **private keys** and the **key / request match**. The PFX and JKS
-    reports also note the source container; the live-server (**Check a live
-    server**) report adds the full **Server** box and the **Supported protocols &
-    ciphers** inventory (with the Mozilla ratings when rating was run). An
-    **Export PDF** button appears on the result page and streams the file.
+    **live-server** form renders the whole result as a single PDF:
+    - every certificate in the chain (leaf → intermediate → root) in full, with
+      the host name or purpose that was asked for and the SCT and CT policy
+      results; a CA certificate that was not in the input is marked as added from
+      the CA cache or via AIA;
+    - the **certification path** of each server certificate;
+    - the **Overall assessment**, the per-store **Trust verification** table with
+      its notes and the **Path validation (RFC 5280)** checks. Several server
+      certificates in one input each get their own;
+    - the **revocation** results (CRL and OCSP, each with its reason);
+    - signing requests, **private keys** (type and public-key pin only) and the
+      **key / request match**.
+
+    The PFX and JKS reports also note the source container; the live-server
+    (**Check a live server**) report adds the full **Server** box and the
+    **Supported protocols & ciphers** inventory (with the Mozilla ratings when
+    rating was run). An **Export PDF** button appears on the result page and
+    streams the file. If there is no report, the page says why.
+  - **Cover**: each judged certificate with the verdict of its Overall
+    assessment, in the same words. Without an assessment (*Validate trust* off, or
+    no trust store installed) the cover says **NOT JUDGED**, or names a fault that
+    shows by itself (expired, not yet valid, revoked).
+  - **Characters**: the fonts of the report have the characters of Western
+    European languages. Any other character is printed by its number, for example
+    `<U+8A3C>`, so a name is never shortened or changed without a trace.
   - **How** — the report is built from the same per-certificate model the HTML
     page renders (`cert_fields()`), so the PDF never disagrees with the screen; it
     is generated once from the decoded data, stashed under a short-lived download
@@ -1682,6 +1707,12 @@ report, so the file is available for `CONV_BUNDLE_TTL` seconds.
     can be stored. Shown whenever CryptX is installed. Both are legacy formats;
     on Java 8+ the `.p12` above also loads directly as a keystore of type
     `PKCS12`.
+  - *Which chain:* the one of the input, put into order. A certificate that is
+    missing is filled from the CA cache; a chain that is complete stays as it is, a
+    cross-certificate and an old root included. When the CA cache has another chain for
+    the certificate, the page names its root. To export that one, download the private
+    key and the certificate and decode only these two: the cache then completes them.
+    A supplied certificate that is not part of the chain is named and left out.
   - A **red warning** is shown whenever no root certificate is present (the chain
     cannot be verified, so a missing intermediate cannot be detected). Key
     material is produced on the server and streamed only to the requester with
@@ -1833,7 +1864,9 @@ What is looked at on every decoded certificate, whatever tool it came through.
       "Chrome 153+").
   - **One view** — so a Sectigo chain can read TRUSTED under Mozilla/Microsoft/
     Apple yet DISTRUSTED under Chrome for a post-cutoff SCT. One validity note and
-    one distrust note are shown under the table. When a certificate of the chain
+    one distrust note are shown under the table. The distrust note is red when the
+    distrust applies to this certificate, and information (ⓘ) when its date is still
+    ahead or the certificate precedes it. When a certificate of the chain
     is outside its validity dates, every cell shows **EXPIRED** or **NOT YET
     VALID** instead of one of the four results above.
   - **Membership, not a browser verdict** — validation is a chain-and-dates
@@ -1883,6 +1916,10 @@ leaf is therefore classified:
   as internal, cap **skipped**, with a note;
 - **not anchored anywhere**: treated as internal, cap **skipped**, with the note
   *"No CA found in the public trust stores, considered internal."*
+
+The period is counted as the Baseline Requirements count it (6.3.2): from `notBefore`
+through `notAfter`, both included, and a day that has begun is a full day. From
+00:00:00 to 23:59:59 of the 200th day are 200 days, one second more are 201.
 
 This is a soft classification (a public certificate pasted without its
 intermediate, and not completable from the cache, can look internal), so it only
@@ -1956,13 +1993,17 @@ What the tool shows for Certificate Transparency:
   from per-SCT signature validity; never changes the trust verdict.
   - **Verdict** — a leaf-level row reports **compliant / not-compliant /
     indeterminate**.
-  - **Threshold** — the signature-valid SCTs from a **currently-qualified** log
-    (usable/qualified/readonly; retired/rejected excluded) must meet the Chrome
-    **count-by-lifetime** threshold (2 for ≤180-day leaves, otherwise 3) **and**
-    span **≥2 distinct log operators** (from the log list's operator column).
+  - **Threshold**: the rule Chrome applies: signature-valid SCTs from enough different
+    logs (2 for a lifetime of up to 180 days, otherwise 3), at least one of them from a
+    log that is accepted today (usable/qualified/readonly), from **≥2 distinct log
+    operators** (the log list's operator column).
+  - **Retired logs**: an SCT of a log that was retired later still counts when it, and
+    the certificate, are older than the retirement. An SCT issued after the retirement,
+    or by a rejected log, does not count.
   - **Degrades, never false-fails** — reads **indeterminate** when the list isn't
-    primed, lacks the operator column (re-run `prime_trust.pl`), or the leaf
-    carries no embedded SCTs.
+    primed, lacks the operator column or the retirement date of a log that matters
+    (re-run `prime_trust.pl`), an SCT that could decide could not be verified, or the
+    leaf carries no embedded SCTs.
   - **Out of scope** — SCTs delivered via the **TLS handshake** or **OCSP
     stapling**, and **inclusion-proof** verification (a later increment), so a cert
     that relies on those channels reads *indeterminate*, not *not-compliant*.
@@ -2001,7 +2042,8 @@ dgst -sha256`), so you can verify it and spot a key change at a glance.
 `--no-ct` skips it; an Apple list can be unioned in with `$CT_LOG_LIST_URL_APPLE`.
 New logs appear only a few times a year (annual / semi-annual temporal shards),
 so the nightly prime keeps the list fresh; a log's key never rotates, and retired
-logs keep their keys so old SCTs still verify.
+logs keep their keys so old SCTs still verify. For a retired log the table also has the
+time of its retirement, which the CT policy verdict needs.
 
 **`CT_LOG_PUBKEY` — the list signing key.** This is the Google log-list signing
 key `prime_trust.pl` uses to verify `$CT_LOG_SIG_URL` over the fetched list, so a
@@ -2124,7 +2166,7 @@ flowchart TD
   A -->|"no"| R
   AF -->|"certificate received"| AH["harvest into the CA cache"]
   AF -->|"nothing received"| AN["page line: Issuer not fetched (AIA)<br/>for #n name - host: cause"]
-  AH --> R["for each cert: find its issuer<br/>(input + CA cache + trust-store &<br/>customer roots)"]
+  AH --> R["for each cert: find its issuer<br/>(input + CA cache, which the primer fills<br/>with the trust-store roots, + customer roots)"]
   AN --> R
   R --> M{"candidate matches by<br/>AKI=SKI or issuer DN = subject DN?"}
   M -->|"no"| STOP["chain ends here"]
@@ -2136,7 +2178,9 @@ flowchart TD
   R --> O["order leaf -> intermediate -> root,<br/>draw the chain diagram"]
 ```
 
-**Revocation (CRL).** A CRL is parsed once into a cached serial index; later
+**Revocation (CRL).** A self-signed root reads *not applicable*: it has no issuer that
+could revoke it, a client trusts it because it is in its store. For every other
+certificate, a CRL is parsed once into a cached serial index; later
 checks reload the index. OCSP is the fast alternative for big-CRL CAs. Up to
 three distribution points of a certificate are tried in turn. One that gives
 no CRL is noted with its cause and the next one is tried; when none gives a
@@ -2146,19 +2190,21 @@ HTTP 404 Not Found". The causes: the host name could not be resolved,
 connection refused, timed out, no route to the host, the TLS connection
 failed, the proxy refused the connection, an HTTP status, the answer was cut
 off, too many redirects, the CRL could not be parsed, not an http(s) address
-(ldap), blocked by the SSRF guard (internal address), the time budget of this
+(ldap), blocked by the SSRF guard (with the kind of address), the time budget of this
 request was used up. A CRL whose signature is wrong, or could not be checked,
 is not used and ends the check with that reason.
 
 ```mermaid
 flowchart TD
-  C["CRL check (opt-in)"] --> DP["next distribution point<br/>(at most 3 per certificate)"]
+  C["CRL check (opt-in)"] --> RT{"self-signed root?"}
+  RT -->|"yes"| NA["not applicable<br/>(trusted by the store)"]
+  RT -->|"no"| DP["next distribution point<br/>(at most 3 per certificate)"]
   DP --> TB{"'too big' marker still fresh?"}
   TB -->|"yes"| NC["not checked (larger than CRL_MAX)"]
   TB -->|"no"| IX{"fresh serial index cached?"}
   IX -->|"yes"| LK["look up serial (fast)"]
   IX -->|"no"| FE["vet the address (SSRF guard), then<br/>fetch on the configured route<br/>(proxy or direct per LOCAL_NETWORK)<br/>max_size = CRL_MAX"]
-  FE -->|"connection fails"| FB["flip route once (proxy↔direct),<br/>budget permitting"]
+  FE -->|"connection fails, or the proxy<br/>does not deliver an internal host"| FB["flip route once (proxy↔direct),<br/>budget permitting"]
   FB --> FE2["fetch via the other route"]
   FE -->|"over CRL_MAX"| WM["write 'too big' marker -> not checked"]
   FE -->|"ok"| SG{"CRL signature verifies<br/>against the issuer?"}
@@ -2179,8 +2225,8 @@ flowchart TD
 
 **Revocation (OCSP) — how a response is trusted.** The request is built with
 `openssl`, POSTed to the certificate's OCSP responder via `LWP` (routed per
-`PROXY` + `LOCAL_NETWORK`, with a one-shot proxy↔direct fallback on a connection
-failure, as for CRL/AIA), and the signed response is verified with `openssl`
+`PROXY` + `LOCAL_NETWORK`, with a one-shot proxy↔direct fallback, as for
+CRL/AIA), and the signed response is verified with `openssl`
 before its `good`/`revoked` status is believed. The question is *who is allowed
 to sign that response for the certificate's issuer*. RFC 6960 §4.2.2.2 defines
 three trust models:
@@ -2216,15 +2262,17 @@ does not chain to a known root.
 
 ```mermaid
 flowchart TD
-  O["OCSP check (opt-in)"] --> F["build request, POST on the configured route (LWP)"]
-  F -->|"cannot connect"| FB["flip route once (proxy↔direct),<br/>budget permitting"]
+  O["OCSP check (opt-in)"] --> GA{"responder address<br/>passes the SSRF guard?"}
+  GA -->|"no"| UNK["UNKNOWN (with the reason)"]
+  GA -->|"yes"| F["build request, POST on the configured route (LWP)"]
+  F -->|"cannot connect, or the proxy<br/>does not deliver an internal host"| FB["flip route once (proxy↔direct),<br/>budget permitting"]
   F -->|"soft tryLater / internalError"| RT["retry once after OCSP_RETRY_DELAY"]
   FB -->|"still unreachable"| WARN["warning"]
   RT -->|"still failing"| WARN
   F --> V{"openssl verify:<br/>signer authorized by issuer AND<br/>chain to a trusted root?<br/>(-issuer + full-chain -CAfile)"}
   FB --> V
   RT --> V
-  V -->|"no"| UNK["UNKNOWN"]
+  V -->|"no"| UNK
   V -->|"yes"| ST{"Cert Status"}
   ST -->|"good"| GOOD["good (not revoked)"]
   ST -->|"revoked"| RV["REVOKED"]
@@ -2239,7 +2287,7 @@ verified. An **unknown log** or an **absent issuer** shows *not verified*, never
 
 ```mermaid
 flowchart TD
-  SC["certificate with embedded SCTs<br/>(ext 1.3.6.1.4.1.11129.2.4.2)"] --> G{"VERIFY_SCT on,<br/>CryptX present,<br/>CT log list primed?"}
+  SC["certificate with embedded SCTs<br/>(ext 1.3.6.1.4.1.11129.2.4.2)"] --> G{"VERIFY_SCT on,<br/>CryptX present, CT log list primed<br/>and not web-writable?"}
   G -->|"no"| OFF["SCTs listed, not verified<br/>(feature inert)"]
   G -->|"yes"| EX["parse SignedCertificateTimestampList<br/>&rarr; each SCT: version, log id,<br/>timestamp, signature"]
   EX --> LM{"log id in<br/>ct-logs.tsv?"}
@@ -2256,9 +2304,9 @@ flowchart TD
   INV --> AGG
   NOLOG --> AGG
   NOISS --> AGG
-  AGG["ct_policy_verdict():<br/>classify each SCT as valid-qualified /<br/>invalid / unverifiable, using the log's<br/>state (usable, qualified, readonly =<br/>qualified; retired, rejected = not)"] --> LF{"leaf certificate?<br/>(policy verdict is leaf-only)"}
+  AGG["ct_policy_verdict():<br/>classify each SCT as valid-qualified /<br/>invalid / unverifiable, using the log's<br/>state (usable, qualified, readonly = yes;<br/>retired = if SCT and certificate are older<br/>than the retirement; rejected = no)"] --> LF{"leaf certificate?<br/>(policy verdict is leaf-only)"}
   LF -->|"no"| SKIP["no CT policy row<br/>(intermediate / root)"]
-  LF -->|"yes"| NEED["needed SCT count by lifetime<br/>(2 if &le; 180 days else 3);<br/>distinct qualified operators &ge; 2"]
+  LF -->|"yes"| NEED["needed SCT count by lifetime<br/>(2 if &le; 180 days else 3);<br/>one from a log accepted today;<br/>distinct log operators &ge; 2"]
   NEED --> VB{"policy outcome"}
   VB -->|"enough qualified SCTs<br/>+ operator diversity"| COMP["badge: CT-compliant"]
   VB -->|"fails even if every<br/>unverifiable SCT is credited"| NONC["badge: not CT-compliant"]
@@ -2294,7 +2342,7 @@ flowchart TD
   K3 --> VS
   K4 --> VS
   VS -->|"invalid"| REJ["reject list &mdash; fail-closed<br/>(keep the previous ct-logs.tsv)"]
-  VS -->|"valid"| WR["write ct-logs.tsv<br/>(logs[] + tiled_logs[], one row per log:<br/>log_id &rarr; public key, state, description,<br/>operator name &mdash; the 5th column feeds<br/>CT-policy operator diversity)"]
+  VS -->|"valid"| WR["write ct-logs.tsv<br/>(logs[] + tiled_logs[], one row per log:<br/>log_id &rarr; public key, state, description,<br/>operator name, time of retirement;<br/>the last two feed the CT policy verdict)"]
   WR --> EM["summary + --email report:<br/>log count + signing-key SHA-256 fingerprint"]
 ```
 
@@ -2354,8 +2402,8 @@ Usage* when the leaf has an EKU extension:
   a real check). By default this is a **caution** (so an unusual-but-benign
   critical extension does not flip the chain to REJECTED); set
   `STRICT_CRITICAL_EXT = 1` to make it **REJECTED**.
-- **Extended Key Usage** — EKU *nesting* (the CA/Browser-Forum + Microsoft rule,
-  not core RFC 5280), applied to the standard PKIX `id-kp` purposes
+- **Extended Key Usage** — EKU *nesting* (how Windows, NSS and OpenSSL check a path; not
+  part of RFC 5280 or of the Baseline Requirements), applied to the standard PKIX `id-kp` purposes
   (`1.3.6.1.5.5.7.3.*`: serverAuth, clientAuth, codeSigning, …). The effective EKU
   is the leaf's standard purposes intersected with every CA above it that
   constrains EKU (`anyExtendedKeyUsage`, or no EKU extension, imposes no limit). A
@@ -2368,19 +2416,16 @@ Usage* when the leaf has an EKU extension:
   validated by their own ecosystem and are **exempt** from nesting (shown as
   informational): an Intel AMT remote-configuration cert carrying
   `2.16.840.1.113741.1.2.3` under a public serverAuth/clientAuth CA passes cleanly.
-- **Certificate policies** — *informational.* The panel reports which policy OIDs
-  run contiguously leaf→root (anyPolicy acting as a wildcard). The full policy
-  tree, policy mappings and policy constraints are **not** processed, so this
-  never rejects a path.
-
-Full certificate-policy-tree processing (mappings, constraints, inhibit-anyPolicy)
-is **not** performed — a deliberate scope decision, explained under
-**[Certificate policies: why the full RFC 5280 §6.1 tree is not implemented](#certificate-policies-why-the-full-rfc-5280-61-tree-is-not-implemented)**.
+- **Certificate policies**: shows which policy is valid for the path. A
+  **caution** only when a CA requires a policy (`requireExplicitPolicy`) and none
+  is valid; it never rejects a path. A leaf that names no policy is in order as
+  long as no CA requires one. See
+  **[Certificate policies: how the path check judges them](#certificate-policies-how-the-path-check-judges-them)**.
 
 > **Membership is not a browser verdict.** TRUSTED here means "an anchor for this
 > chain is in that store **and** the path passes the RFC 5280 checks above": the
 > membership verdict itself does **not** fold in service-identity matching,
-> purpose suitability, certificate-policy processing or CT-log enforcement
+> purpose suitability, certificate policies or CT-log enforcement
 > (service-identity and purpose are surfaced as their own separate checks).
 > DISTRUSTED is the one case where the tool *does* fold in a
 > known browser rejection, from its curated/primed distrust data. Treat the table
@@ -2394,10 +2439,8 @@ suitability, revocation, CT policy and validity (worst dimension wins). A cautio
 that the panels show counts as well, so the row is never greener than what
 stands below it: security warnings on the leaf, a caution of the path
 validation, and for a publicly anchored leaf a validity period above the
-maximum of its issue date and the dual-use EKU (serverAuth with clientAuth). The
-last one counts only for a leaf issued on or after 2027-03-15, the day the rule
-starts; for a leaf issued before, the note is information about its next
-reissue and the assessment stays as it is. It is a
+maximum of its issue date and more than `serverAuth` in a leaf issued on or after
+2027-03-15, the day that rule of the Chrome Root Program starts. It is a
 reading aid that summarises the panels below, not itself a browser's decision,
 and it is shown identically in the PDF report (whose cover badge mirrors it). Its
 **revocation** input folds the CRL *and* OCSP results in a fixed order:
@@ -2517,81 +2560,56 @@ For a **TLS-server end-entity** certificate (serverAuth, or no EKU):
 For a **CA** certificate:
 
 - a **KeyUsage without `keyCertSign`** (the CA cannot sign certificates);
-- a **root that carries application EKUs** (`serverAuth` / `clientAuth`): a
-  multi-purpose root that single-purpose-root policies reject (flagged on a
-  self-signed root only; an EKU-constrained intermediate is a legitimate
-  technique);
+- a **root that carries an Extended Key Usage**: a public TLS root must not have the
+  extension (Baseline Requirements, 7.1.2.1). Flagged on a self-signed root only; on an
+  intermediate it is the normal way to limit it;
 - a **SubjectAltName on a CA** (SANs identify end-entities, not CAs).
 
 ---
 
-## Certificate policies: why the full RFC 5280 §6.1 tree is not implemented
+## Certificate policies: how the path check judges them
 
 
-The certificate-policies verdict is **informational by design**. This section
-explains what the check does, what the full RFC 5280 §6.1 algorithm would add,
-and why that algorithm is deliberately left out.
+A CA names in `certificatePolicies` the rules under which it issues, each as an
+OID; `anyPolicy` (`2.5.29.32.0`) stands for all of them. A CA can also demand
+that every path below it has a valid policy (`policyConstraints` with
+`requireExplicitPolicy`).
 
-**What the tool does.** For every leaf→anchor chain the path-validation walk
-reports which `certificatePolicies` OIDs run contiguously from leaf to root, with
-`anyPolicy` (`2.5.29.32.0`) acting as a wildcard that satisfies any policy below
-it. The per-certificate display additionally decodes and shows the raw
-`certificatePolicies`, `policyConstraints`, `inhibitAnyPolicy` and `policyMappings`
-extension values. This answers the practical question — *does this chain assert a
-coherent policy, and what does each certificate claim?* — and it never rejects a
-path.
+**What is checked.** The row *Certificate policies* follows RFC 5280 section 6.1.
+From the CA below the root down to the leaf, a policy stays valid only as long
+as each certificate names it, or `anyPolicy`. Policy mappings, policy
+constraints and `inhibitAnyPolicy` are applied. The root is not part of the path,
+so it does not matter whether the root names a policy.
 
-**What the full algorithm is.** RFC 5280 §6.1.2–6.1.5 defines a stateful
-**policy-tree** processor: a `valid_policy_tree` grown and pruned at every
-certificate, three counters (`explicit_policy`, `policy_mapping`,
-`inhibit_anyPolicy`), a `user-initial-policy-set` supplied by the relying party,
-`policyMappings` that rewrite one CA's policy OID into another's, and
-`policyConstraints` (`requireExplicitPolicy` / `inhibitPolicyMapping`) that can
-make an *absent* policy a hard failure. The output is an authority-constrained
-policy set, and when `requireExplicitPolicy` is in force an empty set means the
-path is **invalid**.
+| The path | What the row says |
+|----------|-------------------|
+| No certificate names a policy | **OK**: no certificate policies in the path |
+| A policy is valid down to the leaf | **OK**, with the policy; DV, OV, EV and IV are named |
+| The leaf names no policy, or one that a CA above it does not cover, and no CA requires one | **OK**, with that information. RFC 5280 calls this path valid: it is valid for no particular policy. Usual for an internal CA whose issuing CA carries `anyPolicy` |
+| A CA requires a policy and none is valid | **CAUTION**: a validator that processes policies rejects this path |
 
-**Why it is not implemented.**
+**Why a caution and not REJECTED.** The trust table says whether the chain leads
+to a root of a store. Which policies are acceptable is up to the relying party,
+and the tool does not know them; it accepts any. The caution counts in the
+Overall assessment, the trust verdict stays as it is.
 
-- **It almost never fires on real certificates.** Policy mappings and policy
-  constraints exist essentially only in federal bridge PKIs (US FPKI, defence,
-  cross-certified government CAs). Commercial and private CAs — public web certs,
-  inhouse CAs, device/MDM CAs — assert a single DV/OV/EV policy OID with no
-  mapping and no constraints. The hard parts of the engine would sit unexercised
-  on every certificate this tool is realistically pointed at.
-- **The existing informational check already covers that reality.** Leaf→root
-  continuity plus the decoded extension values give full visibility into what a
-  certificate claims. A policy tree adds correctness only for the mapping /
-  constraint interactions that the tool's certificate population does not contain.
-- **It is the highest-cost, highest-risk item for the least benefit.** The §6.1
-  state machine is the most intricate algorithm in RFC 5280 (self-issued-certificate
-  counter handling, `anyPolicy` gating, mapping inhibition), it is only meaningfully
-  validatable against the NIST PKITS §4.8–4.12 vectors, and its payoff — turning a
-  chain **REJECTED** — only materialises in an enforcing mode, which is exactly
-  where a subtle bug would produce a wrong verdict on an otherwise good certificate.
-- **The tool is a decoder with validation, not a path-validation authority.** The
-  trust-store verdict is explicitly a *membership + core-RFC-5280* check and does
-  not fold in policy processing (see the membership note above). Surfacing the
-  policy extensions clearly serves the decoder's purpose; adjudicating a policy
-  tree does not.
+**How it is computed.** The tool carries the set of valid policies down the path
+instead of building the `valid_policy_tree` of RFC 5280. The answer is the same,
+without a tree that can grow very large (the reason why RFC 9618 replaced it).
+Policy qualifiers are shown with the certificate and play no part in the result.
 
-By contrast, CT policy (RFC 6962 / browser policy) **is** enforced as a separate
-verdict, because embedded SCTs appear on essentially every publicly issued
-certificate — the opposite of the policy-mapping case.
-
-If a future deployment genuinely needs policy-tree adjudication, the smaller step
-is a *display* enhancement (fully decode and label mappings/constraints and print
-the effective policy set) rather than a verdict-changing enforcement engine. Full
-§6.1 enforcement remains intentionally out of scope.
+The table of each certificate shows the decoded `certificatePolicies`,
+`policyConstraints`, `inhibitAnyPolicy` and `policyMappings`.
 
 ---
 
-## Key usage, EKU, and the clientAuth sunset
+## Key usage, EKU, and the Outlook
 
 
 Two different X.509 extensions constrain what a certificate may be used for, and
-they are **independent** of each other. The decoder reports both and flags one
-EKU combination that is being phased out of the public web PKI.
+they are **independent** of each other. The decoder reports both. From 2027 on, public
+TLS certificates may carry one EKU only; this chapter has the rule, the **Outlook** that
+tells when a certificate is affected, and the dates NIST has set for key types.
 
 ### KeyUsage (KU) vs. Extended Key Usage (EKU)
 
@@ -2606,7 +2624,7 @@ do cryptographically. For TLS it is typically:
 
 `keyEncipherment` on an RSA leaf is normal and still issued — Let's Encrypt, for
 example, issues RSA leaves with `digitalSignature, keyEncipherment`. KU is not
-affected by the sunset described below.
+affected by the rule described below.
 
 **Extended Key Usage** names the *purposes* the certificate is approved for, by
 OID. The two that matter for TLS are:
@@ -2620,56 +2638,98 @@ A browser validating a web server presents the leaf for `serverAuth`; it never
 uses `clientAuth` on a server certificate. `clientAuth` is for the *other*
 direction — mutual TLS, where the connecting party authenticates itself.
 
-The two extensions are orthogonal: the clientAuth sunset is an **EKU** rule and
-says nothing about KeyUsage. A leaf keeps `digitalSignature, keyEncipherment` in
-its KU whether or not it drops `clientAuth` from its EKU.
+The two extensions are orthogonal: the rule below is an **EKU** rule and says nothing
+about KeyUsage. A leaf keeps `digitalSignature, keyEncipherment` in its KU whether or
+not it drops `clientAuth` from its EKU.
 
-### The clientAuth sunset (CA/Browser Forum SC-081)
+### serverAuth only: the rule of the Chrome Root Program
 
-Historically, public CAs issued TLS leaves with **both** `serverAuth` and
-`clientAuth` by default — "dual-use" certificates — even though the server side
-only ever needs `serverAuth`. Ballot **SC-081** and the Chrome Root Program are
-removing `clientAuth` from publicly-trusted TLS server certificates:
+Public CAs used to issue TLS certificates with **both** `serverAuth` and `clientAuth`,
+and some with a vendor purpose such as Intel AMT, although the server side only ever
+needs `serverAuth`. The
+[Chrome Root Program Policy](https://googlechrome.github.io/chromerootprogram/crp/policy)
+(version 1.8, section 1.3.2) ends that:
 
-- **2025-06-15** — intermediates in the TLS server-auth hierarchy must be
-  single-purpose (`serverAuth` only); the dedicated multi-purpose root policy
-  takes effect.
-- **2026-06-15** — single-purpose root policy milestone.
-- **2027-03-15** — a publicly-trusted TLS **leaf** issued on or after this date
-  must assert `serverAuth` only. Chrome rejects a leaf issued on/after this date
-  that still carries `clientAuth`.
+- **2026-06-15**: a new intermediate CA below a root of the Chrome Root Store must be
+  limited to `serverAuth`. One that was disclosed before may have `clientAuth` as well.
+- **2027-03-15**: a TLS certificate issued on or after this date must have the EKU
+  extension with `serverAuth` and nothing else.
 
-This affects only the **public** web PKI. `clientAuth` on an **internal**
-certificate — one anchored in a private/enterprise CA, not in a browser root
-store — is legitimate and unaffected; mutual TLS inside an organisation relies on
-it. If you need both server and client authentication publicly, use two separate
-certificates: a `serverAuth`-only leaf from the browser-trusted hierarchy, and a
-`clientAuth` certificate from a non-browser (private) hierarchy.
+The rule binds the CA, not the single certificate: Chrome phases out the root of a CA that
+issues others, 90 days after it was found. It is a rule of the Chrome Root Program; the
+Baseline Requirements of the CA/Browser Forum allow `clientAuth` and advise against any
+other purpose.
 
-### What the tool flags
+It concerns only the **public** web PKI. `clientAuth` on an **internal** certificate, one
+of a private or enterprise CA, is in order; mutual TLS inside an organisation relies on it.
+Who needs a client certificate or Intel AMT takes it from a CA outside the browser root
+programs.
 
-In the trust table, for a leaf that is **publicly anchored** (a path reaches a
-browser root store) and carries both `serverAuth` and `clientAuth`, the decoder
-emits a **Dual-use EKU** note. The wording is date-aware against the leaf's
-`notBefore`:
+### The Outlook in the Overall assessment
 
-- **Issued on or after 2027-03-15** — a present-tense warning: Chrome rejects a
-  publicly-trusted leaf issued on/after that date that still carries `clientAuth`;
-  reissue it `serverAuth`-only. It is a caution, and the Overall assessment reads
-  **VALID WITH CAUTIONS** because of it.
-- **Issued before 2027-03-15** — a forward-looking advisory: the certificate is
-  valid today, but a future reissue will have to drop `clientAuth`. It is shown
-  as information (ⓘ), and the Overall assessment is not changed by it.
+For a certificate that a public store trusts, the Overall assessment adds an **Outlook**
+when something will change: how long the certificate stays accepted, and what will not be
+possible when it is renewed. An example:
 
-The note is **not** shown for:
+> ⓘ **Outlook:** accepted until it expires on 2027-02-15. It cannot be renewed in this form:
+>
+> - Root "Example Root CA": Chrome accepts no certificates logged after 2026-09-30; full
+>   distrust 2027-04-15.
+> - clientAuth: not allowed in public certificates issued on or after 2027-03-15 (Chrome
+>   Root Program Policy).
+> - Validity 397 days: the maximum is 200 days now, and 100 from 2027-03-15.
+>
+> For mutual TLS, use a CA outside the browser root programs.
 
-- a `serverAuth`-only leaf (already compliant);
-- a leaf that is not publicly anchored (internal mTLS — `clientAuth` is fine);
-- a CA certificate (the note is about end-entity leaves).
+It shows only the lines that apply:
 
-This is distinct from the **multi-purpose / single-purpose-root** advisory, which
-fires on EKUs *beyond* the TLS pair (e.g. an Intel AMT provisioning OID appearing
-alongside `serverAuth`) and ties the finding to the single-purpose-root policy.
+- **Root**: the last SCT date Chrome accepts and the date of full distrust, from the
+  distrust data of the path. When the full distrust comes before the expiry date, the
+  first sentence names that day.
+- **CA key on ECDSA P-256**: Chrome
+  [intends](https://blog.google/security/keeping-https-connections-safe-in-chrome/) to stop
+  trusting such CA keys on 2027-03-15, in chains to a root of its own store. It is an
+  announcement, so the line stays information. The key of the server certificate and
+  private CAs are not concerned.
+- **EKU**: more than `serverAuth` in a certificate issued before 2027-03-15.
+- **Validity**: a period above the maximum of today, or above the next one when it starts
+  within a year (`VALIDITY_PERIODE`).
+
+The Outlook is information and never changes the assessment. The PDF report has the same
+text. The lines on the CA key and the EKU appear only when Chrome trusts the chain (or no
+Chrome store is primed).
+
+A **caution** (⚠, and **VALID WITH CAUTIONS** in the assessment) appears only for a
+certificate that breaks a rule itself: issued on or after 2027-03-15 with more than
+`serverAuth`, or with a validity period above the maximum of its issue date.
+
+### Key types and the NIST dates
+
+NIST moved its dates for classical public-key algorithms on 2026-12-30
+([transition timelines](https://csrc.nist.gov/projects/crypto-transitions/timelines)):
+
+| Key type | Status |
+|---|---|
+| Elliptic curves below 384 bits: P-256, Ed25519 | **deprecated** since 2026-12-30, **disallowed** after 2027-12-31 |
+| RSA from 2048 bits, P-384, P-521, Ed448 | acceptable through 2028, **deprecated** from 2029, **disallowed** from 2033 (planned) |
+| RSA below 2048 bits, DSA | **disallowed** |
+| ML-KEM, ML-DSA, SLH-DSA (post-quantum) | acceptable, no end date |
+
+*Disallowed* is meant for new signatures and new key agreement; existing signatures may
+still be verified. For curves without a NIST date (X25519, secp256k1, brainpool below 384
+bits) the
+[joint statement](https://www.nist.gov/news-events/news/2026/12/usg-follow-joint-statement-post-quantum-cryptography)
+of ODNI, ONCD, NSA, CISA and NIST of the same day applies: it advises to replace prime-field
+curves other than P-384 and P-521 quickly.
+
+Where the tool uses the dates:
+
+- the **NIST status** row of a certificate, a signing request, a private or a public key,
+  and of EC parameters. It is neutral and changes no verdict: browsers accept a server
+  certificate with a P-256 key, and the Baseline Requirements allow it;
+- the **ratings** of SSH and OpenPGP keys: a curve below 384 bits is *legacy*;
+- the **security notes** of the SSH cipher test and of the OpenPGP tool, and the key-type
+  advisory of the SSH key generator.
 
 ---
 
@@ -2690,6 +2750,12 @@ Perl 5 with the following modules.
 **Optional – private-key decoding:**
 - `CryptX` (`Crypt::PK::RSA`, `Crypt::PK::ECC`, `Crypt::PK::DSA`);
   `Digest::SHA` (core). Only used over HTTPS.
+
+> **CryptX 0.093 is the recommended version** for every feature of this list
+> that uses it: it contains many fixes over earlier releases. Older ones work;
+> below 0.088 a passphrase-protected OpenSSH key is limited (see *SSH
+> Key-tools*, Dependencies). `perl -MCryptX -e 'print "$CryptX::VERSION\n"'`
+> prints the installed version, and so does `make test` at its start.
 
 **Optional – PKCS#12 / PFX upload:**
 - `Crypt::OpenSSL::PKCS12` (plus `CryptX`, as above, for the key). Only used
@@ -2848,6 +2914,7 @@ Notes:
 - `CGI` was removed from the Perl core in 5.22, so on 5.28 it must be installed
   from CPAN.
 - `Convert-ASN1` is pulled in by `Crypt-X509` and `Crypt-PKCS10`.
+- `CryptX`: version 0.093 is recommended.
 - `HTML-Parser`, `HTTP-Date`, `HTTP-Message`, `libwww-perl`, `Try-Tiny` and
   `URI` make up the `LWP::UserAgent` stack used for **all** outbound fetches (CRL,
   OCSP, AIA chasing and the live-server check); omit them for a fully offline
@@ -2999,6 +3066,82 @@ warnings::register      yes      v5.6.0   perl
 
 ## Installation
 
+Get the package, either with git (next section) or as the release tarball, test
+it, and copy the files to their places (*Placing the files*). The container has
+its own guide, `CONTAINER.install.md`.
+
+### How-To install from git
+
+The repository holds the complete package: the rendered help pages, the A3
+diagrams, the fonts and the test data are in it, so nothing has to be built
+after a clone. Clone into a source directory, **not into the docroot**: the web
+server must not deliver the `.git` directory.
+
+**Get a release.** Each release has a tag, its version number:
+
+```sh
+TAG=1.4.11
+cd /usr/local/src
+git clone --branch $TAG --depth 1 https://github.com/rainer-tammer/decode_cer.git
+cd decode_cer
+git describe --tags            # shows the version
+```
+
+`--depth 1` leaves the history out. The note about a *detached HEAD* is normal
+for a tag. Without `--branch` you get `main`, the state of the last push, which
+can be ahead of the last release; use a tag for a production server. This lists
+the releases:
+
+```sh
+git ls-remote --tags --refs https://github.com/rainer-tammer/decode_cer.git
+```
+
+**Through a proxy**, give the proxy with the clone. It is stored in this clone
+only and also used for later updates:
+
+```sh
+git clone -c http.proxy=http://proxy.acme.com:3128 --branch $TAG --depth 1 \
+    https://github.com/rainer-tammer/decode_cer.git
+```
+
+If the proxy opens TLS connections, git needs the CA of the proxy as well: add
+`-c http.sslCAInfo=/path/to/ca-bundle.pem`.
+
+**A server without Internet access.** Clone on another machine, make an archive
+of the release there and copy it over:
+
+```sh
+# on the machine with the clone
+git archive --format=tar.gz --prefix=decode_cer-$TAG/ \
+    -o ../decode_cer-$TAG.tar.gz $TAG
+scp ../decode_cer-$TAG.tar.gz root@server:/usr/local/src/
+
+# on the server (this form also works with the tar of AIX)
+cd /usr/local/src
+gunzip -c decode_cer-$TAG.tar.gz | tar -xf -
+```
+
+**Test it**, then copy the files as described in *Placing the files*:
+
+```sh
+perl Makefile.PL
+make test
+```
+
+**Update** a clone to a later release (`TAG` is the new version):
+
+```sh
+cd /usr/local/src/decode_cer
+git fetch --depth 1 origin tag $TAG
+git checkout $TAG
+```
+
+Then read *Upgrading*, run the tests and copy the files again. Your
+configuration is not touched: it lies outside the clone (`/etc/decode_cer.cfg`).
+Do not edit files in the clone, or `git checkout` will refuse to replace them;
+`git status` shows such changes.
+
+### Makefile and tests
 
 This is a web tool, not a CPAN module, so there is nothing to compile. A
 `Makefile.PL` is provided only for convenience:
@@ -3041,6 +3184,8 @@ make test DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl
 # or, equivalently, without regenerating the Makefile:
 DECODE_CER_OPENSSL=/usr/local/openssl/bin/openssl prove -I. t/
 ```
+
+### Placing the files
 
 `make install` deliberately installs nothing (the destinations depend on your
 Apache layout); it just prints a short pointer (`INSTALL.md`) to the
@@ -3584,9 +3729,9 @@ not):
 | `$CRL_TOOBIG_TTL`| `21600` (6 h)                   | How long to remember that a distribution point is over `$CRL_MAX`, so an oversized CRL is not re-downloaded every request (a small marker file in `$CRL_CACHE`). `0` disables |
 | `$CRL_URL_MANIFEST` | `''` | Optional CRL-priming feed. Set to a **web-user-writable** path and each decode appends the CRL distribution-point URLs seen on submitted certificates, so a nightly `prime_trust.pl --crl` run can pre-fetch and index those (large issuing-CA) CRLs. An address from a certificate that leads to a CA of a trust store, the customer store included, is marked `trusted-ca`. `''` = off |
 | `$CSR_DEFAULT_DIGEST`  | `sha256`                  | CSR generator: pre-selected signature digest (`sha256` / `sha384` / `sha512`). Out-of-range → `sha256`. These are only the form's defaults; the user can change them per request |
-| `$CSR_DEFAULT_EC_CURVE` | `P-384`                  | CSR generator: pre-selected EC curve (`P-256` / `P-384` / `P-521`). Out-of-range → `P-384`. (P-384 = CNSA 1.0 floor, ahead of the 2030 P-256 deprecation; set `P-256` for maximum legacy reach) |
+| `$CSR_DEFAULT_EC_CURVE` | `P-384`                  | CSR generator: pre-selected EC curve (`P-256` / `P-384` / `P-521`). Out-of-range → `P-384`. (P-384 = CNSA 1.0 floor; NIST disallows P-256 after 2027; set `P-256` for maximum legacy reach) |
 | `$CSR_DEFAULT_KEY_ALG` | `rsa`                     | CSR generator: pre-selected key algorithm (`rsa` or `ec`). Out-of-range → `rsa` |
-| `$CSR_DEFAULT_RSA_BITS` | `3072`                   | CSR generator: pre-selected RSA size (`2048` / `3072` / `4096`). Out-of-range → `3072`. (3072 = 128-bit security / CNSA 1.0, ahead of the 2030 RSA-2048 deprecation; set `2048` for maximum legacy reach) |
+| `$CSR_DEFAULT_RSA_BITS` | `3072`                   | CSR generator: pre-selected RSA size (`2048` / `3072` / `4096`). Out-of-range → `3072`. (3072 = 128-bit security / CNSA 1.0; NIST accepts RSA from 2048 bits through 2028; set `2048` for maximum legacy reach) |
 | `$CSR_MAIL_MAX_RCPT` | `5`                          | Maximum number of **To:** recipients accepted per message |
 | `$CSR_MAIL_RECIPIENTS` | `''`                       | Comma-separated recipient allow-list: fixed addresses (`pki@acme.com`) and/or domains (`acme.com` or `@acme.com`). When set, every **To:** recipient must match an entry. Empty = unrestricted (legacy) |
 | `$CSR_MAIL_SENDER_DOMAINS` | `''`                  | Comma-separated allow-list of sender (**From:**) domains. When set, the composer no longer takes a free-form From: the user types only the local part and picks a domain from this list, and the server rebuilds `From` as `localpart@domain`, so the sender domain can never be an arbitrary one. Empty = free-form From (legacy) |
@@ -3614,8 +3759,8 @@ not):
 | `$HSTS` | `max-age=63072000; includeSubDomains` | `Strict-Transport-Security` value, sent **only on HTTPS** responses (plain-HTTP intranet use unaffected). `''` disables it. Often set at the Apache vhost instead; the app also sends it as defense-in-depth |
 | `$INTERCEPT_CA`  | `''`                            | Names of TLS-intercepting proxy CAs (semicolon-separated, quotes optional). A certificate issued by, or that is, one of these raises a red "intercepting proxy" banner. Matched case-insensitively against Issuer/Subject CN. `''` = off |
 | `$JS_BASE`       | `/js`                           | Mermaid sub-path, under `$URL_BASE` (`mermaid.min.js`) |
-| `$LOCAL_NETWORK` | `''`                            | Internal hosts/subnets reached **directly** (never via the proxy) and the only private addresses the web tool reaches directly. CRL priming needs no list (see *CRL priming*). Hostname globs (`*.acme.com`), single IPs, CIDRs (`192.168.0.0/16`, `fc00::/7`). See *Forward proxy and the local network* |
-| `$PRIVATE_NETWORK` | `''`                          | Empty (the default) limits nothing. Set it only to limit access to further **internal** ranges that are not private by the standards (public address space used inside): the SSRF guard of the web tool then treats them like `10.0.0.0/8`, refused unless `LOCAL_NETWORK` covers the target. Single IPs or CIDRs. See *Forward proxy and the local network* |
+| `$LOCAL_NETWORK` | `''`                            | Empty (the default): internal hosts are not limited. Set: these hosts/subnets are reached **directly**, not via the proxy (a revocation or AIA host that cannot be reached directly is tried once through the proxy), and any other private address is refused. Hostname globs (`*.acme.com`), single IPs, CIDRs (`192.168.0.0/16`, `fc00::/7`). See *Forward proxy and the local network* |
+| `$PRIVATE_NETWORK` | `''`                          | Empty (the default) limits nothing. Set it only to limit access: the ranges listed here are reached only when `LOCAL_NETWORK` covers the target, also while `LOCAL_NETWORK` is empty. Meant for public address space used inside. Single IPs or CIDRs. See *Forward proxy and the local network* |
 | `$MAX_BLOCKS`    | `64`                            | Max number of PEM blocks accepted per request (independent of the byte cap); a larger input is refused. Also the number of `x5c` certificates of a JWT, of SSH keys or SSH certificates, and of the embedded certificates of a CMS message decoded per request (the rest is reported, not decoded). `0` disables |
 | `$MAX_POST`      | `4194304` (4 MiB)               | Max request-body size (`$CGI::POST_MAX`): caps a PFX upload and the total size of a pasted/uploaded certificate list |
 | `@menu` (`MENU`) | New query                       | Top-right menu; up to 5 entries. Default is just the **New query** self-link. Config key **`MENU`** is one line of `label => url` (or `->`) entries separated by `;` (quotes optional); `@self` expands to this script's own URL. Omit `MENU` to keep the default; `MENU =` (empty) removes the menu. e.g. `MENU = Home => https://www.acme.com ; RZ-Tools => /rz.html ; New query => @self` |
@@ -3689,15 +3834,18 @@ describe the network, and they work together:
   a configured proxy quickly without clearing it. Credentials, if any, go in
   `PROXY_USER` / `PROXY_PASSWD`.
 
-- **`LOCAL_NETWORK`**: your internal hosts and subnets. This is the key idea:
-  it names what is *internal*, and both behaviours follow from that, whether or
-  not a proxy is configured:
-  1. a target in `LOCAL_NETWORK` is reached **directly**, never through the
-     proxy;
-  2. it is also the **only** private (RFC 1918 / CGNAT / ULA) address the tool
-     will connect to directly. Any other private target is refused by the SSRF
-     guard. Loopback, link-local, multicast and reserved addresses are **always**
-     refused, even if you list them.
+- **`LOCAL_NETWORK`**: your internal hosts and subnets.
+  - **Empty (the default): nothing internal is limited.** Private addresses
+    (RFC 1918 / CGNAT / ULA) are reached like any other. No list of networks is
+    needed, which matters at a site with many of them.
+  - **Set, it does two things**, whether or not a proxy is configured: a target
+    in the list is reached **directly**, never through the proxy; and it is the
+    **only** private address the tool connects to. Any other private target is
+    refused by the SSRF guard.
+
+  Loopback, link-local, multicast and reserved addresses are **always** refused,
+  with or without a list, and even if you list them. A list that contains only
+  entries that cannot be read (a typing error) counts as set.
 
   Entries are comma- or semicolon-separated and may be **hostname globs**
   (`*.acme.com`), **single IPs** (`10.1.2.3`, IPv6), or **CIDR subnets**
@@ -3706,15 +3854,24 @@ describe the network, and they work together:
   resolved address.
 
 - **`PRIVATE_NETWORK`** is empty by default, and an empty value limits
-  nothing. Set it only if you want to limit access to a network that uses
-  **public address space inside** (ranges that belong to the company but are
-  not RFC 1918). The SSRF guard does not know such ranges as internal and lets
-  a certificate's CRL, OCSP or AIA address reach a host in them. List them
-  here (single IPs or CIDRs), and the guard treats them like `10.0.0.0/8`:
-  refused unless `LOCAL_NETWORK` covers the target. This is the rule for the
-  lookups of the web tool. The nightly CRL priming limits internal hosts only
-  where `LOCAL_NETWORK` is set (see *CRL priming* under *Priming the trust
-  stores and CA cache*).
+  nothing. Set it only if you want to limit access: the ranges listed here
+  (single IPs or CIDRs) are reached only when `LOCAL_NETWORK` covers the target,
+  also while `LOCAL_NETWORK` is empty. It is meant for a network that uses
+  **public address space inside**, which nothing marks as internal.
+
+The rule is the same for the lookups of the web tool (CRL, OCSP, AIA), the live
+server check and the nightly CRL priming. The priming has one addition: an
+address from a certificate of a trusted CA is fetched also when the list does not
+cover it (see *CRL priming* under *Priming the trust stores and CA cache*).
+
+> **Open to the Internet?** Set `LOCAL_NETWORK` there. Without it, whoever may
+> use the tool can make it contact an internal host: directly in the live server
+> check, or through the CRL, OCSP or AIA address in a certificate they submit.
+> If the tool needs no internal host at all, close all private ranges instead:
+
+```
+PRIVATE_NETWORK = 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7
+```
 
 **How a target is routed** (CRL, OCSP and the online check all use the same
 rule):
@@ -3728,7 +3885,10 @@ rule):
 So CRL/OCSP URLs on public distribution points go via the proxy, while an
 internal CRL mirror listed in `LOCAL_NETWORK` is fetched directly, automatic,
 with nothing to choose per request. If a revocation or AIA fetch cannot connect
-on that route, it is retried once on the other one.
+on that route, it is retried once on the other one. An internal host that is not
+in the list goes to the proxy first; when the proxy does not deliver it (it
+cannot be reached, or the proxy answers with an error), it is asked directly.
+The live server check does the same with *Auto*.
 
 **The one override**, only on the online-check form, is the **Proxy** choice
 (shown whenever a proxy is active):
@@ -3739,8 +3899,8 @@ on that route, it is retried once on the other one.
 | **Force direct**   | direct, even for a host that would be proxied (for example one the proxy cannot reach) |
 | **Force proxy**    | via the proxy, even for a host in `LOCAL_NETWORK` (a split-horizon host that the proxy reaches and a direct connection does not) |
 
-The SSRF guard applies on both routes, so a private target not covered by
-`LOCAL_NETWORK` is refused whatever is chosen. Revocation (CRL/OCSP) and AIA
+The SSRF guard applies on both routes: with `LOCAL_NETWORK` set, a private target
+it does not cover is refused whatever is chosen. Revocation (CRL/OCSP) and AIA
 lookups ignore the choice and always follow `PROXY` + `LOCAL_NETWORK`. A request
 that still sends the old `p_no_proxy=1` is treated as *Force direct*.
 
@@ -3889,9 +4049,7 @@ so it passes an address guard before it is fetched:
 - **Internal (private) addresses are not limited by default.** With
   `LOCAL_NETWORK` (and `--proxy-exclude`) empty, a CRL on an internal host is
   fetched like any other. An installation is not asked to list its internal
-  networks. With a proxy, the request goes through the proxy first; when that
-  does not deliver the CRL of an internal host, the host is asked once
-  directly.
+  networks.
 - **With `LOCAL_NETWORK` set**, the list says which internal hosts are meant.
   An internal address is then fetched when the list covers the host, **or when
   the address comes from a certificate of a trusted CA**. The web tool notes
@@ -3904,15 +4062,29 @@ so it passes an address guard before it is fetched:
   index before it tries to fetch, so this also works where its own lookup of
   that host would be refused.
 
+The ranges in `PRIVATE_NETWORK` are limited in the same way, also while
+`LOCAL_NETWORK` is empty.
+
 A refused address is listed with its reason (`crl-cache: not fetched (refused:
 ...)`) and counted in the summary line. An address you put into
 `PRIME_CRL_URLS` is fetched as it is.
 
-On an installation that is open to the Internet and has CRL priming on, set
-`LOCAL_NETWORK`. Without it, whoever can submit a certificate can make the
-nightly job send one GET request to an internal address named in that
-certificate. The answer is not shown to them, and it is kept only if it is a
-CRL whose signature verifies.
+With a proxy, the route is chosen in this order:
+
+1. **The exclude list first.** A host that `LOCAL_NETWORK` or
+   `--proxy-exclude` covers is asked directly. If it cannot be reached (name
+   not resolved, refused, timed out), the proxy is tried once.
+2. **Every other host goes through the proxy.** If that does not deliver the
+   CRL and the host is internal, the host is asked once directly. A public
+   host is not.
+
+When both fail, the reason names both routes.
+
+On an installation that is open to the Internet, set `LOCAL_NETWORK` (see
+*Forward proxy and the local network*). For the priming this means: without it,
+whoever can submit a certificate can make the nightly job send one GET request
+to an internal address named in that certificate. The answer is not shown to
+them, and it is kept only if it is a CRL whose signature verifies.
 
 ```mermaid
 flowchart TD
@@ -3925,8 +4097,8 @@ flowchart TD
   U --> FR{"cached &lt;md5(url)&gt;.idx<br/>still fresh (&le; nextUpdate)?<br/>(read by a child process without root)"}
   FR -->|"yes (no --force-crl)"| SK["skip (fresh)"]
   FR -->|"no"| GD{"address from the cache or the manifest:<br/>does it pass the address guard?"}
-  GD -->|"no"| RF["skip: refused<br/>(loopback, link-local, reserved; internal only if<br/>LOCAL_NETWORK is set, does not cover the host<br/>and no certificate of a trusted CA names the address)"]
-  GD -->|"yes, or from PRIME_CRL_URLS"| FE["fetch (proxy-aware, 25 MB cap;<br/>internal host not delivered by the proxy: once directly;<br/>each redirect passes the guard again)"]
+  GD -->|"no"| RF["skip: refused<br/>(loopback, link-local, reserved; internal only if<br/>LOCAL_NETWORK is set or PRIVATE_NETWORK lists it,<br/>LOCAL_NETWORK does not cover the host and no<br/>certificate of a trusted CA names the address)"]
+  GD -->|"yes, or from PRIME_CRL_URLS"| FE["fetch (proxy-aware, 25 MB cap;<br/>exclude list first: direct, else through the proxy;<br/>on failure once by the other route;<br/>each redirect passes the guard again)"]
   FE --> VF{"verify signature<br/>openssl crl -CAfile &lt;trust bundles + customer store<br/>+ TRUST_CA + CA cache&gt;"}
   VF -->|"not verify OK"| UV["skip: unverified<br/>(issuer in none of them)"]
   VF -->|"verify OK"| IX["index: openssl crl -text &rarr;<br/>{ nu, list: HEXSERIAL &rarr; revDate, fmt=hex }"]
@@ -3949,7 +4121,7 @@ chowned to the web user automatically — see *Ownership* below):
 #   the config CA_CACHE, writing the cache to the wrong (root-owned) directory.
 #   Internal CRL hosts need no entry anywhere: when the proxy does not deliver
 #   the CRL, the primer asks the host directly. A host in LOCAL_NETWORK (or
-#   --proxy-exclude=HOST) is asked directly at once.
+#   --proxy-exclude=HOST) is asked directly first, then through the proxy.
 ```
 
 > **Why root.** The trust-anchor bundles live in a **root-owned** `trusted-ca.d`
@@ -3974,7 +4146,7 @@ no flags beyond the action and (optionally) `--email`.
 | `--dir=PATH` | optional | CA completion-cache dir (web-user owned). Default: `CA_CACHE` from the config, else `/www/certcache/cache`. Do **not** set it to the cache *parent* — see the cache-path note above. |
 | `--trust-dir=PATH` | optional | Trust-anchor bundle dir (root-owned). Default: `TRUSTED_CA_DIR` from the config, else `/www/certcache/trusted-ca.d`. |
 | `--proxy=URL` | optional | Forward proxy, e.g. `http://proxy.acme:3128`. Default: `PROXY`/`ENABLE_PROXY` from the config (or the `*_proxy` env vars). |
-| `--proxy-exclude=LIST` | optional | Hosts/subnets reached **directly** (never via the proxy), added to the config's `LOCAL_NETWORK`. Comma or semicolon separated; hostname globs, single IPs or CIDRs. With `--crl` a list also limits which internal hosts an address from an upload may name, with or without a proxy (see *CRL priming* above). |
+| `--proxy-exclude=LIST` | optional | Hosts/subnets reached **directly**, not via the proxy, added to the config's `LOCAL_NETWORK`. A CRL host in it that cannot be reached directly is tried once through the proxy. Comma or semicolon separated; hostname globs, single IPs or CIDRs. With `--crl` a list also limits which internal hosts an address from an upload may name, with or without a proxy (see *CRL priming* above). |
 | `--only=LIST` | optional | Comma-separated subset of `mozilla,chrome,microsoft,apple` (default: all). |
 | `--url name=URL` | optional | Override a store's source URL (repeatable; `name=chrome-distrust` feeds the Chrome textproto). |
 | `--file name=PATH` | optional | Prime a store from a local file instead of fetching (offline priming; same names as `--url`). |
@@ -4054,7 +4226,7 @@ subset with `--only`.
 > **Membership is not a browser verdict.** A store-membership pass is a
 > chain-and-dates check plus RFC 5280 path validation (name constraints, path
 > length, CA key usage, EKU nesting, critical-extension handling), not full
-> browser behaviour (no certificate-policy tree or
+> browser behaviour (no certificate-policy or
 > CT-log enforcement); the DISTRUSTED column and the SCTNotAfter note cover the
 > one browser rejection the tool actually models.
 
@@ -4394,18 +4566,21 @@ this one included. For such keys use `openssl` locally.
   CRL/OCSP URLs come from the submitted certificate and are fetched
   server-side. Each URL is validated before use: `http`/`https` only, no
   embedded credentials, and the target is rejected when it is, or resolves
-  to, a loopback, private (RFC 1918), link-local, unique-local, CGNAT,
-  multicast or reserved address. Redirects are not auto-followed; each hop is
-  re-validated. Fetches are size-capped (`$CRL_MAX`), time-limited
-  (`$CRL_TIMEOUT`) and routed per `PROXY` + `LOCAL_NETWORK`, a private
-  distribution point is reached directly only when `LOCAL_NETWORK` covers it.
+  to, a loopback, link-local, multicast or reserved address. Private addresses
+  (RFC 1918, CGNAT, unique-local) are limited only when `LOCAL_NETWORK` is set:
+  then the list must cover the target. Redirects are not auto-followed; each hop
+  is re-validated. Fetches are size-capped (`$CRL_MAX`), time-limited
+  (`$CRL_TIMEOUT`) and routed per `PROXY` + `LOCAL_NETWORK`.
   On the direct route the connection goes to the address that was checked, not
   to whatever the name resolves to a moment later: an `http` URL is rewritten to
   the address (the name travels in the `Host` header), an `https` URL keeps its
   name and the socket is pinned to the address, with the name still sent as SNI
   and the certificate still checked against the name. Through the proxy nothing
   is pinned; the proxy resolves the name and is the egress control.
-  Keep CRL/OCSP opt-in and the proxy restrictive on an untrusted network.
+  Keep CRL/OCSP opt-in and the proxy restrictive on an untrusted network, and
+  set `LOCAL_NETWORK` on an installation that is open to the Internet: without
+  it, a submitted certificate can name an internal host, and the tool contacts it.
+  The page shows the outcome (such as the HTTP status), never the content.
 - **Requests that start an action must come from the tool's own pages.**
   Lookups (CRL, OCSP, AIA), the CA cache update, the live server check, the SSH
   cipher test and the CSR e-mail run only for a same-origin form POST:
@@ -4457,11 +4632,11 @@ this one included. For such keys use `openssl` locally.
 - **Online check target (SSRF).** The opt-in online certificate check
   (`$ENABLE_ONLINE_CHECK`) connects to a user-supplied `host:port`, so the same
   address guard applies: loopback, link-local, multicast and reserved targets
-  are **always** refused. A private (RFC 1918 / CGNAT / ULA) target is reached
-  directly only if `LOCAL_NETWORK` covers it: the admin's list is the single
-  gate for internal access, so there is no per-request "allow internal"
-  checkbox. For a direct connection the host name is resolved and **every**
-  returned address is range-checked before connecting (a mixed result with any
+  are **always** refused. A private (RFC 1918 / CGNAT / ULA) target is allowed
+  while `LOCAL_NETWORK` is empty; once it is set, the list must cover the target.
+  The admin's list is the single gate for internal access, so there is no
+  per-request "allow internal" checkbox. For a direct connection the host name is
+  resolved and **every** returned address is range-checked before connecting (a mixed result with any
   blocked address refuses the whole fetch); through the proxy the proxy enforces
   egress (the forwarder only issues `CONNECT host:port`). The check is read-only
  : it never sends a private key and performs no conversion. Leave it **off** on
@@ -4495,8 +4670,8 @@ this one included. For such keys use `openssl` locally.
   fetched; internal (private) addresses are limited only where `LOCAL_NETWORK`
   or `--proxy-exclude` is set, and then to the hosts it covers and to
   addresses from certificates of a trusted CA, which the web tool marks in the
-  manifest. The connection is pinned to the address that was judged, and each
-  redirect is judged again. `PRIME_CRL_URLS` is your own list and is fetched
+  manifest; the ranges in `PRIVATE_NETWORK` are limited always. The connection is
+  pinned to the address that was judged, and each redirect is judged again. `PRIME_CRL_URLS` is your own list and is fetched
   as it is. *CRL priming* under *Priming the trust stores and CA cache* has
   the rule, and what to set on an installation that is open to the Internet.
 - **Trust anchors vs. the completion cache.** `$CA_CACHE` is web-writable by
@@ -4882,7 +5057,15 @@ it; delete the installed copy.
 ### From 1.4.10 to 1.4.11
 
 Replace the scripts and `decode_cer.css` (or pull the new container image,
-which now carries OpenSSL 3.5.10). No config key has to be set.
+which now carries OpenSSL 3.5.10). No config key has to be set, with one
+exception: `LOCAL_NETWORK` on an installation that is open to the Internet.
+
+**Internal hosts need no entry in `LOCAL_NETWORK` any more.** Up to 1.4.10 an
+empty `LOCAL_NETWORK` refused every private address. Now it limits nothing:
+lookups and the live server check reach internal hosts. With `LOCAL_NETWORK` set
+nothing changes. To keep the old behaviour with an empty list, set
+`PRIVATE_NETWORK` to the private ranges (*Forward proxy and the local network*
+has the line).
 
 **Reference files the web server user can write are no longer used.** This is
 the rule of 1.4.10 for trust stores, now also for the CT log list, the Chrome
@@ -4895,6 +5078,10 @@ belong to root and must not be writable for the web server user. Run
 root (`ref-owner ...`) and reports a directory it cannot accept. A file that
 is not in order is named in a red banner on every page (`Reference file ...
 is WEB server writable!`).
+
+**Run `prime_trust.pl --run` once.** The CT log list gets a column with the time a log
+was retired. Until then the CT policy of a certificate with an SCT of a retired log can
+read *indeterminate*.
 
 **Downloads that are open during the update expire.** A download prepared by
 the old release is not read by the new one. Decode or generate again.
@@ -4919,16 +5106,22 @@ pages have always sent it in a POST.
 - *Container with the systemd timer:* install the new
   `decode_cer-prime.container`; it mounts the customer store.
 
-**Optional: CryptX 0.088 or later for the SSH Key-tools.** With it a
+**Optional: CryptX 0.088 or later for the SSH Key-tools** (0.093 is the
+recommended version for all tools, it contains many fixes). With it a
 passphrase-protected OpenSSH private key is written in the format of
 `ssh-keygen` (bcrypt) and read with its comment. With an older CryptX nothing
 changes against 1.4.10: such a key is written in the traditional PEM
 encryption, and the page says so. The container image has a current CryptX.
 
 **Optional: `PRIVATE_NETWORK`.** Empty by default, and empty limits nothing.
-Set it only if internal networks use public address space and you want the
-SSRF guard to treat them like private ranges (see *Forward proxy and the local
-network*).
+Set it only to limit access, for example to internal networks that use public
+address space.
+
+**Container on a host with SELinux (Rocky, RHEL):** install the new
+`decode_cer.container`, `decode_cer-prime.container`,
+`decode_cer-ssh-audit.container` and `decode_cer-ctl.sh`. The old units gave the
+cache and the configuration to the container that started last, and the old
+script passed volume options that Podman does not accept.
 
 ---
 
@@ -5078,13 +5271,13 @@ and web-security terms that help place them in context. Grouped alphabetically.
 ### C
 
 - **CA** — Certificate Authority. An entity that issues and signs certificates; a
-  trust anchor is a self-signed root CA.
+  trust anchor is usually a self-signed root CA.
 - **CAA** — Certification Authority Authorization. A DNS record naming which CAs
   may issue certificates for a domain.
 - **CA/B Forum** — CA/Browser Forum. The body whose Baseline Requirements govern
   publicly trusted certificates.
-- **CCADB** — Common CA Database. The shared root-program database behind the
-  Mozilla and Microsoft trust lists.
+- **CCADB** — Common CA Database. The shared database of the root programs of Apple,
+  Google Chrome, Microsoft and Mozilla, in which the CAs disclose their certificates.
 - **Claim** — A name / value pair in the payload of a JWT, such as `iss` (issuer),
   `sub` (subject), `aud` (audience) or `exp` (expiry time). RFC 7519 registers the
   common ones; the JWT / JWS tile explains them and reads the times against the
@@ -5128,8 +5321,9 @@ and web-security terms that help place them in context. Grouped alphabetically.
   use to derive a shared session secret (ephemeral form: ECDHE).
 - **ECDSA / EdDSA** — Elliptic Curve, and Edwards-curve, Digital Signature
   Algorithms — the two elliptic-curve signature families (alongside RSA).
-- **Ed25519 / Ed448** — The two Edwards curves used by EdDSA (see *ECDSA / EdDSA*);
-  common modern SSH and TLS key types.
+- **Ed25519 / Ed448** — The two Edwards curves used by EdDSA (see *ECDSA / EdDSA*).
+  Ed25519 is common for SSH keys; NIST deprecated it on 2026-12-30 and disallows it
+  after 2027. OpenSSH has no Ed448, and public TLS certificates may use neither.
 - **EKU** — Extended Key Usage. Restricts the purposes a certificate may serve
   (e.g. TLS server or client authentication).
 
@@ -5228,9 +5422,10 @@ and web-security terms that help place them in context. Grouped alphabetically.
   names X.509 extensions and algorithms.
 
 - **OpenPGP** — The open standard for signed and encrypted messages and the keys
-  behind them (RFC 4880, replaced by RFC 9580 in 2024), implemented by GnuPG,
-  Sequoia, OpenPGP.js and PGP. A key is a sequence of packets: the primary key,
-  user IDs, subkeys and the signatures that bind them.
+  behind them (RFC 4880, replaced by RFC 9580 in 2024). Sequoia and OpenPGP.js
+  implement RFC 9580; GnuPG follows RFC 4880 and its own successor LibrePGP. A key is
+  a sequence of packets: the primary key, user IDs, subkeys and the signatures that
+  bind them.
 - **OpenSSH** — The dominant SSH implementation; it defines the key and certificate
   formats this tool decodes — `ssh-ed25519` and friends, the `*-cert-v01@openssh.com`
   certificate, and the `sk-*` security-key types.
@@ -5270,8 +5465,8 @@ and web-security terms that help place them in context. Grouped alphabetically.
   on a safe prime resist small-subgroup attacks.
 - **SAN** — Subject Alternative Name. The extension listing the names (DNS, IP,
   email, URI) a certificate is valid for.
-- **SCT** — Signed Certificate Timestamp. A CT log's signed proof that a
-  certificate was logged; Chrome's *SCTNotAfter* distrust keys off it.
+- **SCT** — Signed Certificate Timestamp. A CT log's signed promise to add a
+  certificate to its log (RFC 6962); Chrome's *SCTNotAfter* distrust keys off it.
 - **Self-signature** — An OpenPGP signature made by a key's own primary key. It
   binds a user ID or subkey to the key and carries the key's properties: expiry,
   key flags and preferences. A user ID or subkey without a valid self-signature is

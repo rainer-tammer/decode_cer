@@ -15,14 +15,14 @@ our $CONV_TMP        = '';
 our $CONV_TMP_TTL    = 300;
 our $CONV_BUNDLE_TTL = 600;
 our $HAVE_JSON       = eval { require JSON::PP; 1 } ? 1 : 0;
-# LOCAL_NETWORK state consulted by url_is_safe (empty here: no local network
-# configured, so url_is_safe treats every host purely by its resolved IPs).
+# LOCAL_NETWORK state consulted by url_is_safe (empty here: nothing internal is
+# limited; t/145-internal-hosts.t has the rule in full).
 # _ln_parse() reads $LOCAL_NETWORK; "\0unparsed" forces it to (re)parse to empty.
 our ( $LOCAL_NETWORK, @LN_GLOBS, @LN_NETS, $LN_SRC, $PRIVATE_NETWORK, @PN_NETS, $PN_SRC );
 $LOCAL_NETWORK = ''; $LN_SRC = "\0unparsed"; $PRIVATE_NETWORK = ''; $PN_SRC = "\0unparsed";
 
 main::load_decls(
-    'sub _ip_is_blocked',
+    'sub _ip_is_blocked', 'sub _internal_rule', 'sub _not_listed',
     'sub _looks_like_ip',
     'sub _resolve_ips',
     'sub _ln_pack', 'sub _ln_parse', 'sub _net_match',
@@ -81,6 +81,8 @@ ok( !_ip_is_blocked('2001:db8:101::1'), '... outside the /48: public' );
 ok( _ip_is_blocked('::ffff:203.0.113.5'), '... also written as an IPv4-mapped IPv6 address' );
 is( scalar @PN_NETS, 3, '... entries that are no IP or CIDR (a name, a prefix above 32) are left out' );
 ok( !_ip_is_blocked( '203.0.113.5', 1 ), '... reached when LOCAL_NETWORK covers the target' );
+ok( _ip_is_blocked( '203.0.113.5', 2 ),  '... and not when LOCAL_NETWORK is empty: PRIVATE_NETWORK is a limit of its own' );
+ok( !_ip_is_blocked( '10.1.2.3', 2 ),    '... while 10.1.2.3 is not limited then' );
 ok( _ip_is_blocked( '127.0.0.1', 1 ),    'loopback stays refused, PRIVATE_NETWORK or not' );
 $PRIVATE_NETWORK = '203.0.113.0/25';
 ok( _ip_is_blocked('203.0.113.5') && !_ip_is_blocked('203.0.113.200'), 'a changed value is parsed again' );
@@ -94,15 +96,15 @@ ok( !_looks_like_ip('example.com'), '_looks_like_ip: host name is not an IP' );
 
 #--- F-02: url_is_safe (needs URI) ----------------------------------------
 SKIP: {
-    skip 'URI not installed', 10 unless eval { require URI; 1 };
+    skip 'URI not installed', 14 unless eval { require URI; 1 };
 
     my @blocked = (
         [ 'http://127.0.0.1/a.crl',      'loopback literal' ],
-        [ 'https://10.0.0.5/x',          'private literal' ],
         [ 'ftp://example.com/a',         'disallowed scheme' ],
         [ 'http://user:pass@8.8.8.8/a',  'embedded credentials' ],
         [ 'http://localhost/a',          'localhost name' ],
-        [ 'http://host.internal/a',      '.internal name' ],
+        [ 'http://169.254.169.254/a',    'link-local literal' ],
+        [ 'http://[::1]/a',              'IPv6 loopback literal' ],
     );
     for my $t (@blocked)
     {
@@ -112,11 +114,19 @@ SKIP: {
     my ($ok) = url_is_safe('http://8.8.8.8/crl.crl');
     ok( $ok, 'url_is_safe allows a public IP literal' );
 
-    # PRIVATE_NETWORK: an internal range in public address space
+    # a private address: limited only when LOCAL_NETWORK is set
+    ok( ( url_is_safe('https://10.0.0.5/x') )[0], 'url_is_safe allows a private literal, LOCAL_NETWORK is empty' );
+    {
+        local $LOCAL_NETWORK = '192.168.0.0/16'; local $LN_SRC = "\0unparsed";
+        is( ( url_is_safe('https://10.0.0.5/x') )[1], 'blocked address: 10.0.0.5 (not in LOCAL_NETWORK)', '... and refuses it when a list is set that does not cover it' );
+        is( ( url_is_safe('http://host.internal/a') )[1], 'internal host name (not in LOCAL_NETWORK)', '... a name of an internal domain too' );
+    }
+
+    # PRIVATE_NETWORK: limited without a list
     local $PRIVATE_NETWORK = '203.0.113.0/24';
     my ( $pok, $pwhy ) = url_is_safe('http://203.0.113.9/a.crl');
     ok( !$pok, 'url_is_safe refuses an address in PRIVATE_NETWORK' );
-    is( $pwhy, 'blocked address: 203.0.113.9', '... with the reason of a private address' );
+    is( $pwhy, 'blocked address: 203.0.113.9 (not in LOCAL_NETWORK)', '... and says what would allow it' );
     {
         local $LOCAL_NETWORK = '203.0.113.0/24'; local $LN_SRC = "\0unparsed";
         ($pok) = url_is_safe('http://203.0.113.9/a.crl');

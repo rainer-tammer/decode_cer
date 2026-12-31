@@ -1,18 +1,14 @@
 #!/usr/bin/env perl
 #
 # t/139-verdict-policy.t - the Overall assessment counts the two policy
-# cautions of the trust panel, and the dual-use EKU only from its start date.
+# cautions of the trust panel, and the EKU rule only from its start date.
 #
 # The trust panel prints two cautions for a publicly anchored leaf: a validity
-# period above the maximum of its issue date, and the dual-use EKU (serverAuth
-# with clientAuth). Above them the Overall assessment read "VALID - all checks
-# passed". It now reads "VALID WITH CAUTIONS" where the panel shows a caution.
-#
-# The dual-use EKU rule starts with the issue date 2027-03-15
-# ($CLIENTAUTH_SUNSET). A leaf issued before that day is in order as it is;
-# the panel only looks ahead to its next reissue. For such a leaf the note is
-# information (no warning sign) and the assessment does not change. From the
-# start date on the note is a caution and counts.
+# period above the maximum of its issue date, and more than serverAuth in a leaf
+# issued on or after 2027-03-15 ($SERVERAUTH_ONLY_FROM, Chrome Root Program
+# Policy). Where the panel shows one of them, the assessment above it reads
+# "VALID WITH CAUTIONS". A leaf issued before that day is in order as it is: the
+# Outlook in the assessment looks ahead, and the verdict does not change.
 #
 use strict; use warnings;
 use Test::More;
@@ -21,7 +17,7 @@ use Time::Local qw(timegm);
 require "$FindBin::Bin/testlib.pl";
 
 my $src = main::tool_src();
-like( $src, qr/^our \$CLIENTAUTH_SUNSET\s*=\s*'2027-03-15';/m, 'the start date of the rule is 2027-03-15' );
+like( $src, qr/^our \$SERVERAUTH_ONLY_FROM\s*=\s*'2027-03-15';/m, 'the start date of the rule is 2027-03-15' );
 
 #--- 1. the model -----------------------------------------------------------------------------------
 {
@@ -49,8 +45,8 @@ sub model { local %M::REQ_LEAF_VERDICTS = ( L => { %base, @_ } ); return M::_com
     is( $m->{worst}, 1, 'dual-use EKU that counts: a caution' );
     is( $m->{label}, 'VALID WITH CAUTIONS', '... VALID WITH CAUTIONS' );
     my ($d) = grep { $_->[0] eq 'EKU' } @{ $m->{dims} };
-    is_deeply( $d, [ 'EKU', 1, 'serverAuth with clientAuth (see below)' ], '... with its own input in the row' );
-    like( M::_combined_verdict_html($m), qr/VALID WITH CAUTIONS.*EKU: <span class="rev-unknown">serverAuth with clientAuth \(see below\)<\/span>/s,
+    is_deeply( $d, [ 'EKU', 1, 'more than serverAuth (see Trust verification)' ], '... with its own input in the row' );
+    like( M::_combined_verdict_html($m), qr/VALID WITH CAUTIONS.*EKU: <span class="rev-unknown">more than serverAuth \(see Trust verification\)<\/span>/s,
           '... shown in the box in the caution colour' );
 
     $m = model( policy_eku => 0 );
@@ -73,7 +69,6 @@ sub model { local %M::REQ_LEAF_VERDICTS = ( L => { %base, @_ } ); return M::_com
 #--- 2. the trust panel: when it sets the two inputs ------------------------------------------------
 # trust_section with the lookups replaced, as in t/14-trust-table.t; the dates are real.
 our ( $HAVE_PK, $VALIDATE_TRUST, $ENFORCE_EKU, $STRICT_CRITICAL_EXT ) = ( 1, 1, 1, 0 );
-our $CLIENTAUTH_SUNSET = '2027-03-15';
 our ( $stub_eku, $stub_reached, $stub_cap ) = ( {}, 1, [ 398, '2020-09-01' ] );
 our %REQ_LEAF_VERDICTS;
 {
@@ -89,15 +84,17 @@ our %REQ_LEAF_VERDICTS;
     *main::trust_store_ders       = sub { [ $_[0] ] };
     *main::chain_validity         = sub { '' };
     *main::chain_distrust_info    = sub { undef };
-    *main::_multipurpose_eku_note = sub { '' };
+    *main::_ec_curve_info         = sub { return () };
     *main::_cert_eku_set          = sub { $stub_eku };
-    *main::_ymd = sub { my @t = gmtime( $_[0] // 0 ); sprintf '%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3] };
     *main::validity_cap_for = sub { @$stub_cap };
+    *main::_next_validity_cap = sub { return () };
     *main::_validity_msg    = sub { "validity of $_[0] days is above the $_[1]-day maximum" };
     *main::trust_stores     = sub { ( { key => 'mozilla', label => 'Mozilla (CCADB)', path => 'm' }, { key => 'chrome', label => 'Chrome Root Store', path => 'c' } ) };
     *main::verify_trust_store = sub { return ( $stub_reached, $stub_reached ? ['LEAF'] : [] ) };
 }
-main::load_decls( 'sub trust_section', 'sub _combined_verdict_model', 'sub _combined_verdict_html' );
+main::load_decls( 'sub trust_section', 'sub _combined_verdict_model', 'sub _combined_verdict_html', 'sub _html_plain',
+    '%EKU_NAME', '%STD_EKU_PURPOSE', '$SERVERAUTH_ONLY_FROM', '$CHROME_P256_CA_END',
+    map { "sub $_" } qw(_ymd _eku_extras _eku_short _eku_label _eku_desc _and_list _eku_private_use _p256_ca_name _validity_days _outlook_model) );
 
 my ( $SA, $CA ) = ( '1.3.6.1.5.5.7.3.1', '1.3.6.1.5.5.7.3.2' );
 sub day { my ( $y, $m, $d ) = @_; return timegm( 0, 0, 12, $d, $m - 1, $y ) }
@@ -109,8 +106,7 @@ sub panel
                 not_before => $nb, not_after => $nb + 86400 * ( $days // 90 ) } );
     return main::trust_section( \@m );
 }
-my $INFO    = qr{<div class="rev-detail eku-outlook">&#9432; Dual-use EKU: };
-my $CAUTION = qr{<div class="conv-caution">&#9888; Dual-use EKU: };
+my $CAUTION = qr{<div class="conv-caution">&#9888; EKU: this certificate asserts clientAuth besides serverAuth };
 
 {
     local $stub_eku = { $SA => 1, $CA => 1 };
@@ -119,9 +115,7 @@ my $CAUTION = qr{<div class="conv-caution">&#9888; Dual-use EKU: };
     {
         my $name = sprintf '%04d-%02d-%02d', @$d;
         my $h = panel( day(@$d) );
-        like( $h, $INFO, "issued $name (before the start date): the note is information" );
-        unlike( $h, $CAUTION, "$name: ... and no caution" );
-        like( $h, qr/a future reissue will drop clientAuth/, "$name: ... it looks ahead to the reissue" );
+        unlike( $h, $CAUTION, "issued $name (before the start date): no caution" );
         ok( !$REQ_LEAF_VERDICTS{LEAF}{policy_eku}, "$name: nothing is counted" );
         like( $h, qr/Overall assessment.*?VALID - all checks passed/s, "$name: the assessment stays VALID - all checks passed" );
         unlike( $h, qr/VALID WITH CAUTIONS/, "$name: ... not VALID WITH CAUTIONS" );
@@ -131,44 +125,53 @@ my $CAUTION = qr{<div class="conv-caution">&#9888; Dual-use EKU: };
     {
         my $name = sprintf '%04d-%02d-%02d', @$d;
         my $h = panel( day(@$d) );
-        like( $h, $CAUTION, "issued $name (start date or later): the note is a caution" );
-        unlike( $h, $INFO, "$name: ... not information" );
-        like( $h, qr/issued on or after 2027-03-15.*Chrome rejects/s, "$name: ... in the present tense" );
+        like( $h, $CAUTION, "issued $name (start date or later): a caution" );
         is( $REQ_LEAF_VERDICTS{LEAF}{policy_eku}, 1, "$name: it is counted" );
-        like( $h, qr/Overall assessment.*?VALID WITH CAUTIONS.*?EKU: <span class="rev-unknown">serverAuth with clientAuth/s,
+        like( $h, qr/Overall assessment.*?VALID WITH CAUTIONS.*?EKU: <span class="rev-unknown">more than serverAuth/s,
               "$name: the assessment reads VALID WITH CAUTIONS and names the EKU" );
     }
     # the very first second of the start date, and the last one before it
     my $h = panel( timegm( 0, 0, 0, 15, 2, 2027 ) );
     like( $h, $CAUTION, '2027-03-15 00:00:00 UTC: counted' );
     $h = panel( timegm( 59, 59, 23, 14, 2, 2027 ) );
-    like( $h, $INFO, '2027-03-14 23:59:59 UTC: not yet' );
+    unlike( $h, $CAUTION, '2027-03-14 23:59:59 UTC: not yet' );
     ok( !$REQ_LEAF_VERDICTS{LEAF}{policy_eku}, '... and nothing counted' );
+
+    # a certificate that is valid now, issued before the start date: the Outlook,
+    # in the box of the assessment, which stays as it is
+    my $nb = time - 10 * 86400;
+    if ( _ymd($nb) lt '2027-03-15' )
+    {
+        $h = panel( $nb, 390 );
+        like( $h, qr{VALID - all checks passed</span>.*?<div class="cv-outlook"><strong>&#9432; Outlook:</strong> accepted until it expires on \d{4}-\d\d-\d\d\. It cannot be renewed in this form:<ul><li>clientAuth: not allowed in public certificates issued on or after 2027-03-15 \(Chrome Root Program Policy\)\.</li></ul>For mutual TLS, use a CA outside the browser root programs\.</div>}s,
+              'valid today, clientAuth, expires after the start date: the Outlook in a box that stays VALID' );
+    }
+    else { pass('the start date of the rule has passed: nothing to look ahead to') }
 }
 {
     # not publicly anchored (internal mTLS): no note and nothing counted, whatever the date
     local $stub_eku     = { $SA => 1, $CA => 1 };
     local $stub_reached = 0;
     my $h = panel( day( 2027, 6, 1 ) );
-    unlike( $h, qr/Dual-use EKU/, 'not publicly anchored, issued after the start date: no note' );
+    unlike( $h, qr/EKU: this certificate/, 'not publicly anchored, issued after the start date: no note' );
     ok( !$REQ_LEAF_VERDICTS{LEAF}{policy_eku}, '... and nothing counted' );
 }
 {
     # serverAuth only: nothing, whatever the date
     local $stub_eku = { $SA => 1 };
     my $h = panel( day( 2027, 6, 1 ) );
-    unlike( $h, qr/Dual-use EKU/, 'serverAuth only, issued after the start date: no note' );
+    unlike( $h, qr/EKU: this certificate/, 'serverAuth only, issued after the start date: no note' );
     like( $h, qr/VALID - all checks passed/, '... the assessment is VALID - all checks passed' );
 }
 {
     # validity period above the maximum of the issue date
     local $stub_eku = { $SA => 1 };
-    my $h = panel( day( 2026, 6, 1 ), 500 );
+    my $h = panel( day( 2026, 6, 1 ), 499 );        # noon to noon: the 500th day has begun
     like( $h, qr{<div class="conv-caution">&#9888; validity of 500 days is above the 398-day maximum\.</div>}, 'validity above the maximum: the panel shows its caution' );
     is( $REQ_LEAF_VERDICTS{LEAF}{policy_validity}, 'above the 398-day maximum for its issue date', '... and it is counted, with the maximum of the issue date' );
     like( $h, qr/Overall assessment.*?VALID WITH CAUTIONS.*?Validity period: <span class="rev-unknown">above the 398-day maximum for its issue date/s,
           '... the assessment reads VALID WITH CAUTIONS and names it' );
-    $h = panel( day( 2026, 6, 1 ), 398 );
+    $h = panel( day( 2026, 6, 1 ), 397 );           # 398 days as the Baseline Requirements count
     ok( !defined $REQ_LEAF_VERDICTS{LEAF}{policy_validity}, 'exactly the maximum: nothing is counted' );
     like( $h, qr/VALID - all checks passed/, '... VALID - all checks passed' );
     {

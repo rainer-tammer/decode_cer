@@ -31,7 +31,9 @@ main::load_decls(
         _nc_nonempty _bc_pathlen _nc_host_match _nc_email_match _nc_uri_match
         _nc_dn_prefix _nc_ip_match _nc_ip_disp _nc_name_disp _nc_base_disp
         _nc_mask_bits _cn_of_der _bc_is_ca esc rfc5280_validate _ku_malformed
-        _ext_list _cert_eku_set _eku_label _cert_policies _policy_label/ ),
+        _ext_list _cert_eku_set _eku_label _cert_policies _policy_label
+        _policy_check _policy_names _decode_policy_constraints _decode_policy_mappings
+        _decode_inhibit_anypolicy/ ),
     '%DN_ATTR', '%KNOWN_CRIT_EXT', '%EKU_NAME', '%EKU_BY_NAME', '%POLICY_NAME',
 );
 

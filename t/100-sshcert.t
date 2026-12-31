@@ -25,7 +25,7 @@ main::load_decls(
     'sub _ssh2_blocks', 'sub _ssh2_first_body',
     'sub _ssh_gs', 'sub _ssh_hx', 'sub _ssh_gu32', 'sub _ssh_gu64', 'sub _ssh_str',
     'sub _ssh_fp', 'sub _ssh_keybits', 'sub _ssh_pub_info',
-    'sub _ssh_key_rating', 'sub _ssh_rate_from_meta', 'sub _ssh_ssh2cx',
+    'sub _nist_key_status', 'sub _ssh_key_rating', 'sub _ssh_rate_from_meta', 'sub _ssh_ssh2cx',
     'sub _ssh_audit_db', 'sub _ssh_audit_db_path',
     'sub _ssh_cert_base', 'sub _ssh_cert_pairs', 'sub _tier_class',
     'sub _ssh_cert_known_crit', 'sub _ssh_cert_known_ext', 'sub _sshcert_opt_row',
@@ -116,7 +116,7 @@ sub to_line { my ( $t, $b ) = @_; "$t " . MIME::Base64::encode_base64( $b, '' ) 
 
     my $sp = _ssh_cert_pubparams( $c->{subject} );
     is( $sp->{alg}, 'ecdsa-sha2-nistp256', 'subject key type' );
-    is( $sp->{rate}[0], 'good', 'subject key rated good' );
+    is( $sp->{rate}[0], 'legacy', 'subject key on P-256 rated legacy' );
     like( "@{[ map { $_->[0] } @{ $sp->{params} } ]}", qr/Curve/, 'subject params include the curve' );
 }
 

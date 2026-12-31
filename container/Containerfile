@@ -22,7 +22,7 @@ ARG OPENSSL_VERSION=3.5.10
 # No JRE: the tool reads and writes Java keystores (JKS / JCEKS) itself.
 
 LABEL org.opencontainers.image.title="decode_cer" \
-      org.opencontainers.image.description="X.509 Certificate Toolbox (Perl CGI)" \
+      org.opencontainers.image.description="Self-hosted inspection toolbox for X.509 certificates, keystores, JOSE, OpenPGP public keys, SSH keys and live TLS/SSH handshakes" \
       org.opencontainers.image.source="https://github.com/rainer-tammer/decode_cer"
 
 #--- packages -----------------------------------------------------------------#

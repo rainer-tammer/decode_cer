@@ -24,9 +24,12 @@
 #     the address comes from a certificate of a trusted CA. With no list
 #     nothing internal is refused: an installation with thousands of internal
 #     networks is not asked to list them.
+#   - an address in PRIVATE_NETWORK under the same conditions, list or no list.
 #
 # With a proxy: an internal host the proxy does not deliver is asked once
 # directly, so a site with a proxy does not have to list its networks either.
+# The exclude list comes first: a host in it is asked directly, and through the
+# proxy only when it cannot be reached.
 #
 # The web tool's side: it writes every CRL address of a checked certificate
 # into the manifest, and adds "trusted-ca" when the certificate leads to a CA
@@ -61,10 +64,17 @@ our ( $proxy, $timeout, $VERSION, $dir, $OPENSSL ) = ( '', 5, 'test', '', '' );
 eval "no strict 'vars';\n"
    . join( '', map { grab_sub($_) }
        qw/_px_pack _px_looks_like_ip _px_parse _px_net_match _px_ip_in_nets _url_host _px_host_is_local
-          _apply_proxy _open_regular _pn_in _crl_addr_kind _crl_host_ips _crl_url_refused _crl_get_once _crl_body _crl_fetch_der
-          _crl_idx_read_fresh _crl_idx_fresh _crl_harvest_urls/ );
+          _apply_proxy _open_regular _pn_in _crl_addr_kind _crl_host_ips _crl_url_refused _crl_get_once _crl_body _conn_failed _crl_other_route _crl_fetch_der
+          _other_groups _crl_idx_read_fresh _crl_idx_fresh _crl_harvest_urls/ );
 die "load primer subs: $@" if $@;
 { no warnings 'redefine'; *main::_ossl_stdin = sub { return (undef) }; }     # no certificate is parsed here
+
+# one rule for "no answer of a server", in both programs
+{
+    my $body = sub { my ($f) = @_; open my $h, '<', "$FindBin::Bin/../$f" or die "$f: $!"; local $/; my $t = <$h>;
+                     my ($c) = $t =~ /\nsub _conn_failed\n\{\n(.*?)\n\}\n/s; $c //= "none in $f"; $c =~ s/^\s+//mg; $c };
+    is( $body->('prime_trust.pl'), $body->('decode_cer.mpl'), '_conn_failed() is the same in prime_trust.pl and decode_cer.mpl' );
+}
 
 my $td = File::Temp::tempdir( CLEANUP => 1 );
 sub put { my ( $f, $c ) = @_; open my $h, '>', $f or die "$f: $!"; binmode $h; print $h $c; close $h; return $f }
@@ -138,6 +148,12 @@ unlike( $src, qr/^[^#\n]*\bopen\s*\(?\s*my \$\w+\s*,\s*'<'\s*,\s*"\$dir\//m, 'no
     # As root the index is read by a child that gives up root first. Where that is not possible
     # (a container without CAP_SETUID / CAP_SETGID, a user namespace that forbids setgroups),
     # nothing is read and every index counts as not fresh: the CRL is fetched again.
+    # the group check behind it: AIX writes the group of 'nobody' as 4294967294 and as -2
+    is( _other_groups( 4294967294, '-2 4294967294 -2' ), 0, 'group list: -2 and 4294967294 are the same group' );
+    is( _other_groups( -2, '4294967294 -2' ),            0, '... whichever way it is asked' );
+    is( _other_groups( 65534, '65534 65534' ),           0, 'group list: only the group asked for' );
+    is( _other_groups( 4294967294, '-2 4294967294 0' ),  1, 'group list: the group of root is left: counted' );
+    is( _other_groups( 65534, '65534 65534 10 0' ),      2, 'group list: two others are left: both counted' );
     my $can_drop = 1;
     if ( $> == 0 )
     {
@@ -147,7 +163,7 @@ unlike( $src, qr/^[^#\n]*\bopen\s*\(?\s*my \$\w+\s*,\s*'<'\s*,\s*"\$dir\//m, 'no
         if ( defined $pid && !$pid )
         {
             my $ok = eval { $) = "$g $g"; POSIX::setgid($g); POSIX::setuid($u);
-                            my $extra = grep { $_ != $g } split ' ', "$( $)";
+                            my $extra = _other_groups( $g, "$( $)" );
                             ( $> != 0 && $< != 0 && !POSIX::setuid(0) && !$extra ) ? 1 : 0 };
             POSIX::_exit( $ok ? 0 : 3 );
         }
@@ -168,7 +184,7 @@ unlike( $src, qr/^[^#\n]*\bopen\s*\(?\s*my \$\w+\s*,\s*'<'\s*,\s*"\$dir\//m, 'no
     like( $body, qr/return _crl_idx_read_fresh\(\$idxf\) if \$> != 0;/, 'not root: the index is read directly' );
     like( $body, qr/fork\(\)[\s\S]+?POSIX::setgid\(\$gid\);\s+POSIX::setuid\(\$uid\);[\s\S]+?POSIX::_exit\(3\) unless \$ok;[\s\S]+?_crl_idx_read_fresh\(\$idxf\)/,
           'root: a child gives up group and user, and only then reads' );
-    like( $body, qr/my \$extra = grep \{ \$_ != \$gid \} split ' ', "\$\( \$\)";\s+\( \$> != 0 && \$< != 0 && !POSIX::setuid\(0\) && !\$extra \)/,
+    like( $body, qr/my \$extra = _other_groups\( \$gid, "\$\( \$\)" \);\s+\( \$> != 0 && \$< != 0 && !POSIX::setuid\(0\) && !\$extra \)/,
           '... after checking that root cannot be had back and that no other group is left' );
     unlike( $body, qr/Storable/, 'the parent part holds no Storable call' );
     my ($pc) = $src =~ /^(sub prime_crls\b.*?^\})/sm;
@@ -214,8 +230,8 @@ unlike( $src, qr/^[^#\n]*\bopen\s*\(?\s*my \$\w+\s*,\s*'<'\s*,\s*"\$dir\//m, 'no
     is( _crl_addr_kind(undef), 'never', 'no address: never' );
 
     $CRLCFG{PRIVATE_NETWORK} = '198.51.100.0/24; 2001:db8:100::/48';
-    is( _crl_addr_kind('198.51.100.7'),   'private', 'PRIVATE_NETWORK: an address in it counts as private' );
-    is( _crl_addr_kind('2001:db8:100::9'), 'private', '... IPv6 too' );
+    is( _crl_addr_kind('198.51.100.7'),   'listed',  'PRIVATE_NETWORK: an address in it has a class of its own' );
+    is( _crl_addr_kind('2001:db8:100::9'), 'listed', '... IPv6 too' );
     is( _crl_addr_kind('198.51.101.7'),   'public',  '... one outside stays public' );
     is( _crl_addr_kind('127.0.0.1'),      'never',   '... and it cannot turn loopback into anything else' );
     $CRLCFG{PRIVATE_NETWORK} = '';
@@ -247,9 +263,11 @@ unlike( $src, qr/^[^#\n]*\bopen\s*\(?\s*my \$\w+\s*,\s*'<'\s*,\s*"\$dir\//m, 'no
     like( ( _crl_url_refused(undef) )[0], qr/not an http/, 'guard: no address at all is refused' );
 
     {
-        # no list, PRIVATE_NETWORK set: its ranges count as internal, and internal is not limited
+        # no list, PRIVATE_NETWORK set: its ranges are limited, everything else internal is not
         local $CRLCFG{PRIVATE_NETWORK} = '198.51.100.0/24';
-        is( ( _crl_url_refused('http://198.51.100.7/a.crl') )[0], '', 'no list, PRIVATE_NETWORK set: an address in it passes (nothing internal is limited)' );
+        like( ( _crl_url_refused('http://198.51.100.7/a.crl') )[0], qr/\Ainternal address 198\.51\.100\.7: LOCAL_NETWORK does not cover it/, 'no list, PRIVATE_NETWORK set: an address in it is limited' );
+        is( ( _crl_url_refused( 'http://198.51.100.7/a.crl', 1 ) )[0], '', '... not for a certificate of a trusted CA' );
+        is( ( _crl_url_refused('http://10.1.2.3/a.crl') )[0], '', '... and a private address outside it passes' );
     }
 
     # a list is set: internal addresses are limited to what it covers ...
@@ -440,7 +458,7 @@ SKIP: {
 
 #--- 4b. a proxy that does not reach internal hosts ------------------------------------------------------
 SKIP: {
-    skip 'LWP::UserAgent not installed', 17 unless eval { require LWP::UserAgent; require IO::Socket::INET; 1 };
+    skip 'LWP::UserAgent not installed', 28 unless eval { require LWP::UserAgent; require IO::Socket::INET; 1 };
     local %ENV = %ENV;
     delete @ENV{qw(http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY)};
     my $log = put( "$td/requests2", '' );
@@ -480,10 +498,10 @@ SKIP: {
         return "HTTP/1.0 200 OK\r\n\r\n0FROMPROXY"                                      if $_[0] eq '/via';
         return "HTTP/1.0 502 Bad Gateway\r\n\r\nno route";
     } );
-    skip 'no listening socket', 17 unless $cport && $pport;
+    skip 'no listening socket', 28 unless $cport && $pport;
     my $seen = sub { open my $h, '<', $log or return ''; local $/; my $t = <$h> // ''; close $h; put( $log, '' ); return join ', ', split /\n/, $t };
     my $u    = "http://127.0.0.1:$cport";
-    my $kind = 'private';                       # the test server plays an internal host
+    our $kind = 'private';                      # the test server plays an internal host
     no warnings 'redefine';
     local *main::_crl_addr_kind = sub { $kind };
     %CRL_URL_TRUSTED = ();
@@ -534,6 +552,59 @@ SKIP: {
     _px_parse('127.0.0.0/8');
     ( $b, $why ) = _crl_fetch_der("$u/int.crl");
     is( $seen->(), 'host /int.crl', 'a list that covers the host: directly at once, the proxy is not asked' );
+
+    # the exclude list is evaluated first; a host that cannot be reached directly is then tried through the proxy
+    my $free = IO::Socket::INET->new( LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1 );
+    my $dead = $free->sockport; close $free;                       # nothing listens there now
+    my $d    = "http://127.0.0.1:$dead";
+    %CRL_URL_SRC = map { ( $_ => 'manifest' ) } "$d/via", "$d/int.crl", "$u/gone";
+    ( $b, $why ) = _crl_fetch_der("$d/via");
+    is( $b, '0FROMPROXY', 'an excluded host that cannot be reached directly: fetched through the proxy' ) or diag( $why // '' );
+    is( $seen->(), 'proxy /via', '... (the direct try reached nobody)' );
+    ( $b, $why ) = _crl_fetch_der("$d/int.crl");
+    is( $b, undef, '... and when the proxy does not have it either: not fetched' );
+    like( $why, qr/\Adirectly: 500 .+; through the proxy: 502 Bad Gateway\z/, '... the reason names both routes, in the order they were tried' );
+    $seen->();
+    ( $b, $why ) = _crl_fetch_der("$u/gone");
+    is( $why, '404 Not Found', 'an excluded host that answers with a status has answered' );
+    is( $seen->(), 'host /gone', '... the proxy is not asked' );
+    %CRL_URL_SRC = ( "$d/via" => 'static' );
+    ( $b, $why ) = _crl_fetch_der("$d/via");
+    is( $b, '0FROMPROXY', 'the same for an address of PRIME_CRL_URLS' ) or diag( $why // '' );
+    $seen->();
+    {
+        local $kind = 'never';
+        %CRL_URL_SRC = ( "$d/via" => 'manifest' );
+        ( $b, $why ) = _crl_fetch_der("$d/via");
+        like( $why // '', qr/\Arefused: /, 'a refused address stays refused' );
+        is( $seen->(), '', '... the proxy is no way round the guard' );
+    }
+    {
+        local $proxy = '';
+        ( $b, $why ) = _crl_fetch_der("$d/via");
+        like( $why // '', qr/\A500 /, 'no proxy configured: one try, and its reason' );
+        is( $seen->(), '', '... no other request' );
+    }
+
+    # LWP before 6.45 (SLES 15) writes the same Client-Warning into every response of
+    # an agent with max_redirect(0): unreachable and answered have to be told apart there too
+    {
+        my $req = \&LWP::UserAgent::request;
+        local *LWP::UserAgent::request = sub {
+            my $r = $req->(@_);
+            $r->header( 'Client-Warning' => 'Redirect loop detected (max_redirect = 0)' ) if defined $_[0]->max_redirect && !$_[0]->max_redirect;
+            return $r;
+        };
+        %CRL_URL_SRC = map { ( $_ => 'manifest' ) } "$d/via", "$d/int.crl", "$u/gone";
+        ( $b, $why ) = _crl_fetch_der("$d/via");
+        is( $b, '0FROMPROXY', 'LWP < 6.45: an excluded host that cannot be reached directly: fetched through the proxy' ) or diag( $why // '' );
+        ( $b, $why ) = _crl_fetch_der("$d/int.crl");
+        like( $why, qr/\Adirectly: 500 .+; through the proxy: 502 Bad Gateway\z/, 'LWP < 6.45: the reason names both routes' );
+        $seen->();
+        ( $b, $why ) = _crl_fetch_der("$u/gone");
+        is( $why, '404 Not Found', 'LWP < 6.45: a host that answers with a status has answered' );
+        is( $seen->(), 'host /gone', '... the proxy is not asked' );
+    }
 
     # the proxy comes from the environment
     _px_parse(''); %CRL_URL_TRUSTED = (); $proxy = '';

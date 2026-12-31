@@ -183,15 +183,22 @@ container), plus licence.
   reads NOT VALID. The cautions of the panels count too, so the row is never
   greener than what stands below it: security warnings, a caution of the path
   validation, and for a publicly anchored leaf a validity period above the
-  maximum of its issue date and the dual-use EKU. The dual-use EKU counts for a
-  leaf issued on or after 2027-03-15; before that date it is shown as
-  information.
+  maximum of its issue date and more than `serverAuth` in a leaf issued on or
+  after 2027-03-15 (Chrome Root Program Policy).
+- **Outlook**: part of the Overall assessment of a publicly trusted leaf, page
+  and PDF: how long it stays accepted and what will not be possible when it is
+  renewed. Dates of the root (last SCT date Chrome accepts, full distrust), a CA
+  key on ECDSA P-256, purposes besides `serverAuth`, and the validity period
+  against the maximum of today and the next one. Information only.
+- **NIST status**: a neutral row for the key of a certificate, signing request,
+  private or public key: until when NIST accepts the key type (P-256 and Ed25519
+  through 2027, RSA, P-384 and P-521 until 2029 / 2033).
 - **Certificate hygiene warnings** — display-only cautions in the **Security
   warnings** row (page and PDF). For a TLS-server leaf: a KeyUsage that cannot
   serve TLS, `dataEncipherment` without `keyEncipherment`, `nonRepudiation`, and
   internal / reserved SAN identifiers (single-label names, `.local`, `localhost`,
   loopback / RFC 1918 / CGNAT / link-local / ULA IPs). For a CA: no `keyCertSign`,
-  a multi-purpose root (application EKUs on a self-signed root), and a SAN on a CA.
+  an Extended Key Usage on a self-signed root, and a SAN on a CA.
 - **RFC 5280 path validation** — the trust walk runs a top-down validation pass
   over the built chain as the acceptance test inside its backtracking climb: a path
   that reaches an anchor but fails a *hard* check is **REJECTED** (vs **UNTRUSTED**
@@ -210,8 +217,8 @@ container), plus licence.
     `keyUsage`, never silently treated as "no constraint" / "KeyUsage absent") — is
     flagged. **Caution** by default; set `STRICT_CRITICAL_EXT = 1` to make it
     **REJECTED**.
-  - **Extended Key Usage** — EKU *nesting* (the Microsoft / CA-Browser-Forum rule,
-    not core RFC 5280), applied to the standard PKIX `id-kp` purposes
+  - **Extended Key Usage** — EKU *nesting* (as Windows, NSS and OpenSSL check it,
+    not part of RFC 5280), applied to the standard PKIX `id-kp` purposes
     (`1.3.6.1.5.5.7.3.*`). A leaf left with **no** usable standard purpose — every
     one forbidden by a CA above it — is **REJECTED** by default (`ENFORCE_EKU = 1`;
     set `0` for a caution). A leaf that keeps a usable purpose (e.g. `serverAuth`)
@@ -221,10 +228,10 @@ container), plus licence.
     so they are **exempt** from nesting and shown as informational — e.g. an Intel
     AMT remote-configuration cert (`2.16.840.1.113741.1.2.3`) under a public
     serverAuth/clientAuth CA passes cleanly.
-  - **Certificate policies** — *informational*: shows which policy OIDs run
-    contiguously leaf→root (anyPolicy as a wildcard; well-known CA/B policies
-    labelled DV/OV/EV/IV). The full policy tree, mappings and constraints are not
-    processed, so this never rejects.
+  - **Certificate policies**: RFC 5280 section 6.1 with policy mappings and
+    constraints: shows which policy is valid for the path (well-known CA/B
+    policies labelled DV/OV/EV/IV). A **CAUTION** when a CA requires a policy and
+    none is valid; never a reject.
   - A finding that does not reject is shown as an amber **CAUTION**, so the defaults
     stay conservative — only a genuine hard-check failure (or an enabled
     EKU/strict-critical violation) changes a verdict to REJECTED.
@@ -248,10 +255,10 @@ container), plus licence.
   `prime_trust.pl` fetches and signature-checks the list.
 - **CT policy verdict** (display-only) — a separate, leaf-level **compliant /
   not-compliant / indeterminate** verdict applying the browser CT policy: the
-  signature-valid SCTs that come from a **currently-qualified** log
-  (usable/qualified/readonly; retired/rejected excluded) must meet the Chrome
-  **count-by-lifetime** threshold (2 for ≤180-day leaves, else 3) and span **≥2
-  distinct log operators** (from the log list's operator column). It **never**
+  signature-valid SCTs must meet the Chrome **count-by-lifetime** threshold (2 for
+  a lifetime of up to 180 days, else 3), include one from a log accepted today, and
+  span **≥2 distinct log operators**. An SCT of a log that was retired later counts,
+  as in Chrome. It **never**
   changes the trust verdict, and degrades to **indeterminate** — never a false
   fail — when the list isn't primed, lacks the operator column, a qualifying log
   carries no operator metadata (so diversity cannot be proven), or the leaf carries
@@ -300,7 +307,7 @@ container), plus licence.
 
 - **CRL check** (opt-in) — fetched server-side, parsed once and cached as a compact
   on-disk serial index until `nextUpdate`; result *good / REVOKED / unknown* per
-  certificate, with large-CRL handling. Up to three distribution points are
+  certificate (*not applicable* for a self-signed root), with large-CRL handling. Up to three distribution points are
   tried in turn; an *unknown* names each one with the cause (name not
   resolved, connection refused, timed out, HTTP status, not an http(s)
   address, blocked by the SSRF guard, time budget).
@@ -316,8 +323,9 @@ container), plus licence.
   are never fetched from a loopback, link-local or reserved address, redirects
   included. Internal addresses are not limited unless `LOCAL_NETWORK` is set;
   then the list counts, and the CRL of a CA in a trust store (an internal CA
-  in the customer store) is fetched all the same. When a proxy does not
-  deliver the CRL of an internal host, that host is asked directly. A CRL is
+  in the customer store) is fetched all the same. The proxy
+  exclude list is evaluated first (direct, then the proxy); when a proxy does
+  not deliver the CRL of an internal host, that host is asked directly. A CRL is
   verified with the CAs of the trust stores, the customer store included. A
   refused address is listed with its reason.
 - **OCSP check** (opt-in) — each non-root certificate queried live from its
@@ -535,10 +543,12 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   forwarder (works even on OpenSSL 1.0.2u); a 3-way **Proxy** control
   (*Auto* / *Force direct* / *Force proxy*) overrides routing per check — *Force
   proxy* reaches a split-horizon `LOCAL_NETWORK` host via the proxy, *Force direct*
-  is the old bypass (the legacy `p_no_proxy=1` still maps to it).
-- **SSRF-guarded** — loopback, link-local and multicast always refused; private
-  ranges, and internal ranges named in `PRIVATE_NETWORK`, refused unless covered
-  by `LOCAL_NETWORK`; the vetted IP is pinned against DNS rebinding.
+  is the old bypass (the legacy `p_no_proxy=1` still maps to it). With *Auto*, an
+  internal server the proxy does not deliver is asked directly.
+- **SSRF-guarded** — loopback, link-local, multicast and reserved addresses
+  always refused. Internal hosts are reached unless `LOCAL_NETWORK` is set; then
+  only those it covers. Ranges named in `PRIVATE_NETWORK` always need an entry
+  there. The vetted IP is pinned against DNS rebinding.
 - Read-only: no private keys are involved.
 
 ---
@@ -601,8 +611,9 @@ Three boxes: **Decode key**, **Generate a new key**, **Convert an existing key**
   whether the passphrase was missing or wrong. Several pasted public keys are
   each decoded into their own box.
 - **Key-strength rating** — good / legacy / weak with the symmetric-equivalent
-  security bits (NIST SP 800-57); an RSA key carries a note about the deprecated
-  SHA-1 `ssh-rsa` signature algorithm.
+  security bits (NIST SP 800-57) and the NIST date of the key type; elliptic curves
+  below 384 bits (Ed25519, P-256) are legacy. An RSA key carries a note about the
+  deprecated SHA-1 `ssh-rsa` signature algorithm.
 - **FIDO / security keys** — `sk-ssh-ed25519@openssh.com` and
   `sk-ecdsa-sha2-nistp256@openssh.com` keys are labelled *-SK (FIDO)*, rated by
   the underlying curve, and show the **FIDO application** string; an unencrypted
@@ -645,7 +656,7 @@ Three boxes: **Decode key**, **Generate a new key**, **Convert an existing key**
   version with its host-key type and size; a dual-stack `SSH-1.99` host is shown
   as separate SSHv2 and SSHv1 sections. SSHv1 is always rated weak.
 - **Grouped security notes** — the offered algorithms grouped by the weakness
-  they share (NIST P-curves, SHA-1, Triple-DES, CBC mode, RC4, MD5 MACs,
+  they share (256-bit elliptic curves, SHA-1, Triple-DES, CBC mode, RC4, MD5 MACs,
   encrypt-and-MAC, the 1024-bit Diffie-Hellman group), each with a description,
   the affected algorithms, a fix and references. Advisory; the result stays
   driven by the per-algorithm ratings.
@@ -740,8 +751,11 @@ expires after `CONV_BUNDLE_TTL`.)*
   expire. Works without JavaScript.
 - **PDF report** *(opt-in "Generate PDF report"; needs `PDF::API2`)* — the whole
   result as one PDF, on the **decode**, **PFX**, **JKS** and **live-server** pages:
-  every certificate in the chain in full, the certification path, the trust table,
-  revocation, private keys and the key/request match (the PFX/JKS reports note the
+  every certificate in the chain in full, the certification path, the Overall
+  assessment, the trust table with its notes, the RFC 5280 path checks, the CRL and
+  OCSP results with their reasons, SCT and CT policy results, signing requests,
+  private keys and the key/request match; cover, path and assessment for each
+  server certificate in the input (the PFX/JKS reports note the
   source container; the live-server report adds the Server box and the protocols &
   ciphers inventory with Mozilla ratings). Built from the same model the page
   renders (so it never disagrees), base-14 fonts (no font files), no private-key

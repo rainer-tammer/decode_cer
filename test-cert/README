@@ -22,11 +22,11 @@ Paste or upload a file into Decode PEM / DER.
   File: leaf.pem
   Shows: Leaf certificate www.acme.com, issued by the test CA, valid until
 	 2028-01-29. Without trust stores (a fresh installation before the first
-	 primer run) it shows one expected warning: its 397 days exceed the CA/B
-	 Forum maximum for certificates issued after 2026-03-15. With trust
-	 stores the test CA is found in none of them, so the certificate counts
-	 as internal and the page says that the validity-period check was
-	 skipped
+	 primer run) it shows one expected warning: its 398 days (counted as the
+	 Baseline Requirements do, both ends included) exceed the CA/B Forum
+	 maximum for certificates issued after 2026-03-15. With trust stores the
+	 test CA is found in none of them, so the certificate counts as internal
+	 and the page says that the validity-period check was skipped
 
   File: ca.pem
   Shows: The test CA Acme Test Root CA (self-signed, valid until 2036)
@@ -156,14 +156,14 @@ Keys (keys/, paste or upload into the key field):
 
   File: alice.asc
   Shows: Ed25519 + Cv25519 + signing subkey with back-signature, certified by
-	 Bob – GOOD
+	 Bob – LEGACY (elliptic curves below 384 bits, deprecated by NIST)
 
   File: bob.asc
   Shows: RSA 3072, no expiry
 
   File: carol.asc
-  Shows: ECDSA / ECDH NIST P-256, expires 2027-12-28 – signer of the signature
-	 samples
+  Shows: ECDSA / ECDH NIST P-256, expires 2027-12-28 – LEGACY for the same
+	 reason; signer of the signature samples
 
   File: legacy.asc
   Shows: A key as GnuPG 1.x made them around 2000: DSA 1024, SHA-1, CAST5 / 3DES

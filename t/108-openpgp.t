@@ -34,10 +34,12 @@ my @subs = $src =~ /^sub (_?pgp_\w+)/mg;
 ok( scalar(@subs) > 40, 'found the OpenPGP subs in decode_cer.mpl (' . scalar(@subs) . ')' );
 main::load_decls(
     ( map { "%$_" } qw(PGP_PK_ALGO PGP_HASH PGP_HASH_BITS PGP_SYM PGP_COMP PGP_AEAD PGP_CURVE PGP_SIGTYPE PGP_TAG PGP_KNOWN_SUB) ),
-    '$PGP_MAX_PACKETS', '$PGP_MAX_KEY_COUNT', '$PGP_MAX_SIGS',
+    '$PGP_MAX_PACKETS', '$PGP_MAX_KEY_COUNT', '$PGP_MAX_SIGS', '$NIST_TIMELINE_REF', 'sub _nist_key_status',
     'sub esc', 'sub row', 'sub row_text', 'sub row_copy', 'sub _tier_class', 'sub _issue_notes_section',
     ( map { "sub $_" } grep { $_ ne 'pgp_decode_page' && $_ ne '_form_pgp' } @subs ), 'sub _looks_like_pgp',
 );
+
+main::load_decls( main::pdf_decls() );
 
 ok( _pgp_have(), '_pgp_have: on with ENABLE_OPENPGP and CryptX' );
 {
@@ -98,7 +100,13 @@ for my $f ( sort keys %FP )
     my ($u) = @{ $k->{uids} };
     is( scalar @{ $u->{third} || [] }, 1, 'alice: one certification by another key, kept apart' );
     my ( $w, $l ) = _pgp_assessment($k);
-    is( $l, 'GOOD', 'alice: assessed GOOD' );
+    is( $l, 'LEGACY - plan to replace this key', 'alice: Ed25519 / Cv25519, deprecated by NIST: assessed LEGACY' );
+    my ($note) = grep { $_->{title} =~ /^Legacy/ } _pgp_issues($k);
+    like( $note->{desc}, qr/^NIST deprecated elliptic curves below 384 bits on 2026-12-30 and disallows them for new signatures and key agreement after 2027/,
+          '... the note names NIST and the dates' );
+    unlike( $note->{desc}, qr/112-bit/, '... and does not call a 128-bit key a 112-bit one' );
+    is( $note->{refs}[0][1], 'https://csrc.nist.gov/projects/crypto-transitions/timelines', '... with the timelines as the first reference' );
+    is( $note->{sol}, 'Use NIST P-384 (or RSA 3072-bit and more) when the key is next replaced.', '... and P-384 or RSA as the way out' );
     my ($kb) = one('alice.gpg');
     is( fp($kb), $FP{'alice.asc'}, 'binary .gpg input gives the same key as the armoured one' );
 }
@@ -111,10 +119,14 @@ for my $f ( sort keys %FP )
 {
     my ($k) = one('carol.asc');
     is( _pgp_alg_short( $k->{primary} ), 'ECDSA NIST P-256', 'carol: ECDSA NIST P-256' );
+    is_deeply( [ _pgp_key_rating( $k->{primary} ) ], [ 'legacy', 128, 'deprecated, disallowed after 2027 (NIST)' ], 'carol: P-256 is legacy, with the NIST date' );
 }
 {
     my ($k) = one('dave.asc');
     is( _pgp_alg_short( $k->{primary} ), 'ECDSA brainpoolP384r1', 'dave: ECDSA brainpoolP384r1' );
+    is( ( _pgp_key_rating( $k->{primary} ) )[0], 'good', 'dave: a 384-bit curve stays good' );
+    my $i = join ' ', map { "$_->{sol} $_->{desc}" } map { _pgp_issues( ( one($_) )[0] ) } qw(alice.asc bob.asc carol.asc dave.asc erin.asc grace.asc legacy.asc);
+    unlike( $i, qr/(?:Create|Use|move to)[^.]*25519/, 'no note recommends a 25519 key' );
 }
 {
     my ($k) = one('erin.asc');
@@ -258,7 +270,7 @@ ok( !_looks_like_pgp("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE---
     is( join( '', map { qq{<div class="cv-dim">$_</div>} } @lines ), $box, 'assessment: nothing stands between the lines' );
     ok( !( grep { !/^&middot; / } @lines ), 'assessment: every line starts with a middle dot' );
     ok( !( grep { /&middot;.*&middot;/ } @lines ), 'assessment: one verdict per line, no second middle dot' );
-    like( $lines[0], qr{^&middot; Primary key <span class="tier-good">good</span> \(Ed25519\)$}, 'assessment: first line is the primary key' );
+    like( $lines[0], qr{^&middot; Primary key <span class="tier-legacy">legacy</span> \(Ed25519\)$}, 'assessment: first line is the primary key' );
     like( $lines[-1], qr{^&middot; Status <span class="[^"]+">valid</span> \(expires \d{4}-\d\d-\d\d\)$}, 'assessment: last line is the status' );
 
     # the PDF report prints the same verdicts, one per line, as label, verdict
@@ -266,7 +278,7 @@ ok( !_looks_like_pgp("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE---
     my ( undef, undef, $dims ) = _pgp_assessment($k);
     my @pp = _pgp_dim_parts($dims);
     is( scalar @pp, 6, 'pdf: the same six verdicts' );
-    is_deeply( $pp[0], [ 'Primary key: ', 'good', ' (Ed25519)', 'ok' ], 'pdf: label, verdict word, detail and state' );
+    is_deeply( $pp[0], [ 'Primary key: ', 'legacy', ' (Ed25519)', 'warn' ], 'pdf: label, verdict word, detail and state' );
     is( join( '', @{ $pp[-1] }[ 0, 1 ] ), 'Status: valid', 'pdf: the status line' );
     is( $pp[-1][3], 'ok', 'pdf: a valid status is green' );
     is_deeply( [ map { $_->[3] } _pgp_dim_parts( [ [ 'Primary key', 'good', 'x' ], [ 'Primary key', 'legacy', 'x' ], [ 'Primary key', 'weak', 'x' ],

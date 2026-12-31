@@ -34,6 +34,7 @@ main::load_decls(
     'sub esc', 'sub row', 'sub row_text', 'sub row_copy', 'sub _tlv', 'sub _der_oid', 'sub _der_len', 'sub _fp',
     'sub _der_items', 'sub _int_hex', 'sub _hex_bits', 'sub _curve_names', 'sub _spki_info', 'sub _pkcs1_pub_to_spki',
     'sub extract_pubkey_blocks', 'sub _pubkey_block_spki', 'sub _pubkey_warnings', 'sub _warn_lines', 'sub _pubkey_headline',
+    'sub _nist_key_status', 'sub _nist_row',
     'sub decode_pubkey', 'sub _cert_aux_parse', 'sub _aux_purposes', 'sub _cert_aux_rows', 'sub extract_blocks',
     'sub extract_param_blocks', 'sub _dh_safe_prime_check', 'sub decode_dhparams', 'sub decode_ecparams', 'sub _ec_size_warning',
     'sub extract_ocsp_blocks', 'sub _der_time', 'sub _ocsp_exts', 'sub _ocsp_resp_parse', 'sub _is_ocsp_resp_der',
@@ -285,6 +286,18 @@ SKIP: {
     is( _der_kind( pemder( slurp('ec-p256.pem') ) ), 'EC PARAMETERS', 'DER: EC named-curve parameters' );
     ok( !defined _der_kind( pemder( slurp('leaf.pem') ) ), 'DER: a certificate is left to openssl' );
     ok( !defined _der_kind("-----BEGIN CERTIFICATE-----\n"), 'text: not DER' );
+}
+
+#--- where a private key comes from ----------------------------------------------
+# "Stored encrypted" is about a pasted PEM key. A key out of a PFX or a keystore
+# reached decode_key() unpacked and read "no", although the file protects it.
+{
+    my $k = Crypt::PK::RSA->new; $k->generate_key( 256, 65537 );
+    my $pem = $k->export_key_pem('private');
+    like( decode_key( $pem, 'RSA PRIVATE KEY', 1, undef ), qr{<th>Stored encrypted</th><td><span class="st-success">no</span>}, 'pasted key: "Stored encrypted"' );
+    my $h = decode_key( $pem, 'RSA PRIVATE KEY', 1, undef, 'the PKCS#12 / PFX file' );
+    like( $h, qr{<th>Source</th><td[^>]*>.*?the PKCS#12 / PFX file}, 'key out of a PFX: its source' );
+    unlike( $h, qr/Stored encrypted/, '... and no statement about encryption' );
 }
 
 done_testing();

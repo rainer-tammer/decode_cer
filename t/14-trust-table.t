@@ -10,7 +10,8 @@ use Test::More;
 use FindBin ();
 require "$FindBin::Bin/testlib.pl";
 
-main::load_decls( 'sub trust_section' );
+main::load_decls( 'sub trust_section', 'sub _html_plain', '%EKU_NAME', '%STD_EKU_PURPOSE', '$SERVERAUTH_ONLY_FROM',
+    map { "sub $_" } qw(_eku_extras _eku_short _eku_label _eku_desc _and_list _eku_private_use _p256_ca_name _validity_days) );
 
 # --- stubs for everything trust_section calls -------------------------------
 no warnings 'redefine', 'once';
@@ -33,17 +34,13 @@ our ( $stub_validity, $stub_info ) = ( '', { msg => '', active => 0, stores => {
 *main::trust_store_ders = sub { [ $_[0] ] };          # marker = the store path
 *main::chain_validity   = sub { $stub_validity };
 *main::chain_distrust_info = sub { $stub_info };
-our $stub_mpnote = '';
-*main::_multipurpose_eku_note = sub { $stub_mpnote };
-# Dual-use-EKU note stubs. Default EKU set is empty, so the note stays off for
-# every other test; block 12 overrides $stub_eku to exercise it. _ymd and
-# $CLIENTAUTH_SUNSET are package-level in the tool (not grabbed by load_decls),
-# so provide them here.
+*main::_ec_curve_info = sub { return () };            # no CA key on P-256 here
+# EKU stubs. The default EKU set is empty, so the EKU caution stays off for every
+# other test; block 12 overrides $stub_eku to exercise it.
 our $stub_eku = {};
 *main::_cert_eku_set = sub { $stub_eku };
 *main::_ymd = sub { my @t = gmtime( $_[0] // 0 );
                     sprintf '%04d-%02d-%02d', $t[5]+1900, $t[4]+1, $t[3]; };
-our $CLIENTAUTH_SUNSET = '2027-03-15';
 # Over-length validity check: return no cap so it adds no note (block 12's leaves
 # carry dates, which the default @meta did not, so this branch now runs).
 *main::validity_cap_for = sub { ( undef, undef ) };
@@ -92,7 +89,7 @@ like( $html, qr{<li><span class="st-failed">REJECTED</span> &mdash; a signature 
 like( $html, qr{CA capability \(<code>basicConstraints cA:TRUE</code> with <code>keyCertSign</code>\)},
       'closing note states CA capability precisely' );
 unlike( $html, qr/CA key usage/, 'the looser "CA key usage" wording is gone' );
-like( $html, qr/The certificate-policy tree is not processed \(the panel only reports the policies\) and CT logging is not enforced/,
+like( $html, qr/Certificate policies are evaluated and reported but never reject a chain, and CT logging is not enforced/,
       'closing note keeps the policy / CT caveat' );
 like( $html, qr/for RFC 5280 name constraints, path length, CA capability .{0,90} and critical extensions, and for Extended Key Usage nesting/s,
       'closing note names every check of the path validation panel' );
@@ -168,17 +165,18 @@ like( $html, qr{every row shows <span class="st-failed">EXPIRED</span> or <span 
       'duplicated leaf collapses to exactly one trust table' );
 }
 
-# --- 8. the multi-purpose / single-purpose-root advisory renders when present -
+# --- 7b. two server certificates -> two tables, and the PDF report gets both ----
 {
-  local $stub_mpnote = 'This certificate is multi-purpose (serverAuth plus Intel AMT).';
-  my $h = main::trust_section( \@meta );
-  like( $h, qr/This certificate is multi-purpose/,
-        'the multi-purpose EKU advisory is rendered in the trust notes' );
-}
-{
-  local $stub_mpnote = '';
-  my $h = main::trust_section( \@meta );
-  unlike( $h, qr/multi-purpose/, 'no advisory rendered when the note is empty' );
+  our @PDF_LEAVES = ();
+  my @two = (
+    { der=>'LEAF', cn=>'a.example.com', selfsigned=>0, subject=>'CN=a.example.com', issuer=>'CN=Inter CA' },
+    { der=>'LEAF2', cn=>'b.example.com', selfsigned=>0, subject=>'CN=b.example.com', issuer=>'CN=Inter CA' },
+  );
+  my $h = main::trust_section( \@two );
+  is( scalar( () = $h =~ /<th>Trust store<\/th>/g ), 2, 'two server certificates: two trust tables' );
+  is_deeply( [ map { $_->{cn} } @PDF_LEAVES ], [ 'a.example.com', 'b.example.com' ],
+      'PDF: the results of each server certificate, not only of the last one' );
+  is( scalar( grep { @{ $_->{trust} } == 3 } @PDF_LEAVES ), 2, 'PDF: ... each with its own trust rows' );
 }
 
 # --- 9. cross-sign: distrust is judged on each store's OWN path, not the union -
@@ -268,50 +266,81 @@ sub _verdict_of {
             'no fork advisory when every path ends at the same (single) distrusted root' );
 }
 
-# --- 12. dual-use EKU (serverAuth + clientAuth) on a publicly-anchored leaf -----
-# clientAuth is being removed from public TLS server certs (CA/B Forum SC-081 /
-# Chrome Root Program). The note fires only when the leaf carries BOTH EKUs AND is
-# publicly anchored; its wording is date-aware against $CLIENTAUTH_SUNSET.
+# --- 12. more than serverAuth on a publicly-anchored leaf -----------------------
+# Chrome Root Program Policy: from $SERVERAUTH_ONLY_FROM on a public TLS
+# certificate may carry serverAuth only. The caution is for a leaf issued from
+# that day on; for one issued before, trust_section hands the purposes to the
+# Outlook of the Overall assessment (t/87).
 use Time::Local qw(timegm);
-my $SA = '1.3.6.1.5.5.7.3.1';   # serverAuth
-my $CA_EKU = '1.3.6.1.5.5.7.3.2';   # clientAuth
-my $before_sunset = timegm( 0,0,0, 1, 0, 2024 );   # 2024-01-01
-my $after_sunset  = timegm( 0,0,0, 1, 5, 2027 );   # 2027-06-01
+our %REQ_LEAF_VERDICTS;
+my $SA  = '1.3.6.1.5.5.7.3.1';          # serverAuth
+my $CLA = '1.3.6.1.5.5.7.3.2';          # clientAuth
+my $AMT = '2.16.840.1.113741.1.2.3';    # Intel AMT
+my $before = timegm( 0, 0, 0, 1, 0, 2024 );   # 2024-01-01
+my $after  = timegm( 0, 0, 0, 1, 5, 2027 );   # 2027-06-01
+sub _dated { return ( { der => 'LEAF', cn => 'www.example.com', selfsigned => 0, subject => 'CN=www.example.com', issuer => 'CN=Issuing CA',
+                        not_before => $_[0], not_after => $_[0] + 86400 } ) }
 {
-    local $stub_eku = { $SA => 1, $CA_EKU => 1 };
-    my @m = ( { der=>'LEAF', cn=>'www.example.com', selfsigned=>0,
-                subject=>'CN=www.example.com', issuer=>'CN=Issuing CA',
-                not_before=>$after_sunset, not_after=>$after_sunset+86400 } );
-    my $h = main::trust_section( \@m );
-    like( $h, qr/Dual-use EKU/, 'dual-use note fires for serverAuth+clientAuth, public anchor' );
-    like( $h, qr/issued on or after 2027-03-15.*Chrome rejects/s,
-          'post-sunset leaf: present-tense "Chrome rejects" wording' );
+    local $stub_eku = { $SA => 1, $CLA => 1 };
+    my $h = main::trust_section( [ _dated($after) ] );
+    like( $h, qr{<div class="conv-caution">&#9888; EKU: this certificate asserts clientAuth besides serverAuth and was issued on or after 2027-03-15\.},
+          'issued after the start date: a caution' );
+    like( $h, qr/the Chrome Root Program Policy \(section 1\.3\.2\) allows only serverAuth/, '... with its source' );
+    unlike( $h, qr/SC-081|Chrome rejects/, '... and neither SC-081 nor "Chrome rejects"' );
+    like( $h, qr/Reissue it with serverAuth only\. For mutual TLS, use a CA outside the browser root programs\./, '... and what to do' );
 }
 {
-    local $stub_eku = { $SA => 1, $CA_EKU => 1 };
-    my @m = ( { der=>'LEAF', cn=>'www.example.com', selfsigned=>0,
-                subject=>'CN=www.example.com', issuer=>'CN=Issuing CA',
-                not_before=>$before_sunset, not_after=>$before_sunset+86400 } );
-    my $h = main::trust_section( \@m );
-    like( $h, qr/Dual-use EKU/, 'dual-use note fires for a pre-sunset dual-use leaf too' );
-    like( $h, qr/future reissue will drop clientAuth/,
-          'pre-sunset leaf: forward-looking "future reissue" wording' );
-    unlike( $h, qr/Chrome rejects one that still/,
-            'pre-sunset leaf does NOT claim Chrome rejects it today' );
+    local $stub_eku = { $SA => 1, $AMT => 1 };
+    like( main::trust_section( [ _dated($after) ] ), qr/asserts Intel AMT Remote Configuration \(ACM\) besides serverAuth.*For Intel AMT, use a CA/s,
+          'a vendor purpose without clientAuth breaks the rule as well' );
 }
 {
-    local $stub_eku = { $SA => 1 };   # serverAuth only -> compliant
-    my $h = main::trust_section( \@meta );
-    unlike( $h, qr/Dual-use EKU/, 'no dual-use note for a serverAuth-only leaf' );
+    local $stub_eku = { $SA => 1, $CLA => 1 };
+    my $h = main::trust_section( [ _dated($before) ] );
+    unlike( $h, qr/EKU: this certificate/, 'issued before the start date: no caution' );
+    is_deeply( $REQ_LEAF_VERDICTS{LEAF}{outlook}{extra}, [$CLA], '... the Outlook gets the purpose' );
 }
 {
-    # Dual-use EKU but NOT publicly anchored -> legitimate (e.g. internal mTLS).
+    local $stub_eku = { $SA => 1 };
+    unlike( main::trust_section( [ _dated($after) ] ), qr/EKU: this certificate/, 'serverAuth only: no caution' );
+}
+{
+    # not publicly anchored -> clientAuth is in order (internal mTLS)
     no warnings 'redefine';
-    local $stub_eku = { $SA => 1, $CA_EKU => 1 };
+    local $stub_eku = { $SA => 1, $CLA => 1 };
     local *main::verify_trust_store = sub { return ( 0, [] ) };   # no store reached
+    delete $REQ_LEAF_VERDICTS{LEAF};
+    unlike( main::trust_section( [ _dated($after) ] ), qr/EKU: this certificate/, 'not publicly anchored: no caution' );
+    ok( !$REQ_LEAF_VERDICTS{LEAF}{outlook}, '... and no Outlook' );
+}
+{
+    # Chrome does not trust the chain, another store does: Chrome's rule does not apply
+    no warnings 'redefine';
+    local $stub_eku = { $SA => 1, $CLA => 1 };
+    local *main::verify_trust_store = sub { return $_[2][0] eq 'm' ? ( 1, ['LEAF'] ) : ( 0, [] ) };
+    unlike( main::trust_section( [ _dated($after) ] ), qr/EKU: this certificate/, 'only Mozilla trusts the chain: no caution' );
+    is( $REQ_LEAF_VERDICTS{LEAF}{outlook}{chrome}, 0, '... and the Outlook knows that Chrome does not trust it' );
+}
+
+# --- 12b. the browser-distrust note is red only when it applies -------------------
+{
+    local $stub_info = { msg => '"USERTrust RSA" has a date ahead', active => 0, stores => {} };
+    our @PDF_TRUST_NOTES;
     my $h = main::trust_section( \@meta );
-    unlike( $h, qr/Dual-use EKU/,
-            'no dual-use note when the leaf is not publicly anchored (internal mTLS is fine)' );
+    like( $h, qr{<div class="rev-detail distrust-info">&#9432; Browser distrust: "USERTrust RSA" has a date ahead\.</div>}, 'the date does not concern the certificate yet: information' );
+    unlike( $h, qr{conv-caution">Browser distrust}, '... not red' );
+    is( $PDF_TRUST_NOTES[0][1], 'info', '... and the same in the PDF' );
+}
+{
+    # Mozilla's path runs to the old root, Chrome's own to a good one; the date
+    # (SCTNotAfter) is a matter of Chrome alone
+    no warnings 'redefine';
+    local *main::verify_trust_store = sub { return ( 1, [ 'LEAF', $_[2][0] eq 'c' ? 'R46' : 'USERTRUST' ] ) };
+    local *main::chain_distrust_info = sub {
+        return ( grep { $_ eq 'USERTRUST' } @{ $_[0] } )
+            ? { active => 1, label => 'DISTRUSTED (Chrome)', stores => { chrome => 1 }, msg => 'USERTrust RSA' } : { active => 0, stores => {}, msg => '' } };
+    my $h = main::trust_section( \@meta );
+    like( $h, qr{distrust-info">&#9432; Browser distrust: USERTrust RSA}, 'Chrome ends at a good root: information' );
 }
 
 # --- 13. a cross-certificate in the input: where each store really ends --------
@@ -332,7 +361,6 @@ our ( @PDF_TRUST_NOTES, @PDF_TRUST_ROWS );
         return { active => 0, stores => {}, msg => '' };
     };
     local *main::chain_distrust_info    = $legacy;
-    local *main::_multipurpose_eku_note = sub { length( $_[1]{msg} // '' ) ? 'multi-purpose at a distrusted root' : '' };
     # the store's own root is its path marker ('m', 'c'); it has the key of R46X
     local *main::cert_is_ca = sub { ( $_[0] // '' ) ne 'LEAF' };      # every marker but the leaf is a CA
     local *main::_cn_of_der = sub { $_[0] =~ /^(?:m|c|ms|R46X)$/ ? 'R46' : $_[0] };
@@ -354,7 +382,6 @@ our ( @PDF_TRUST_NOTES, @PDF_TRUST_ROWS );
         or diag( ( $h =~ m{(<th>Chrome Root Store</th>.{0,300})}s )[0] );
     unlike( $h, qr{<th>Microsoft \(CCADB\)</th><td><span[^>]*>UNTRUSTED</span><br>}, 'a store without an anchor has no such line' );
     unlike( $h, qr/Browser distrust/,    'no red "Browser distrust" note from a store that reached no anchor' );
-    unlike( $h, qr/multi-purpose at a distrusted root/, 'no multi-purpose-at-a-distrusted-root note either' );
     unlike( $h, qr/more than one trust path/, 'no fork advisory: the trusting stores end at one root' );
     like( $h, qr{<div class="conv-caution conv-caution--warn"><strong>&#9888; The input contains a cross-certificate\. Browsers ignore it and the chain above it\.</strong><ul>},
           'an amber caution with a headline that says what browsers do' );
@@ -403,7 +430,7 @@ our ( @PDF_TRUST_NOTES, @PDF_TRUST_ROWS );
 # trust_section now asks the CA certificates between the leaf and each store's
 # anchor too, records the result for the model and explains it under the table.
 main::load_decls('sub _path_ca_revocation');
-our ( %REQ_LEAF_VERDICTS, $OCSP_PRIME_WANTED, $OCSP_TIME, %OCSP_ASKED );
+our ( $OCSP_PRIME_WANTED, $OCSP_TIME, %OCSP_ASKED );
 {
     no warnings 'redefine';
     local *main::_combine_revocation = sub { my %a = @_; return $a{crl} // 'unchecked' };

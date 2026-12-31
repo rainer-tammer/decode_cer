@@ -4,7 +4,7 @@
 #                                                                              #
 # A plain podman wrapper for hosts that don't use Quadlet, and the ExecStart/  #
 # ExecStop backing the decode_cer.service systemd unit. Portable across        #
-# SELinux hosts (Rocky/RHEL) get :Z on volumes; AppArmor (SLES) do not.        #
+# SELinux hosts (Rocky/RHEL) get a volume label; AppArmor (SLES) do not.       #
 #                                                                              #
 #   decode_cer-ctl.sh start      run detached (auto-restart)                   #
 #   decode_cer-ctl.sh run-fg     run in the foreground (used by systemd)       #
@@ -42,11 +42,12 @@ ENV_FILE="${ENV_FILE:-/etc/decode_cer/decode_cer.env}"
 
 [ -f "$ENV_FILE" ] && . "$ENV_FILE"
 
-# SELinux hosts need the :Z relabel on bind mounts; AppArmor hosts (SLES) don't.
+# SELinux hosts need a label on the mounts; AppArmor hosts (SLES) don't. Shared
+# (z) for what a second container mounts too (the prime and ssh-audit units),
+# private (Z) for the TLS key. Several options of one mount: comma-separated.
+RW="" RO=":ro" RO_OWN=":ro"
 if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
-    Z=":Z"
-else
-    Z=""
+    RW=":z" RO=":ro,z" RO_OWN=":ro,Z"
 fi
 
 run() {
@@ -69,10 +70,10 @@ run() {
         -e PRIME_ARGS="$PRIME_ARGS" \
         -e CERTCACHE_SMTP_PASSWORD="$CERTCACHE_SMTP_PASSWORD" \
         -p "${HOST_PORT}:8443" \
-        -v "${CACHE_VOL}:/www/certcache${Z}" \
-        -v "${CFG}:/etc/decode_cer.cfg:ro${Z}" \
-        -v "${TLS_DIR}:/etc/decode_cer/tls:ro${Z}" \
-        -v "${TRUST_DIR}:/etc/decode_cer/customer-trusted-ca.d:ro${Z}" \
+        -v "${CACHE_VOL}:/www/certcache${RW}" \
+        -v "${CFG}:/etc/decode_cer.cfg${RO}" \
+        -v "${TLS_DIR}:/etc/decode_cer/tls${RO_OWN}" \
+        -v "${TRUST_DIR}:/etc/decode_cer/customer-trusted-ca.d${RO}" \
         "$IMAGE"
 }
 

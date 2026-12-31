@@ -2,10 +2,11 @@
 # t/91-ct-policy.t - ct_policy_verdict(): the Chrome-style Certificate
 # Transparency compliance check. Enough qualified SCTs from DISTINCT log
 # operators for the certificate's lifetime (<=180 days needs 2, longer needs 3),
-# ignoring retired / rejected / signature-invalid SCTs. Returns compliant,
-# noncompliant (naming the shortfall - count or operator diversity), or
-# indeterminate when the SCTs are not checkable, the CT log list is not primed,
-# operator data is absent, or there are no embedded SCTs.
+# ignoring rejected / signature-invalid SCTs. An SCT of a log that was retired
+# after it was issued counts, as in Chrome, next to one from a log accepted today.
+# Returns compliant, noncompliant (naming the shortfall - count or operator
+# diversity), or indeterminate when the SCTs are not checkable, the CT log list is
+# not primed or lacks a date or an operator, or there are no embedded SCTs.
 #
 use strict;
 use warnings;
@@ -145,6 +146,72 @@ my ($E,$F) = ('e' x 64,'f' x 64);
   my $v = ct_policy_verdict( [ res([$A,'valid'],[$B,'valid'],[$F,'valid']) ], 90 );
   is( $v->{verdict}, 'compliant',
       'compliant: 2 distinct operators proven despite one log lacking operator metadata' );
+}
+
+# --- retired logs, as Chrome counts them (chrome_ct_policy_enforcer.cc) ------
+# A certificate of more than 180 days with SCTs of the logs A, B and R; R is
+# retired. The times are seconds, an SCT carries milliseconds.
+{
+  my $day  = 86400;
+  my $now  = time;
+  my $sct  = $now - 100 * $day;                       # logged 100 days ago
+  my $logs = sub { my ( $end, %o ) = @_; return {
+    $A => { state => 'usable',  operator => 'Google' },     $B => { state => 'usable', operator => 'Cloudflare' },
+    $R => { state => 'retired', operator => 'Sectigo', retired => $end }, %o } };
+  my $r3   = sub { my %at = @_; return [ map { { e => { log_id_hex => $_, timestamp => 1000 * ( $at{$_} // $sct ) }, v => 'valid' } } $A, $B, $R ] };
+
+  local $STUB_LOGS = $logs->( $now - 10 * $day );
+  my $v = ct_policy_verdict( $r3->(), 199 );
+  is( $v->{verdict}, 'compliant', 'the log was retired after the SCT was issued: it counts, 3 of 3' );
+  like( $v->{detail}, qr/1 SCT from a log that was retired later, counted/, '  detail says so' );
+
+  $STUB_LOGS = $logs->( $now - 200 * $day );
+  $v = ct_policy_verdict( $r3->(), 199 );
+  is( $v->{verdict}, 'noncompliant', 'the log was retired before the SCT was issued: it does not count' );
+  like( $v->{detail}, qr/1 SCT from a retired\/rejected log, not counted/, '  detail says so' );
+
+  # the SCT itself is old enough, but the certificate (earliest SCT of a log accepted today) is not
+  $STUB_LOGS = $logs->( $now - 150 * $day );
+  $v = ct_policy_verdict( $r3->( $R => $now - 160 * $day ), 199 );
+  is( $v->{verdict}, 'noncompliant', 'the certificate is younger than the retirement: the older SCT does not count' );
+
+  $STUB_LOGS = $logs->(undef);
+  $v = ct_policy_verdict( $r3->(), 199 );
+  is( $v->{verdict}, 'indeterminate', 'no retirement date in the list (written by an older primer): indeterminate, no false alarm' );
+  like( $v->{detail}, qr/re-run prime_trust\.pl for the retirement dates/, '  detail says what to do' );
+  is( ct_policy_verdict( $r3->(), 180 )->{verdict}, 'compliant', '... and compliant where the other two are enough' );
+
+  $STUB_LOGS = $logs->( $now + 30 * $day );
+  is( ct_policy_verdict( $r3->(), 199 )->{verdict}, 'compliant', 'a retirement that is still ahead: the log counts as accepted' );
+
+  # no SCT of a log accepted today: not compliant, however many retired ones there are
+  $STUB_LOGS = $logs->( $now - 10 * $day, map { $_ => { state => 'retired', operator => "op$_", retired => $now - 10 * $day } } $A, $B );
+  is( ct_policy_verdict( $r3->(), 90 )->{verdict}, 'noncompliant', 'three retired logs and none accepted today: not compliant' );
+
+  # rejected and pending logs
+  $STUB_LOGS = $logs->( undef, $R => { state => 'rejected', operator => 'Sectigo' } );
+  is( ct_policy_verdict( $r3->(), 199 )->{verdict}, 'noncompliant', 'a rejected log never counts' );
+  $STUB_LOGS = $logs->( undef, $R => { state => 'pending', operator => 'Sectigo' } );
+  is( ct_policy_verdict( $r3->(), 199 )->{verdict}, 'indeterminate', 'a pending log may have been accepted since: indeterminate' );
+
+  # an unverified SCT next to a retired log: the issue date is not known, so nothing is decided
+  $STUB_LOGS = $logs->( $now - 10 * $day );
+  my $r = $r3->(); $_->{v} = 'noissuer' for @$r[ 0, 1 ];
+  $v = ct_policy_verdict( $r, 199 );
+  is( $v->{verdict}, 'indeterminate', 'the SCTs of the accepted logs could not be verified: indeterminate' );
+  like( $v->{detail}, qr/1 SCT from a retired log, not decidable here/, '  detail names the retired one' );
+
+  # one operator proven, another SCT could not be verified: it may be the second operator
+  $STUB_LOGS = \%logs_div;
+  is( ct_policy_verdict( [ res( [ $A, 'valid' ], [ $C, 'valid' ], [ $B, 'noissuer' ] ) ], 90 )->{verdict}, 'indeterminate',
+      'diversity is not denied while an SCT is unverified' );
+}
+# --- the limit is exactly 180 days --------------------------------------------
+{
+  local $STUB_LOGS = \%logs_div;
+  my $two = [ res( [ $A, 'valid' ], [ $B, 'valid' ] ) ];
+  is( ct_policy_verdict( $two, 180 )->{need}, 2, 'exactly 180 days: 2 SCTs' );
+  is( ct_policy_verdict( $two, 180 + 1 / 86400 )->{need}, 3, 'one second more: 3 SCTs' );
 }
 
 done_testing();

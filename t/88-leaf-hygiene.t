@@ -63,8 +63,8 @@ like( $src, qr/unless \$san && grep \{ \/\^\(\?:dNSName\|iPAddress\)=\/i \} \@\$
 # insufficient SCTs vs Chrome CT count policy
 like( $src, qr/Chrome's CT policy expects \$need for a/,
       'insufficient-SCT warning references the Chrome CT count policy' );
-like( $src, qr/my \$need = \( \$life <= 180 \) \? 2 : 3;/,
-      'CT count threshold is 2 for <=180 days, else 3' );
+like( $src, qr/my \$need = \( \$na - \$nb \) <= 180 \* 86400 \? 2 : 3;/,
+      'CT count threshold is 2 up to exactly 180 days, else 3' );
 like( $src, qr/if \$nsct >= 1 && \$nsct < \$need;/,
       'insufficient-SCT only fires for a CT-logged cert below the threshold (internal certs with 0 excluded)' );
 

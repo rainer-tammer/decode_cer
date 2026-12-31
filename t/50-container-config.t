@@ -7,6 +7,7 @@ use warnings;
 use Test::More;
 require "$FindBin::Bin/testlib.pl";    # an "uninitialized value" warning fails this file
 use FindBin ();
+use File::Temp ();
 
 my $dir = "$FindBin::Bin/..";
 sub slurp { my $p = shift; open my $f, '<', $p or return undef; local $/; <$f> }
@@ -343,10 +344,51 @@ SKIP: {
     for my $u (qw(decode_cer.container decode_cer-prime.container))
     {
         my $c = slurp("$dir/container/$u");
-        like( $c, qr{^Volume=\Q$target\E:\Q$target\E:ro,[zZ]$}m, "$u mounts the customer store, read-only" );
+        like( $c, qr{^Volume=\Q$target\E:\Q$target\E:ro,z$}m, "$u mounts the customer store, read-only" );
     }
-    my $p = slurp("$dir/container/decode_cer-prime.container");
-    like( $p, qr{:\Q$target\E:ro,z$}m, '... the prime unit with the shared label (z), so the web container keeps its access' );
+}
+
+#--- SELinux labels: shared for what more than one container mounts ----------------
+# With :Z Podman labels the files for the container that started last; the web
+# container would lose the cache and the configuration as soon as the prime
+# unit ran. Only a mount no other unit has may be private.
+{
+    my ( %by, %opt );
+    for my $u (qw(decode_cer.container decode_cer-prime.container decode_cer-ssh-audit.container))
+    {
+        my $c = slurp("$dir/container/$u");
+        while ( $c =~ /^Volume=(\S+?):(\S+?):(\S+)$/mg ) { $by{$2}{$u} = 1; $opt{"$u $2"} = $3 }
+    }
+    is( scalar( keys %{ $by{'/www/certcache'} } ), 3, 'all three units mount the cache volume' );
+    for my $k ( sort keys %opt )
+    {
+        my ( $u, $t ) = split ' ', $k;
+        my $want = keys %{ $by{$t} } > 1 ? 'z' : 'Z';
+        my ($lab) = $opt{$k} =~ /(?:^|,)([zZ])(?:,|$)/;
+        is( $lab // 'none', $want, "$u, $t: " . ( $want eq 'z' ? 'shared label (another unit mounts it)' : 'private label (this unit only)' ) );
+    }
+}
+
+# The control script, run with a stand-in for podman that prints its arguments:
+# the volumes on a host with and without SELinux.
+SKIP: {
+    my $ctl = "$dir/container/decode_cer-ctl.sh";
+    skip 'no POSIX sh', 8 unless -x '/bin/sh' && -f $ctl;
+    my $bin = File::Temp::tempdir( CLEANUP => 1 );
+    my $put = sub { my ( $n, $t ) = @_; open my $h, '>', "$bin/$n" or die "$bin/$n: $!"; print $h $t; close $h; chmod 0755, "$bin/$n" };
+    $put->( 'podman', qq{#!/bin/sh\n[ "\$1" = run ] || exit 0\nfor a in "\$@"; do echo "\$a"; done\n} );
+    for my $se ( 1, 0 )
+    {
+        $put->( 'selinuxenabled', "#!/bin/sh\nexit " . ( $se ? 0 : 1 ) . "\n" );
+        my $out = do { local $ENV{PATH} = "$bin:$ENV{PATH}"; local $ENV{ENV_FILE} = "$bin/none"; `/bin/sh \Q$ctl\E start 2>&1` };
+        my @l = split /\n/, $out;
+        my %v = map { my ( $s, $t, @o ) = split /:/, $l[ $_ + 1 ]; ( $t => join ':', @o ) } grep { $l[$_] eq '-v' } 0 .. $#l;
+        my $name = $se ? 'SELinux host' : 'host without SELinux';
+        is( $v{'/www/certcache'} // 'missing',       $se ? 'z' : '',         "ctl script, $name: cache volume" );
+        is( $v{'/etc/decode_cer.cfg'} // 'missing',  $se ? 'ro,z' : 'ro',    "ctl script, $name: configuration" );
+        is( $v{'/etc/decode_cer/customer-trusted-ca.d'} // 'missing', $se ? 'ro,z' : 'ro', "ctl script, $name: customer store" );
+        is( $v{'/etc/decode_cer/tls'} // 'missing',  $se ? 'ro,Z' : 'ro',    "ctl script, $name: TLS key and certificate" );
+    }
 }
 
 done_testing();

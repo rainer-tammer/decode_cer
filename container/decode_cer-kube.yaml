@@ -63,8 +63,9 @@ data:
     CUSTOMER_TRUSTED_CA_DIR = /etc/decode_cer/customer-trusted-ca.d
     ENABLE_PROXY = 1
     PROXY        = http://proxy.acme.com:3128
-    # Proxy EXCLUDE list: internal hosts/subnets reached directly (no proxy) for
-    # both the online check and revocation lookups. Set to your internal domain.
+    # Internal hosts/subnets, reached directly (no proxy) by the online check and
+    # the revocation lookups. Empty = nothing internal is limited; set = any other
+    # private target is refused. Set it when the tool is open to the Internet.
     #LOCAL_NETWORK = *.acme.com, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
     CONTACT_EMAIL = change.me@acme.com
     HSTS = max-age=63072000; includeSubDomains

@@ -129,6 +129,25 @@ sub body { my $c = $chap[ $pos{ $_[0] } ]; return join "\n", @L[ $c->[1] + 1 .. 
     is( $from[-1], $ver, "... and the last one ends at this version ($ver)" );
 }
 
+#--- 3b. install from git -------------------------------------------------------------------------------
+# The commands are meant to be copied, so the tag in them has to be this release
+# (a tag is the bare version number).
+{
+    my $i = body('Installation');
+    my ($g) = $i =~ /^### How-To install from git\s*\n(.*?)^### /ms;
+    ok( defined $g, 'Installation has the sub-topic "How-To install from git"' ) or $g = '';
+    my ($ver) = main::tool_src() =~ /^our \$VERSION\s*=\s*'([^']+)'/m;
+    is_deeply( [ $g =~ /^TAG=(\S+)/mg ], [$ver], "its commands name this release ($ver)" );
+    my %url; $url{$_}++ for $g =~ m{(https://github\.com/\S+)}g;
+    is( join( ' ', sort keys %url ), 'https://github.com/rainer-tammer/decode_cer.git', '... and one repository address' );
+    for my $c ( 'git clone --branch $TAG --depth 1', 'git fetch --depth 1 origin tag $TAG', 'git checkout $TAG', 'git archive --format=tar.gz', '-c http.proxy=' )
+    {
+        like( $g, qr/\Q$c\E/, "it has the command: $c" );
+    }
+    like( $g, qr/not into the docroot/, '... and says where not to clone' );
+    like( $i, qr/^### Placing the files$/m, 'the section it leads to exists' );
+}
+
 #--- 4. Features is the overview -------------------------------------------------------------------------
 {
     my $f = body('Features');

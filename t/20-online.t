@@ -1,7 +1,7 @@
 #
 # t/20-online.t - online certificate check plumbing:
 #   _split_host_port( $in, $default_port )
-#   _ip_is_blocked( $ip, $allow_internal )
+#   _ip_is_blocked( $ip, $allow )
 #   LOCAL_NETWORK matching: host_is_local / _ip_in_local / _host_glob_match
 #   route_for_host / proxy_active
 #
@@ -50,15 +50,17 @@ sub reparse { $LN_SRC = "\0unparsed"; _ln_parse(); }
     ok( defined( ( _split_host_port( '', 443 ) )[2] ),        'reject empty' );
 }
 
-#--- _ip_is_blocked hard floor vs allow_internal --------------------------
+#--- _ip_is_blocked hard floor vs $allow ----------------------------------
 for my $ip ( '127.0.0.1', '169.254.0.1', '224.0.0.1', '::1', 'fe80::1' )
 {
     ok( _ip_is_blocked( $ip, 1 ), "hard floor still blocks $ip" );
+    ok( _ip_is_blocked( $ip, 2 ), "... with an empty LOCAL_NETWORK too" );
 }
 for my $ip ( '10.1.2.3', '192.168.9.9', '172.16.0.1', '100.64.0.1', 'fc00::5' )
 {
     ok(  _ip_is_blocked( $ip, 0 ), "private blocked without allow: $ip" );
     ok( !_ip_is_blocked( $ip, 1 ), "private allowed with allow: $ip" );
+    ok( !_ip_is_blocked( $ip, 2 ), "... and with an empty LOCAL_NETWORK" );
 }
 ok( !_ip_is_blocked( '8.8.8.8', 0 ), 'public allowed' );
 

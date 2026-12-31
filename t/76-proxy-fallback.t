@@ -20,10 +20,12 @@ no warnings 'redefine', 'once';
 *host_is_local    = sub { $HOST_LOCAL  ? 1 : 0 };
 *_proxy_parts     = sub { ( 'proxy.example', 8080 ) };
 *_req_over_budget = sub { $BUDGET_OVER ? 1 : 0 };
+*_host_ips        = sub { () };                  # internal hosts: t/145-internal-hosts.t
+*_all_internal    = sub { 0 };
 
 # a minimal HTTP::Response stand-in: header('Client-Warning') is what
 # _conn_failed keys on ('Internal response' == LWP could not reach a server).
-{ package FakeResp; sub new { bless { h => $_[1] }, $_[0] } sub header { $_[0]{h} } }
+{ package FakeResp; sub new { bless { h => $_[1] }, $_[0] } sub header { $_[0]{h} } sub is_success { !defined $_[0]{h} } }
 sub conn   { FakeResp->new('Internal response') }   # a connection-level failure
 sub okresp { FakeResp->new(undef) }                 # a real server response
 

@@ -102,10 +102,10 @@ like( $src, qr/also hide the Common-Name reference note \(matching is always SAN
 {
     my ($pdfsec) = $src =~ /(# ---- online check: protocols & ciphers.*?# every certificate in the chain)/s;
     ok( $pdfsec, 'PDF protocols & ciphers section located' );
-    my $notes = index( $pdfsec, '$notes_block->( $ctx->{tls_issues}' );
+    my $notes = index( $pdfsec, '$notes->( $ctx->{tls_issues}' );
     my $list  = index( $pdfsec, 'for my $r ( @{ $ctx->{ciphers} } ) {' . "\n" . '      my $label' );
     ok( $notes > 0 && $list > $notes, 'the notes come before the per-protocol cipher list, as in the HTML' );
-    like( $src, qr/my \$notes_block = sub \{[\s\S]{0,400}\$need->\(130\);\s*\n\s*\$section->\(\$title\);/,
+    like( $src, qr/my \$notes = sub \{[\s\S]{0,200}\$section->\(\$title\);\s*\n\s*\$para->\( \$intro,[^\n]*keep => 60/,
           'the notes heading is kept together with its intro and first note' );
 }
 

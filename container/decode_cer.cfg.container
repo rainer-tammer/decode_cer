@@ -30,7 +30,7 @@ PFX_EXPORT_LEGACY = 0
 #
 # Online TLS inspector - the "Check a live server" tab. Opens outbound TLS
 # connections (egress via the proxy when ENABLE_PROXY = 1; RFC1918 targets
-# allowed per LOCAL_NETWORK). Set 0 to hide the tab.
+# are limited only when LOCAL_NETWORK is set). Set 0 to hide the tab.
 ENABLE_ONLINE_CHECK = 1
 
 # AIA chasing - shows the "Fetch missing issuers via AIA (caIssuers)" checkbox,
@@ -104,19 +104,21 @@ PROXY        = http://proxy.acme.com:3128
 #PROXY_USER   =
 #PROXY_PASSWD =
 
-# LOCAL_NETWORK = proxy EXCLUDE list: internal hosts/subnets reached DIRECTLY
-# (never via PROXY) for BOTH the online check AND revocation (CRL/OCSP) lookups.
-# It also whitelists which private addresses may be reached at all (any other
-# RFC1918/ULA/CGNAT target is refused as SSRF). Comma/semicolon separated;
-# hostname globs, single IPs or CIDRs. Empty = no internal targets allowed for
-# the lookups of the web app. The nightly CRL priming needs no list (see below).
+# LOCAL_NETWORK = the internal hosts/subnets. Empty: nothing internal is limited;
+# lookups (CRL/OCSP/AIA), the online check and the CRL priming reach private
+# addresses (RFC1918/ULA/CGNAT) like any other. An internal host is then asked
+# through the PROXY first and directly when the proxy does not deliver it.
+# Set, it is the proxy EXCLUDE list (these hosts are reached DIRECTLY; a lookup
+# that cannot reach its host is tried once through the proxy) and it limits: any
+# other private target is refused as SSRF. For the CRL priming see below.
+# Set it on an installation that is open to the Internet.
+# Comma/semicolon separated; hostname globs, single IPs or CIDRs.
 #LOCAL_NETWORK = *.acme.com, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
 
 # PRIVATE_NETWORK: leave it unset unless you want to limit access; unset
-# limits nothing. Set it to further INTERNAL ranges that are not private by
-# the standards (public address space used inside the company). They are then
-# refused like 10.0.0.0/8 unless LOCAL_NETWORK covers the target. IPs or
-# CIDRs, comma/semicolon separated.
+# limits nothing. The ranges listed here are reached only when LOCAL_NETWORK
+# covers the target, also while LOCAL_NETWORK is empty. Meant for public address
+# space used inside the company. IPs or CIDRs, comma/semicolon separated.
 #PRIVATE_NETWORK = 198.51.100.0/24, 2001:db8:100::/48
 
 # Trust an X-Forwarded-Proto: https from a front proxy as "this request is HTTPS"
@@ -167,14 +169,18 @@ HSTS = max-age=63072000; includeSubDomains
 # cached intermediates (and from CRL_URL_MANIFEST + PRIME_CRL_URLS), verifies and
 # indexes each into the CRL cache, honouring the CRL's nextUpdate for freshness.
 # openssl (OPENSSL_BIN, image-fixed) does the verify + index.
-# An address from the cache or the manifest is never fetched from a loopback,
-# link-local or reserved address. Internal (private) addresses are not limited
-# while LOCAL_NETWORK above is empty; when the proxy does not deliver the CRL of
-# an internal host, the host is asked directly. With LOCAL_NETWORK set, an internal host
-# must be covered by it, or the address must come from a certificate of a
-# trusted CA (a CA in a trust store, the customer store included). A refused
-# address is listed in the job log. PRIME_CRL_URLS is your own list and is
-# fetched as it is. Set LOCAL_NETWORK on an installation open to the Internet.
+# An address from the CA cache or the manifest is never fetched from a
+# loopback, link-local or reserved address. PRIME_CRL_URLS is your own list and
+# is fetched as it is. Internal (private) hosts:
+#   LOCAL_NETWORK empty: not limited; no list of internal networks is needed.
+#   LOCAL_NETWORK set:   a host in it, and any host named in a certificate of a
+#                        trusted CA (a CA in a trust store, the customer store
+#                        included); any other is refused and listed. The same
+#                        always holds for the ranges in PRIVATE_NETWORK.
+# Route with a proxy: a host in LOCAL_NETWORK is asked directly first, then
+# through the proxy. Every other host goes through the proxy; an internal one
+# the proxy does not deliver is then asked directly.
+# Set LOCAL_NETWORK on an installation that is open to the Internet.
 #PRIME_CRL        = 0           # 1 = the prime run also pre-fetches/indexes CRLs
 #CRL_URL_MANIFEST = /www/certcache/spool/crl-urls.manifest  # URLs seen on submitted certs
 #PRIME_CRL_URLS   =             # extra CRL URLs to prime (comma/space separated)

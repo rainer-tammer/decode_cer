@@ -25,7 +25,7 @@ IMAGE="${IMAGE:-decode_cer}"
 # Default the tag to the application version ($VERSION in decode_cer.mpl) so the
 # image tag tracks the source and cannot drift. Override with TAG=... if needed.
 TAG="${TAG:-$(awk -F"'" '/^our \$VERSION/{print $2; exit}' "$PKG/decode_cer.mpl")}"
-: "${TAG:=1.0.9}"
+[ -n "$TAG" ] || { echo "build.sh: no \$VERSION found in $PKG/decode_cer.mpl (or set TAG=...)" >&2; exit 1; }
 OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.10}"
 BASE_IMAGE="${BASE_IMAGE:-registry.access.redhat.com/ubi9/ubi:latest}"
 

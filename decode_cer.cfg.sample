@@ -114,22 +114,28 @@
 #PROXY_USER    =               # set only if the proxy needs authentication
 #PROXY_PASSWD  =               # keep this file 0640 root:<web-group> if set
 #
-# LOCAL_NETWORK: the internal hosts/subnets. Two effects, and it reads the same
-# whether or not a proxy is configured:
-#   1. targets listed here are reached DIRECTLY, never via the proxy;
-#   2. they are the ONLY private (RFC1918/CGNAT/ULA) addresses the web tool will
-#      connect to directly - any other private target is refused (SSRF guard).
-# The nightly CRL priming needs no list; it has a rule of its own (see below).
+# LOCAL_NETWORK: the internal hosts/subnets. Empty: nothing internal is limited.
+# The lookups (CRL, OCSP, AIA), the live server check and the CRL priming reach
+# private addresses (RFC1918/CGNAT/ULA) like any other, and no list of networks
+# is needed. Set, it has two effects, with or without a proxy:
+#   1. targets listed here are reached DIRECTLY, not via the proxy (a CRL, OCSP
+#      or AIA host that cannot be reached is tried once through the proxy);
+#   2. they are the ONLY private addresses that are reached; any other private
+#      target is refused (SSRF guard). For the CRL priming see below.
+# With a proxy and no entry here, an internal host is asked through the proxy
+# first and directly when the proxy does not deliver it.
+# Set it on an installation that is open to the Internet: without it, whoever
+# may use the tool can make it contact an internal host.
 # Entries: hostname globs (*.acme.com), single IPs, CIDR subnets. Loopback /
-# link-local / multicast are ALWAYS refused, even if listed.
+# link-local / multicast / reserved are ALWAYS refused, listed or not.
 # (example; default: empty)
 #LOCAL_NETWORK = *.acme.com, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
 #
 # PRIVATE_NETWORK: leave it unset unless you want to limit access; unset
-# limits nothing. Set it for a network that uses public address space inside:
-# further INTERNAL ranges that are not private by the standards. The SSRF
-# guard then treats them like 10.0.0.0/8: refused unless LOCAL_NETWORK covers
-# the target. Single IPs or CIDRs, comma/semicolon separated.
+# limits nothing. The ranges listed here are reached only when LOCAL_NETWORK
+# covers the target, also while LOCAL_NETWORK is empty. Meant for a network that
+# uses public address space inside, which nothing marks as internal. Single IPs
+# or CIDRs, comma/semicolon separated.
 # (example; default: empty)
 #PRIVATE_NETWORK = 198.51.100.0/24, 2001:db8:100::/48
 
@@ -152,13 +158,16 @@
 # The keys below are read by prime_trust.pl (not the web tool) to pre-warm the
 # CRL cache on the nightly run; they are listed here so one config drives both.
 # An address from the CA cache or the manifest is never fetched from a
-# loopback, link-local or reserved address. Internal (private) addresses are
-# not limited while LOCAL_NETWORK is empty: no list of internal networks is
-# needed. When the proxy does not deliver the CRL of an internal host, the
-# host is asked directly. With LOCAL_NETWORK set, an internal host must be covered by it, or
-# the address must come from a certificate of a trusted CA (a CA in a trust
-# store, CUSTOMER_TRUSTED_CA_DIR included): the CRL of your own CA is fetched
-# in either case. PRIME_CRL_URLS is your own list and is fetched as it is.
+# loopback, link-local or reserved address. PRIME_CRL_URLS is your own list and
+# is fetched as it is. Internal (private) hosts:
+#   LOCAL_NETWORK empty: not limited; no list of internal networks is needed.
+#   LOCAL_NETWORK set:   a host in it, and any host named in a certificate of a
+#                        trusted CA (a CA in a trust store, the customer store
+#                        included); any other is refused and listed. The same
+#                        always holds for the ranges in PRIVATE_NETWORK.
+# Route with a proxy: a host in LOCAL_NETWORK is asked directly first, then
+# through the proxy. Every other host goes through the proxy; an internal one
+# the proxy does not deliver is then asked directly.
 # Set LOCAL_NETWORK on an installation that is open to the Internet.
 #PRIME_CRL      = 0            # 1 = prime_trust.pl pre-fetches/verifies/indexes CRLs
 #PRIME_CRL_URLS =              # extra CRL URLs to prime (comma/space separated)

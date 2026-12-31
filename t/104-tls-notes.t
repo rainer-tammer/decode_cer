@@ -18,7 +18,7 @@ my $src = do { local $/; open my $f, '<', "$FindBin::Bin/../decode_cer.mpl" or d
 #============================================================================#
 # 1. _tls_issues: grouping, affected lists, severities                       #
 #============================================================================#
-main::load_decls( 'sub _cipher_attrs', 'sub _cipher_broken',
+main::load_decls( '$NIST_TIMELINE_REF', 'sub _cipher_attrs', 'sub _cipher_broken',
                   'sub _tls_issue_defs', 'sub _tls_issues' );
 our %CIPHER_ATTRS_MEM;
 

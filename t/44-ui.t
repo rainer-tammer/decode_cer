@@ -236,7 +236,7 @@ like( $src, qr/join\( '<br>&#9888; ', map \{ \( my \$e = esc\(\$_\) \) =~ s\/\\n
 # never mentions a proxy that is not there
 like( $src, qr/query the network\}\s*\n\s*\. \( proxy_active\(\) \? ' through the proxy' : '' \)/,
       'the spinner mentions the proxy only when one is active' );
-like( $src, qr/OCSP responder\}\s*\n\s*\. \( proxy_active\(\) \? ' \(via the proxy\)' : '' \)/,
+ok( scalar( $src =~ /OCSP responder\}\s*\n\s*\. \( proxy_active\(\) \? ' \(via the proxy, an internal one directly where needed\)' : '' \)/ ),
       'the OCSP note mentions the proxy only when one is active' );
 unlike( $src, qr/query the network through the proxy and may take a moment/,
       'no unconditional "through the proxy" remains in the spinner' );

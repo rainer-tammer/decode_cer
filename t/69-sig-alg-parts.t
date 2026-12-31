@@ -66,11 +66,16 @@ like( $src,
 like( $src,
       qr/\$sig_enc = \$sig_parts->\[0\] unless defined \$sig_enc && length \$sig_enc/,
       'the encryption row falls back to the signature-OID map' );
-like( $src,
-      qr/\$pk_oid eq '1\.2\.840\.113549\.1\.1\.1' && defined \$rsa_bits/,
-      'the RSA-modulus key-size path is gated on the RSA public-key OID' );
-like( $src, qr/"\$cbits bits \(EC \$cname\)"/,
-      'EC keys report the curve field size, not the SPKI point length' );
+{
+    main::load_decls('sub _key_size_text');
+    my $kst = sub { main::_key_size_text( {@_}, '' ) };
+    is( $kst->( pubkey_oid => '1.2.840.113549.1.1.1',  rsa_bits => 2048 ), '2048 bits (RSA modulus)', 'an RSA key: the size of the modulus' );
+    is( $kst->( pubkey_oid => '1.2.840.113549.1.1.10', rsa_bits => 3072 ), '3072 bits (RSA modulus)', '... and the same for an RSASSA-PSS key' );
+    is( $kst->( pubkey_oid => '1.2.840.10045.2.1', rsa_bits => 776, ec_bits => 384, ec_curve => 'P-384' ), '384 bits (EC P-384)',
+        'EC keys report the curve field size, not the SPKI point length' );
+    is( $kst->( pubkey_oid => '1.3.101.112' ), '256 bits (Ed25519)', 'Ed25519' );
+    is( $kst->( pubkey_oid => '1.2.3.4', rsa_bits => 100 ), undef, 'an unknown algorithm: no size is claimed' );
+}
 
 #--- the real Phoenix Contact ECDSA P-384 root --------------------------------
 SKIP: {

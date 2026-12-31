@@ -77,8 +77,9 @@ sub _module_available {
 WriteMakefile(
     NAME             => 'decode_cer',
     VERSION_FROM     => 'decode_cer.mpl',     # single source: our $VERSION
-    ABSTRACT         => 'X.509 certificate / CSR / CRL / private-key decoder and '
-                      . 'PEM<->PFX converter (Perl CGI / mod_perl)',
+    ABSTRACT         => 'Self-hosted inspection toolbox for X.509 certificates, keystores '
+                      . '(PFX, JKS/JCEKS), JOSE (JWK/JWT), OpenPGP public keys, SSH '
+                      . 'keys/certificates and live TLS/SSH handshakes (Perl CGI / mod_perl)',
     AUTHOR           => 'Rainer Tammer <tammer@tammer.net>',
     LICENSE          => 'gpl_3',
     MIN_PERL_VERSION => '5.014',              # uses the s///r non-destructive subst

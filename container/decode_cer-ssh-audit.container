@@ -25,8 +25,9 @@ Exec=ssh-audit-db
 # PRIME_ARGS for the prime oneshot.
 EnvironmentFile=/etc/decode_cer/decode_cer.env
 Network=decode_cer.network
-Volume=decode_cer-cache.volume:/www/certcache:Z
-Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,Z
+# Lower-case z (shared SELinux label): the web container mounts both too.
+Volume=decode_cer-cache.volume:/www/certcache:z
+Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,z
 
 # Writes only the root-owned ssh_rating dir in the cache and fetches over the
 # network - same minimal cap set as the prime oneshot.

@@ -27,10 +27,15 @@ kernel. RHEL 9, Rocky 10 and SLES 15 SP7 are all fine. The build runs
 `dnf`/`cpanm` *inside* the UBI9 container, so the build host's distro is
 irrelevant.
 
-**SELinux vs AppArmor:** Rocky/RHEL enforce SELinux: bind mounts need a `:Z`
-relabel and host files need `chcon`. SLES uses AppArmor, no `:Z`, no `chcon`.
-`decode_cer-ctl.sh` detects which and adjusts automatically; on SLES just skip
-the `chcon` commands shown below.
+**SELinux vs AppArmor:** Rocky/RHEL enforce SELinux: the mounts need a label
+(`z` or `Z`) and host files need `chcon`. SLES uses AppArmor: no label, no
+`chcon`. The Quadlet units carry the labels (they have no effect on SLES), and
+`decode_cer-ctl.sh` detects which host it is on; on SLES just skip the `chcon`
+commands shown below. If you write a mount of your own: lower-case `z` (shared)
+for the cache volume, `decode_cer.cfg` and `customer-trusted-ca.d`, because the
+prime and ssh-audit units mount them too. An upper-case `Z` gives them to the
+container that started last and locks the others out. Only `tls` is private to
+the web container (`Z`).
 
 ---
 
@@ -74,6 +79,9 @@ which both of the above satisfy.
 ## 3. Build
 
 ### 3.1 Command
+
+Get the package with git or as the release tarball; `README.md`, *How-To install
+from git*, has the commands. Then, in the package directory:
 
 ```
 make container                      # from the package root; builds decode_cer:<version>
@@ -211,7 +219,8 @@ be set here.
 | `AIA_MAX_URLS`, `AIA_MAX_FETCHES`, `REQ_BUDGET` | optional | bounds on AIA chasing and on one request's total outbound wall-clock time (defaults 3 / 10 / 90 s) |
 | `ENABLE_PROXY`, `PROXY` | **edit** | your egress proxy, or `ENABLE_PROXY = 0` for a direct route |
 | `PROXY_USER`, `PROXY_PASSWD` | if needed | uncomment for an authenticating proxy |
-| `LOCAL_NETWORK` | **recommended** | proxy exclude: internal hosts/subnets reached **directly** (no proxy) for the online check *and* revocation (CRL/OCSP) lookups. Also whitelists which private targets the web app may reach at all; the nightly CRL priming needs no list (section 7.4). Set to your internal domain/subnets, e.g. `*.example.com, 10.0.0.0/8` |
+| `LOCAL_NETWORK` | optional | Empty: internal hosts are not limited; behind a proxy they are asked through it first, then directly. Set: these internal hosts/subnets are reached **directly** (no proxy) by the online check *and* the revocation (CRL/OCSP) lookups, and any other private target is refused. **Set it when the tool is open to the Internet.** E.g. `*.example.com, 10.0.0.0/8` |
+| `PRIVATE_NETWORK` | optional | Empty: no limit. Set it only to limit access: the ranges listed here are reached only when `LOCAL_NETWORK` covers the target, also while `LOCAL_NETWORK` is empty. For public address space used inside; IPs or CIDRs. `make container_configure` asks for it |
 | `TRUST_FORWARDED_PROTO` | if behind a proxy | trust `X-Forwarded-Proto: https` from a front proxy |
 | `ALLOW_HEADERLESS_POST` | optional | `1` lets a form POST without `Sec-Fetch-Site`, `Origin` and `Referer` (a script) start lookups, the live server check, the SSH cipher test and the CSR e-mail (**default 0**: such a POST is decoded without them). A script should rather send `Origin: https://<host>` |
 | `EXEC_TIMEOUT` | optional | Longest run of one `openssl` process in seconds, `5` to `300` (**default 30**). A CRL gets 180 s, key generation and the DH parameter check 60 s |
@@ -581,7 +590,8 @@ addresses are not limited while `LOCAL_NETWORK` in `decode_cer.cfg` is empty;
 no list of internal networks is needed. With `LOCAL_NETWORK` set, an internal
 host must be covered by it, or the address must come from a certificate of a
 trusted CA (a CA in a trust store, the customer store included), which the
-web app notes in the manifest. A refused address shows in the job log
+web app notes in the manifest. The ranges in `PRIVATE_NETWORK` are limited in
+the same way, also while `LOCAL_NETWORK` is empty. A refused address shows in the job log
 (`decode_cer-ctl.sh logs`, `crl-cache: not fetched (refused: ...)`) and in the
 count of the summary line. An address in `PRIME_CRL_URLS` is your own and is
 fetched as it is. Set `LOCAL_NETWORK` on an installation that is open to the
@@ -611,7 +621,7 @@ configured, the primer sends each request through it, and when the proxy does
 not deliver the CRL of an internal host, e.g. `http://idmca01.internal/ca.crl`,
 the primer asks that host once directly. A host in `LOCAL_NETWORK` (hostname
 globs, single IPs or CIDRs) or in `PRIME_ARGS=--proxy-exclude=HOST,SUBNET` is
-asked directly at once, which saves the attempt through the proxy. The CRL is
+asked directly first, and through the proxy only if it cannot be reached. The CRL is
 kept when it verifies: put the certificate of the issuing CA into
 `/etc/decode_cer/customer-trusted-ca.d`, after a renewal with a new key both
 certificates. With the systemd timer, use the `decode_cer-prime.container` of
@@ -861,6 +871,7 @@ untouched by a rebuild.
 | Container exits immediately | `podman logs decode_cer`, most often the TLS cert/key are missing (section 4.3) |
 | "could not chown cache" warning | the cache volume is fine; only matters if downloads fail to write |
 | Internal certs not trusted | root PEM present in `customer-trusted-ca.d`, readable, and (SELinux) relabelled; no red banner *Trust store ... is WEB server writable!* on the page (if there is: `chmod 0755` the directory, `chmod 0644` the files) |
+| "Permission denied" in the cache or on `decode_cer.cfg` after a prime run (SELinux host) | a unit from before 1.4.11 with `:Z` on a shared mount; install the current units and restart |
 | Download never runs | `PRIME_SCHEDULE` set? timezone? check `podman logs` for the schedule line |
 | Legacy PFX won't open | confirm `OPENSSL_VER=3` and the 3.5.10 CLI: `podman exec decode_cer /usr/local/openssl/bin/openssl version` |
 | JKS won't open | the page names the reason (wrong store password, not a JKS/JCEKS file). No JRE is needed; a `.p12` belongs in the PKCS#12 tab |

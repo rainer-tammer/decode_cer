@@ -1,0 +1,219 @@
+#!/usr/bin/perl
+# t/144-pdf-reports.t - the PDF reports say what the page says, completely and
+# legibly (the check of all generated PDF files, P1 to P16):
+#   text      characters the standard fonts lack are shown by number, umlauts as
+#             they are; long cells are wrapped, not cut
+#   layout    no heading alone at the end of a page, a long table repeats its head
+#   colours   the classes of the page (UNTRUSTED is a caution)
+#   content   cover badge in the words of the assessment, "not judged" without
+#             one, one line per server certificate; key size, critical flags,
+#             path length, policies, SCT results, requested checks, added CA
+#             certificates, signing requests, unread keys
+#   path      one path per server certificate, indented by level
+#   offer     file names, and a message when there is no report
+use strict;
+use warnings;
+use FindBin;
+use Test::More;
+require "$FindBin::Bin/testlib.pl";
+
+*CGI::escapeHTML = sub { my $s = shift; return '' unless defined $s;
+    $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s =~ s/"/&quot;/g; $s } unless defined &CGI::escapeHTML;
+
+our ( $HAVE_PDF, $VERSION ) = ( 1, 'x' );
+main::load_decls( main::pdf_decls(), ( map { "sub $_" } qw(
+    report_pdf _pdf_paths _page_rows _report_base pdf_offer esc row row_text row_copy
+    _tlv _spki_from_cert_der _spki_rsa_bits _key_size_text ) ),
+    '%KU_BIT', '%EKU_NAME', '%EKU_BY_NAME' );
+
+#--- text -----------------------------------------------------------------------
+is( _pdf_text("J\xfcrgen M\xfc\xdfig"),           "J\xfcrgen M\xfc\xdfig", 'umlauts as characters stay' );
+is( _pdf_text("J\xc3\xbcrgen"),                   "J\xfcrgen",             'umlauts as UTF-8 bytes are decoded' );
+is( _pdf_text("\x{20ac} \x{201e}a\x{201c} \x{2013}"), "\x{20ac} \x{201e}a\x{201c} \x{2013}", 'the other characters of Windows-1252 stay' );
+is( _pdf_text("\x{8a3c}\x{141}\xf3d\x{17a}"),     '<U+8A3C><U+0141>' . "\xf3" . 'd<U+017A>', 'any other character is shown by its number' );
+is( _pdf_text("\x{430}cme.com"),                  '<U+0430>cme.com', 'a Cyrillic "a" is not taken for a Latin one, nor dropped' );
+is( _pdf_text("a\x{202e}b\x07c\x{ad}d"),          'a<U+202E>b<U+0007>c<U+00AD>d', 'control characters and invisible ones are shown' );
+is( _pdf_text("a\nb\tc\x{a0}d"),                  "a\nb c d", 'a line feed stays, tab and fixed space are spaces' );
+is( _pdf_text( _pdf_text("\x{8a3c}") ),           '<U+8A3C>', 'twice is the same as once' );
+is( _pdf_text(undef),                             '', 'undef is empty' );
+is( _html_plain("&laquo;\xc3\x9cnal&raquo;"),     "\xab\xdcnal\xbb", 'UTF-8 bytes of the page beside an entity' );
+
+#--- colours --------------------------------------------------------------------
+my %want = ( UNTRUSTED => 'warn', 'NOT YET VALID' => 'warn', DISTRUSTED => 'bad', 'DISTRUSTED (Chrome 153+)' => 'bad', REJECTED => 'bad', EXPIRED => 'bad',
+             TRUSTED => 'ok', OK => 'ok', CAUTION => 'warn', FAIL => 'bad', yes => 'ok', no => 'bad', unknown => 'warn', 'not revoked' => 'ok',
+             'CRL: REVOKED' => 'bad', 'OCSP: good' => 'ok', 'CRL: unknown' => 'warn', 'CRL: not published' => 'soft', 'signature INVALID' => 'bad',
+             'signature valid' => 'ok', 'not verified (unknown log)' => 'warn', 'not CT-compliant' => 'warn' );
+is( _pdf_state($_), $want{$_}, "colour of \"$_\": $want{$_}" ) for sort grep { $_ ne 'not CT-compliant' } keys %want;
+isnt( _pdf_state('not CT-compliant'), 'ok', '"not CT-compliant" is not green' );
+
+#--- rows of the page -------------------------------------------------------------
+is_deeply( [ _page_rows( row_text( 'A', "x < y" ) . row( 'B (critical)', '<pre class="block">one' . "\n" . '&nbsp;&nbsp;two</pre>' )
+                       . row( 'C', '<span class="st-success">www &#10003; matches</span><br>next' ) . row_copy( 'D', 'ab:cd' ) ) ],
+           [ [ 'A', 'x < y' ], [ 'B (critical)', "one\ntwo" ], [ 'C', "www matches\nnext" ], [ 'D', 'ab:cd' ] ], '_page_rows: label and text, line breaks kept, no button' );
+
+#--- certification paths -----------------------------------------------------------
+{
+    my $c = sub { my ( $s, $i, %o ) = @_; return { fields => { subject_dn => $s, issuer_dn => $i, selfsigned => $s eq $i ? 1 : 0, %o } } };
+    my $p = sub { return join ' ', map { "$_->[1]\@$_->[0]" . ( $_->[2] ? '*' : '' ) } @{ _pdf_paths( [@_] ) } };
+    is( $p->( $c->(qw(L CA)), $c->(qw(CA R)), $c->(qw(R R)) ), '0@0 1@1 2@2', 'one chain: leaf, CA, root' );
+    is( $p->( $c->(qw(L1 CA)), $c->(qw(CA R)), $c->(qw(R R)), $c->(qw(L2 CA)), $c->(qw(L3 R)) ), '0@0 1@1 2@2 3@0 1@1* 2@2* 4@0 2@1*',
+        'several leaves: each with its path, indented by level, a CA seen before is marked' );
+    is( $p->( $c->(qw(R1 R1)), $c->(qw(R2 R2)), $c->(qw(R3 R3)) ), '0@0 1@0 2@0', 'a store of roots: all at the left' );
+    is( $p->( $c->( 'L', 'CA', aki => 'B' ), $c->( 'CA', 'R', ski => 'A' ), $c->( 'CA', 'R', ski => 'B' ), $c->(qw(R R)) ), '0@0 2@1 3@2 1@0 3@1*',
+        'two CA certificates of one name: the one with the key identifier' );
+    is( $p->( $c->(qw(A B)), $c->(qw(B A)) ), '0@0 1@1', 'a circle of names ends' );
+}
+
+#--- file names ----------------------------------------------------------------------
+is( _report_base('www.acme.com'),                          'www.acme.com',     'file name: a host name' );
+is( _report_base("M\xfcller, J\xf6rg"),                    'Mueller_Joerg',    'file name: umlauts are written out' );
+is( _report_base("Andr\xe9"),                              'Andre',            'file name: accents are dropped' );
+is( _report_base('*.acme.com'),                            'wildcard.acme.com', 'file name: a wildcard' );
+is( _report_base( "\x{8a3c} \xf3d", 'www.acme.jp', 'x' ),  'www.acme.jp',      'file name: another script: the DNS name instead' );
+is( _report_base( "\x{8a3c}", undef, 'sha256-0123' ),      'sha256-0123',      'file name: ... or the fingerprint' );
+is( _report_base( undef, undef ),                          'certificate',      'file name: nothing at all' );
+unlike( _report_base("../a/b\0c\"; x=1"), qr/[^A-Za-z0-9._-]|^\./, 'file name: only plain characters' );
+
+#--- the size of an RSASSA-PSS key (Crypt::OpenSSL::X509 has no modulus for it) --------
+{
+    my $t   = sub { my ( $tag, $c ) = @_; my $l = length $c; chr($tag) . ( $l < 128 ? chr $l : $l < 256 ? "\x81" . chr $l : "\x82" . pack 'n', $l ) . $c };
+    my $pss = "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a";
+    my $crt = sub {
+        my ($n) = @_;
+        my $spki = $t->( 0x30, $t->( 0x30, $pss ) . $t->( 0x03, "\0" . $t->( 0x30, $t->( 0x02, $n ) . $t->( 0x02, "\1\0\1" ) ) ) );
+        return $t->( 0x30, $t->( 0x30, $t->( 0xA0, $t->( 0x02, "\2" ) ) . $t->( 0x02, "\1" ) . $t->( 0x30, $pss ) . $t->( 0x30, '' )
+            . $t->( 0x30, $t->( 0x17, '260101000000Z' ) . $t->( 0x17, '270101000000Z' ) ) . $t->( 0x30, '' ) . $spki ) . $t->( 0x30, $pss ) . $t->( 0x03, "\0x" ) );
+    };
+    is( _spki_rsa_bits( $crt->( "\0\x80" . "\1" x 255 ) ), 2048, 'RSASSA-PSS key: 2048 bits, not the 2160 of the bit string' );
+    is( _spki_rsa_bits( $crt->( "\x7f" . "\1" x 255 ) ),   2047, '... to the bit' );
+    is( _spki_rsa_bits('junk'), undef, '... undef for junk' );
+}
+
+#--- a message instead of a missing button ------------------------------------------------
+{
+    no warnings 'redefine', 'once';
+    local *main::conv_tmp_reap     = sub { };
+    my $tok = 'a' x 32;
+    my $got;
+    local *main::conv_bundle_store = sub { $got = shift; return $tok };
+    local *main::pdf_export_form   = sub { "FORM $_[0] $_[1]" };
+    local *main::page_banner       = sub { "BANNER $_[0] $_[1]" };
+    my $log = '';
+    local $SIG{__WARN__} = sub { $log .= $_[0] };
+    is( pdf_offer( '%PDF', '', 'cert-report-x', 'detail' ), "FORM $tok detail", 'a report: the button' );
+    is_deeply( $got, { pdf => '%PDF', cn => 'cert-report-x', pdf_name => 'cert-report-x' }, '... stored under its name' );
+    is( $log, '', '... nothing in the log' );
+    like( pdf_offer( undef, "no font metrics at x line 1.\n", 'n', 'd' ), qr/^BANNER warn .*could not be made/, 'no report: a message on the page' );
+    like( $log, qr/^decode_cer: no PDF report: no font metrics/, '... and the reason in the error log' );
+    ( $log, $tok ) = ( '', undef );
+    like( pdf_offer( '%PDF', '', 'n', 'd' ), qr/^BANNER warn /, 'a report that cannot be stored: the message as well' );
+    like( $log, qr/could not be stored/, '... with this reason in the log' );
+}
+
+#--- the reports themselves -------------------------------------------------------------------
+SKIP: {
+    skip 'PDF::API2 not installed', 1 unless eval { require PDF::API2; 1 };
+    my ( @text, $page );                      # [ page, y, text ] in the order of drawing
+    {
+        no warnings 'redefine', 'once';
+        my ( $np, $tx, $tr ) = ( \&PDF::API2::page, \&PDF::API2::Content::text, \&PDF::API2::Content::translate );
+        my $y = 0;
+        *PDF::API2::page               = sub { $page++; goto &$np };
+        *PDF::API2::Content::translate = sub { $y = $_[2]; goto &$tr };
+        *PDF::API2::Content::text      = sub { push @text, [ $page, $y, $_[1] ]; goto &$tx };
+    }
+    my $run = sub { my ($code) = @_; ( $page, @text ) = (0); my $r = eval { $code->() }; diag $@ if $@; return $r };
+    my $all = sub { return join "\n", map { $_->[2] } @text };
+    my $doc = sub {
+        my ($body) = @_;
+        $run->( sub { my ( $g, $t, $y ); my $K = _pdf_kit( title => 'T', tag => 'tag', when => 'now', gfx => \$g, txt => \$t, y => \$y );
+                      $K->{new_page}->(); $body->( $K, \$y ); $K->{pdf}->stringify } );
+    };
+
+    # a heading goes with what follows, wherever the page ends
+    my $alone = 0;
+    for my $fill ( 40 .. 62 )
+    {
+        $doc->( sub { my ($K) = @_; $K->{kv}->( [ map { [ "k$_", 'v' ] } 1 .. $fill ] );
+                      $K->{band}->('BAND'); $K->{section}->('SECTION'); $K->{kv}->( [ [ 'first', 'row' ] ] ); } );
+        my %p = map { $_->[2] => $_->[0] } @text;
+        $alone++ if $p{BAND} != $p{first} || $p{SECTION} != $p{first};
+    }
+    is( $alone, 0, 'band and section are on the page of their first row, for every fill of the page' );
+
+    # tables: everything is there, wrapped; a long one repeats its head
+    my $words = join ' ', map { "word$_" } 1 .. 60;
+    $doc->( sub { my ($K) = @_; $K->{grid}->( [ [ 'Name', 0.3 ], [ 'State', 60 ], [ 'Detail', 0.5 ] ],
+                    [ [ 'a', 'UNTRUSTED', $words ], map { [ "row$_", 'OK', 'x' ] } 1 .. 90 ], state_col => 1 ); } );
+    is( scalar( () = $all->() =~ /\bword\d+\b/g ), 60, 'a long cell: every word is printed' );
+    is( scalar( grep { $_->[2] eq 'Detail' } @text ), $page, "a table over $page pages: the head on each" );
+    cmp_ok( $page, '>', 1, '... (it is longer than one page)' );
+    $doc->( sub { my ($K) = @_; $K->{grid}->( [ [ 'A', 1 ] ], [ [ 'x' x 400 ] ] ); } );
+    is( length( join '', grep { /^x+$/ } map { $_->[2] } @text ), 400, 'a word longer than the line is broken, not cut' );
+    is( scalar( grep { $_->[1] < 54 - 21 && $_->[2] ne '' } @text ), 0, 'nothing is drawn below the footer' );
+
+    #--- certificate report
+    my $f = sub { return { subject_cn => 'www.acme.com', subject_dn => 'CN=www.acme.com', issuer_dn => 'CN=CA', issuer_cn => 'CA', version => 'v3', serial_dec => 1,
+                           validity_state => 'valid', validity_days => 9, is_ca => 0, pubkey_alg => 'Ed25519', key_size => '256 bits (Ed25519)', bc_is_ca => 0, bc_present => 1, @_ } };
+    my $ca = { cn => 'CA', from_cache => 1, fields => $f->( subject_cn => 'CA', subject_dn => 'CN=CA', issuer_dn => 'CN=CA', selfsigned => 1, is_ca => 1, is_root => 1,
+                 bc_is_ca => 1, bc_crit => 1, bc_pathlen => 0, page_rows => [ [ 'Policy constraints (critical)', 'require explicit policy after 3 certificate(s)' ],
+                 [ 'Policy mappings', '1.2.3 -> 1.2.4' ], [ 'Certificate policies', 'Policy: 1.2.3' ], [ 'Version', 'not taken over' ] ] ) };
+    my $leaf = { cn => 'www.acme.com', fields => $f->( subject_ou => 'Unit', eku => [ 'serverAuth', 'clientAuth' ], eku_crit => 1,
+                 page_rows => [ [ 'Identity match', "www.acme.com matches (DNS SAN)" ], [ 'Suitable for codeSigning', 'NOT suitable for codeSigning - no EKU' ] ],
+                 sct_rows => [ [ 'Argon 2027', '2026-12-29 08:00:00.000 UTC', 'signature valid' ], [ 'log 01...', '2026-12-30 08:00:00.000 UTC', 'signature INVALID' ] ],
+                 ct_policy => [ 'indeterminate', 'the reason' ] ) };
+    my $lf = sub { my ( $cn, $worst, $label ) = @_; return { cn => $cn, trust => [ [ 'Mozilla', 'UNTRUSTED', '' ] ], trust_notes => [], path => [],
+                   combined => { worst => $worst, label => $label, dims => [ [ 'Trust', $worst, 'x' ] ] } } };
+
+    $run->( sub { report_pdf( [ $leaf, $ca ], { leaves => [ $lf->( 'www.acme.com', 1, 'VALID WITH CAUTIONS' ) ] } ) } );
+    my $t = $all->();
+    like( $t, qr/^VALID WITH CAUTIONS\nwww\.acme\.com\n/m, 'cover: the words of the Overall assessment' );
+    unlike( $t, qr/^(?:CHECK|FAILED)$/m, '... and no others' );
+    like( $t, qr/2 certificates in this decode, 1 of them added from/, 'cover: CA certificates added from the cache are counted' );
+    like( $t, qr/^Source\nfrom the CA cache, not part of the input$/m, '... and marked at the certificate' );
+    like( $t, qr/^- root, from the CA cache$/m, '... and in the path' );
+    like( $t, qr/^Org\. unit\nUnit$/m, 'the label "Org. unit"' );
+    like( $t, qr/^Extended key usage\nserverAuth, clientAuth \(critical\)$/m, '"critical" is a flag, not a usage' );
+    like( $t, qr/^Basic constraints\nCA:TRUE, path length 0 \(critical\)$/m, 'path length and critical flag of a CA' );
+    like( $t, qr/^Algorithm\nEd25519$/m, 'the algorithm of an Ed25519 key' );
+    like( $t, qr/^Policy constraints \(critical\)\nrequire explicit policy after 3 certificate\(s\)$/m, 'policy constraints' );
+    like( $t, qr/^Policy mappings\n1\.2\.3 -> 1\.2\.4$/m, 'policy mappings' );
+    like( $t, qr/^Certificate policies\n1\.2\.3$/m, 'policies without the word "Policy" before each' );
+    unlike( $t, qr/not taken over/, 'only the rows that are asked for' );
+    like( $t, qr/^Suitable for codeSigning\nNOT suitable for codeSigning - no EKU$/m, 'the purpose that was asked for' );
+    like( $t, qr/^Argon 2027\n.*\nsignature valid\nlog 01\.\.\.\n.*\nsignature INVALID$/m, 'each SCT with the result of its check' );
+    like( $t, qr/^CT policy: indeterminate - the reason$/m, 'the CT policy with its reason' );
+
+    $run->( sub { report_pdf( [ $leaf, $ca ], { leaves => [ $lf->( 'a.acme.com', 2, 'VALID - all checks passed' ), $lf->( 'b.acme.com', 0, 'NOT VALID' ) ] } ) } );
+    like( $all->(), qr/^VALID\na\.acme\.com\nNOT VALID\nb\.acme\.com\n2 certificates judged\./m, 'cover: one line per server certificate' );
+
+    for my $c ( [ {}, {}, 'NOT JUDGED' ], [ { validity_state => 'expired' }, {}, 'EXPIRED' ], [ { validity_state => 'not_yet' }, {}, 'NOT YET VALID' ],
+                [ {}, { revocation => [ [ 'www.acme.com', 'OCSP: REVOKED', 'x' ] ] }, 'REVOKED' ], [ {}, { revocation => [ [ 'www.acme.com', 'OCSP: good', 'x' ] ] }, 'NOT JUDGED' ] )
+    {
+        $run->( sub { report_pdf( [ { cn => 'x', fields => $f->( %{ $c->[0] } ) } ], $c->[1] ) } );
+        like( $all->(), qr/^\Q$c->[2]\E\nwww\.acme\.com\n.*?The chain was not validated in this decode/ms, "cover without an assessment: $c->[2], and why" );
+    }
+
+    $run->( sub { report_pdf( [$leaf], { csrs => [ { cn => 'req.acme.com', rows => [ [ 'Subject DN', '/CN=req.acme.com' ], [ 'Self-signature', 'valid' ] ] } ],
+                                         keys => [ { type => 'ENCRYPTED PRIVATE KEY (key 1 of the input)', note => 'not read: encrypted key - passphrase required' } ],
+                                         match => [ [ 'Private key matches certificate', 'unknown', "could not read the key's public parameters" ] ] } ) } );
+    $t = $all->();
+    like( $t, qr/^Signing request 1 of 1  -  req\.acme\.com\nSubject DN\n\/CN=req\.acme\.com\nSelf-signature\nvalid$/m, 'a signing request with its content' );
+    like( $t, qr/^Status\nnot read: encrypted key - passphrase required$/m, 'a key that could not be read, and why' );
+    like( $t, qr/^unknown\ncould not read the key's public parameters$/m, 'the reason of an unknown match' );
+
+    $run->( sub { report_pdf( [ { cn => 'x', fields => $f->( subject_cn => "\x{430}cme \xfc", subject_dn => "CN=\x{430}cme \xfc" ) } ], {} ) } );
+    like( $all->(), qr/^Common name\n<U\+0430>cme \xfc$/m, 'a name with a foreign character is printed in full' );
+    is( scalar( grep { $_->[2] =~ /[^\x00-\xff]/ } @text ), 0, '... and nothing reaches the fonts that they lack' );
+}
+
+#--- the page: the same faults were there -------------------------------------------------------
+{
+    my $src = main::tool_src();
+    for my $oid ( [ '1.3.101.112', 'Ed25519' ], [ '1.3.101.113', 'Ed448' ] ) {
+        like( $src, qr/^our %ALG_OID = \([^;]*'\Q$oid->[0]\E' => '$oid->[1]'/m, "the page names the algorithm of an $oid->[1] key" );
+    }
+    unlike( $src, qr/map \{ eku_label\(\$_\) \} \@\{ \$decoded->ExtKeyUsage \}/, 'the page does not list "critical" as a key usage' );
+    like( $src, qr/'Extended Key Usage:', \$v->\( join\( ', ', \@\{ \$F->\{eku\} \} \) \) \. \( \$F->\{eku_crit\}/, '... nor does the Structure view' );
+}
+done_testing();

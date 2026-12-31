@@ -58,7 +58,13 @@ my $json = <<'JSON';
     "logs": [
       { "description": "Cloudflare\t'Nimbus2026'",
         "log_id": "DleUvPOuqT4zGz7mdbnw+e1E8QMW39A32DNf7pYv4sE=",
-        "key": "MFkwEwYH", "state": { "retired": {} } } ],
+        "key": "MFkwEwYH", "state": { "retired": {} } },
+      { "description": "Cloudflare 'Nimbus2025'",
+        "log_id": "zPsPaoVxCWX+lZtTzumyfCLphVwNl422qX5UwP5MDbA=",
+        "key": "MFkwEwYHKo", "state": { "retired": { "timestamp": "2026-06-20T00:00:00Z" } } },
+      { "description": "bad date",
+        "log_id": "zPsPaoVxCWX+lZtTzumyfCLphVwNl422qX5UwP5MDbE=",
+        "key": "MFkwEwYHKp", "state": { "retired": { "timestamp": "2026-06-20\tx" } } } ],
     "tiled_logs": [
       { "description": "Cloudflare 'Nimbus2027' (tiled)",
         "log_id": "DleUvPOuqT4zGz7mdbnw+e1E8QMW39A32DNf7pYv4XY=",
@@ -67,7 +73,7 @@ my $json = <<'JSON';
 JSON
 
 my @l = main::_ct_json_to_tsv($json);
-is( scalar @l, 3, 'three logs: RFC 6962 logs[] + Static-CT tiled_logs[] (dup + short id dropped)' );
+is( scalar @l, 5, 'five logs: RFC 6962 logs[] + Static-CT tiled_logs[] (dup + short id dropped)' );
 ok( ( grep { /Nimbus2027/ } @l ), 'a Static-CT-API tiled log is included' );
 
 my @f0 = split /\t/, $l[0], 5;
@@ -80,6 +86,14 @@ ok( $cf, 'the Cloudflare log is present' );
 unlike( ( split /\t/, $cf, 5 )[3], qr/\t/, 'a tab in a description is sanitised away' );
 is( ( split /\t/, $cf, 5 )[2], 'retired', 'retired state extracted' );
 is( ( split /\t/, $cf, 5 )[4], 'Cloudflare', 'operator column populated' );
+
+# the 6th column: when a log was retired (the tool counts an older SCT of it)
+my ($rt) = grep { /Nimbus2025/ } @l;
+is( ( split /\t/, $rt )[5], '2026-06-20T00:00:00Z', 'a retired log carries the time of its retirement' );
+is( scalar( () = $l[0] =~ /\t/g ), 4, 'a log that is not retired has five columns, as before' );
+is( scalar( () = $cf =~ /\t/g ), 4, 'nor has a retired log without a time in the list' );
+my ($bd) = grep { /bad date/ } @l;
+is( scalar( () = $bd =~ /\t/g ), 4, 'a malformed time is left out' );
 
 my @none = main::_ct_json_to_tsv('{ "operators": [] }');
 is( scalar @none, 0, 'an empty list yields no lines' );

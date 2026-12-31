@@ -26,7 +26,9 @@ main::load_decls(
         _nc_nonempty _bc_pathlen _nc_host_match _nc_email_match _nc_uri_match
         _nc_dn_prefix _nc_ip_match _nc_ip_disp _nc_name_disp _nc_base_disp
         _nc_mask_bits _cn_of_der _bc_is_ca esc rfc5280_validate _ku_malformed
-        _ext_list _cert_eku_set _eku_label _cert_policies _policy_label/ ),
+        _ext_list _cert_eku_set _eku_label _cert_policies _policy_label
+        _policy_check _policy_names _decode_policy_constraints _decode_policy_mappings
+        _decode_inhibit_anypolicy/ ),
     '%DN_ATTR', '%KNOWN_CRIT_EXT', '%EKU_NAME', '%EKU_BY_NAME', '%POLICY_NAME',
 );
 
@@ -248,7 +250,7 @@ is( main::_eku_label('1.3.6.1.5.5.7.3.1'), 'serverAuth', '_eku_label names serve
   ok( !$v->{ok}, 'path rejected when critical keyUsage cannot be processed' );
 }
 
-#--- certificate-policy continuity (display only) ----------------------------
+#--- certificate policies (all cases: t/143) ----------------------------------
 is_deeply( [ sort keys %{ main::_cert_policies( $D{leaf_pol} ) } ], ['2.23.140.1.2.1'],
     '_cert_policies extracts the DV policy OID' );
 is( main::_cert_policies( $D{leaf_good} ), undef, 'no certificatePolicies -> undef' );
@@ -257,9 +259,9 @@ is( main::_policy_label('2.23.140.1.2.1'), '2.23.140.1.2.1 (DV)', '_policy_label
   my $v  = main::rfc5280_validate( [ @D{qw/leaf_pol int_pol root/} ] );
   my $pc = check_named( $v, 'Certificate policies' );
   ok( $pc, 'policy row is present' );
-  like( $pc->{detail}, qr/2\.23\.140\.1\.2\.1 \(DV\) present leaf/,
-        'DV policy reported continuous (anyPolicy wildcard at the CA)' );
-  ok( $pc->{ok} && !$pc->{warn}, 'a continuous policy is not a caution' );
+  like( $pc->{detail}, qr/^policy 2\.23\.140\.1\.2\.1 \(DV\) is valid for this path$/,
+        'DV policy valid under a CA with anyPolicy' );
+  ok( $pc->{ok} && !$pc->{warn}, 'a valid policy is not a caution' );
 
   my $none = check_named( main::rfc5280_validate( [ @D{qw/leaf_good int root/} ] ),
                           'Certificate policies' );
@@ -267,8 +269,9 @@ is( main::_policy_label('2.23.140.1.2.1'), '2.23.140.1.2.1 (DV)', '_policy_label
 
   my $vd  = main::rfc5280_validate( [ @D{qw/leaf_disc int root/} ] );
   my $pdc = check_named( $vd, 'Certificate policies' );
-  ok( $pdc->{warn}, 'a broken policy chain is an informational caution' );
-  ok( $vd->{ok},    'policy discontinuity never rejects (display only)' );
+  ok( $pdc->{ok} && !$pdc->{warn}, 'a leaf policy no CA covers is no caution: no CA requires a policy' );
+  like( $pdc->{detail}, qr/not covered by the CAs above it.*no CA requires one/, '... and the row says so' );
+  ok( $vd->{ok}, '... and nothing is rejected' );
 }
 
 done_testing();

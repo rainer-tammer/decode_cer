@@ -20,6 +20,17 @@ my @files = qw(
     Makefile.PL
 );
 
+# What this run is made with, once at its start: a report of a failure should
+# carry it.
+{
+    my $o = main::find_openssl();
+    my ($v) = $o ? ( `"$o" version 2>&1` // '' ) =~ /^([^\r\n]+)/ : ();
+    my $m = sub { my ($n) = @_; ( my $p = "$n.pm" ) =~ s{::}{/}g; no strict 'refs';
+                  return "$n " . ( eval { require $p; ${"${n}::VERSION"} } // 'not installed' ) };
+    diag( sprintf "Perl %vd on %s, %s", $^V, $^O, join ', ', map { $m->($_) } qw(CryptX Crypt::X509 Crypt::OpenSSL::X509 PDF::API2) );
+    diag( $o ? "OpenSSL of the tests: $o (" . ( $v // 'does not run' ) . ')' : 'OpenSSL of the tests: none found' );
+}
+
 for my $f (@files)
 {
     if ( !-e $f )

@@ -24,10 +24,10 @@ Exec=prime
 EnvironmentFile=/etc/decode_cer/decode_cer.env
 # Same dedicated network as the web container (see decode_cer.network).
 Network=decode_cer.network
-Volume=decode_cer-cache.volume:/www/certcache:Z
-Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,Z
+# Lower-case z (shared SELinux label): the web container mounts all three too.
+Volume=decode_cer-cache.volume:/www/certcache:z
+Volume=/etc/decode_cer/decode_cer.cfg:/etc/decode_cer.cfg:ro,z
 # The internal CAs: CRL priming (PRIME_CRL=1) verifies their CRLs with them.
-# Lower-case z: the web container mounts this directory too.
 Volume=/etc/decode_cer/customer-trusted-ca.d:/etc/decode_cer/customer-trusted-ca.d:ro,z
 
 # S8 hardening: the oneshot prime only writes the cache (as the web user, via

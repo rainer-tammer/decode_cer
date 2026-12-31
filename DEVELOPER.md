@@ -376,6 +376,10 @@ last. The relevant functions:
   "fetched via AIA in this request". `order_cert_pairs` keeps all three, and
   the callers hand them to `decode_one` (`$cached`, `$from_aia`), so the
   certificate box and the chain view show the same origin.
+- **`cache_complete_components` / `_download_chain`**: the chain of the downloads.
+  At every step an issuer from the input wins over the cache, so a complete chain is
+  exported as supplied. `{from_cache}`, `{left_out}` and `{other_root}` carry what
+  `conversion_panel` tells the user.
 - **`find_issuer_candidates` / `find_issuer_der`**: given a certificate, find
   candidate issuers by AKI=SKI or issuer-DN = subject-DN, across the input, the
   CA cache, and the trust and customer stores.
@@ -407,7 +411,7 @@ values, with specific checks gated by config (`$ENFORCE_EKU`,
 `$STRICT_CRITICAL_EXT`) deciding whether a given failure becomes REJECTED or a
 caution. The checks currently produced: name constraints, path length, CA
 certificate (cA:TRUE + keyCertSign), critical-extension processability, EKU
-nesting, and certificate-policy continuity (informational).
+nesting, and certificate policies (`_policy_check`, a caution at most).
 
 This is the extension point for new path checks. To add one, append a record to
 `@checks` inside `rfc5280_validate` and, if it should ever reject, add a config
@@ -448,12 +452,14 @@ cannot silently change existing verdicts).
 | Path validation | `rfc5280_validate` | section 6.3 |
 | Trust stores | `trust_stores`, `trust_store_ders`, `customer_trust_ders`, `_trust_climb`, `verify_trust_store`, `trust_section` | per-store TRUSTED/UNTRUSTED/DISTRUSTED/REJECTED |
 | Distrust | `load_chrome_distrust`, `chain_distrust_info`, `_distrust_entry` | Chrome SCTNotAfter and full-distrust metadata |
-| Revocation (CRL) | `crl_get`, `crl_status`, `_crl_load`, `_crl_verify`, `_crl_to_index` | cached serial index; signature-verified; `crl_get` answers an index, or `TOOBIG` / `BLOCKED` / `UNVERIFIED` / nothing, and leaves the cause in `%CRL_WHY`; `crl_status` tries the next distribution point after `BLOCKED` or nothing and names every cause; `_crl_verify` returns `( $ok, $why )` |
+| Revocation (CRL) | `crl_get`, `crl_status`, `_crl_result`, `_crl_load`, `_crl_verify`, `_crl_to_index` | a self-signed root is not asked for (*not applicable*, `_crl_result`); cached serial index; signature-verified; `crl_get` answers an index, or `TOOBIG` / `BLOCKED` / `UNVERIFIED` / nothing, and leaves the cause in `%CRL_WHY`; `crl_status` tries the next distribution point after `BLOCKED` or nothing and names every cause; `_crl_verify` returns `( $ok, $why )` |
 | CRL CSV export | `crl_csv_download`, `_crl_spool_der`, `_csv_field` | spools the CRL DER content-addressed; streams the full revoked list as CSV |
 | Revocation (OCSP) | `ocsp_check`, `_ocsp_do`, `_ocsp_outcome`, `ocsp_section`, `_trust_issuer_der` | RFC 6960 models 1+2; `openssl`-verified. The chain for `-CAfile` comes from the input, the CA cache and the customer directory; `_trust_issuer_der` adds an issuer (in practice the root) that only a trust store holds |
 | CRL priming manifest | `_crl_manifest_feed`, `_crl_manifest_add`, `crl_urls_of`, `_leads_to_trusted_ca` | every CRL address of a checked certificate goes into `$CRL_URL_MANIFEST` for `prime_trust.pl --crl`; an address from a certificate that leads to a CA of a trust store is marked `trusted-ca` (section 12 has the rule the primer applies) |
 | Revocation in the Overall assessment | `_combine_revocation`, `_path_ca_revocation`, `_combined_verdict_model` | leaf: a verified *revoked* from CRL, OCSP or a bound staple wins, then a verified *good*; issuing CAs: the certificates between the leaf and each store's anchor are judged too (`{rev_ca}`), NOT VALID when every deciding store's path holds a revoked CA, a caution when only some do |
-| Policy cautions in the Overall assessment | `trust_section` (writes `$REQ_LEAF_VERDICTS{fp}{policy_validity}` / `{policy_eku}`), `_combined_verdict_model` | a caution the trust panel prints must show in the aggregate row: validity above the cap of the issue date always; the dual-use EKU only when `notBefore` is on or after `$CLIENTAUTH_SUNSET`, before that the note is rendered as information (`eku-outlook`) and sets nothing |
+| Policy cautions in the Overall assessment | `trust_section` (writes `$REQ_LEAF_VERDICTS{fp}{policy_validity}` / `{policy_eku}`), `_combined_verdict_model` | a caution the trust panel prints must show in the aggregate row: validity above the cap of the issue date always; more than serverAuth (`_eku_extras`) only when `notBefore` is on or after `$SERVERAUTH_ONLY_FROM`. `_validity_days` counts the period as the Baseline Requirements do |
+| Outlook | `trust_section` (writes `$REQ_LEAF_VERDICTS{fp}{outlook}`), `_outlook_model`, `_combined_verdict_model`; `_eku_extras`, `_p256_ca_name`, `_next_validity_cap` | what changes for a publicly trusted leaf, from the path of the Chrome store when there is one; information only: the model gets `{outlook}`, never a dimension. `$SERVERAUTH_ONLY_FROM` and `$CHROME_P256_CA_END` are the two dates of the Chrome Root Program; when Chrome ships the P-256 change, a verdict can replace the line |
+| NIST dates | `_nist_key_status`, `_nist_row`, `_nist_cert_args`, `_nist_csr_args`, `$NIST_TIMELINE_REF` | the one place for the transition dates; the rows of the key boxes, `_ssh_key_rating`, `_pgp_key_rating` and the security notes read them there |
 | Trust store safety | `_trust_path_safe`, `_web_writable`, `_trust_store_candidates`, `trust_store_problems`, `trust_unsafe_banner` | a store the web server user can write (directory or a file read from it) is not loaded; `%TRUST_UNSAFE` holds the refused kinds for the request and `page_head` prints the banner on every page |
 | Reference file safety | `_ref_file_refused`, `ref_file_problems`, `ref_unsafe_banner` | the same rule for `ct-logs.tsv`, `chrome_distrust.tsv` and `mozilla-tls.json` (or the configured paths): the three readers (`_ct_logs`, `load_chrome_distrust`, `_cipher_policy`) ask first, drop a copy held in memory and behave as not primed; `%REF_UNSAFE` holds the answers for the request; `_primed_data_status` reports `unsafe` |
 | Child processes | `openssl_exec`, `_exec_limit`, `_exec_timed_out` | `openssl` is the only program run for key files; every run has a time limit (`EXEC_TIMEOUT`, or the caller's longer one); exit code -2 = stopped at the limit |
@@ -487,7 +493,7 @@ cannot silently change existing verdicts).
 | Discard now | `handle_discard`, `conv_bundle_discard`, `_discard_item`, `_discard_form` | deletes the bundle of a token before its time is up; a row in the download form (`cv_discard`), or a one-button form where the page has a token but no download form; answers with a short page, no script |
 | OpenSSL text for a page | `_openssl_reason` | what OpenSSL wrote to stderr as a short text: the reasons of the error queue, no source file, no path of a temp file, no prompt; used by `openssl_run`, `make_pfx`, `csr_build`, `_csr_newkey`, the PKCS#12 reader and the signature check. `_clean_err` is for Perl module errors |
 | Request temp files | `req_tmp_cleanup`, `@REQ_TMP`, `$REQ_TMP_PID` | every `File::Temp::tempfile` enters its path; removed at the start of the next request of the worker and in the `END` block (CGI: process exit, Registry: after each request); bundles are never in the list |
-| PDF report export | `report_pdf`, `emit_pdf_report_button`, `pdf_report_download`, `pdf_report_checkbox`, `server_report_rows` | opt-in `$HAVE_PDF`; renders the `cert_fields` model + server/ciphers/trust/key/match context to `PDF::API2`; token-served as `application/pdf`. `emit_pdf_report_button` is shared by the decode, PFX, JKS and live-server result pages (one report, same shape everywhere), reading the request-scoped `@PDF_*` rows cleared by `_pdf_rows_reset`. `server_report_rows` is the shared model for the online check's **Server** box (HTML box + PDF). The protocols/ciphers section reuses `_rate_suite` / `_cipher_policy` so its ratings match the page |
+| PDF report export | `report_pdf`, `pgp_report_pdf`, `ssh_report_pdf`, `_pdf_kit`, `_pdf_text`, `_pdf_paths`, `_page_rows`, `pdf_offer`, `emit_pdf_report_button`, `pdf_report_download`, `pdf_report_checkbox`, `server_report_rows` | opt-in `$HAVE_PDF`; renders the `cert_fields` model + server/ciphers/trust/key/match context to `PDF::API2`; token-served as `application/pdf`. All three reports draw through `_pdf_kit`: headings are held back until the next block is drawn, table cells wrap, every text goes through `_pdf_text` (no direct `$txt->text` with data from outside). What the page says already is taken over with `_page_rows` instead of being worked out again. `pdf_offer` prints the button or the reason why there is none. `emit_pdf_report_button` is shared by the decode, PFX, JKS and live-server result pages (one report, same shape everywhere), reading the request-scoped `@PDF_*` rows cleared by `_pdf_rows_reset`: `@PDF_LEAVES` holds assessment, trust table, notes and path checks of each server certificate, `_pdf_revocation_rows` the CRL and OCSP results (the page and the report share one OCSP query through `_ocsp_rows`). A text of the Overall assessment that points to another part names a heading that both the page and the report have. `server_report_rows` is the shared model for the online check's **Server** box (HTML box + PDF). The protocols/ciphers section reuses `_rate_suite` / `_cipher_policy` so its ratings match the page |
 | Rendering | `page_head`, `page_foot`, `row`, `row_text`, `row_copy`, `esc`, `_render_tiles`, topnav helpers | section 10 |
 | Config viewer | `config_page`, `_cfg_is_secret`, `_cfg_redact`, `_cfg_mask_proxy`, `%CFG_DEFAULT` | `?config`, gated by `$ALLOW_CONFIG_DISPLAY`; secrets redacted |
 
@@ -532,21 +538,23 @@ Two layers, both display only (they never change the trust verdict):
   unknown log or an absent issuer. A stale log list under-claims (`not
   verified`) rather than raising a false `INVALID`.
 - **Aggregate CT policy.** `ct_policy_verdict($results, $lifetime_days)`
-  classifies the per-SCT results into valid-qualified, invalid, and unverifiable,
-  using each log's state (usable/qualified/readonly count as qualified; retired
-  and rejected do not). It applies the Chrome-style policy: enough SCTs by
-  certificate lifetime (2 if the certificate is 180 days or shorter, else 3) and
-  SCTs from at least `$CT_POLICY_MIN_OPERATORS` distinct qualified log operators.
+  applies the rule of Chrome's `chrome_ct_policy_enforcer.cc`: enough SCTs by
+  certificate lifetime (2 up to exactly 180 days, else 3), from at least
+  `$CT_POLICY_MIN_OPERATORS` distinct log operators, one of them from a log
+  accepted today (usable/qualified/readonly). An SCT of a retired log counts when
+  it and the earliest SCT of the certificate are older than the retirement; a
+  rejected log never counts, a pending one is undecided.
   It returns a three-way verdict: compliant, not compliant, or indeterminate.
   Indeterminate is the important subtlety: if the leaf would pass only when the
-  unverifiable SCTs are credited (issuer absent, so they could not be checked),
+  undecided SCTs are credited (issuer absent, so they could not be checked, or a
+  retired log without a date in a table written by an older primer),
   the verdict is indeterminate, not a false "not compliant". It is computed for
   the leaf only.
 
 The log table `ct-logs.tsv` is written by `prime_trust.pl` and read by
-`_ct_logs`, which splits each row into `{key, state, desc, operator}`. The
-`operator` column (the 5th field) feeds operator diversity and is the reason the
-TSV format carries it.
+`_ct_logs`, which splits each row into `{key, state, desc, operator, retired}`. The
+`operator` column (the 5th field) feeds operator diversity. The 6th field exists for
+a retired log only: the time of its retirement (`_iso_epoch` reads it).
 
 ## 10. Rendering layer
 
@@ -595,10 +603,15 @@ Output is assembled as HTML strings, not through a template engine.
 
 - **SSRF.** Any outbound fetch (CRL, OCSP, AIA, online check, prime) goes
   through `url_is_safe` / `_ip_is_blocked` / `_pin_request` and the routing in
-  `route_for_host` / `safe_lwp_get_routed`. Internal address ranges are blocked
-  unless the host is explicitly in `$LOCAL_NETWORK`: the private ranges of the
-  standards and the ranges in `$PRIVATE_NETWORK` (`_ip_in_private_net`, for
-  public address space used inside). Do not add a raw `LWP` call;
+  `route_for_host` / `safe_lwp_get_routed`. `_ip_is_blocked( $ip, $allow )`
+  refuses loopback, link-local, multicast and reserved addresses always.
+  `_internal_rule( $host, \@ips )` gives `$allow` for the internal ones: `1` the
+  target is in `$LOCAL_NETWORK` (all pass), `2` `$LOCAL_NETWORK` is empty (all
+  pass but the ranges in `$PRIVATE_NETWORK`), `0` a list is set and does not cover
+  the target (none pass). "Set" goes by the text, not by the parsed entries: a
+  list with a typing error must not open anything. The primer has the same rule
+  (`_crl_url_refused`); `t/145-internal-hosts.t` compares both address by
+  address. Do not add a raw `LWP` call;
   route through these. On the direct route the request goes to the address
   `url_is_safe` returned: `_pin_request` rewrites an `http` URL to it (name in
   `Host`), and for `https` `_pinned` runs the request with the socket options of
@@ -763,7 +776,8 @@ verifies it before writing, so a bad download never replaces a good table:
 - **CT log list** -> `ct-logs.tsv`. Fetches the Google list (optionally unions
   Apple's), fetches the detached signature, verifies it fail-closed (an invalid
   signature keeps the previous table), then writes one row per log:
-  `log_id -> public key, state, description, operator`. The signing key is
+  `log_id -> public key, state, description, operator`, and for a retired log the
+  time of its retirement. The signing key is
   resolved through a fixed ladder (explicit config, bundled, pinned,
   one-time bootstrap then pin). `_ct_json_to_tsv` builds the rows.
 - **Trust stores**: Mozilla, Chrome, Microsoft, Apple roots, plus the Chrome
@@ -819,8 +833,7 @@ verifies it before writing, so a bad download never replaces a good table:
   3. *Addresses pass the guard.* `_crl_harvest_urls` records where each address
      came from (`%CRL_URL_SRC`: `static`, `cache`, `manifest`). `_crl_fetch_der`
      sends every address that is not `static` through `_crl_url_refused`
-     (`_crl_addr_kind`: never / private / public; `PRIVATE_NETWORK` via
-     `_pn_in`):
+     (`_crl_addr_kind`: never / listed / private / public):
      - *never* (loopback, link-local, reserved), a user name in the address,
        another scheme: refused, always.
      - *private*: **not limited unless a list of internal destinations is
@@ -830,6 +843,7 @@ verifies it before writing, so a bad download never replaces a good table:
        a list, a private address is fetched when `_px_host_is_local` covers
        the host or the address is marked as coming from a certificate of a
        trusted CA (`%CRL_URL_TRUSTED`).
+     - *listed* (in `PRIVATE_NETWORK`, `_pn_in`): the same, list or no list.
      - The mark comes from the web tool. `_crl_manifest_feed` writes each CRL
        address of a checked certificate into the manifest, with the word
        `trusted-ca` behind it when `_leads_to_trusted_ca` finds a
@@ -840,25 +854,32 @@ verifies it before writing, so a bad download never replaces a good table:
        in through an address; the primer accepts exactly "address" or
        "address, one blank, `trusted-ca`". A mark holds for the address it
        was given to and for a redirect on the same host, not for another host.
-     - Do not turn this into the rule of the web tool's own lookups
-       (`url_is_safe`: private only via `LOCAL_NETWORK`): the two differ on
-       purpose. The web tool answers anyone at once; the primer fetches at
-       night and keeps only a CRL that verifies, and the web tool reads a
-       primed index before it fetches (`_crl_load`), which is how the
-       revocation of a certificate of an internal CA is checked without a
-       list of internal networks.
+     - The web tool's own lookups (`url_is_safe`) have the same rule without
+       the mark: it answers anyone at once, the primer fetches at night and
+       keeps only a CRL that verifies. The web tool reads a primed index before
+       it fetches (`_crl_load`), so with a list set, the revocation of a
+       certificate of an internal CA outside the list is checked all the same.
 
      Redirects are followed by hand, at most five, each one judged again, and
      on the direct route the connection is pinned to the judged address
      (`@LWP::Protocol::http::EXTRA_SOCK_OPTS`). `_crl_fetch_der` returns
      `($body)` or `(undef, $reason)`; `prime_crls` counts a refusal on its own
      line.
-- **An internal CRL host behind a proxy.** `_crl_fetch_der` sends one request
-  per hop (`_crl_get_once`). When it went through the proxy and gave no CRL
-  (`_crl_body`: an error, or an answer that is no DER or PEM CRL, such as the
-  HTML page of a web gateway) and every address of the host is internal, the
-  host is asked once more directly. Without this, a site with a proxy would
-  have to list its networks after all. A public host is not tried directly.
+- **The route of a CRL, and the other one.** `_crl_fetch_der` sends one request
+  per hop (`_crl_get_once`); `_apply_proxy` picks the route, the exclude list
+  first. When that gave no CRL (`_crl_body`: an error, or an answer that is no
+  DER or PEM CRL), `_crl_other_route` names the route for one more try:
+  *direct -> proxy* when a proxy is configured and the host could not be
+  reached (LWP's `Client-Warning: Internal response`; a host that answers with
+  a status has answered), *proxy -> direct* when every address of the host is
+  internal, after any failure, because a proxy reports an unreachable host
+  with a status or an HTML page of its own. Without the second case, a site
+  with a proxy would have to list its networks after all. The web tool does
+  the same: `safe_lwp_get_routed` for CRL and AIA, `_ocsp_do` for OCSP,
+  `online_fetch_chain` for the live server check (`_all_internal`). A user agent
+  that was given the proxy keeps it until `proxy( [...] => undef )` takes it off;
+  `no_proxy()` without a domain does not (`apply_proxy_to_ua`). The guard has judged the
+  address before the first try, so the other route is no way round it.
 - **Invocation gate.** The primer does work only with an explicit `--run` (fetch +
   write) or `--dry-run` (fetch + verify, no write). A bare call, or `--help`, prints
   the usage screen, so an accidental run never touches the network or the cache. The
@@ -1015,7 +1036,7 @@ this index is the map. Grouped by area, numeric order within a group.
 
 | File | Covers |
 | --- | --- |
-| `00-compile` | `perl -c` on every shipped Perl source; skips on an absent optional module |
+| `00-compile` | `perl -c` on every shipped Perl source; skips on an absent optional module. Prints the Perl, CryptX and OpenSSL that the tests use |
 | `06-config` | external config loader (`load_config` / `_have_exe`) |
 | `23-config-keys` | config keys: case-insensitive, canonical spelling, deprecation warnings |
 | `28-openssl-config` | OpenSSL config keys (`OPENSSL_BIN` canonical, legacy aliases, varmap) |
@@ -1067,7 +1088,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `68-rfc5280-wiring` | RFC 5280 validation wired into the trust walk/table (source guards) |
 | `80-eku-critext` | unknown critical-extension handling and EKU nesting (STRICT/ENFORCE) |
 | `85-chain-backfill` | cache backfill fills gaps only, never an alternate trust anchor |
-| `87-eku-advisory` | `_multipurpose_eku_note()` single-purpose-root advisory |
+| `87-eku-advisory` | the Outlook: `_eku_extras`, `_p256_ca_name` (real certificates), `_outlook_model` (root dates, CA key on P-256, purposes, validity; which lead sentence), its box in the assessment, which it never changes |
 | `88-leaf-hygiene` | leaf hygiene (must-staple, CN-only, SCT count, position-aware SHA-1) |
 | `90-identity-purpose` | identity matching (IDNA, DNS/X.520 length limits) + `_purpose_verdict` EKU suitability + Overall-assessment model, including a revoked issuing CA on the path (`_path_ca_revocation`: which certificates are asked, all stores vs. some) |
 
@@ -1076,9 +1097,9 @@ this index is the map. Grouped by area, numeric order within a group.
 | File | Covers |
 | --- | --- |
 | `09-sct` | SCT parse + RFC 6962 signature verification; precert TBS reconstruction |
-| `81-ct-loglist` | `prime_trust.pl` CT log-list parsing (`_ct_json_to_tsv`) + wiring |
+| `81-ct-loglist` | `prime_trust.pl` CT log-list parsing (`_ct_json_to_tsv`, the time of a retirement included) + wiring |
 | `82-sct-issuer-source` | SCT/CRL issuer resolution uses this submission's certs, not just the cache |
-| `91-ct-policy` | `ct_policy_verdict()` Chrome CT compliance (count + operator diversity) |
+| `91-ct-policy` | `ct_policy_verdict()` Chrome CT compliance: count, operator diversity, retired logs by date, the exact limit of 180 days, undecidable cases |
 
 **Revocation (CRL & OCSP)**
 
@@ -1181,13 +1202,18 @@ this index is the map. Grouped by area, numeric order within a group.
 | `130-discard` | "Discard now": `conv_bundle_discard` (token shape, only that bundle, a directory or link under the name is left alone); the button in the three download panels and the form on the decoded SSH key, none on the PDF and all-certificates buttons; end-to-end: a GET deletes nothing, a POST deletes one bundle and answers with the info page, later downloads say "no longer valid" |
 | `131-ref-file-writable` | a reference file the web server user can write is not used: the three readers with a sealed, a group-writable and an owner-writable file and a writable directory, the copy in memory is dropped and read again once the file is in order; `ref_file_problems` honours `VERIFY_SCT` / `RATE_CIPHERS`; banner text for one and three files; end-to-end: banner on every page, "not used: web server writable" on the Reference data page, the reason in the error log |
 | `132-no-key-left-behind` | end-to-end over every path that handles a private key (certificate with key and its ten downloads, encrypted key, PKCS#12, keystore, CSR generator, SSH generate / convert / decode), each with success, wrong password, a key above the cost limit and an `openssl` that hangs: after every request the temp directory holds bundles only and no file in the temp, CA cache or CRL cache directory contains a key marker or bytes of a key that was used |
-| `136-prime-crl-guard` | the primer and what the web user can write: `_open_regular` (regular file read; link, directory, missing file refused; a named pipe does not block); `_crl_idx_fresh` (fresh, stale, no version, not an index, junk, link; as root a planted index runs its code in the child, as the owner of the file); `_crl_addr_kind` and `PRIVATE_NETWORK`; `_crl_url_refused`: loopback, link-local, user name always refused; no `LOCAL_NETWORK`: nothing internal refused; with a list: internal only when covered or marked `trusted-ca`; `_crl_harvest_urls` records the origin, reads the mark (exact form only, anew on each run) and does not read a manifest that is a link; `_crl_fetch_der` against a local web server: a guarded address is refused without a request, a listed one is fetched, a redirect is judged again and keeps the mark on its own host only, a redirect loop ends; a proxy that does not reach internal hosts: the host is asked once directly (error, HTML page, redirect, proxy from the environment, static list), a public host is not, a refused address on neither route; the web tool hands the addresses to the manifest through `_crl_manifest_feed` |
-| `137-ssh-openssh-enc` | passphrase-protected OpenSSH private keys: written as `openssh-key-v1` (aes256-ctr, bcrypt, salt per file) for RSA / DSA / ECDSA / Ed25519, Ed448 withheld; read back with comment and the same public key; wrong and missing passphrase, AEAD cipher, other key derivation, damaged options each with their reason; the round limit `$KDF_MAX_BCRYPT` is checked before the derivation and its refusal is a cost refusal; aes256-cbc; without bcrypt in CryptX (before 0.088): PEM form with `old_pem`, Ed25519 withheld, the file is left to CryptX's reader with the limit in force; cross-check in both directions with `ssh-keygen` when installed |
+| `136-prime-crl-guard` | the primer and what the web user can write: `_open_regular` (regular file read; link, directory, missing file refused; a named pipe does not block); `_crl_idx_fresh` (fresh, stale, no version, not an index, junk, link; as root a planted index runs its code in the child, as the owner of the file); `_crl_addr_kind` and `PRIVATE_NETWORK`; `_crl_url_refused`: loopback, link-local, user name always refused; no `LOCAL_NETWORK`: nothing internal refused; with a list: internal only when covered or marked `trusted-ca`; `_crl_harvest_urls` records the origin, reads the mark (exact form only, anew on each run) and does not read a manifest that is a link; `_crl_fetch_der` against a local web server: a guarded address is refused without a request, a listed one is fetched, a redirect is judged again and keeps the mark on its own host only, a redirect loop ends; a proxy that does not reach internal hosts: the host is asked once directly (error, HTML page, redirect, proxy from the environment, static list), a public host is not, a refused address on neither route; an excluded host is asked directly first and through the proxy when it cannot be reached, not when it answers with a status; the same with an LWP before 6.45, which marks every response alike (`_conn_failed`, the same rule as in `decode_cer.mpl`); the group list after giving up root, with the group of `nobody` written as 4294967294 and as -2 (AIX, `_other_groups`); the web tool hands the addresses to the manifest through `_crl_manifest_feed` |
+| `137-ssh-openssh-enc` | passphrase-protected OpenSSH private keys: written as `openssh-key-v1` (aes256-ctr, bcrypt, salt per file) for RSA / DSA / ECDSA / Ed25519, Ed448 withheld; read back with comment and the same public key; wrong and missing passphrase, AEAD cipher, other key derivation, damaged options each with their reason; the round limit `$KDF_MAX_BCRYPT` is checked before the derivation and its refusal is a cost refusal; aes256-cbc; no `substr()` goes straight into a call of CryptX (0.091 refuses it); without bcrypt in CryptX (before 0.088): PEM form with `old_pem`, Ed25519 withheld, the file is left to CryptX's reader with the limit in force; cross-check in both directions with `ssh-keygen` when installed |
 | `138-csr-san-refusal` | `_csr_san_problem`: the sentence per type (IP, DNS, e-mail, URI), long and control characters, empty rows are no entry; end-to-end: an invalid row stops the generation and the page names it (escaped), the form comes back, valid rows with empty ones between give a request with exactly these names |
-| `139-verdict-policy` | the two policy cautions in the Overall assessment: `_combined_verdict_model` with `policy_eku` / `policy_validity` (a caution, never above a failure); `trust_section` with real dates around `$CLIENTAUTH_SUNSET`: before 2027-03-15 the dual-use EKU note is information and nothing is counted, from that day on it is a caution and counted; not publicly anchored and serverAuth-only: nothing; validity above the cap of the issue date is counted, the cap itself and an internal certificate are not |
+| `139-verdict-policy` | the two policy cautions in the Overall assessment: `_combined_verdict_model` with `policy_eku` / `policy_validity` (a caution, never above a failure); `trust_section` with real dates around `$SERVERAUTH_ONLY_FROM`: before 2027-03-15 no caution and nothing is counted, from that day on a caution that counts; not publicly anchored and serverAuth-only: nothing; validity above the cap of the issue date is counted, the cap itself and an internal certificate are not |
 | `140-ocsp-root-cisco` | `_trust_issuer_der` with a root, a legacy root, an intermediate and a cross-certificate: the issuer from a trust store, a self-signed one preferred (also from a later store), unreadable and empty stores passed over, no store / no certificate / no signature modules: undef; `_ocsp_do` uses it for the issuer and for the climb. Cisco tile: a configuration without a certificate gets the Cisco message, the Decode box keeps the PEM message |
 | `141-render-doc-nav` | `render-doc.pl`: the sidebar (one group per chapter, chapter and section links, no entry from a code block), heading ids unique in the page (`-1`, `-2` for repeated titles) and every sidebar target present, the script that marks the place (by id, end-of-page rule, the sidebar follows); `--served-in` (prefix dropped in HTML only, other links untouched, unusable values ignored); `Makefile.PL` passes it, `README.md` links the A3 PDFs as `help/...` and the files exist |
 | `142-readme-structure` | the order of `README.md`: a rule above every chapter, no title twice, every link into the page resolves; the tool chapters follow the tiles of `_tool_defs`; overview, tools, checks, setup, security, upgrading, reference in this order; the upgrade steps join up and end at `$VERSION`; Features stays an overview with a link to each tool chapter; one entry in `tools/gen-help-pdf.sh` and one PDF in `help/` per mermaid block, in the order of the page |
+| `143-policy-path` | `_policy_check` against the verdicts of `openssl verify -policy_check`: CA and leaf policies, required policies, mappings, inhibited `anyPolicy` and mappings, self-issued CA certificates, longer paths; what the row says; the PDF report has the path checks, the notes of the trust table and the revocation results for each server certificate, and every "see" of the Overall assessment names a part that page and report have |
+| `144-pdf-reports` | the PDF reports against the page: characters the fonts lack are shown by number, colours follow the page, cells wrap, headings stay with their content, a long table repeats its head; cover badge (words of the assessment, not judged, several certificates), critical flags, path length, policies, SCT results, requested checks, added CA certificates, signing requests, unread keys; `_pdf_paths`, `_report_base`, `_spki_rsa_bits`; `pdf_offer` with and without a report |
+| `145-internal-hosts` | which internal hosts the lookups may reach: addresses of every class against nine configurations of `LOCAL_NETWORK` / `PRIVATE_NETWORK`, for `url_is_safe`, the live server check, the cipher enumeration and the primer (all four must agree); host names (`.corp`, `.local`, `localhost`, several addresses); behind a proxy the direct attempt for an internal host, and that it leaves the proxy out |
+| `146-nist-dates` | `_nist_key_status` by key type, `_validity_days`, `_crl_result` (a self-signed root is not applicable), the retirement time in `_ct_logs`; statements about standards that were wrong or are out of date do not come back in the tool and the documents |
+| `147-download-chain` | `cache_complete_components` with real certificates (a cross-certificate, its self-signed twin, an old root): the chain of the input is kept, the cache fills gaps only, the leaf alone is completed from the cache; what is left out and the other chain are named |
 
 **Validity, email & end-to-end**
 
