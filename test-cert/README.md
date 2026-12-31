@@ -12,7 +12,7 @@ Paste or upload a file into **Decode PEM / DER**.
 | File | Shows |
 |------|-------|
 | `all-in-one.txt` | Everything below at once: the leaf, the CA as a TRUSTED CERTIFICATE, public keys, a private Ed25519 key, DH and EC parameters and an OCSP response; the **Key / request match** section links the leaf and its public key |
-| `leaf.pem` | Leaf certificate `www.acme.com`, issued by the test CA, valid until 2028-01-29. Shows one expected warning: its 397 days exceed the CA/B Forum maximum for certificates issued after 2026-03-15 |
+| `leaf.pem` | Leaf certificate `www.acme.com`, issued by the test CA, valid until 2028-01-29. Without trust stores (a fresh installation before the first primer run) it shows one expected warning: its 397 days exceed the CA/B Forum maximum for certificates issued after 2026-03-15. With trust stores the test CA is found in none of them, so the certificate counts as internal and the page says that the validity-period check was skipped |
 | `ca.pem` | The test CA `Acme Test Root CA` (self-signed, valid until 2036) |
 | `ca-trusted.pem` | The same CA as an OpenSSL **TRUSTED CERTIFICATE**: trusted for serverAuth and clientAuth, rejected for emailProtection, alias `Acme Test Root CA` |
 | `pub-rsa2048-leaf.pem` | `PUBLIC KEY` (SPKI) of the leaf – **matches** `leaf.pem` |
@@ -35,7 +35,7 @@ The `.der` files are binary: upload them as files rather than pasting them.
 
 | File | Paste into **Token** | Key field | Result |
 |------|---------------------|-----------|--------|
-| `valid-es256.jwt`, `valid-rs256.jwt`, `valid-eddsa.jwt` | the token | `jwks.json` | **VALID** (key picked by `kid`), expires 2036-12-28 |
+| `valid-es256.jwt`, `valid-rs256.jwt`, `valid-eddsa.jwt` | the token | `jwks.json` | **VALID** (key picked by `kid`), expires 2036-12-28; a "Long-lived token" note as well (the tokens are valid for ten years, so that the samples stay usable) |
 | `several.txt` | four tokens at once | `jwks.json` | three VALID, one EXPIRED |
 | `expired-es256.jwt` | the token | `jwks.json` | **EXPIRED** – the signature verifies, the token expired on 2026-12-28 |
 | `long-lived-es256.jwt` | the token | `jwks.json` | VALID with a "Long-lived token" note (90 days) |

@@ -39,6 +39,23 @@ my $PROXY = $ENV{http_proxy} || 'http://proxy.acme.com:8080';   # <-- adjust
 my $TIMEOUT = 30;                                                 # seconds
 
 # --- arguments ------------------------------------------------------------
+if ( @ARGV && $ARGV[0] =~ /\A(?:--help|-h|-\?)\z/ )
+{
+    print <<"EOT";
+crl_proxy_test.pl - fetch a CRL through the forward proxy and, when
+Crypt::X509::CRL is installed, parse it and look up one serial.
+
+Usage: perl crl_proxy_test.pl [crl-url [serial]]
+
+  crl-url   http(s) address of the CRL (default: a public test list)
+  serial    a serial number to look up, decimal or 0x-prefixed hex
+  --help    this text
+
+The proxy is http_proxy of the environment, else the value of \$PROXY at the
+top of this file (now: $PROXY). The script only reads.
+EOT
+    exit 0;
+}
 my $url    = shift @ARGV
     || 'http://crl.usertrust.com/USERTrustRSACertificationAuthority.crl';
 my $serial = shift @ARGV;    # optional: decimal, or 0x-prefixed hex

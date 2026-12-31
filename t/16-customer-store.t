@@ -29,7 +29,7 @@ my @warned;
 $SIG{__WARN__} = sub {
     my $m = shift;
     if ( $m =~ /trust store is not used/ ) { push @warned, $m; return; }
-    warn $m;
+    main::pass_warning($m);        # printed, and checked by testlib
 };
 
 # package globals the subs read

@@ -80,7 +80,7 @@ SKIP: {
 
     # Load just the payload parser plus the normalize/openssl helpers it needs,
     # with small stubs for the environment bits.
-    main::load_decls( map { "sub $_" } qw/_aia_parse_certs normalize_blob openssl_run openssl_exec/ );
+    main::load_decls( map { "sub $_" } qw/_aia_parse_certs normalize_blob openssl_run openssl_exec _openssl_reason/ );
     # normalize_blob first asks _der_kind (pure-Perl recognition of OCSP
     # responses, public keys and DH / EC parameters) before the openssl tries.
     main::load_decls( qw/%EC_CURVE %EC_CURVE_INFO %SPKI_ALG/,

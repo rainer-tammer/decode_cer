@@ -3,7 +3,7 @@
 # build.sh - build the decode_cer container image with Podman (RHEL/SLES host) #
 #                                                                              #
 # Assembles a self-contained build context under ./container/build (app files, #
-# the OpenSSL 3.5.9 source, cpanm, and the image's config files), then runs    #
+# the OpenSSL 3.5.10 source, cpanm, and the image's config files), then runs   #
 # `podman build`. The source dir (./container) stays clean; everything         #
 # generated lives under ./container/build, which is safe to delete.            #
 #                                                                              #
@@ -11,8 +11,8 @@
 #   ./build.sh                      # build :<version> (and :latest)           #
 #   OPENSSL_SHA256=<hex> ./build.sh # verify the OpenSSL tarball checksum      #
 #                                                                              #
-# Drop your own openssl-3.5.9.tar.gz into ./container to use it as-is (e.g. the#
-# exact source you already trust on AIX); otherwise it is downloaded.          #
+# Drop your own openssl-3.5.10.tar.gz into ./container to use it as-is (e.g.   #
+# the exact source you already trust on AIX); otherwise it is downloaded.      #
 #------------------------------------------------------------------------------#
 set -eu
 
@@ -26,7 +26,7 @@ IMAGE="${IMAGE:-decode_cer}"
 # image tag tracks the source and cannot drift. Override with TAG=... if needed.
 TAG="${TAG:-$(awk -F"'" '/^our \$VERSION/{print $2; exit}' "$PKG/decode_cer.mpl")}"
 : "${TAG:=1.0.9}"
-OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.9}"
+OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.10}"
 BASE_IMAGE="${BASE_IMAGE:-registry.access.redhat.com/ubi9/ubi:latest}"
 
 # S8: pin the base image to an immutable digest so every layer builds against a
@@ -66,13 +66,14 @@ pin_base_image() {
 }
 pin_base_image
 
-# S8: known-good OpenSSL source checksums (from the openssl.org release .sha256
-# files). The download is ALWAYS verified: OPENSSL_SHA256 wins when set, else the
+# S8: known-good OpenSSL source checksums (from the release .sha256 files that
+# OpenSSL publishes with each release). The download is ALWAYS verified: OPENSSL_SHA256 wins when set, else the
 # built-in value for OPENSSL_VERSION is used, and an unknown version with no
 # OPENSSL_SHA256 is a hard error - the tarball is never built unverified.
 known_openssl_sha256() {
     case "$1" in
-        3.5.9) echo 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a ;;
+        3.5.10) echo 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 ;;
+        3.5.9)  echo 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a ;;
         *)     echo '' ;;
     esac
 }

@@ -161,6 +161,7 @@ ask RATE_CIPHERS        "Rate cipher suites against the Mozilla TLS profiles (1/
 ask ENABLE_PROXY        "Use a forward proxy for outbound checks (1/0)" "$(cur "$CFG_FILE" ENABLE_PROXY)"
 ask PROXY               "  proxy URL"                               "$(cur "$CFG_FILE" PROXY)"
 ask LOCAL_NETWORK       "Internal domains/subnets (proxy exclude, comma-sep)" "$(cur "$CFG_FILE" LOCAL_NETWORK)"
+ask PRIVATE_NETWORK     "Limit access to internal ranges in public address space (CIDRs, comma-sep; empty = no limit)" "$(cur "$CFG_FILE" PRIVATE_NETWORK)"
 ask CONTACT_EMAIL       "Contact e-mail (shown in the UI footer)"   "$(cur "$CFG_FILE" CONTACT_EMAIL)"
 
 put "$CFG_FILE" ENABLE_ONLINE_CHECK "$ENABLE_ONLINE_CHECK" " = "
@@ -198,6 +199,7 @@ fi
 put "$CFG_FILE" ENABLE_PROXY        "$ENABLE_PROXY"        " = "
 put "$CFG_FILE" PROXY               "$PROXY"               " = "
 put "$CFG_FILE" LOCAL_NETWORK       "$LOCAL_NETWORK"       " = "
+put "$CFG_FILE" PRIVATE_NETWORK     "$PRIVATE_NETWORK"     " = "
 put "$CFG_FILE" CONTACT_EMAIL       "$CONTACT_EMAIL"       " = "
 
 echo

@@ -16,6 +16,62 @@ use FindBin ();
 
 our $TOOL_SRC;
 
+# --- "Use of uninitialized value" makes the test file fail ---------------------
+# That warning means that the tool, or the test, read a variable that was never
+# set. The test that raised it can pass all the same, and then the line scrolls
+# by unseen. So every test that loads this file fails when such a warning is
+# raised:
+#   - by the test or by code of the tool that the test loaded (load_decls), or
+#   - by the tool itself when the test ran it as a CGI program (cgi_run).
+# The warning is printed as usual. When the test is over, one failing test
+# ("no 'uninitialized value' warning ...") lists what was seen. A warning that
+# comes after done_testing (an END block) fails the file in the same way.
+# A test that expects warnings catches them with "local $SIG{__WARN__}" and is
+# not affected. A test that installs a handler of its own for the whole file
+# hands what it does not want to pass_warning(), so that the check still sees
+# it.
+our @UNINIT_SEEN;            # such warnings that are not reported yet
+our $UNINIT_LATE = 0;        # the test has ended (done_testing or END): report at once from now on
+
+sub pass_warning
+{
+    my $m = shift;
+    push @UNINIT_SEEN, $m if defined $m && !ref $m && $m =~ /Use of uninitialized value/;
+    print STDERR $m if defined $m;
+    uninit_report() if $UNINIT_LATE;
+    return;
+}
+
+# One failing test that names the warnings seen since the last report.
+# Returns the number reported.
+sub uninit_report
+{
+    return 0 unless @UNINIT_SEEN && $INC{'Test/Builder.pm'};
+    my @w = splice @UNINIT_SEEN;
+    my ( %n, @order );
+    for my $w (@w) { ( my $k = $w ) =~ s/\s+\z//; push @order, $k unless $n{$k}++; }
+    my $tb = Test::Builder->new;
+    $tb->ok( 0, $UNINIT_LATE ? q{no "uninitialized value" warning after the test ended}
+                             : q{no "uninitialized value" warning while the test ran} );
+    $tb->diag( scalar(@w) . ' such warning(s), each fails this test file:' );
+    $tb->diag( '  ' . ( $n{$_} > 1 ? "$n{$_} x " : '' ) . $_ ) for @order[ 0 .. ( $#order > 9 ? 9 : $#order ) ];
+    $tb->diag( '  ... and ' . ( @order - 10 ) . ' more' ) if @order > 10;
+    return scalar @w;
+}
+
+$SIG{__WARN__} = \&pass_warning;
+if ( $INC{'Test/Builder.pm'} && Test::Builder->can('done_testing') )
+{
+    # report before the plan is written, so the failure is an ordinary test
+    no warnings 'redefine';
+    my $orig = \&Test::Builder::done_testing;
+    *Test::Builder::done_testing = sub { uninit_report(); $UNINIT_LATE = 1; goto &$orig; };
+}
+# A test with a fixed plan is reported here. Whatever comes later (an END block
+# of the test itself runs after this one) is reported the moment it is raised;
+# either way the report is one test more than planned, and the file fails.
+END { uninit_report(); $UNINIT_LATE = 1; }
+
 sub tool_src
 {
     return $TOOL_SRC if defined $TOOL_SRC;
@@ -116,6 +172,87 @@ sub seal_trust
 }
 sub unseal_trust { chmod 0755, grep { defined && -d $_ } @_; return 1 }
 
+# Run the tool as a plain CGI program and return what it prints: the body, or
+# ( body, header block ) in list context.
+#   cgi_run( 'POST', [ [ name => value ], ... ], cfg => $cfg_file, dir => $scratch_dir )
+# A POST sends the fields as a form body, any other method puts them into the
+# query string. A field with a third element, [ name, content, file name ], is
+# a file upload; the POST is then sent as multipart/form-data. Options:
+# https => 'off', origin => '...' (default: the tool's own origin, so that a
+# POST counts as coming from its own page). What the run writes to the error
+# log is left in "$dir/cgi-req.err".
+sub cgi_run
+{
+    my ( $method, $fields, %o ) = @_;
+    my $script = "$FindBin::Bin/../decode_cer.mpl";
+    my $enc    = sub { ( my $v = shift ) =~ s/([^A-Za-z0-9_.~-])/sprintf('%%%02X',ord $1)/ge; $v };
+    my $pairs  = join '&', map { $enc->( $_->[0] ) . '=' . $enc->( defined $_->[1] ? $_->[1] : '' ) } @{ $fields || [] };
+    my ( $qs, $body ) = $method eq 'POST' ? ( '', $pairs ) : ( $pairs, '' );
+    my $ctype = 'application/x-www-form-urlencoded';
+    if ( $method eq 'POST' && grep { defined $_->[2] } @{ $fields || [] } )
+    {
+        my $B = 'tlBoundary7f3a9c';
+        $body = join '', map {
+            "--$B\r\nContent-Disposition: form-data; name=\"$_->[0]\""
+          . ( defined $_->[2] ? "; filename=\"$_->[2]\"\r\nContent-Type: application/octet-stream" : '' )
+          . "\r\n\r\n" . ( defined $_->[1] ? $_->[1] : '' ) . "\r\n" } @$fields;
+        $body .= "--$B--\r\n";
+        $ctype = "multipart/form-data; boundary=$B";
+    }
+    my $bf = "$o{dir}/cgi-req.body";
+    open my $b, '>:raw', $bf or die "testlib: $bf: $!";
+    print $b $body;
+    close $b;
+    local %ENV = ( %ENV,
+        GATEWAY_INTERFACE => 'CGI/1.1', SERVER_NAME => 'certtool.acme.com', HTTP_HOST => 'certtool.acme.com',
+        SERVER_PORT => 443, SCRIPT_NAME => '/cgi-bin/decode_cer.mpl',
+        HTTP_ORIGIN => ( defined $o{origin} ? $o{origin} : 'https://certtool.acme.com' ),
+        HTTPS => ( defined $o{https} ? $o{https} : 'on' ), DECODE_CER_CFG => $o{cfg},
+        QUERY_STRING => $qs, REQUEST_METHOD => $method,
+        CONTENT_TYPE => $ctype, CONTENT_LENGTH => length $body );
+    delete $ENV{DECODE_CER_BASE_CFG};
+    delete @ENV{qw(CONTENT_TYPE CONTENT_LENGTH)} unless $method eq 'POST';
+    my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
+    my $out = `$^X $inc \Q$script\E < \Q$bf\E 2>\Q$o{dir}\E/cgi-req.err`;
+    check_tool_stderr("$o{dir}/cgi-req.err");
+    my ( $head, $rest ) = split /\r?\n\r?\n/, ( defined $out ? $out : '' ), 2;
+    $_ = defined $_ ? $_ : '' for $head, $rest;
+    return wantarray ? ( $rest, $head ) : $rest;
+}
+
+# What the tool wrote to its error log when a test ran it as a program: every
+# "uninitialized value" line in $file counts like such a warning in the test
+# itself (see the top of this file). Returns the number of such lines.
+sub check_tool_stderr
+{
+    my ($file) = @_;
+    my $n = 0;
+    if ( defined $file && open my $e, '<', $file )
+    {
+        while ( my $ln = <$e> )
+        {
+            next unless $ln =~ /Use of uninitialized value/;
+            push @UNINIT_SEEN, "(the tool, run by this test) $ln";
+            $n++;
+        }
+        close $e;
+    }
+    uninit_report() if $UNINIT_LATE;
+    return $n;
+}
+
+# Run the tool and return what it prints, like backticks. $cmd is the command
+# line without a redirection of the error output; that goes to "$dir/tool.err"
+# and is checked with check_tool_stderr. For tests with a runner of their own:
+#   my $page = main::tool_out( qq{$^X $inc \Q$script\E < \Q$dir\E/req.body}, $dir );
+sub tool_out
+{
+    my ( $cmd, $dir ) = @_;
+    my $out = `$cmd 2>\Q$dir\E/tool.err`;
+    check_tool_stderr("$dir/tool.err");
+    return $out;
+}
+
 # Eval a list of declarations (by name) into the caller's package.
 # The standard-length-limit constants and the two validators built on them.
 # Any test that loads a sub which enforces a limit (host names, mail addresses,
@@ -144,7 +281,7 @@ sub exec_decls
 sub kdf_decls
 {
     return ( map( { "\$$_" } qw(
-                 KDF_MAX_ITER KDF_MAX_SCRYPT_N KDF_MAX_SCRYPT_R KDF_MAX_SCRYPT_P JKS_MAX_ITER
+                 KDF_MAX_ITER KDF_MAX_SCRYPT_N KDF_MAX_SCRYPT_R KDF_MAX_SCRYPT_P KDF_MAX_BCRYPT JKS_MAX_ITER
                  PPK_MAX_MEM PPK_MAX_PASSES PPK_MAX_PAR PPK_MAX_WORK ) ),
              '%KDF_OID', 'sub _ber_hdr', 'sub _ber_end', 'sub _ber_uint', 'sub _kdf_costs',
              'sub _p12_mac_iterations', 'sub _kdf_cost_problem', 'sub _ppk_cost_problem',

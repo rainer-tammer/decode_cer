@@ -101,6 +101,15 @@ file:
    into the next request. When you add request-scoped state, follow the same
    rule: initialise it per request and clear it before exit.
 
+   The reverse case needs the same care. A line such as `our $X = 0;` at file
+   scope is part of the script body, so under ModPerl::Registry it **runs
+   again at the start of every request**. State that a worker has to carry
+   from one request to the next (the list of temp files `@REQ_TMP` and its
+   owner `$REQ_TMP_PID`, the "already written to the error log" marks) is
+   therefore declared **without a value** (`our $X;`) and tested with
+   `defined`. With a value, the first thing the next request does is wipe it
+   (`t/127`).
+
 The request lifecycle:
 
 ```mermaid
@@ -108,8 +117,9 @@ flowchart TD
   REQ["request (CGI or mod_perl)"] --> CFG["load_config(): read /etc/decode_cer.cfg,<br/>assign whitelisted keys to package globals"]
   CFG --> CAP["capability probes:<br/>HAVE_PK / HAVE_CRL / HAVE_PKCS12 / HAVE_JSON /<br/>HAVE_OPENSSL + version, HAVE_JKS"]
   CAP --> Q["CGI->new; read params;<br/>set request-scoped globals<br/>(CHECK_HOST, IDENTITY_STRICT, CHECK_PURPOSE,<br/>VALIDATE_TRUST, REQ_WRITE_OK, REQ_TOOL, ...)"]
-  Q --> EARLY{"early-exit dispatch:<br/>download? viewer download?<br/>tool = csr / cms / jwk / jwt / pgp / mail?"}
-  EARLY -->|"matched"| TOOLPAGE["that tool renders its own<br/>page and exits"]
+  Q --> ORD["early-exit handlers, tried in this order:<br/>discard, download, viewer download, CRL CSV,<br/>PDF report, all-certificates report, config view,<br/>then the tools with a page of their own:<br/>CSR (form, generate, result, mail), CMS, JWK, JWT,<br/>OpenPGP, SSH Key-tools, SSH Cert-tools,<br/>SSH cipher test, SSH ratings"]
+  ORD --> EARLY{"one of them<br/>matched?"}
+  EARLY -->|"yes"| TOOLPAGE["that handler answers (a page,<br/>a file or a PDF) and exits"]
   EARLY -->|"no"| DEC{"input present?"}
   DEC -->|"yes"| NORM["normalize_blob(): paste + uploads -> PEM"]
   NORM --> PIPE["decode pipeline:<br/>split blocks -> decode_one / decode_csr /<br/>decode_key / decode_crl; build + validate chain"]
@@ -122,7 +132,12 @@ flowchart TD
 The early-exit guards are the nearest thing to a router. Each is a small block:
 "if this parameter is set or `?tool=` names me, render my page, clear the memo,
 exit". They live together at the end of the file, just after `trust_section`.
-The default path (no early guard matched) is the certificate decode pipeline.
+The handlers that deliver or delete stored data come first (`handle_discard`,
+`handle_download`, `viewer_pem_download`, `crl_csv_download`,
+`pdf_report_download`, `certs_report_download`), then the config view, then
+the tools. The default path (no early guard matched) is the certificate decode
+pipeline; the PKCS#12, keystore, Cisco, live-server and viewer tools run inside
+it, selected by `$REQ_TOOL`.
 
 ## 4. Naming conventions
 
@@ -160,7 +175,7 @@ function lives and what it returns.
   - `_cms_*` are CMS/PKCS#7 (`_cms_enveloped`, `_cms_signed`, `_cms_signer`,
     `_cms_recipient`, `_cms_signing_time`).
   - `_csr_*` are CSR build/validate/mail (`_csr_write_cnf`, `_csr_newkey`,
-    `_csr_san_ok`, `_csr_mail_issue_token`).
+    `_csr_san_ok`, `_csr_san_problem`, `_csr_mail_issue_token`).
   - `_pgp_*` are the OpenPGP keys & signatures tool (`_pgp_packets`,
     `_pgp_parse_key`, `_pgp_parse_sig`, `_pgp_verify`, `_pgp_evaluate`,
     `_pgp_issues`, and for signatures `pgp_parse_sigs`, `_pgp_sig_evaluate`).
@@ -434,18 +449,20 @@ cannot silently change existing verdicts).
 | Trust stores | `trust_stores`, `trust_store_ders`, `customer_trust_ders`, `_trust_climb`, `verify_trust_store`, `trust_section` | per-store TRUSTED/UNTRUSTED/DISTRUSTED/REJECTED |
 | Distrust | `load_chrome_distrust`, `chain_distrust_info`, `_distrust_entry` | Chrome SCTNotAfter and full-distrust metadata |
 | Revocation (CRL) | `crl_get`, `crl_status`, `_crl_load`, `_crl_verify`, `_crl_to_index` | cached serial index; signature-verified; `crl_get` answers an index, or `TOOBIG` / `BLOCKED` / `UNVERIFIED` / nothing, and leaves the cause in `%CRL_WHY`; `crl_status` tries the next distribution point after `BLOCKED` or nothing and names every cause; `_crl_verify` returns `( $ok, $why )` |
-| CRL URL manifest | `_crl_manifest_add`, `crl_urls_of` | appends submitted-cert CDP URLs to `$CRL_URL_MANIFEST` for the primer |
 | CRL CSV export | `crl_csv_download`, `_crl_spool_der`, `_csv_field` | spools the CRL DER content-addressed; streams the full revoked list as CSV |
-| Revocation (OCSP) | `ocsp_check`, `_ocsp_do`, `_ocsp_outcome`, `ocsp_section` | RFC 6960 models 1+2; `openssl`-verified |
+| Revocation (OCSP) | `ocsp_check`, `_ocsp_do`, `_ocsp_outcome`, `ocsp_section`, `_trust_issuer_der` | RFC 6960 models 1+2; `openssl`-verified. The chain for `-CAfile` comes from the input, the CA cache and the customer directory; `_trust_issuer_der` adds an issuer (in practice the root) that only a trust store holds |
+| CRL priming manifest | `_crl_manifest_feed`, `_crl_manifest_add`, `crl_urls_of`, `_leads_to_trusted_ca` | every CRL address of a checked certificate goes into `$CRL_URL_MANIFEST` for `prime_trust.pl --crl`; an address from a certificate that leads to a CA of a trust store is marked `trusted-ca` (section 12 has the rule the primer applies) |
 | Revocation in the Overall assessment | `_combine_revocation`, `_path_ca_revocation`, `_combined_verdict_model` | leaf: a verified *revoked* from CRL, OCSP or a bound staple wins, then a verified *good*; issuing CAs: the certificates between the leaf and each store's anchor are judged too (`{rev_ca}`), NOT VALID when every deciding store's path holds a revoked CA, a caution when only some do |
+| Policy cautions in the Overall assessment | `trust_section` (writes `$REQ_LEAF_VERDICTS{fp}{policy_validity}` / `{policy_eku}`), `_combined_verdict_model` | a caution the trust panel prints must show in the aggregate row: validity above the cap of the issue date always; the dual-use EKU only when `notBefore` is on or after `$CLIENTAUTH_SUNSET`, before that the note is rendered as information (`eku-outlook`) and sets nothing |
 | Trust store safety | `_trust_path_safe`, `_web_writable`, `_trust_store_candidates`, `trust_store_problems`, `trust_unsafe_banner` | a store the web server user can write (directory or a file read from it) is not loaded; `%TRUST_UNSAFE` holds the refused kinds for the request and `page_head` prints the banner on every page |
+| Reference file safety | `_ref_file_refused`, `ref_file_problems`, `ref_unsafe_banner` | the same rule for `ct-logs.tsv`, `chrome_distrust.tsv` and `mozilla-tls.json` (or the configured paths): the three readers (`_ct_logs`, `load_chrome_distrust`, `_cipher_policy`) ask first, drop a copy held in memory and behave as not primed; `%REF_UNSAFE` holds the answers for the request; `_primed_data_status` reports `unsafe` |
 | Child processes | `openssl_exec`, `_exec_limit`, `_exec_timed_out` | `openssl` is the only program run for key files; every run has a time limit (`EXEC_TIMEOUT`, or the caller's longer one); exit code -2 = stopped at the limit |
 | Key-derivation cost | `_kdf_cost_problem`, `_kdf_costs`, `_p12_mac_iterations`, `_ppk_cost_problem`, `_ber_hdr` / `_ber_end` / `_ber_uint`; `_kdf_refusal_reason`, `_kdf_refusal_parts`, `_kdf_refusal_html`, `_kdf_refusal_text`, `_kdf_or_esc`, `_num_grp` | reads the iteration count or memory a key file asks for, without the password, and refuses above the limits before anything is derived; the refusal sentence is turned into the full message (what happened, what the number means, what to do) as HTML or as text |
 | Lookup pinning | `_pin_request`, `_pin_sock_opts`, `_pinned` | direct route only: `http` by URL rewrite, `https` at the socket |
 | Temp directory | `conv_tmp_dir`, `conv_tmp_banner`, `conv_tmp_reap` | `CONV_TMP` is used only when it can be examined, is ours and is not group- / world-writable; otherwise a private fallback, with the reason in `$CONV_TMP_PROBLEM`, one error-log line per worker and a banner on every page (`page_head`) |
 | PDF export | `emit_pdf_report_button`, `pdf_export_form`, `pdf_report_download` | the report is stored as a bundle; the page carries a POST form with the token, never a URL; `pdf_report_download` serves a POST only |
 | CT / SCT | `_sct_entries`, `_sct_verify`, `_sct_badge`, `_ct_logs`, `ct_policy_verdict`, `_ct_policy_badge` | display only; section 9 |
-| CMS / PKCS#7 | `cms_summary`, `_cms_*`, `cms_decode_page`; certificates: `_cms_cert_ders`, `_cms_embedded_certs` | BER -> DER fallback via `openssl cms -cmsout`; the certificate set of a SignedData is read from the structure (`_cms_cert_ders`: a list, `[]` for none, `undef` when it cannot walk the message), `openssl pkcs7 -print_certs` only as the fallback, and no other content type is asked for certificates |
+| CMS / PKCS#7 | `cms_summary`, `_cms_*`, `cms_decode_page`; certificates: `_cms_cert_ders`, `_cms_embedded_certs` | BER -> DER fallback via `openssl cms -cmsout`; the certificate set of a SignedData is read from the structure (`_cms_cert_ders`: a list, `[]` for none, `undef` when it cannot walk the message), `openssl pkcs7 -print_certs` only as the fallback, and no other content type is asked for certificates; at most `$MAX_BLOCKS` are decoded, a warning names the rest |
 | Cisco config extractor | `_cisco_extract_certs`, `_cisco_to_pem`, `_form_cisco` | unpacks hex-DER certs from an IOS / IOS-XE / ASA config; the resulting PEM is appended to `$cert_in` and flows through the normal `decode_one` pipeline (no dedicated result page) |
 | CSR generate | `csr_form_page`, `csr_generate_page`, `csr_build`, `_csr_newkey`, `_csr_result_render`, `csr_result_page` | `openssl` for key + request; `_csr_result_render` draws the result page and `csr_result_page` re-renders it from the posted PEM without generating again (the *Back to the generated CSR* button) |
 | CSR mail | `csr_mail_page`, `_mail_build`, `smtp_send`, `_csr_mail_followups`, `_csr_mail_key_panel`, `_csr_key_tok_state`, token helpers | opt-in `$ALLOW_CSR_MAIL`; the key-bundle token (`p_mail_keytok`) is threaded through compose, preview and send so the key panel stays available |
@@ -457,7 +474,7 @@ cannot silently change existing verdicts).
 | Online check | `online_fetch_chain`, `openssl_sclient`, `_parse_sclient_*`, `server_report_rows`, `_cipher_hs2_state`, `_cipher_name_by_code` | opt-in `$ENABLE_ONLINE_CHECK`; two handshakes: the session facts come from the first, staple and trace from the second, and the second's cipher code is joined to the Cipher row only when `_cipher_hs2_state` says both negotiated the same suite |
 | Cipher rating | `tls_enumerate`, `tls_enum_section`, `_rate_suite`, `_cipher_rating_summary`, `_tls_enum_partial_text` | Mozilla policy JSON (parsed once, memoised); the `_cipher_attrs` suite classifier is memoised by name; each protocol row carries `partial` (`cap` / `budget`) when its suite list may be incomplete, and a protocol the time budget no longer covered has status `skipped` |
 | Grouped security notes | `_issue_notes_section`, `_tls_issue_defs`, `_tls_issues`, `_tls_leaf_sig_info`, `_tls_issue_section`, `_ssh_audit_issue_defs`, `_ssh_audit_issues`, `_ssh_audit_issue_section` | one renderer for both tools; the `*_issue_defs` tables hold the reviewed descriptions, the detection is driven by `_cipher_attrs` (TLS) and the rating table (SSH); advisory only |
-| SSH Key-tools | `sshkey_result_page`, `sshkey_decode_page`, `_ssh_load_any`, `_ssh_emit`, `_ssh_decode_meta`, `_ssh_key_rating` | CryptX only, no `ssh-keygen`; OpenSSH + PuTTY `.ppk` v2/v3; HTTPS only for private keys |
+| SSH Key-tools | `sshkey_result_page`, `sshkey_decode_page`, `_ssh_load_any`, `_ssh_emit`, `_ssh_decode_meta`, `_ssh_key_rating`; `_ssh_openssh_priv`, `_ssh_openssh_v1_pub`, `_ssh_openssh_v1_decrypt`, `_ssh_openssh_v1_plain`, `_ssh_have_bcrypt` | CryptX only, no `ssh-keygen`; OpenSSH + PuTTY `.ppk` v2/v3; HTTPS only for private keys. `openssh-key-v1` is read and written here, encrypted too (bcrypt + AES-CTR/CBC): `_ssh_openssh_v1_decrypt` returns the private section or the reason, `_ssh_openssh_v1_plain` rebuilds an unencrypted file from it for CryptX, `_ssh_openssh_priv` writes aes256-ctr with `$SSH_BCRYPT_ROUNDS`. `_ssh_have_bcrypt` is true from CryptX 0.088 (`bcrypt_pbkdf`); without it `_ssh_load_any` hands an encrypted file to the key classes as before (the round limit is checked first, the comment stays unread) and `_ssh_emit` falls back to the PEM form with `priv_note = 'old_pem'` |
 | Reference data | `_form_refdata`, `_primed_data_status`, `_primed_data_alerts`, `_ssh_audit_generated` | one row per dataset (`off` / `missing` / `stale` / `ok`); a row with a `stamp` code ref takes its age from the data's own timestamp (SSH ratings: the `# generated:` header) instead of the mtime; only `alert` rows feed the tiles warning box |
 | SSH cipher test | `ssh_audit_page`, `ssh_audit_ratings_page`, `_ssh_audit_probe`, `_ssh_audit_parse_kexinit`, `_ssh_audit_rate`, `_ssh_audit_db` (cache keyed on path, mtime and size), `ssh_report_pdf` | opt-in; reads the cleartext handshake only; own SSRF guard (`_ssh_audit_ip_blocked`, `_ssh_audit_port_ok`); ratings from `$SSH_AUDIT_DB` |
 | SSH Cert-tools | `sshcert_decode_page`, `_ssh_cert_decode`, `_ssh_cert_verify`, `_ssh_cert_validity` | OpenSSH certificates of every key family; optional signature check against pasted CA keys |
@@ -466,7 +483,10 @@ cannot silently change existing verdicts).
 | Decode box: public keys, parameters, OCSP | `extract_pubkey_blocks` / `decode_pubkey` (`_spki_info`, `_pkcs1_pub_to_spki`), `extract_param_blocks` / `decode_dhparams` / `decode_ecparams` (`%DH_KNOWN_GROUP` keyed on SHA-256 of p), `extract_ocsp_blocks` / `decode_ocsp_resp` (`_ocsp_resp_parse`, `_ocsp_match_cert`, `_ocsp_signer_check`), `_cert_aux_parse` / `_cert_aux_rows`, `_der_kind` | `extract_blocks` turns a TRUSTED CERTIFICATE into a plain CERTIFICATE and keeps its trust settings in the request-scoped `%REQ_CERT_AUX` for `decode_one`; `_der_kind` recognises uploaded binary OCSP / SPKI / PKCS#1 / DH / EC files in Perl before `normalize_blob`'s openssl tries; OCSP signatures reuse `%SIGALG` and `cert_pubkey` |
 | JWT / JWS decoder | `jwt_decode_page`, `_jwt_tokens`, `_jwt_keys`, `_jwt_evaluate`, `_jws_key_fits`, `_jws_verify`, `_jwt_render` | `%JWS_ALG` maps each `alg` to family, hash and description; keys become SPKI DER (`_jwk_spki`, `_pubkey_block_spki`, `_spki_from_cert_der`) and are checked with CryptX; the HMAC secret is read only over HTTPS; an `x5c` chain re-enters `decode_one` + `chain_controls` like the JWK tool; no PDF by design |
 | OpenPGP keys & signatures | `pgp_decode_page`, `pgp_parse_input`, `pgp_parse_sigs`, `_pgp_sig_evaluate`, `_pgp_render_sig`, `_pgp_dearmor`, `_pgp_packets`, `_pgp_group`, `_pgp_verify` / `_pgp_pk_verify`, `_pgp_evaluate`, `_pgp_assessment`, `_pgp_issues`, `_pgp_render_key`, `pgp_report_pdf` | pure Perl + CryptX, no `gpg`; public keys only (`_pgp_group` refuses tag 5 / 7); `_pgp_evaluate` decides which user IDs, subkeys and revocations count from the verified self-signatures; the security notes reuse `_issue_notes_section`; the PDF is served through the shared `?pdf=` token with its own `pdf_name` |
-| Download | `handle_download`, `stream_download`, `conv_bundle_*` | token-bundled file downloads |
+| Download | `handle_download`, `stream_download`, `conv_bundle_*`, `_bundle_pack`, `_bundle_unpack`, `_bundle_crypt`, `_key_tokens_post_only` | token-bundled file downloads; a bundle is encrypted JSON text (strings marked `b:` / `u:` and Base64-coded), a token for key material is read from a POST only |
+| Discard now | `handle_discard`, `conv_bundle_discard`, `_discard_item`, `_discard_form` | deletes the bundle of a token before its time is up; a row in the download form (`cv_discard`), or a one-button form where the page has a token but no download form; answers with a short page, no script |
+| OpenSSL text for a page | `_openssl_reason` | what OpenSSL wrote to stderr as a short text: the reasons of the error queue, no source file, no path of a temp file, no prompt; used by `openssl_run`, `make_pfx`, `csr_build`, `_csr_newkey`, the PKCS#12 reader and the signature check. `_clean_err` is for Perl module errors |
+| Request temp files | `req_tmp_cleanup`, `@REQ_TMP`, `$REQ_TMP_PID` | every `File::Temp::tempfile` enters its path; removed at the start of the next request of the worker and in the `END` block (CGI: process exit, Registry: after each request); bundles are never in the list |
 | PDF report export | `report_pdf`, `emit_pdf_report_button`, `pdf_report_download`, `pdf_report_checkbox`, `server_report_rows` | opt-in `$HAVE_PDF`; renders the `cert_fields` model + server/ciphers/trust/key/match context to `PDF::API2`; token-served as `application/pdf`. `emit_pdf_report_button` is shared by the decode, PFX, JKS and live-server result pages (one report, same shape everywhere), reading the request-scoped `@PDF_*` rows cleared by `_pdf_rows_reset`. `server_report_rows` is the shared model for the online check's **Server** box (HTML box + PDF). The protocols/ciphers section reuses `_rate_suite` / `_cipher_policy` so its ratings match the page |
 | Rendering | `page_head`, `page_foot`, `row`, `row_text`, `row_copy`, `esc`, `_render_tiles`, topnav helpers | section 10 |
 | Config viewer | `config_page`, `_cfg_is_secret`, `_cfg_redact`, `_cfg_mask_proxy`, `%CFG_DEFAULT` | `?config`, gated by `$ALLOW_CONFIG_DISPLAY`; secrets redacted |
@@ -576,7 +596,9 @@ Output is assembled as HTML strings, not through a template engine.
 - **SSRF.** Any outbound fetch (CRL, OCSP, AIA, online check, prime) goes
   through `url_is_safe` / `_ip_is_blocked` / `_pin_request` and the routing in
   `route_for_host` / `safe_lwp_get_routed`. Internal address ranges are blocked
-  unless the host is explicitly in `$LOCAL_NETWORK`. Do not add a raw `LWP` call;
+  unless the host is explicitly in `$LOCAL_NETWORK`: the private ranges of the
+  standards and the ranges in `$PRIVATE_NETWORK` (`_ip_in_private_net`, for
+  public address space used inside). Do not add a raw `LWP` call;
   route through these. On the direct route the request goes to the address
   `url_is_safe` returned: `_pin_request` rewrites an `http` URL to it (name in
   `Host`), and for `https` `_pinned` runs the request with the socket options of
@@ -601,6 +623,16 @@ Output is assembled as HTML strings, not through a template engine.
   `trust_unsafe_banner` on every page. There is no override. Tests build their
   stores in a directory of their own and call `seal_trust` (testlib) on it,
   because the user running the tests is "the web server user" there.
+- **Reference files must not be web-writable either.** The CT log list, the
+  Chrome distrust list and the TLS policy decide what a page says, so their
+  readers call `_ref_file_refused( $label, $path )` before they look at the
+  file or at a copy in memory: the file and its directory go through
+  `_web_writable`. A refused file reads as "not primed"; the answer is kept
+  in `%REF_UNSAFE` for the request (reset in the dispatch, next to
+  `%TRUST_UNSAFE`), and `page_head` prints `ref_unsafe_banner`. A new reader
+  of a file that `prime_trust.pl` writes has to make the same call. A test
+  that gives a reader a fixture seals its directory, as for a trust store
+  (`t/09`, `t/131`).
 - **Child processes have a time limit.** `openssl_exec` sets `alarm` in the
   child before `exec` (the timer survives `exec`; the signal is unblocked and
   set to its default action first, both are inherited). `openssl` is the only
@@ -658,7 +690,9 @@ Output is assembled as HTML strings, not through a template engine.
   Call it before anything that derives in the web process: `decode_key`,
   `load_pk`, `_ssh_load_any`, `decode_pfx`, `pfx_components`. The PuTTY v3 and
   the JCEKS reader have their own checks (`_ppk_cost_problem`,
-  `$JKS_MAX_ITER`). A page does not print the bare sentence: it hands it to
+  `$JKS_MAX_ITER`), and so has the OpenSSH reader: `_ssh_openssh_v1_decrypt`
+  refuses above `$KDF_MAX_BCRYPT` rounds before it derives (one round costs
+  about as much as 2,000 PBKDF2 iterations). A page does not print the bare sentence: it hands it to
   `_kdf_refusal_html` (error box or banner, optional lead such as "Private
   key #1 was not opened.") or `_kdf_refusal_text` (a note, a text-only error);
   both take their content from `_kdf_refusal_parts`, which recognises the kind
@@ -681,9 +715,39 @@ Output is assembled as HTML strings, not through a template engine.
   such text.
 - **Tokens never go into a URL.** A bundle token (key download, PDF report)
   is a bearer secret for its lifetime. Put it into a hidden field of a POST
-  form (`cv_token`, `pdf`), never into a link: a URL ends up in the access log
-  and in the browser history. `pdf_report_download` refuses a GET for that
-  reason.
+  form (`cv_token`, `cv_from`, `p_mail_keytok`, `pdf`), never into a link: a
+  URL ends up in the access log and in the browser history.
+  `pdf_report_download` refuses a GET for that reason, and
+  `_key_tokens_post_only` removes `dl`, `cv_token`, `cv_from`,
+  `p_mail_keytok` and `cv_discard` from every request that is not a POST,
+  once, right after `$REQ_WRITE_OK` is set, so no handler can read them from
+  a query string. A new parameter that carries a key token goes into that
+  list (`t/128`). A hand-off between two pages is a small POST form
+  (`class="inline-post"`), not a link.
+- **A bundle is data, not code.** `conv_bundle_store` writes JSON
+  (`_bundle_pack`), `conv_bundle_load` accepts only what the writer produces
+  (`_bundle_unpack`: objects with plain keys, arrays, `null`, strings marked
+  `b:` or `u:`). Do not store anything else in a bundle and do not go back to
+  `Storable` for a file that a request reads: `thaw` can create objects.
+  `Storable` is left for the CRL serial index, a cache the tool writes for
+  itself and that is far too large for `JSON::PP` (`t/129`).
+- **OpenSSL's text does not go to the page as it comes.** It starts with the
+  path of our temp file and continues with the error queue. Pass it through
+  `_openssl_reason`, and where the tool knows more than OpenSSL says, word
+  the message itself: `csr_build` returns a kind (`key`, `timeout`,
+  `other`), and `csr_generate_page`, which knows whether the pasted key is
+  encrypted, turns `key` into "could not be opened with this password" or
+  "could not be read" (`t/133`). `handle_download` checks first that the
+  page holds what the file needs, and sends a file only when it has content
+  (`t/134`).
+- **Every temp file is entered in `@REQ_TMP`.** Write
+  `push @REQ_TMP, $path;` right after `File::Temp::tempfile`, and still
+  `unlink` the file in the routine. The list is what removes it when the
+  routine does not get that far: `req_tmp_cleanup` runs at the start of a
+  request and in the `END` block, and only in the process that owns the list
+  (a forked child inherits it and must not act on it). A file that has to
+  outlive the request (a bundle, a cache entry) is not entered (`t/127`,
+  `t/132`).
 - **HTTPS-only tools.** Key decode, PFX, JKS and key conversion are gated on
   `is_https`, because they handle private keys. The tiles for them disappear on
   plain HTTP.
@@ -709,7 +773,8 @@ verifies it before writing, so a bad download never replaces a good table:
   from the CDPs of the cached CA certs (`openssl x509 -ext crlDistributionPoints`),
   the `CRL_URL_MANIFEST`, and `PRIME_CRL_URLS`; for each it fetches (its own binary,
   proxy-aware fetch, not `fetch()` which base64-mangles binary), verifies with
-  `openssl crl -CAfile <CA cache + trust bundles> -noout` ("verify OK"), indexes
+  `openssl crl -CAfile <trust bundles, customer store, TRUST_CA, CA cache> -noout`
+  ("verify OK"), indexes
   with `openssl crl -text`, and writes the **exact** Storable index `_crl_load()`
   consumes (`$CRL_CACHE/<md5(url)>.idx`, `{ nu, list, fmt=>'hex', v=>1, exp }`),
   clearing any `.toobig` marker. This is the one primer pass that writes a format
@@ -718,9 +783,82 @@ verifies it before writing, so a bad download never replaces a good table:
   in lockstep with `decode_cer.mpl` (`_crl_load` / `_parse_crl_text` / `_hexnorm`);
   `t/92-crl-prime.t` pins that contract. The verify/index binary is the configured
   `openssl` (`OPENSSL_BIN` / `--openssl`, else `/usr/local/openssl`, else `PATH`).
-  Helpers: `_ossl` (run openssl, capture out/err/rc), `_crl_build_cafile`,
-  `_crl_harvest_urls`, `_crl_fetch_der`, `_crl_verify_der`, `_crl_index_der`,
-  `_crl_date_epoch`, `_crl_store_idx`.
+  Helpers: `_ossl` (run openssl, capture out/err/rc), `_ossl_stdin` (the same
+  with the input on stdin, so no cache file is named on a command line),
+  `_crl_build_cafile`, `_crl_pem_cert`, `_crl_harvest_urls`, `_crl_fetch_der`,
+  `_crl_get_once`, `_crl_body`, `_crl_verify_der`, `_crl_issuer_name`,
+  `_crl_index_der`, `_crl_date_epoch`, `_crl_store_idx`.
+- **Two certificates of one CA name.** `openssl crl -CAfile` looks the issuer up
+  by name and takes the first certificate it finds. A CA renewed with a new key
+  has two, with a CRL for each key, so one would never verify; a certificate
+  planted in the CA cache under the name of a real CA would do the same.
+  `_crl_build_cafile` puts the cache last and keeps all certificates in
+  `@CRL_CA_DERS`; when the bundle does not verify the CRL, `_crl_verify_der`
+  tries each certificate that bears the issuer name (`_crl_issuer_name`, compared
+  as DER) on its own, 20 at most.
+- **What comes from the web user is not trusted.** `$CA_CACHE`, `$CRL_CACHE` and
+  the manifest belong to the web user, and the primer is root. Three rules
+  follow, and a change here must keep all three:
+  1. *Regular files only.* Everything read from those places goes through
+     `_open_regular`: the name is judged with `lstat` and must be a regular
+     file, the open uses `O_NOFOLLOW|O_NONBLOCK` where the system has them, and
+     the opened file must be the one that was judged (device and inode), as in
+     `_owner_repair_file`. A link is not followed and a named pipe cannot stall
+     the job, with or without the two flags. `write_file` reads the old content
+     the same way.
+  2. *Root never thaws.* A Storable file runs code of the class it names when
+     it is read. `_crl_idx_fresh` therefore forks; the child drops to the owner
+     of the file (or `nobody`) with `setgid`/`setuid`, checks that root is gone
+     and that no other group is left, reads the index with
+     `_crl_idx_read_fresh` and answers by its exit status only. Where root
+     cannot be given up (no `CAP_SETUID`/`CAP_SETGID`, a user namespace that
+     forbids `setgroups`) the child reads nothing and the index counts as not
+     fresh: the CRL is fetched again, which costs time and nothing else. Not root: read directly. The web tool keeps Storable for this index
+     on purpose (it reads its own file); do not move that read back into the
+     parent.
+  3. *Addresses pass the guard.* `_crl_harvest_urls` records where each address
+     came from (`%CRL_URL_SRC`: `static`, `cache`, `manifest`). `_crl_fetch_der`
+     sends every address that is not `static` through `_crl_url_refused`
+     (`_crl_addr_kind`: never / private / public; `PRIVATE_NETWORK` via
+     `_pn_in`):
+     - *never* (loopback, link-local, reserved), a user name in the address,
+       another scheme: refused, always.
+     - *private*: **not limited unless a list of internal destinations is
+       set** (`LOCAL_NETWORK` or `--proxy-exclude`, `@PX_GLOBS` / `@PX_NETS`).
+       An installation is not asked to enumerate its networks (a large site
+       has thousands, and a list of them is never complete). With
+       a list, a private address is fetched when `_px_host_is_local` covers
+       the host or the address is marked as coming from a certificate of a
+       trusted CA (`%CRL_URL_TRUSTED`).
+     - The mark comes from the web tool. `_crl_manifest_feed` writes each CRL
+       address of a checked certificate into the manifest, with the word
+       `trusted-ca` behind it when `_leads_to_trusted_ca` finds a
+       signature-verified way from the certificate to a CA of a trust store
+       (customer store or public). Such an address was written by that CA,
+       not by the uploader. The feed drops an address with a blank, a control
+       or non-ASCII character or a user name, so the word cannot be brought
+       in through an address; the primer accepts exactly "address" or
+       "address, one blank, `trusted-ca`". A mark holds for the address it
+       was given to and for a redirect on the same host, not for another host.
+     - Do not turn this into the rule of the web tool's own lookups
+       (`url_is_safe`: private only via `LOCAL_NETWORK`): the two differ on
+       purpose. The web tool answers anyone at once; the primer fetches at
+       night and keeps only a CRL that verifies, and the web tool reads a
+       primed index before it fetches (`_crl_load`), which is how the
+       revocation of a certificate of an internal CA is checked without a
+       list of internal networks.
+
+     Redirects are followed by hand, at most five, each one judged again, and
+     on the direct route the connection is pinned to the judged address
+     (`@LWP::Protocol::http::EXTRA_SOCK_OPTS`). `_crl_fetch_der` returns
+     `($body)` or `(undef, $reason)`; `prime_crls` counts a refusal on its own
+     line.
+- **An internal CRL host behind a proxy.** `_crl_fetch_der` sends one request
+  per hop (`_crl_get_once`). When it went through the proxy and gave no CRL
+  (`_crl_body`: an error, or an answer that is no DER or PEM CRL, such as the
+  HTML page of a web gateway) and every address of the host is internal, the
+  host is asked once more directly. Without this, a site with a proxy would
+  have to list its networks after all. A public host is not tried directly.
 - **Invocation gate.** The primer does work only with an explicit `--run` (fetch +
   write) or `--dry-run` (fetch + verify, no write). A bare call, or `--help`, prints
   the usage screen, so an accidental run never touches the network or the cache. The
@@ -732,8 +870,21 @@ verifies it before writing, so a bad download never replaces a good table:
   parsed by `_px_parse` into hostname globs (`@PX_GLOBS`) and IP/CIDR nets
   (`@PX_NETS`); `_px_host_is_local` matches the name, a literal-IP host, or a resolved
   address. This is a compact port of `decode_cer.mpl`'s `host_is_local` / `_ln_parse`,
-  so the primer reaches the same internal CRL hosts the web app does.
+  so an internal host in the list is reached the same way by both. CRL priming
+  has a rule of its own for internal hosts that are not in the list (above).
   `t/94-proxy-exclude.t` pins the parser and the routing.
+
+- **Ownership.** What the primer writes for the tool to read belongs to root
+  (`write_file` without the hand-over flag). At the start of a run as root,
+  `trust_owner_repair` hands every regular file in the trust directory back to
+  root, and `ref_owner_repair` does the same for a `CT_LOG_LIST` or
+  `CIPHER_POLICY_FILE` that lies elsewhere: exactly the paths given, nothing
+  next to them. Both go through `_owner_repair_file`, which looks at the name
+  with `lstat`, never follows a link, leaves a file with a second name (hard
+  link) alone, and changes owner and mode on the opened file after comparing
+  device and inode. No directory is changed; one that the web user can write
+  is reported as failed. Keep it that narrow: the primer runs as root next to
+  directories the web user owns.
 
 The web tool never downloads any of this itself; it only reads what the primer
 has written. Keep that split. A health view of what the primer has produced is
@@ -751,7 +902,13 @@ sub (or in a `BEGIN`), not as a top-level assignment below the main flow.
   `<name>` fallback, using core Perl only (it must run on AIX/SLES with nothing
   extra). It embeds ```mermaid blocks for the browser to draw with the bundled
   `js/mermaid.min.js`; it does not rasterize. `make doc` runs it for each shipped
-  document.
+  document. The sidebar (`nav_html`) lists every chapter (H2) with its sections
+  (H3) beneath; the script at the end of the page marks the entry whose heading
+  was last scrolled past. `--served-in=DIR` names the directory the HTML page is
+  served from: a link that starts with `DIR/` loses that prefix in the HTML
+  (and keeps it in the text version), so the Markdown can link `help/x.pdf`,
+  which is right in the repository, and the page in `help/` still finds the
+  file beside it.
 - **`tools/gen-help-pdf.sh`** (`make help-pdf`) regenerates the A3 PDFs under
   `help/` from the README mermaid blocks, using `mmdc` (mermaid-cli) and a
   headless Chrome. It is guarded: if either tool is missing it prints a notice
@@ -786,6 +943,28 @@ declarations a test needs into the test's own package:
   that shell out, honouring `DECODE_CER_OPENSSL` and
   preferring the private `/usr/local/openssl` 3.x build ahead of an old system
   `openssl`.
+- **`cgi_run( $method, \@fields, cfg => $file, dir => $scratch )`** runs the
+  real script as a CGI process and returns the body, or body and header block
+  in list context. A POST sends the fields as a form body (as
+  `multipart/form-data` when a field has a third element, the file name of an
+  upload), any other method puts them into the query string. The `Origin`
+  header is the tool's own, so a POST counts as same-origin.
+- **The warning guard.** Loading `testlib.pl` installs a `$SIG{__WARN__}`
+  handler (`pass_warning`). A warning "Use of uninitialized value" is printed
+  as usual and remembered; `done_testing` (wrapped here) then adds one failing
+  test that lists what was seen, so the file fails. A warning that comes
+  later (an `END` block), or in a test with a fixed plan, is reported as a
+  test more than planned. The tool's own error output counts too:
+  `cgi_run` checks it, and a test with a runner of its own uses
+  **`tool_out( $cmd, $dir )`** in place of backticks, or keeps the error
+  output in a file and calls **`check_tool_stderr( $file )`**. Rules that
+  `t/135` enforces: every test file loads `testlib.pl`; no test sends the
+  tool's error output to `/dev/null`; a test that sets `$SIG{__WARN__}` for
+  the whole file hands what it does not want to `main::pass_warning($m)`.
+  A test that expects a warning catches it with `local $SIG{__WARN__}`.
+- **`seal_trust` / `unseal_trust`** make a directory look root-owned for the
+  user running the tests (files `0444`, directory `0555`): needed for every
+  trust store and reference file a test wants the tool to read.
 
 The practical consequence: **keep top-level subs and `our %TABLE` declarations
 in the column-0-closing-brace form**, or you cannot unit-test them and you may
@@ -811,7 +990,8 @@ numbering is roughly chronological, grouped by area (for example `09-sct.t`,
 
 `t/89-e2e-cgi.t` is the end-to-end test: it drives the real script as a CGI
 process with built fixtures (`decode_pem`, `decode_cms` helpers), so the dispatch
-and rendering are exercised, not just the helpers.
+and rendering are exercised, not just the helpers. Newer end-to-end tests
+(`t/128`, `t/130`, `t/131`, `t/132`) use `cgi_run` from testlib for that.
 
 Fixtures that need certificates generate them with `find_openssl`, using a
 portable path (CSR + `x509 -req -extfile`) rather than `-addext`, because the AIX
@@ -908,7 +1088,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `38-crl-openssl` | openssl-binary CRL fallback parse + hex-serial matching |
 | `64-ocsp-outcome` | OCSP attempt-outcome classification (retry / status / detail) |
 | `84-ocsp-order` | OCSP primed before CRL; one query per certificate per request |
-| `92-crl-prime` | contract between `prime_trust.pl --crl` index and `crl_status()` |
+| `92-crl-prime` | contract between `prime_trust.pl --crl` index and `crl_status()`; the manifest: `_crl_manifest_add` (the two forms of an entry, size cap) and `_crl_manifest_feed` (an address of a certificate that leads to a CA of a trust store gets `trusted-ca`, any other none; an address cannot carry the word in; the primer reads what the web tool wrote); `_leads_to_trusted_ca` with real certificates (root in the customer store, issuing CA in the store, root only in a bundle, no store, a self-made certificate beside trusted CAs); the verification with real CRLs (`_crl_build_cafile`, `_crl_verify_der`, `_crl_issuer_name`): a CA in the customer store only (PEM and DER file), a CA renewed with a new key, a certificate of the same name planted in the CA cache, an unknown CA |
 
 **Online check, TLS & network**
 
@@ -973,7 +1153,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `39-dup-banner` | `page_banner` levels + duplicate-certificate detection |
 | `42-about` | About dialog + server run-mode detection |
 | `43-tiles` | landing tiles: id normalisation, `?tool=` URL, availability, grid; the reference-data status incl. the SSH ratings row (age from the `# generated:` header, 31-day window, mtime fallback, no tiles alert) |
-| `44-ui` | 1.0.1 UI refinements (reveal-eye, info-icon, autofill) (source) |
+| `44-ui` | 1.0.1 UI refinements (reveal-eye, info-icon, autofill) (source); no `conv-row` (a flex row) carries running text, the two notes of the conversion panel are `conv-note` paragraphs |
 | `63-upload-limit` | upload-size label/hint + client-guard plumbing; every upload form has the hint (with the one error container) after its first file input, and a second group of file inputs (OpenPGP signature, SSH CA key) repeats it with a note |
 | `77-glossary` | Glossary tile: known, last in the catalogue, grouped render |
 
@@ -981,17 +1161,33 @@ this index is the map. Grouped by area, numeric order within a group.
 
 | File | Covers |
 | --- | --- |
-| `04-security` | SSRF guard + server-side conversion bundle (audit F-01 / F-02); chain diagram: label whitelist `chain_label`, Mermaid strict mode and HTML labels off, no node class named `root` (F-03) |
+| `04-security` | SSRF guard + server-side conversion bundle (audit F-01 / F-02); chain diagram: label whitelist `chain_label`, Mermaid strict mode and HTML labels off, no node class named `root` (F-03); `PRIVATE_NETWORK` (`_ip_in_private_net`): ranges refused like `10.0.0.0/8`, single IPs, IPv6, IPv4-mapped, invalid entries left out, reached through `LOCAL_NETWORK` |
 | `45-security-stage1` | stage 1 (no alias reaches a command line: no keytool call left, alias compared and escaped; OCSP auth, trust cache, temp reaper) |
 | `47-security-stage2` | stage 2 (trust-chain hardening, CRL authentication) |
 | `48-security-stage3` | stage 3 (DoS, SSRF) |
-| `49-security-stage4` | stage 4 (CA-cache poisoning/CSRF, Storable thaw, HTTPS-only keystore); `_same_origin_post` including the header-less POST and `ALLOW_HEADERLESS_POST` |
-| `51-prime-hardening` | `prime_trust.pl` write_file symlink defence (N1); only the CA-cache write is handed to the web user, files for the trust directory stay with root, and `trust_owner_repair` hands existing trust files back to root without following a link (ownership checks run as root only) |
+| `49-security-stage4` | stage 4 (CA-cache poisoning/CSRF, the bundle is read as JSON and no longer with Storable, HTTPS-only keystore); `_same_origin_post` including the header-less POST and `ALLOW_HEADERLESS_POST` |
+| `51-prime-hardening` | `prime_trust.pl` write_file symlink defence (N1); only the CA-cache write is handed to the web user, files for the trust directory stay with root, and `trust_owner_repair` hands existing trust files back to root without following a link (ownership checks run as root only); `_owner_repair_file` leaves a file with a second name alone; `ref_owner_repair` corrects exactly the configured CT log list and TLS policy outside the trust directory (neighbours, links and directories untouched, a web-writable directory is reported) |
 | `53-security-reaudit` | 1.0.5 re-audit fixes (F3/F4/F5/F7/L1/L4) |
 | `70-dos-tlv` | `_tlv` sentinel bounds every decoder loop on a malformed length (S1) |
 | `71-content-encoding` | `_raw_http_body` refuses a Content-Encoded (bomb) body (S2) |
 | `72-request-budget` | outbound work gated on a same-origin POST + wall-clock/fetch caps (S4) |
 | `73-tmpdir-cache` | `conv_tmp_dir` owner/mode checks; no false "verified" cache claim (S6/S7); keystores never touch the temp directory (`decode_jks`, `make_jks`) |
+| `127-request-cleanup` | `req_tmp_cleanup`: listed files and links are removed, a directory and a bundle are not, only the process that owns the list acts (forked child); an `openssl_exec` run cut short by a signal leaves three files that the cleanup removes; every `File::Temp::tempfile` in the tool is followed by `push @REQ_TMP`; the call at request start and the `END` block; the declarations carry no value, so a second request in the same process (mod_perl) removes what the first left; no warning when the list has no owner yet |
+| `133-csr-key-message` | `_openssl_reason` on the texts of OpenSSL 3 and 1.0.2 (no path, no source file, no queue id, no prompt); `csr_build` with stand-in programs returns the kind of failure and a path-free reason and leaves no temp file; end-to-end: wrong password (PKCS#8 and traditional PEM), no password, a damaged key, each with its sentence and without a temp path on the page |
+| `134-download-missing` | a download is never empty: every download action against an SSH result without an OpenSSH private key file and against the key panel of a CSR; each answer is a file with content or a page that says what is missing ("this page holds no certificate / no private key", "not part of the result"), and no message names a temp file |
+| `135-warning-guard` | the guard of `testlib.pl`, with small test scripts run in a scratch tree: a warning in the middle of a test, after `done_testing` (an `END` block of the test or of code compiled later), with a fixed plan, through a handler of the test's own, and raised by the tool in `cgi_run` / `tool_out` / `check_tool_stderr` each fail the script; no warning, a caught warning, other warnings and a skipped test pass; every test file loads `testlib.pl`, none discards the tool's error output |
+| `128-key-token-post` | `_key_tokens_post_only` (GET, HEAD and the rest lose `dl`, `cv_token`, `cv_from`, `p_mail_keytok`, `cv_discard`; a POST keeps them); the tool builds no URL with a token; end-to-end: a GET with a token gets the ordinary page and leaves the bundle alone, the same POST downloads, for the certificate key, the SSH files and the CSR key; "Convert this key" is a POST form and a token whose key is gone is not shown as loaded |
+| `129-bundle-json` | the bundle format: every kind of bundle (key conversion, PDF bytes, SSH files, hand-off, all certificates, names above U+00FF) comes back unchanged and holds no object; what `_bundle_pack` refuses and what `_bundle_unpack` refuses (numbers, booleans, unmarked strings, bad Base64, deep nesting); a Storable bundle of an older release, also one with an object in it, is not read; nothing is stored without `JSON::PP`; Storable is left for the CRL index only |
+| `130-discard` | "Discard now": `conv_bundle_discard` (token shape, only that bundle, a directory or link under the name is left alone); the button in the three download panels and the form on the decoded SSH key, none on the PDF and all-certificates buttons; end-to-end: a GET deletes nothing, a POST deletes one bundle and answers with the info page, later downloads say "no longer valid" |
+| `131-ref-file-writable` | a reference file the web server user can write is not used: the three readers with a sealed, a group-writable and an owner-writable file and a writable directory, the copy in memory is dropped and read again once the file is in order; `ref_file_problems` honours `VERIFY_SCT` / `RATE_CIPHERS`; banner text for one and three files; end-to-end: banner on every page, "not used: web server writable" on the Reference data page, the reason in the error log |
+| `132-no-key-left-behind` | end-to-end over every path that handles a private key (certificate with key and its ten downloads, encrypted key, PKCS#12, keystore, CSR generator, SSH generate / convert / decode), each with success, wrong password, a key above the cost limit and an `openssl` that hangs: after every request the temp directory holds bundles only and no file in the temp, CA cache or CRL cache directory contains a key marker or bytes of a key that was used |
+| `136-prime-crl-guard` | the primer and what the web user can write: `_open_regular` (regular file read; link, directory, missing file refused; a named pipe does not block); `_crl_idx_fresh` (fresh, stale, no version, not an index, junk, link; as root a planted index runs its code in the child, as the owner of the file); `_crl_addr_kind` and `PRIVATE_NETWORK`; `_crl_url_refused`: loopback, link-local, user name always refused; no `LOCAL_NETWORK`: nothing internal refused; with a list: internal only when covered or marked `trusted-ca`; `_crl_harvest_urls` records the origin, reads the mark (exact form only, anew on each run) and does not read a manifest that is a link; `_crl_fetch_der` against a local web server: a guarded address is refused without a request, a listed one is fetched, a redirect is judged again and keeps the mark on its own host only, a redirect loop ends; a proxy that does not reach internal hosts: the host is asked once directly (error, HTML page, redirect, proxy from the environment, static list), a public host is not, a refused address on neither route; the web tool hands the addresses to the manifest through `_crl_manifest_feed` |
+| `137-ssh-openssh-enc` | passphrase-protected OpenSSH private keys: written as `openssh-key-v1` (aes256-ctr, bcrypt, salt per file) for RSA / DSA / ECDSA / Ed25519, Ed448 withheld; read back with comment and the same public key; wrong and missing passphrase, AEAD cipher, other key derivation, damaged options each with their reason; the round limit `$KDF_MAX_BCRYPT` is checked before the derivation and its refusal is a cost refusal; aes256-cbc; without bcrypt in CryptX (before 0.088): PEM form with `old_pem`, Ed25519 withheld, the file is left to CryptX's reader with the limit in force; cross-check in both directions with `ssh-keygen` when installed |
+| `138-csr-san-refusal` | `_csr_san_problem`: the sentence per type (IP, DNS, e-mail, URI), long and control characters, empty rows are no entry; end-to-end: an invalid row stops the generation and the page names it (escaped), the form comes back, valid rows with empty ones between give a request with exactly these names |
+| `139-verdict-policy` | the two policy cautions in the Overall assessment: `_combined_verdict_model` with `policy_eku` / `policy_validity` (a caution, never above a failure); `trust_section` with real dates around `$CLIENTAUTH_SUNSET`: before 2027-03-15 the dual-use EKU note is information and nothing is counted, from that day on it is a caution and counted; not publicly anchored and serverAuth-only: nothing; validity above the cap of the issue date is counted, the cap itself and an internal certificate are not |
+| `140-ocsp-root-cisco` | `_trust_issuer_der` with a root, a legacy root, an intermediate and a cross-certificate: the issuer from a trust store, a self-signed one preferred (also from a later store), unreadable and empty stores passed over, no store / no certificate / no signature modules: undef; `_ocsp_do` uses it for the issuer and for the climb. Cisco tile: a configuration without a certificate gets the Cisco message, the Decode box keeps the PEM message |
+| `141-render-doc-nav` | `render-doc.pl`: the sidebar (one group per chapter, chapter and section links, no entry from a code block), heading ids unique in the page (`-1`, `-2` for repeated titles) and every sidebar target present, the script that marks the place (by id, end-of-page rule, the sidebar follows); `--served-in` (prefix dropped in HTML only, other links untouched, unusable values ignored); `Makefile.PL` passes it, `README.md` links the A3 PDFs as `help/...` and the files exist |
+| `142-readme-structure` | the order of `README.md`: a rule above every chapter, no title twice, every link into the page resolves; the tool chapters follow the tiles of `_tool_defs`; overview, tools, checks, setup, security, upgrading, reference in this order; the upgrade steps join up and end at `$VERSION`; Features stays an overview with a link to each tool chapter; one entry in `tools/gen-help-pdf.sh` and one PDF in `help/` per mermaid block, in the order of the page |
 
 **Validity, email & end-to-end**
 
@@ -999,9 +1195,9 @@ this index is the map. Grouped by area, numeric order within a group.
 | --- | --- |
 | `22-validity-period` | `VALIDITY_PERIODE` notBefore step-function cap |
 | `95-email-config` | `prime_trust.pl --email` config fallback (`_merge_smtp_cfg`) |
-| `89-e2e-cgi` | end-to-end: run the real CGI with a pasted cert, assert the HTML; a header-less POST is decoded without the revocation lookup unless `ALLOW_HEADERLESS_POST = 1`; CMS: a BER message, an EnvelopedData without a "could not be listed" line, a SignedData signed with `-keyid` whose certificate is listed |
+| `89-e2e-cgi` | end-to-end: run the real CGI with a pasted cert, assert the HTML; a header-less POST is decoded without the revocation lookup unless `ALLOW_HEADERLESS_POST = 1`; CMS: a BER message, an EnvelopedData without a "could not be listed" line, a SignedData signed with `-keyid` whose certificate is listed; a CMS bundle with 66 certificates: 64 decoded and a warning, 64 without warning |
 | `96-pdf-report` | end-to-end PDF report export (`cert_fields` -> `report_pdf` -> POST of the token); Export PDF is a POST form with the token in a hidden field, the page holds no URL with the token, and a GET with `?pdf=<token>` is not served |
-| `97-sshkey` | SSH Key-tools engine: generate/convert/**decode** RSA/DSA/ECDSA/Ed25519/Ed448 in OpenSSH + PuTTY `.ppk` (v2/v3), MAC self-check, round-trips, and `_ssh_decode_meta` (public-or-private introspection: type/size/comment/cipher/KDF/MAC/SHA256+MD5 fp) (`_ssh_*`) |
+| `97-sshkey` | SSH Key-tools engine: generate/convert/**decode** RSA/DSA/ECDSA/Ed25519/Ed448 in OpenSSH + PuTTY `.ppk` (v2/v3), MAC self-check, round-trips, and `_ssh_decode_meta` (public-or-private introspection: type/size/comment/cipher/KDF/MAC/SHA256+MD5 fp) (`_ssh_*`); the comment of an OpenSSH private key (`_ssh_openssh_v1_comment`): read for every key type, returned by the loader, shown by Decode, kept by Convert, control characters removed, malformed and encrypted sections give none (an encrypted key: `137-ssh-openssh-enc`) |
 | `99-sshaudit` | SSH cipher test: port allow-list, SSRF address blocking, `KEXINIT` parsing, rating tiers (good/legacy/weak, *unrated*, markers), RFC 4251 algorithm-name limits, and a loopback server that hangs up mid-probe (no `SIGPIPE`), and the ratings table being re-read when the file changes |
 | `100-sshcert` | SSH Cert-tools engine: decode an OpenSSH certificate (`*-cert-v01@openssh.com`) of every key family (RSA/DSA/ECDSA/Ed25519/Ed448, `sk-*`); field parse, subject/CA key parameters, validity window, unknown critical-option/extension flagging, signature-algorithm rating, signature verification valid/tampered/cross-key, the optional trusted-CA parse + exact-blob match, and the standalone CA-key section render (`_ssh_cert_*`, `_sshcert_*`) |
 | `101-review-1_4_8` | 1.4.8 security/conformity review: inner/outer sigAlg, duplicate-extension reject, DER validity (UTCTime pivot / GeneralizedTime), SAN-only identity, wildcard-suffix advisory, aggregate caution folding, signature-failure vs unknown-root, SSH-test gate, CSR-mail From allow-list |
@@ -1073,4 +1269,11 @@ Before you commit, confirm:
 - A new script starts with `#!`, is listed in MANIFEST and is executable,
   also in git (`git add --chmod=+x`; `t/56`). A file without `#!` is not
   executable.
+- A temp file is entered in `@REQ_TMP`; a token for key material travels in a
+  POST form and its parameter is in the list of `_key_tokens_post_only`; a
+  file the primer writes is read only after `_ref_file_refused` says no.
+- A new test file loads `t/testlib.pl`, also when it needs none of its
+  helpers, and does not send the tool's error output to `/dev/null`
+  (`t/135`). Before a delivery, read the whole output of a test run, not its
+  last lines.
 - `$VERSION` is bumped only when the maintainer asks for a release.

@@ -26,7 +26,7 @@
 # Runs the SAME lookup/verify logic as decode_cer.mpl against the CA cache and
 # a child certificate (e.g. the intermediate whose root should be in the cache).
 #
-#   perl diag_cache.pl --dir=/www/certcache --cert=sectigo_chanin.crt
+#   perl diag_cache.pl --dir=/www/certcache/cache --cert=intermediate.crt
 #
 # Reports, step by step: CryptX / Crypt::X509 availability, how many cache certs
 # load, the child's issuer DN + AKI, whether a cache cert matches by SKI or DN,
@@ -37,10 +37,29 @@ use warnings;
 use Getopt::Long;
 use MIME::Base64 ();
 
-my $dir  = '/www/certcache';
+my $dir  = '/www/certcache/cache';     # the default of CA_CACHE in decode_cer.mpl
 my $cert = '';
-GetOptions( 'dir=s' => \$dir, 'cert=s' => \$cert ) or die "bad options\n";
-die "usage: $0 --dir=/www/certcache --cert=child.pem\n" unless length $cert;
+my $help = 0;
+my $USAGE = <<"EOT";
+diag_cache.pl - why does a cached issuer not complete a chain?
+
+Usage: perl diag_cache.pl --cert=child.pem [--dir=/www/certcache/cache]
+
+  --cert=FILE   the certificate whose issuer should come from the cache (PEM),
+                for example the intermediate whose root is expected there
+  --dir=DIR     the CA cache directory, CA_CACHE of the configuration
+                (default: /www/certcache/cache)
+  --help, -h    this text
+
+Run it on the server as the web server user. It reports step by step: CryptX
+and Crypt::X509, how many cache files load as certificates, the issuer the
+child names, which cache file matches by key identifier or name, and whether
+that file really signed the child.
+EOT
+GetOptions( 'dir=s' => \$dir, 'cert=s' => \$cert, 'help|h' => \$help )
+    or do { print STDERR $USAGE; exit 2; };
+if ($help) { print $USAGE; exit 0; }
+unless ( length $cert ) { print STDERR $USAGE; exit 2; }
 
 my %SIGALG = (
   '2A864886F70D010105'=>['RSA','SHA1'],  '2A864886F70D01010B'=>['RSA','SHA256'],

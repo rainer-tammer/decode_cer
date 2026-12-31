@@ -16,12 +16,13 @@ use MIME::Base64 ();
 use Digest::SHA ();
 require "$FindBin::Bin/testlib.pl";
 
-our ( $VERIFY_SCT, $HAVE_PK, $CA_CACHE, $CT_LOG_LIST, %CT_LOGS_MEM, $CT_LOGS_LOADED );
+our ( $VERIFY_SCT, $HAVE_PK, $CA_CACHE, $CT_LOG_LIST, %CT_LOGS_MEM, $CT_LOGS_LOADED, %REF_UNSAFE, %REF_FILE_WARNED );
 
 main::load_decls(
     ( map { "sub $_" } qw/
         _tlv _der_oid _der_len _extensions_der _spki_from_cert_der
         _parse_sct_list _sct_list_bytes _sct_entries _sct_entries_of
+        _web_writable _ref_file_refused
         _ct_log_file _ct_logs _tbs_without_sct _sct_signed_blob _sct_verify _sct_badge/ ),
 );
 
@@ -129,8 +130,12 @@ SKIP: {
                 log_id => $logid, log_id_hex => $logid_hex, signature => $sig };
 
     # processed CT log table
-    my $tsv = "$dir/ct-logs.tsv";
+    # (in a directory of its own, sealed: the list is read only when the user
+    # running the tool cannot write it, see t/131-ref-file-writable.t)
+    mkdir "$dir/ref" or die $!;
+    my $tsv = "$dir/ref/ct-logs.tsv";
     open my $th,'>',$tsv or die $!; print $th "$logid_hex\t$logb64\tusable\tSynthetic Test Log\n"; close $th;
+    main::seal_trust("$dir/ref");
 
     local $VERIFY_SCT   = 1;
     local $HAVE_PK      = 1;

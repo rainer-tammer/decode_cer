@@ -4,9 +4,9 @@
 # the app via OPENSSL_CONF. It activates the default AND legacy providers so
 # legacy-encrypted PFX/PKCS12 (RC2-40, 3DES, ...) can be read.
 #
-# This file is used ONLY by the OpenSSL 3.5.9 CLI the app shells out to. The web
-# server (httpd/mod_ssl) and the Perl TLS modules use the SYSTEM OpenSSL and
-# their own configuration - they never read this file.
+# This file is used ONLY by the OpenSSL 3.5.10 CLI the app shells out to. The
+# web server (httpd/mod_ssl) and the Perl TLS modules use the SYSTEM OpenSSL
+# and their own configuration - they never read this file.
 #
 openssl_conf = openssl_init
 

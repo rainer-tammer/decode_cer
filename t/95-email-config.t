@@ -8,6 +8,7 @@
 use strict;
 use warnings;
 use Test::More;
+require "$FindBin::Bin/testlib.pl";    # an "uninitialized value" warning fails this file
 use FindBin ();
 
 my $src_file = "$FindBin::Bin/../prime_trust.pl";

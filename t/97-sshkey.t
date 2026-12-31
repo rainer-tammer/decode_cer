@@ -27,7 +27,8 @@ unless ( eval { require Crypt::PK::RSA; require Crypt::PK::ECC; require Crypt::P
 
 # Globals the extracted engine subs reference.
 our $ENABLE_SSH_KEY = 1;
-our ( $_SSH_HAVE, $_SSH_ARGON2 );
+our ( $_SSH_HAVE, $_SSH_ARGON2, $_SSH_BCRYPT );
+our $SSH_BCRYPT_ROUNDS = 4;                                        # low cost for the test
 our ( $SSH_A2_MEM, $SSH_A2_PASS, $SSH_A2_PAR ) = ( 8192, 3, 1 );   # low cost for the test
 
 main::load_decls(
@@ -41,10 +42,11 @@ main::load_decls(
     'sub _ssh_ppk_v2', 'sub _ssh_ppk_v3',
     'sub _ssh_ppk_fld', 'sub _ssh_ppk_blk',
     'sub _ssh_parse_ppk', 'sub _ssh_ppk_to_cryptx', 'sub _ssh_load_any', 'sub _ssh_emit',
-    'sub _ssh_have_argon2',
+    'sub _ssh_have_argon2', 'sub _ssh_have_bcrypt',
+    'sub _ssh_openssh_v1_decrypt', 'sub _ssh_openssh_v1_plain',
     'sub conv_rand_token',
     'sub _ssh_fp', 'sub _ssh_keybits', 'sub _ssh_pub_info',
-    'sub _ssh_openssh_v1_pub', 'sub _ssh_sk_app', 'sub _ssh_sk_flags', 'sub _ssh_decode_meta',
+    'sub _ssh_openssh_v1_pub', 'sub _ssh_openssh_v1_comment', 'sub _ssh_sk_app', 'sub _ssh_sk_flags', 'sub _ssh_decode_meta',
 );
 
 my $have_argon2 = eval { require Crypt::Argon2; 1 } ? 1 : 0;
@@ -117,13 +119,20 @@ for my $i ( 1 .. 8 )
     is( $o2 && $o2->{pubtext}, $o->{pubtext}, "nistp521 conversion round-trip #$i (leading-zero safe)" );
 }
 
-# EdDSA + passphrase: the OpenSSH private is withheld (CryptX cannot encrypt it),
-# while RSA/ECDSA/DSA get an encrypted PEM private.
-for my $et ( qw(ed25519 ed448) )
+# A passphrase: RSA / DSA / ECDSA / Ed25519 get the encrypted openssh-key-v1 file
+# (t/136-ssh-openssh-enc.t looks at that file). Ed448, which OpenSSH does not
+# know, has no such form: its OpenSSH private key is withheld.
 {
-    my $ed = _ssh_emit( pk=>mkkey($et), comment=>'c', pass=>'secret123', ppkver=>2 );
-    ok( !defined $ed->{priv},             "$et + passphrase: OpenSSH private withheld" );
-    is( $ed->{priv_note}, 'eddsa_no_enc', "$et + passphrase: priv_note set" );
+    my $ed = _ssh_emit( pk=>mkkey('ed448'), comment=>'c', pass=>'secret123', ppkver=>2 );
+    ok( !defined $ed->{priv},             'ed448 + passphrase: OpenSSH private withheld' );
+    is( $ed->{priv_note}, 'eddsa_no_enc', 'ed448 + passphrase: priv_note set' );
+  SKIP: {
+        skip 'this CryptX has no bcrypt key derivation', 3 unless _ssh_have_bcrypt();
+        my $e5 = _ssh_emit( pk=>mkkey('ed25519'), comment=>'c', pass=>'secret123', ppkver=>2 );
+        like( $e5->{priv} // '', qr/\A-----BEGIN OPENSSH PRIVATE KEY-----/, 'ed25519 + passphrase: an OpenSSH private key is written' );
+        ok( $e5->{priv_enc}, '... marked as encrypted' );
+        is( $e5->{priv_note}, undef, '... with no note about a missing or weaker file' );
+    }
 }
 # Ed448 unencrypted: private is a PKCS#8 PEM (OpenSSH has no ssh-ed448).
 {
@@ -137,8 +146,8 @@ for my $et ( qw(ed25519 ed448) )
 
     my $rsa = _ssh_emit( pk=>mkkey('rsa'), comment=>'c', pass=>'secret123', ppkver=>2 );
     ok( defined $rsa->{priv} && $rsa->{priv_enc}, 'RSA + passphrase: encrypted OpenSSH private produced' );
-    my $re = eval { my $x = Crypt::PK::RSA->new; $x->import_key( \$rsa->{priv}, 'secret123' ); $x->is_private };
-    ok( $re, 'RSA encrypted OpenSSH private re-imports with the passphrase' );
+    my ($re) = eval { _ssh_load_any( $rsa->{priv}, 'secret123' ) };
+    ok( $re && $re->is_private, 'RSA encrypted OpenSSH private is read back with the passphrase' );
 }
 
 # Converting an OpenSSH private (not a PPK) is also accepted.
@@ -318,6 +327,66 @@ is( scalar( main::_ssh_rate_from_meta('ssh-unknown','') ), undef, 'unknown alg -
     is( $me->{app}, 'ssh:',                          'sk private (enc): application still shown' );
     ok( !defined $me->{sk_flags},                    'sk private (enc): flags hidden (encrypted section)' );
     like( "@{ $me->{notes} }", qr/stays on the hardware token/, 'sk private (enc): note explains the secret is on the token' );
+}
+
+# --- the comment of an OpenSSH private key ---------------------------------------
+# CryptX reads the key and not its comment. An openssh-key-v1 file carries the
+# comment at the end of its private section; it is read from there, so that
+# "Decode key" shows it and a conversion keeps it (before, such a key came out
+# with the comment "decode_cer").
+{
+    for my $t (qw(rsa dsa nistp256 nistp384 nistp521 ed25519))
+    {
+        my $want = "user\@acme $t";
+        my $e = _ssh_emit( pk => mkkey($t), comment => $want, pass => '', ppkver => 3 );
+        like( $e->{priv}, qr/\A-----BEGIN OPENSSH PRIVATE KEY-----/, "comment ($t): the key is an openssh-key-v1 file" );
+        is( _ssh_openssh_v1_comment( $e->{priv} ), $want, "comment ($t): read from the private section" );
+        my ( $pk, $cmt ) = _ssh_load_any( $e->{priv}, '' );
+        is( $cmt, $want, "comment ($t): returned by the loader with the key" );
+        my $m = _ssh_decode_meta( $e->{priv}, '' );
+        is( $m->{comment}, $want, "comment ($t): shown by Decode key" );
+        like( $m->{pubtext}, qr/ \Q$want\E\s*\z/, "comment ($t): and at the end of the public key line" );
+        # what the Convert step does with it: the comment of the source when none is entered
+        my $o = _ssh_emit( pk => $pk, comment => $cmt, pass => '', ppkver => 3 );
+        like( $o->{ppk}, qr/^Comment: \Q$want\E\r?$/m, "comment ($t): the converted .ppk carries it" );
+    }
+    my $rsa = mkkey('rsa');
+    is( _ssh_openssh_v1_comment( _ssh_emit( pk => $rsa, comment => '', pass => '', ppkver => 3 )->{priv} ), undef,
+        'an empty comment is no comment' );
+    my $pem = _ssh_emit( pk => mkkey('ed448'), comment => 'x', pass => '', ppkver => 3 )->{priv};
+    is( _ssh_openssh_v1_comment($pem), undef, 'a PEM key (Ed448 is written as PKCS#8) has none' );
+    is( ( _ssh_load_any( $pem, '' ) )[1], undef, 'and the loader returns none for it' );
+    is( _ssh_openssh_v1_comment( $rsa->export_key_pem('private') ), undef, 'nor has a PKCS#1 PEM key' );
+    is( _ssh_openssh_v1_comment('') // 'undef', 'undef', 'empty input: undef' );
+
+    # the comment goes into one-line formats, so control characters become a space
+    my ( $alg, $pub, undef, $fields ) = _ssh_blobs_for($rsa);
+    my $evil = _ssh_openssh_priv( alg => $alg, pub => $pub, fields => $fields, comment => "ops\nComment: forged\x00\ttail  " );
+    is( _ssh_openssh_v1_comment($evil), 'ops Comment: forged tail', 'line breaks and other control characters become one space, the ends are trimmed' );
+    my ( $pk, $cmt ) = _ssh_load_any( $evil, '' );
+    my @c = _ssh_emit( pk => $pk, comment => $cmt, pass => '', ppkver => 3 )->{ppk} =~ /^(Comment: .*)$/mg;
+    is( scalar @c, 1, 'so a comment cannot add a second header line to a .ppk' );
+    is( length _ssh_openssh_v1_comment( _ssh_openssh_priv( alg => $alg, pub => $pub, fields => $fields, comment => 'x' x 400 ) ), 255,
+        'at most 255 bytes are kept' );
+
+    # private sections that are not what they should be: undef, and no die
+    require MIME::Base64;
+    my $wrap = sub { my $sec = shift; my $cipher = shift // 'none';
+        my $blob = "openssh-key-v1\0" . _ssh_str($cipher) . _ssh_str('none') . _ssh_str('') . pack( 'N', 1 ) . _ssh_str($pub) . _ssh_str($sec);
+        return "-----BEGIN OPENSSH PRIVATE KEY-----\n" . MIME::Base64::encode_base64($blob) . "-----END OPENSSH PRIVATE KEY-----\n" };
+    my $good = pack( 'NN', 7, 7 ) . _ssh_str($alg) . $fields . _ssh_str('ok');
+    is( _ssh_openssh_v1_comment( $wrap->($good) ), 'ok', 'a section built by hand: read' );
+    my %bad = (
+        'check values differ'            => pack( 'NN', 7, 8 ) . _ssh_str($alg) . $fields . _ssh_str('x'),
+        'an unknown key type'            => pack( 'NN', 7, 7 ) . _ssh_str('ssh-unknown') . $fields . _ssh_str('x'),
+        'a security-key type'            => pack( 'NN', 7, 7 ) . _ssh_str('sk-ssh-ed25519@openssh.com') . $fields . _ssh_str('x'),
+        'a field is missing'             => pack( 'NN', 7, 7 ) . _ssh_str($alg) . _ssh_str('n') . _ssh_str('e'),
+        'a length points beyond the end' => pack( 'NN', 7, 7 ) . _ssh_str($alg) . pack( 'N', 0x7fffffff ) . 'abc',
+        'the section ends after the key' => pack( 'NN', 7, 7 ) . _ssh_str($alg) . $fields,
+        'too short'                      => pack( 'N', 7 ),
+    );
+    is( eval { _ssh_openssh_v1_comment( $wrap->( $bad{$_} ) ) } // 'undef', 'undef', "malformed section ($_): undef" ) for sort keys %bad;
+    is( _ssh_openssh_v1_comment( $wrap->( $good, 'aes256-ctr' ) ), undef, 'an encrypted section is not looked into' );
 }
 
 done_testing();

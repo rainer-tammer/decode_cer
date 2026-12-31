@@ -191,6 +191,11 @@ my %SMTPCFG;                           # SMTP_* keys from --config: fallback for
 our ( @PX_GLOBS, @PX_NETS );           # proxy-exclude: compiled hostname globs + [fam, net, prefixlen]
 our $PX_SRC = "\0";                    # the string @PX_* were parsed from (re-parse only on change)
 our $PX_EXCLUDE = '';                  # resolved exclude source (cfg LOCAL_NETWORK + --proxy-exclude)
+our %CRL_URL_SRC;                       # CRL address => where it comes from: static | cache | manifest
+our @CRL_CA_DERS;                       # the CA certificates a CRL may be verified with (DER)
+our %CRL_URL_TRUSTED;                   # CRL address => 1: the manifest marks it "trusted-ca"
+our @PN_NETS;                           # PRIVATE_NETWORK of the config: [fam, net, prefixlen]
+our $PN_SRC = "\0";                    # the string @PN_NETS was parsed from
 my $web_owner = '';                    # --owner=USER[:GROUP]; else WEB_USER/WEB_GROUP from --config
 my ( $web_uid, $web_gid );             # resolved web-server owner for cache files the root prime writes
 my $email;                             # undef = --email absent; '' = bare (to/from/smtp from config)
@@ -313,9 +318,11 @@ Usage: perl $0 [options]
                     hosts/subnets reached DIRECTLY (never via the proxy), comma or
                     semicolon separated: hostname globs, single IPs or CIDRs, e.g.
                     "*.acme.com,10.0.0.0/8;192.168.0.0/16". Added to LOCAL_NETWORK
-                    from --config, so the primer reaches the same internal hosts
-                    the web app does (e.g. an internal CA's CRL). No effect without
-                    a proxy.
+                    from --config. A CRL on an internal host needs no entry: when
+                    the proxy does not deliver it, the host is asked directly.
+                    With --crl a list also limits which internal hosts an
+                    address from an upload may name (see --crl), with or
+                    without a proxy.
   --config=FILE     read CA_CACHE (-> --dir), TRUSTED_CA_DIR (-> --trust-dir),
                     the proxy and the CT_LOG_* settings from decode_cer.cfg so the
                     downloader shares them with the web app; explicit flags still
@@ -349,7 +356,12 @@ Usage: perl $0 [options]
                     from the CDPs of the cached CA certs (intermediates), the
                     CRL_URL_MANIFEST of URLs seen on submitted certs, and the
                     PRIME_CRL_URLS static list. Default: PRIME_CRL from --config,
-                    else off. Honors nextUpdate for cache validity.
+                    else off. Honors nextUpdate for cache validity. An address
+                    from the cache or the manifest is never fetched from a
+                    loopback, link-local or reserved address. Internal
+                    addresses are limited only when LOCAL_NETWORK (or
+                    --proxy-exclude) is set: then to the hosts it covers and
+                    to addresses from certificates of a trusted CA.
   --crl-cache=DIR   CRL cache dir (default: CRL_CACHE from --config, else
                     /www/certcache/crl - must match decode_cer.mpl's CRL_CACHE)
   --force-crl       re-fetch a CRL even if its cached index is still fresh
@@ -414,7 +426,7 @@ if ( length $config )
 {
     my %c = _read_cfg($config);
     for my $k (qw/CRL_CACHE CRL_URL_MANIFEST PRIME_CRL PRIME_CRL_URLS OPENSSL_BIN
-                  WEB_USER WEB_GROUP LOCAL_NETWORK/)
+                  WEB_USER WEB_GROUP CUSTOMER_TRUSTED_CA_DIR TRUST_CA LOCAL_NETWORK PRIVATE_NETWORK/)
     {
         $CRLCFG{$k} = $c{$k} if defined $c{$k} && length $c{$k} && !exists $CRLCFG{$k};
     }
@@ -609,6 +621,40 @@ sub _web_chown
 }
 
 #------------------------------------------------------------------------------#
+# function name: _open_regular()                                               #
+#                                                                              #
+# Open $path for reading only if it is a regular file, and return the handle   #
+# (binary), else undef. The primer runs as root and reads in directories the   #
+# web user owns (CA cache, CRL cache, spool). A link there must not lead the   #
+# read elsewhere, and a named pipe must not make the nightly job wait for      #
+# ever. The name is looked at without following a link (lstat) and must be a   #
+# regular file; the open does not follow a link and does not block where the   #
+# system has these flags; and the opened file must be the one that was looked  #
+# at (same device and inode), so nothing can be swapped in between, with or    #
+# without the flags.                                                           #
+#------------------------------------------------------------------------------#
+sub _open_regular
+{
+    my ($path) = @_;
+    return undef unless defined $path && length $path;
+    my @l = lstat $path;
+    return undef unless @l && -f _;                  # a link, a pipe, a directory: not read
+    require Fcntl;
+    my $nofollow = eval { Fcntl::O_NOFOLLOW() } || 0;
+    my $nonblock = eval { Fcntl::O_NONBLOCK() } || 0;
+    sysopen( my $fh, $path, Fcntl::O_RDONLY() | $nofollow | $nonblock ) or return undef;
+    my @st = stat $fh;
+    unless ( @st && -f _ && $st[0] == $l[0] && $st[1] == $l[1] ) { close $fh; return undef; }
+    if ($nonblock)                                   # ordinary blocking reads from here on
+    {
+        my $fl = fcntl( $fh, Fcntl::F_GETFL(), 0 );
+        fcntl( $fh, Fcntl::F_SETFL(), $fl & ~$nonblock ) if defined $fl;
+    }
+    binmode $fh;
+    return $fh;
+}
+
+#------------------------------------------------------------------------------#
 # function name: write_file()                                                  #
 #                                                                              #
 # Atomic write of $content to $path. Returns 1 when the new content differs    #
@@ -626,7 +672,9 @@ sub write_file
 {
     my ( $path, $content, $mode, $hand_over ) = @_;
     my $old = '';
-    if ( open my $f, '<', $path ) { local $/; $old = <$f>; close $f; }
+    # the old content, to say whether anything changed. The target may lie in
+    # the cache the web user owns: read a regular file only (_open_regular).
+    if ( my $f = _open_regular($path) ) { local $/; $old = <$f>; close $f; $old = '' unless defined $old; }
     my $changed = ( $old ne $content ) ? 1 : 0;
     return $changed if $dry;
 
@@ -674,58 +722,119 @@ sub write_file
 }
 
 #------------------------------------------------------------------------------#
+# function name: _owner_repair_file()                                          #
+#                                                                              #
+# Hand one file back to root: the single step behind trust_owner_repair        #
+# and ref_owner_repair. $p must be a regular file with exactly one name.       #
+# A link is never followed and a file with further names (hard links) is       #
+# not touched, so the change cannot land on another file. A file that is       #
+# not owned by root, or that group or others can write, is given to root       #
+# (with root's group), loses those write bits and stays readable for all.      #
+# The change is made on the opened file, after checking that it is the         #
+# file that was examined. With --dry-run nothing is changed. Returns           #
+# 'fixed' (corrected, or would be), 'failed', or '' when there was             #
+# nothing to do.                                                               #
+#------------------------------------------------------------------------------#
+sub _owner_repair_file
+{
+    my ($p) = @_;
+    my @l = lstat $p;
+    return '' unless @l && -f _;                     # regular files only; never through a link
+    my $owner = $l[4] != 0       ? 1 : 0;
+    my $loose = ( $l[2] & 0022 ) ? 1 : 0;
+    return '' unless $owner || $loose;
+    return 'failed' if $l[3] != 1;                   # a second name: could be another file's content
+    return 'fixed'  if $dry;
+    require Fcntl;
+    my $NOFOLLOW = eval { Fcntl::O_NOFOLLOW() } || 0;
+    my $rgid = ( getpwuid 0 )[3];
+    $rgid = 0 unless defined $rgid;
+    my $ok = 0;
+    if ( sysopen my $fh, $p, Fcntl::O_RDONLY() | $NOFOLLOW )
+    {
+        my @s = stat $fh;
+        # the file that was opened is the one that was examined
+        if ( @s && -f _ && $s[0] == $l[0] && $s[1] == $l[1] && $s[3] == 1 )
+        {
+            $ok = 1;
+            $ok = 0 if $owner && !chown( 0, $rgid, $fh );
+            # no write bit for group or others; readable for all, because
+            # the web user is no longer the owner and still has to read it
+            $ok = 0 unless chmod( ( ( $s[2] & 07777 ) & ~0022 ) | 0444, $fh );
+        }
+        close $fh;
+    }
+    return $ok ? 'fixed' : 'failed';
+}
+
+#------------------------------------------------------------------------------#
 # function name: trust_owner_repair()                                          #
 #                                                                              #
-# Hand the files of the trust-anchor directory back to root. Versions up to    #
-# 1.4.9 gave every file the primer wrote to the web user as soon as WEB_USER   #
-# or --owner was set, the trust bundles included. Such a file can be           #
-# rewritten by anything that runs as the web user. Running as root, every      #
-# regular file in $td that is not owned by root, or that group or others can   #
-# write, is given to root (with root's group), loses those write bits and      #
-# stays readable for all. The change is made on the opened file and a link     #
-# is never followed. With --dry-run nothing is changed. Returns ( \@fixed,     #
-# \@failed ), the names of the files that were (or would be) corrected and     #
-# of those that could not be. Does nothing unless run as root.                 #
+# Hand the files of the trust-anchor directory back to root. Versions up       #
+# to 1.4.9 gave every file the primer wrote to the web user as soon as         #
+# WEB_USER or --owner was set, the trust bundles included. Such a file         #
+# can be rewritten by anything that runs as the web user. Running as           #
+# root, every regular file in $td that is not owned by root, or that           #
+# group or others can write, is corrected (_owner_repair_file). Returns        #
+# ( \@fixed, \@failed ), the names of the files that were (or with             #
+# --dry-run would be) corrected and of those that could not be. Does           #
+# nothing unless run as root.                                                  #
 #------------------------------------------------------------------------------#
 sub trust_owner_repair
 {
     my ($td) = @_;
     my ( @fixed, @failed );
     return ( \@fixed, \@failed ) unless $> == 0 && defined $td && -d $td;
-    require Fcntl;
-    my $NOFOLLOW = eval { Fcntl::O_NOFOLLOW() } || 0;
-    my $rgid = ( getpwuid 0 )[3];
-    $rgid = 0 unless defined $rgid;
     opendir my $dh, $td or return ( \@fixed, \@failed );
     for my $e ( sort readdir $dh )
     {
         next if $e eq '.' || $e eq '..';
-        my $p = "$td/$e";
-        my @l = lstat $p;
-        next unless @l && -f _;                          # regular files only; never through a link
-        my $owner = $l[4] != 0     ? 1 : 0;
-        my $loose = ( $l[2] & 0022 ) ? 1 : 0;
-        next unless $owner || $loose;
-        if ($dry) { push @fixed, $e; next; }
-        my $ok = 0;
-        if ( sysopen my $fh, $p, Fcntl::O_RDONLY() | $NOFOLLOW )
-        {
-            my @s = stat $fh;
-            # the file that was opened is the one that was examined
-            if ( @s && -f _ && $s[0] == $l[0] && $s[1] == $l[1] )
-            {
-                $ok = 1;
-                $ok = 0 if $owner && !chown( 0, $rgid, $fh );
-                # no write bit for group or others; readable for all, because
-                # the web user is no longer the owner and still has to read it
-                $ok = 0 unless chmod( ( ( $s[2] & 07777 ) & ~0022 ) | 0444, $fh );
-            }
-            close $fh;
-        }
-        push @{ $ok ? \@fixed : \@failed }, $e;
+        my $r = _owner_repair_file("$td/$e") or next;
+        push @{ $r eq 'fixed' ? \@fixed : \@failed }, $e;
     }
     closedir $dh;
     return ( \@fixed, \@failed );
+}
+
+#------------------------------------------------------------------------------#
+# function name: ref_owner_repair()                                            #
+#                                                                              #
+# The same for the reference files the primer writes outside the               #
+# trust-anchor directory: a configured CT_LOG_LIST or CIPHER_POLICY_FILE.      #
+# The tool does not read a reference file that the web user can write.         #
+# Only the paths given are looked at, each with _owner_repair_file; a          #
+# path inside $td is skipped (trust_owner_repair has it), nothing else in      #
+# the directory of a file is touched and no directory is changed. A            #
+# directory that the web user can write cannot be put right by handing         #
+# one file back, so it is reported instead. Returns ( \@fixed, \@failed,       #
+# \@dirs ): the paths corrected (or with --dry-run to be corrected), the       #
+# paths that could not be, and such directories. Does nothing unless run       #
+# as root.                                                                     #
+#------------------------------------------------------------------------------#
+sub ref_owner_repair
+{
+    my ( $td, @paths ) = @_;
+    my ( @fixed, @failed, @dirs, %seen );
+    return ( \@fixed, \@failed, \@dirs ) unless $> == 0;
+    require File::Basename;
+    my @t = ( defined $td && length $td ) ? stat $td : ();
+    for my $p (@paths)
+    {
+        next unless defined $p && length $p && !$seen{$p}++;
+        my $d  = File::Basename::dirname($p);
+        my @ds = stat $d or next;
+        next if @t && $ds[0] == $t[0] && $ds[1] == $t[1];    # in the trust directory: done there
+        my @l = lstat $p;
+        next unless @l && -f _;                              # not there yet, or not a plain file
+        # the tool's own rule (_web_writable) for the directory
+        push @dirs, $d
+            if ( ( $ds[2] & 0022 )
+              || ( defined $web_uid && $ds[4] == $web_uid && ( $ds[2] & 0200 ) ) )
+            && !$seen{"dir:$d"}++;
+        my $r = _owner_repair_file($p) or next;
+        push @{ $r eq 'fixed' ? \@fixed : \@failed }, $p;
+    }
+    return ( \@fixed, \@failed, \@dirs );
 }
 
 #------------------------------------------------------------------------------#
@@ -776,6 +885,27 @@ my %cache_seen;   # fingerprints already placed in the completion cache this run
             extra => ( $dry ? 'would be handed back to root: ' : 'handed back to root: ' ) . join( ', ', @$fixed ),
             error => 'could not be handed back to root: ' . join( ', ', @$failed )
                    . ( @$fixed ? '; corrected: ' . join( ', ', @$fixed ) : '' ) };
+    }
+}
+
+# The same for the two reference files that can be configured to lie outside
+# the trust-anchor directory. Exactly these files, nothing next to them.
+{
+    my ( $fixed, $failed, $dirs ) =
+        ref_owner_repair( $trust_dir, $CTCFG{CT_LOG_LIST}, $CPCFG{CIPHER_POLICY_FILE} );
+    if ( @$fixed || @$failed || @$dirs )
+    {
+        my @err;
+        push @err, 'could not be handed back to root: ' . join( ', ', @$failed ) if @$failed;
+        push @err, 'directory writable by the web server user, the tool does not use a '
+                 . 'reference file in it (correct the directory or move the file): '
+                 . join( ', ', @$dirs ) if @$dirs;
+        push @err, 'corrected: ' . join( ', ', @$fixed ) if @$fixed && @err;
+        push @report, {
+            name => 'ref-owner', label => 'Reference file ownership', unit => 'files',
+            status => ( @err ? 'FAILED' : 'ok' ), roots => scalar @$fixed, changed => 1,
+            extra => ( $dry ? 'would be handed back to root: ' : 'handed back to root: ' ) . join( ', ', @$fixed ),
+            error => join( '; ', @err ) };
     }
 }
 
@@ -1552,87 +1682,178 @@ sub _ossl
 }
 
 #------------------------------------------------------------------------------#
+# function name: _ossl_stdin()                                                 #
+#                                                                              #
+# Like _ossl(), with $data written to the standard input of openssl first. For #
+# small input only (a certificate): the whole of it must fit into the pipe     #
+# before openssl answers.                                                      #
+#------------------------------------------------------------------------------#
+sub _ossl_stdin
+{
+    my ( $data, @args ) = @_;
+    return ( undef, undef, -1 ) unless length $openssl && -x $openssl;
+    require IPC::Open3; require Symbol;
+    my $eh = Symbol::gensym();
+    my ( $out, $err ) = ( '', '' );
+    my ( $in, $oh );
+    my $pid = eval { IPC::Open3::open3( $in, $oh, $eh, $openssl, @args ) };
+    return ( undef, undef, -1 ) unless $pid;
+    {
+        local $SIG{PIPE} = 'IGNORE';              # openssl may stop reading early
+        binmode $in;
+        print {$in} $data;
+        close $in;
+    }
+    { local $/; $out = <$oh> // ''; $err = <$eh> // ''; }
+    waitpid $pid, 0;
+    return ( $out, $err, $? >> 8 );
+}
+
+#------------------------------------------------------------------------------#
 # function name: _crl_build_cafile()                                           #
 #                                                                              #
-# Concatenate every CA-cache cert and trust-bundle cert into one temp CAfile,  #
-# so openssl can find each CRL's issuer when verifying.  Returns the path or   #
-# undef.                                                                       #
+# Concatenate the CA certificates a CRL may be verified with into one temp     #
+# CAfile, so openssl can find each CRL's issuer. Returns the path or undef.    #
+# Sources, in this order: the trust bundles, the customer store                #
+# (CUSTOMER_TRUSTED_CA_DIR: an internal CA is often in there and nowhere       #
+# else), the extra anchors (TRUST_CA) and the CA cache. The cache comes last:  #
+# it is filled from uploads, and openssl takes the first certificate of a      #
+# name.                                                                        #
+#                                                                              #
+# The same certificates are kept as DER in @CRL_CA_DERS for _crl_verify_der.   #
+# The files are read as the web tool reads its stores: PEM with one or more    #
+# certificates, or a single DER certificate.                                   #
 #------------------------------------------------------------------------------#
 sub _crl_build_cafile
 {
     require File::Temp;
+    @CRL_CA_DERS = ();
     my ( $fh, $path ) =
         eval { File::Temp::tempfile( 'ptcrlca-XXXXXX', TMPDIR => 1, SUFFIX => '.pem' ) };
     return undef unless $fh;
     binmode $fh;
-    my $n = 0;
-    for my $d ( $dir, $trust_dir )
+    my %seen;
+    for my $src ( $trust_dir, $CRLCFG{CUSTOMER_TRUSTED_CA_DIR}, $CRLCFG{TRUST_CA}, $dir )
     {
-        next unless length $d && -d $d;
-        opendir my $dh, $d or next;
-        for my $e ( sort readdir $dh )
+        next unless defined $src && length $src;
+        my @files;
+        if ( -d $src )
         {
-            next if $e =~ /^\./;
-            next unless $e =~ /\.(pem|crt|cer)$/i;
-            open my $cf, '<', "$d/$e" or next;
-            local $/; my $c = <$cf>; close $cf;
-            if ( defined $c && $c =~ /-----BEGIN CERTIFICATE-----/ ) { print $fh $c, "\n"; $n++; }
+            opendir my $dh, $src or next;
+            @files = map { "$src/$_" } sort grep { !/^\./ && /\.(?:pem|crt|cer|cert|der)$/i } readdir $dh;
+            closedir $dh;
         }
-        closedir $dh;
+        else { @files = ($src); }
+        for my $f (@files)
+        {
+            my $cf = _open_regular($f) or next;          # the cache is the web user's
+            my $c = do { local $/; <$cf> };
+            close $cf;
+            next unless defined $c;
+            my @der = map { MIME::Base64::decode_base64($_) }
+                      $c =~ /-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----/sg;
+            @der = ($c) if !@der && $c =~ /\A\x30\x82/;
+            for my $d (@der)
+            {
+                next if !length $d || $seen{$d}++;
+                push @CRL_CA_DERS, $d;
+                print $fh _crl_pem_cert($d);
+            }
+        }
     }
     close $fh;
-    return $n ? $path : do { unlink $path; undef };
+    return @CRL_CA_DERS ? $path : do { unlink $path; undef };
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_pem_cert()                                               #
+#                                                                              #
+# One DER certificate as a PEM block.                                          #
+#------------------------------------------------------------------------------#
+sub _crl_pem_cert
+{
+    return "-----BEGIN CERTIFICATE-----\n" . MIME::Base64::encode_base64( $_[0] )
+         . "-----END CERTIFICATE-----\n";
 }
 
 #------------------------------------------------------------------------------#
 # function name: _crl_harvest_urls()                                           #
 #                                                                              #
-# Collect the CRL distribution-point URLs to prime, de-duplicated, from:       #
-#   (a) the CDPs of the cached CA certs (intermediates),                       #
-#   (b) the CRL_URL_MANIFEST of URLs seen on submitted certs,                  #
-#   (c) the PRIME_CRL_URLS static list.                                        #
+# Collect the CRL distribution-point URLs to prime, de-duplicated, from: (a)   #
+# the PRIME_CRL_URLS static list, (b) the CDPs of the cached CA certs          #
+# (intermediates), (c) the CRL_URL_MANIFEST of URLs seen on submitted certs.   #
+#                                                                              #
+# %CRL_URL_SRC records where each address comes from. (a) is the               #
+# administrator's own list. (b) and (c) come from uploads in the end: the      #
+# cache is filled from submitted chains and the manifest by the web tool.      #
+# Their addresses pass the address guard (_crl_url_refused). An address that   #
+# is in (a) as well counts as (a).                                             #
+#                                                                              #
+# A manifest line is an address, or an address followed by " trusted-ca": the  #
+# web tool adds that word when the certificate that names the address leads to #
+# a CA of a trust store (the customer store or a public one). Such an address  #
+# was written by a CA the administrator trusts and not by whoever uploaded the #
+# certificate; %CRL_URL_TRUSTED records it, whatever source listed the address #
+# first.                                                                       #
 #------------------------------------------------------------------------------#
 sub _crl_harvest_urls
 {
     my ( @urls, %seen );
+    %CRL_URL_SRC = (); %CRL_URL_TRUSTED = ();
     my $add = sub {
+        my $src = shift;
         for my $raw (@_)
         {
             next unless defined $raw && length $raw;
             ( my $u = $raw ) =~ s/^\s+//;    # copy: never mutate the caller's
             $u =~ s/\s+\z//;                 # value (e.g. a read-only $1 capture)
             next unless length $u && $u =~ m{^https?://}i;
-            push @urls, $u unless $seen{$u}++;
+            next if $seen{$u}++;
+            push @urls, $u;
+            $CRL_URL_SRC{$u} = $src;
         }
     };
 
+    # the administrator's list first, so that its addresses keep that origin
+    $add->( 'static', split /[\s,]+/, $CRLCFG{PRIME_CRL_URLS} )
+        if defined $CRLCFG{PRIME_CRL_URLS} && length $CRLCFG{PRIME_CRL_URLS};
+
     if ( length $dir && -d $dir )
     {
-        opendir my $dh, $dir or return ();
+        opendir my $dh, $dir or return @urls;
         for my $e ( sort readdir $dh )
         {
             next if $e =~ /^\./;
             next unless $e =~ /\.(pem|crt|cer)$/i;
-            my ($out) = _ossl( 'x509', '-in', "$dir/$e", '-noout',
-                               '-ext', 'crlDistributionPoints' );
+            # the cache belongs to the web user: a regular file of the size of
+            # a certificate, handed to openssl on its standard input
+            my $fh = _open_regular("$dir/$e") or next;
+            my $pem = do { local $/; <$fh> };
+            close $fh;
+            next unless defined $pem && length $pem && length $pem <= 32_768;
+            my ($out) = _ossl_stdin( $pem, 'x509', '-noout', '-ext', 'crlDistributionPoints' );
             next unless defined $out;
-            while ( $out =~ m{URI:\s*(https?://\S+)}g ) { $add->($1); }
+            while ( $out =~ m{URI:\s*(https?://\S+)}g ) { $add->( 'cache', $1 ); }
         }
         closedir $dh;
     }
 
     my $man = $CRLCFG{CRL_URL_MANIFEST};
-    if ( defined $man && length $man && -r $man )
+    if ( defined $man && length $man )
     {
-        if ( open my $mh, '<', $man )
+        if ( my $mh = _open_regular($man) )
         {
-            while ( my $l = <$mh> ) { chomp $l; $add->($l); }
+            while ( my $l = <$mh> )
+            {
+                $l =~ s/[\r\n]+\z//;
+                # "<address>" or "<address> trusted-ca"; anything else is no entry
+                my ( $u, $mark ) = $l =~ m{\A\s*(https?://[\x21-\x7e]+)(?:[ ](trusted-ca))?\s*\z}i or next;
+                $add->( 'manifest', $u );
+                $CRL_URL_TRUSTED{$u} = 1 if defined $mark;
+            }
             close $mh;
         }
     }
-
-    $add->( split /[\s,]+/, $CRLCFG{PRIME_CRL_URLS} )
-        if defined $CRLCFG{PRIME_CRL_URLS} && length $CRLCFG{PRIME_CRL_URLS};
 
     return @urls;
 }
@@ -1813,38 +2034,313 @@ sub _apply_proxy
 }
 
 #------------------------------------------------------------------------------#
+# function name: _pn_in()                                                      #
+#                                                                              #
+# True when the textual address $ip lies in PRIVATE_NETWORK of the config:     #
+# internal ranges in public address space, which the web tool treats like      #
+# private ranges. The list is parsed once per value.                           #
+#------------------------------------------------------------------------------#
+sub _pn_in
+{
+    my ($ip) = @_;
+    my $src = defined $CRLCFG{PRIVATE_NETWORK} ? $CRLCFG{PRIVATE_NETWORK} : '';
+    if ( $PN_SRC ne $src )
+    {
+        @PN_NETS = (); $PN_SRC = $src;
+        require Socket;
+        for my $raw ( split /[;,\s]+/, $src )
+        {
+            next unless length $raw;
+            my ( $addr, $plen ) = $raw =~ m{^([0-9A-Fa-f:.]+)(?:/(\d+))?$} or next;
+            my ( $fam, $pk ) = _px_pack($addr);
+            next unless defined $pk;
+            my $max = ( $fam == Socket::AF_INET() ) ? 32 : 128;
+            $plen = $max unless defined $plen;
+            next if $plen > $max;
+            push @PN_NETS, [ $fam, $pk, $plen ];
+        }
+    }
+    return 0 unless @PN_NETS;
+    my ( $fam, $pk ) = _px_pack($ip);
+    return 0 unless defined $pk;
+    for my $n (@PN_NETS)
+    {
+        next unless $n->[0] == $fam;
+        return 1 if _px_net_match( $pk, $n->[1], $n->[2] );
+    }
+    return 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_addr_kind()                                              #
+#                                                                              #
+# Class of a textual address for the fetch of a CRL address that comes from an #
+# upload, by the rule of the web tool (_ip_is_blocked): 'never' for loopback,  #
+# link-local, multicast, reserved and unspecified addresses and for the        #
+# transition prefixes; 'private' for the private ranges, the unique local IPv6 #
+# range and PRIVATE_NETWORK; else 'public'. An IPv4 address carried in an IPv6 #
+# address is judged as that IPv4 address. What is not an address is 'never'.   #
+#------------------------------------------------------------------------------#
+sub _crl_addr_kind
+{
+    my ($ip) = @_;
+    require Socket;
+    my ( $fam, $pk ) = _px_pack( defined $ip ? $ip : '' );
+    return 'never' unless defined $pk;
+    if ( $fam == Socket::AF_INET6() )
+    {
+        my @b = unpack 'C16', $pk;
+        if ( !grep { $_ } @b[ 0 .. 9 ] )
+        {
+            my $v4 = join '.', @b[ 12 .. 15 ];
+            return _crl_addr_kind($v4) if $b[10] == 0xFF && $b[11] == 0xFF;   # ::ffff:a.b.c.d
+            if ( !$b[10] && !$b[11] )
+            {
+                return 'never' if !grep { $_ } @b[ 12 .. 15 ];               # ::
+                return 'never' if !$b[12] && !$b[13] && !$b[14] && $b[15] == 1;   # ::1
+                return _crl_addr_kind($v4);                                   # ::a.b.c.d
+            }
+        }
+        return 'never' if $b[0] == 0xFE && ( $b[1] & 0xC0 ) == 0x80;         # fe80::/10
+        return 'never' if $b[0] == 0xFE && ( $b[1] & 0xC0 ) == 0xC0;         # fec0::/10
+        return 'never' if $b[0] == 0xFF;                                     # ff00::/8
+        return 'never' if $b[0] == 0x20 && $b[1] == 0x02;                    # 2002::/16
+        return 'never' if $b[0] == 0x00 && $b[1] == 0x64 && $b[2] == 0xFF
+                          && $b[3] == 0x9B && !grep { $_ } @b[ 4 .. 11 ];    # 64:ff9b::/96
+        return 'private' if ( $b[0] & 0xFE ) == 0xFC;                        # fc00::/7
+        return 'private' if _pn_in($ip);
+        return 'public';
+    }
+    my $n = unpack 'N', $pk;
+    return 'never' if ( $n & 0xFF000000 ) == 0x00000000;   # 0.0.0.0/8
+    return 'never' if ( $n & 0xFF000000 ) == 0x7F000000;   # 127.0.0.0/8
+    return 'never' if ( $n & 0xFFFF0000 ) == 0xA9FE0000;   # 169.254.0.0/16
+    return 'never' if ( $n & 0xF0000000 ) == 0xE0000000;   # 224.0.0.0/4
+    return 'never' if ( $n & 0xF0000000 ) == 0xF0000000;   # 240.0.0.0/4
+    return 'never' if ( $n & 0xFFFFFF00 ) == 0xC0000000;   # 192.0.0.0/24
+    return 'never' if ( $n & 0xFFFE0000 ) == 0xC6120000;   # 198.18.0.0/15
+    return 'private' if ( $n & 0xFF000000 ) == 0x0A000000; # 10.0.0.0/8
+    return 'private' if ( $n & 0xFFF00000 ) == 0xAC100000; # 172.16.0.0/12
+    return 'private' if ( $n & 0xFFFF0000 ) == 0xC0A80000; # 192.168.0.0/16
+    return 'private' if ( $n & 0xFFC00000 ) == 0x64400000; # 100.64.0.0/10
+    return 'private' if _pn_in($ip);
+    return 'public';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_host_ips()                                               #
+#                                                                              #
+# All addresses of a host as text: the host itself when it is an address, else #
+# what the resolver gives. Empty when the name does not resolve here.          #
+#------------------------------------------------------------------------------#
+sub _crl_host_ips
+{
+    my ($host) = @_;
+    return () unless defined $host && length $host;
+    ( my $h = $host ) =~ s/^\[//; $h =~ s/\]$//;
+    return ($h) if _px_looks_like_ip($h) || $h =~ /:/;
+    my ( @ips, %seen );
+    eval {
+        require Socket;
+        my ( $err, @res ) =
+            Socket::getaddrinfo( $h, '', { socktype => Socket::SOCK_STREAM() } );
+        unless ($err)
+        {
+            for my $ai (@res)
+            {
+                my ( $e2, $ipstr ) = Socket::getnameinfo(
+                    $ai->{addr}, Socket::NI_NUMERICHOST(), Socket::NIx_NOSERV() );
+                push @ips, $ipstr unless $e2 || $seen{$ipstr}++;
+            }
+        }
+        1;
+    };
+    return @ips;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_url_refused()                                            #
+#                                                                              #
+# The address guard for a CRL address that comes from an upload (the CDP of a  #
+# cached certificate, a line of the manifest). Returns ( $reason, \@ips ):     #
+# $reason is empty when the address may be fetched, else it says why not; @ips #
+# are the addresses of the host that were judged. $trusted is true for an      #
+# address the manifest marks "trusted-ca".                                     #
+#                                                                              #
+# Rule: http or https only, no user name in the address. An address of class   #
+# 'never' (loopback, link-local, reserved) is refused, always. An internal     #
+# address (class 'private') is limited only when a list of internal            #
+# destinations is configured (LOCAL_NETWORK or --proxy-exclude): then it is    #
+# fetched when the list covers the host or the address is marked "trusted-ca". #
+# With no list nothing internal is refused: an installation is not asked to    #
+# enumerate its networks. A name that does not resolve here is left to the     #
+# proxy, which resolves it and has its own egress rule; without a proxy the    #
+# fetch of such a name fails by itself.                                        #
+#------------------------------------------------------------------------------#
+sub _crl_url_refused
+{
+    my ( $url, $trusted ) = @_;
+    return ( 'not an http or https address', [] )
+        unless defined $url && $url =~ m{^https?://}i;
+    return ( 'address with a user name', [] )
+        if $url =~ m{^https?://[^/?#]*\@}i;
+    my $host = _url_host($url);
+    return ( 'address without a host', [] ) unless length $host;
+    my @ips = _crl_host_ips($host);
+    return ( '', [] ) unless @ips;
+    my $limited = ( @PX_GLOBS || @PX_NETS ) ? 1 : 0;      # a list of internal destinations is set
+    my $local   = ( $limited && _px_host_is_local($host) ) ? 1 : 0;
+    for my $ip (@ips)
+    {
+        my $kind = _crl_addr_kind($ip);
+        return ( "target address not allowed: $ip", \@ips ) if $kind eq 'never';
+        return ( "internal address $ip: LOCAL_NETWORK does not cover it and no certificate "
+               . "of a trusted CA names this address", \@ips )
+            if $kind eq 'private' && $limited && !$local && !$trusted;
+    }
+    return ( '', \@ips );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_get_once()                                               #
+#                                                                              #
+# One GET for a CRL. Returns ( $response, $route ), $route is 'proxy' or       #
+# 'direct'. $ips are the addresses the host resolves to here; on the direct    #
+# route the connection is pinned to the first of them, so it goes to the       #
+# address that was judged. $direct forces the direct route; else _apply_proxy  #
+# decides. $follow: LWP follows redirects by itself (an address of             #
+# PRIME_CRL_URLS only).                                                        #
+#------------------------------------------------------------------------------#
+sub _crl_get_once
+{
+    my ( $url, $ips, $direct, $follow ) = @_;
+    my $ua = LWP::UserAgent->new( timeout => $timeout,
+                                  agent   => "prime_trust/$VERSION crl" );
+    my $route = $direct ? 'direct' : _apply_proxy( $ua, $url );
+    $ua->max_size( 25_000_000 );
+    $ua->max_redirect(0) unless $follow;
+    if ( $route eq 'env' )                           # no proxy option: what the environment says
+    {
+        my ($scheme) = $url =~ m{^(https?)://}i;
+        $route = ( defined $scheme && defined $ua->proxy( lc $scheme ) ) ? 'proxy' : 'direct';
+    }
+    my @pin;
+    if ( !$follow && $route eq 'direct' && @$ips
+         && !_px_looks_like_ip( _url_host($url) ) && _url_host($url) !~ /:/ )
+    {
+        my $ip = $ips->[0];
+        @pin = ( PeerAddr => ( $ip =~ /:/ ? "[$ip]" : $ip ) );
+        push @pin, ( SSL_hostname => _url_host($url), SSL_verifycn_name => _url_host($url) )
+            if $url =~ m{^https://}i;
+    }
+    my $resp = eval {
+        require LWP::Protocol::http;
+        no warnings 'once';
+        local @LWP::Protocol::http::EXTRA_SOCK_OPTS =
+            ( @LWP::Protocol::http::EXTRA_SOCK_OPTS, @pin );
+        $ua->get($url);
+    };
+    return ( $resp, $route );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_body()                                                   #
+#                                                                              #
+# The CRL in a response, as DER. Returns ( $der ) or ( undef, $reason ). A PEM #
+# block is decoded; anything that does not start like DER (an ASN.1 SEQUENCE)  #
+# is no CRL, for example the HTML page a proxy answers with.                   #
+#------------------------------------------------------------------------------#
+sub _crl_body
+{
+    my ($resp) = @_;
+    return ( undef, 'no answer' ) unless $resp;
+    return ( undef, $resp->status_line ) unless $resp->is_success;
+    return ( undef, 'answer cut off' ) if $resp->header('Client-Aborted');     # truncated -> never cache
+    my $body = $resp->content;
+    return ( undef, 'empty answer' ) unless defined $body && length $body;
+    if ( $body =~ /-----BEGIN X509 CRL-----(.+?)-----END X509 CRL-----/s )
+    {
+        $body = MIME::Base64::decode_base64($1);
+        return ( undef, 'empty PEM block' ) unless defined $body && length $body;
+    }
+    return ( undef, 'the answer is no CRL' ) unless substr( $body, 0, 1 ) eq "\x30";
+    return ($body);
+}
+
+#------------------------------------------------------------------------------#
 # function name: _crl_fetch_der()                                              #
 #                                                                              #
-# Fetch one CRL as raw bytes (proxy-aware, binary - NOT fetch(), which base64- #
-# mangles binary).  Primer size cap is generous (the point is to warm the big  #
-# lists the request path skips).  Returns the DER/PEM body or undef.           #
+# Fetch one CRL as raw bytes (proxy-aware, binary - NOT fetch(), which         #
+# base64-mangles binary). Primer size cap is generous (the point is to warm    #
+# the big lists the request path skips). Returns ( $body ) or ( undef, $reason #
+# ).                                                                           #
+#                                                                              #
+# An address of the administrator's list (PRIME_CRL_URLS) is fetched as it is. #
+# Any other address comes from an upload in the end and passes the address     #
+# guard first (_crl_url_refused has the rule); a redirect is not followed by   #
+# LWP: each hop (five at most) passes the guard again.                         #
+#                                                                              #
+# Route: LOCAL_NETWORK and --proxy-exclude go direct, everything else through  #
+# the proxy when one is configured. A proxy often cannot reach an internal     #
+# host. So when the proxy does not deliver the CRL of a host whose addresses   #
+# are all internal, the primer asks that host once directly. Without this, a   #
+# site with a proxy would have to list its internal networks. A public host is #
+# not tried directly.                                                          #
 #------------------------------------------------------------------------------#
 sub _crl_fetch_der
 {
     my ($url) = @_;
     require LWP::UserAgent;
-    my $ua = LWP::UserAgent->new( timeout => $timeout,
-                                  agent   => "prime_trust/$VERSION crl" );
-    _apply_proxy( $ua, $url );
-    $ua->max_size( 25_000_000 );
-    my $resp = eval { $ua->get($url) };
-    return undef unless $resp && $resp->is_success;
-    return undef if $resp->header('Client-Aborted');     # truncated -> never cache
-    my $body = $resp->content;
-    return undef unless defined $body && length $body;
-    if ( $body =~ /-----BEGIN X509 CRL-----(.+?)-----END X509 CRL-----/s )
+    my $guarded = ( ( $CRL_URL_SRC{$url} // 'manifest' ) ne 'static' ) ? 1 : 0;
+    my $cur = $url;
+    for my $hop ( 0 .. 5 )
     {
-        my $d = MIME::Base64::decode_base64($1);
-        return ( defined $d && length $d ) ? $d : undef;
+        my $ips;
+        if ($guarded)
+        {
+            # the mark of the manifest holds for the address it was given to, and for
+            # a redirect that stays on that host (http to https); not for another host
+            my $trusted = ( $CRL_URL_TRUSTED{$url} && lc _url_host($cur) eq lc _url_host($url) ) ? 1 : 0;
+            ( my $why, $ips ) = _crl_url_refused( $cur, $trusted );
+            return ( undef, ( $hop ? "redirect to $cur refused: " : 'refused: ' ) . $why )
+                if length $why;
+        }
+        else { $ips = [ _crl_host_ips( _url_host($cur) ) ]; }
+
+        my ( $resp, $route ) = _crl_get_once( $cur, $ips, 0, !$guarded );
+        my $moved = ( $resp && $resp->is_redirect ) ? 1 : 0;
+        my ( $der, $why ) = $moved ? () : _crl_body($resp);
+        if ( !$moved && !defined $der && $route eq 'proxy' && @$ips
+             && !grep { _crl_addr_kind($_) ne 'private' } @$ips )
+        {
+            my $first = $why;
+            ($resp) = _crl_get_once( $cur, $ips, 1, !$guarded );
+            $moved = ( $resp && $resp->is_redirect ) ? 1 : 0;
+            ( $der, $why ) = $moved ? () : _crl_body($resp);
+            $why = "through the proxy: $first; directly: $why" if defined $why;
+        }
+        return defined $der ? ($der) : ( undef, $why ) unless $moved;
+
+        my $loc = $resp->header('Location');
+        return ( undef, 'redirect without a target' ) unless defined $loc && length $loc;
+        require URI;
+        $cur = eval { URI->new_abs( $loc, $cur )->as_string };
+        return ( undef, 'redirect with an unreadable target' ) unless defined $cur;
     }
-    return $body;                                         # assume DER
+    return ( undef, 'too many redirects' );
 }
 
 #------------------------------------------------------------------------------#
 # function name: _crl_verify_der()                                             #
 #                                                                              #
 # Verify a CRL's signature against the CA bundle (openssl crl -CAfile ...      #
-# prints "verify OK").  Returns 1 on success.                                  #
+# prints "verify OK"). Returns 1 on success.                                   #
+#                                                                              #
+# OpenSSL looks the issuer up by name and takes the first certificate it       #
+# finds. A CA that was renewed with a new key has two certificates of the same #
+# name and publishes a CRL for each key; one of them would never verify. So    #
+# after a failure each certificate that bears the issuer name of the CRL is    #
+# tried on its own (20 at most).                                               #
 #------------------------------------------------------------------------------#
 sub _crl_verify_der
 {
@@ -1856,11 +2352,73 @@ sub _crl_verify_der
     return 0 unless $fh;
     binmode $fh; print $fh $der; close $fh;
     my $inform = ( $der =~ /-----BEGIN/ ) ? 'PEM' : 'DER';
-    my ( undef, $err, $rc ) =
-        _ossl( 'crl', '-in', $tmp, '-inform', $inform, '-CAfile', $bundle, '-noout' );
+    my $try = sub
+    {
+        my ( undef, $err, $rc ) =
+            _ossl( 'crl', '-in', $tmp, '-inform', $inform, '-CAfile', $_[0], '-noout' );
+        return ( defined $rc && $rc == 0 && defined $err && $err =~ /verify OK/i ) ? 1 : 0;
+    };
+    my $ok = $try->($bundle);
+    if ( !$ok && defined( my $name = _crl_issuer_name($der) ) )
+    {
+        my @same = grep { index( $_, $name ) >= 0 } @CRL_CA_DERS;
+        $#same = 19 if @same > 20;
+        for my $ca (@same)
+        {
+            my ( $ch, $one ) =
+                eval { File::Temp::tempfile( 'ptcrlca-XXXXXX', TMPDIR => 1, SUFFIX => '.pem' ) };
+            last unless $ch;
+            print $ch _crl_pem_cert($ca);
+            close $ch;
+            $ok = $try->($one);
+            unlink $one;
+            last if $ok;
+        }
+    }
     unlink $tmp;
-    my $txt = defined $err ? $err : '';
-    return ( defined $rc && $rc == 0 && $txt =~ /verify OK/i ) ? 1 : 0;
+    return $ok;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_issuer_name()                                            #
+#                                                                              #
+# The issuer name of a CRL as it stands in the DER (tag, length and content),  #
+# or undef. CertificateList: SEQUENCE { tbsCertList SEQUENCE { [version        #
+# INTEGER,] signature SEQUENCE, issuer SEQUENCE, ... } ... }.                  #
+#------------------------------------------------------------------------------#
+sub _crl_issuer_name
+{
+    my ($der) = @_;
+    return undef unless defined $der;
+    # the element at $o: ( tag, start of its content, end ), or nothing
+    my $el = sub
+    {
+        my ($o) = @_;
+        return if $o + 2 > length $der;
+        my ( $tag, $len ) = unpack 'CC', substr( $der, $o, 2 );
+        my $c = $o + 2;
+        if ( $len & 0x80 )
+        {
+            my $n = $len & 0x7f;
+            return if $n < 1 || $n > 4 || $c + $n > length $der;
+            $len = 0;
+            $len = $len * 256 + $_ for unpack "C$n", substr( $der, $c, $n );
+            $c += $n;
+        }
+        return if $c + $len > length $der;
+        return ( $tag, $c, $c + $len );
+    };
+    my ( $t, $c, $e ) = $el->(0) or return undef;
+    return undef unless $t == 0x30;
+    ( $t, $c ) = $el->($c) or return undef;
+    return undef unless $t == 0x30;
+    ( $t, undef, $e ) = $el->($c) or return undef;
+    if ( $t == 0x02 ) { $c = $e; ( $t, undef, $e ) = $el->($c) or return undef; }      # version
+    return undef unless $t == 0x30;                                                    # signature
+    $c = $e;
+    ( $t, undef, $e ) = $el->($c) or return undef;
+    return undef unless $t == 0x30 && $e - $c > 2;
+    return substr( $der, $c, $e - $c );
 }
 
 #------------------------------------------------------------------------------#
@@ -1948,6 +2506,75 @@ sub _crl_store_idx
 }
 
 #------------------------------------------------------------------------------#
+# function name: _crl_idx_read_fresh()                                         #
+#                                                                              #
+# True when the cached CRL index $idxf can be read and is still fresh. This    #
+# reads a Storable file. Called only from a process that is not root, see      #
+# _crl_idx_fresh().                                                            #
+#------------------------------------------------------------------------------#
+sub _crl_idx_read_fresh
+{
+    my ($idxf) = @_;
+    my $fh = _open_regular($idxf) or return 0;
+    my $old = eval { require Storable; Storable::fd_retrieve($fh) };
+    close $fh;
+    return ( ref $old eq 'HASH' && $old->{v}
+             && time <= ( $old->{exp} // $old->{nu} // 0 ) ) ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_idx_fresh()                                              #
+#                                                                              #
+# True when the cached CRL index $idxf is still fresh, so that this run need   #
+# not fetch the list again.                                                    #
+#                                                                              #
+# The index is a Storable file in the CRL cache, and the cache belongs to the  #
+# web user. Reading a Storable file creates objects of whatever class the file #
+# names and runs their code, so root never reads it: as root the read happens  #
+# in a child process that has given up root for good (it becomes the owner of  #
+# the file, or 'nobody' for a file root owns) and answers with its exit status #
+# only. When the primer is not root there is nothing to give up and it reads   #
+# the file itself. Whatever goes wrong counts as not fresh: the list is then   #
+# fetched again.                                                               #
+#------------------------------------------------------------------------------#
+sub _crl_idx_fresh
+{
+    my ($idxf) = @_;
+    my @st = lstat $idxf;
+    return 0 unless @st && -f _;
+    return _crl_idx_read_fresh($idxf) if $> != 0;
+
+    my ( $uid, $gid ) = ( $st[4], $st[5] );
+    if ( !$uid )
+    {
+        my @nb = getpwnam('nobody');
+        ( $uid, $gid ) = @nb ? ( $nb[2], $nb[3] ) : ( 65534, 65534 );
+    }
+    $gid = $uid unless defined $gid && $gid =~ /^\d+$/ && $gid > 0;
+    my $pid = fork();
+    return 0 unless defined $pid;
+    if ( !$pid )
+    {
+        # the child: no root in any of the three user IDs, no extra groups.
+        # Both are checked after the change: where a group list cannot be
+        # set (some user namespaces) nothing is read, and the CRL is simply
+        # fetched again.
+        my $ok = eval {
+            $) = "$gid $gid";
+            POSIX::setgid($gid);
+            POSIX::setuid($uid);
+            my $extra = grep { $_ != $gid } split ' ', "$( $)";
+            ( $> != 0 && $< != 0 && !POSIX::setuid(0) && !$extra ) ? 1 : 0;
+        };
+        POSIX::_exit(3) unless $ok;
+        alarm 60;
+        POSIX::_exit( _crl_idx_read_fresh($idxf) ? 0 : 1 );
+    }
+    waitpid $pid, 0;
+    return ( $? == 0 ) ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
 # function name: prime_crls()                                                  #
 #                                                                              #
 # Warm the CRL cache with the lists the web app's request path skips: harvest  #
@@ -1959,7 +2586,7 @@ sub _crl_store_idx
 sub prime_crls
 {
     my %st = ( urls => 0, fetched => 0, written => 0, fresh => 0,
-               unverified => 0, failed => 0 );
+               unverified => 0, failed => 0, refused => 0 );
 
     return { status => 'FAILED',
              error => 'openssl not found (set OPENSSL_BIN or --openssl)' }
@@ -2002,22 +2629,25 @@ sub prime_crls
         next unless defined $url && length $url;        # belt-and-suspenders
         my $base = "$crl_cache/" . Digest::MD5::md5_hex($url);
         my $idxf = "$base.idx";
-        if ( !$force_crl && -f $idxf )
+        if ( !$force_crl && _crl_idx_fresh($idxf) )
         {
-            my $old = eval { require Storable; Storable::retrieve($idxf) };
-            if ( ref $old eq 'HASH' && $old->{v}
-                 && time <= ( $old->{exp} // $old->{nu} // 0 ) )
-            {
-                $st{fresh}++; next;                    # cached index still fresh
-            }
+            $st{fresh}++; next;                        # cached index still fresh
         }
-        my $der = _crl_fetch_der($url);
-        if ( !defined $der ) { $st{failed}++; warn "crl-cache: fetch failed: $url\n"; next; }
+        my ( $der, $why ) = _crl_fetch_der($url);
+        if ( !defined $der )
+        {
+            $why = 'no answer' unless defined $why && length $why;
+            if ( $why =~ /refused/ )
+            { $st{refused}++; warn "crl-cache: not fetched ($why): $url\n"; }
+            else
+            { $st{failed}++;  warn "crl-cache: fetch failed ($why): $url\n"; }
+            next;
+        }
         $st{fetched}++;
         if ( !_crl_verify_der( $der, $bundle ) )
         {
             $st{unverified}++;
-            warn "crl-cache: signature not verified (issuer not in CA cache / trust bundle?): $url\n";
+            warn "crl-cache: signature not verified (issuer in no trust store, customer store or CA cache?): $url\n";
             next;
         }
         my $idx = _crl_index_der($der);
@@ -2045,7 +2675,8 @@ sub prime_crls
         count   => $st{written},
         changed => ( $st{written} ? 1 : 0 ),
         note    => sprintf(
-            '%d URLs: %d written, %d fresh, %d unverified, %d failed -> %s',
-            @st{qw/urls written fresh unverified failed/}, $crl_cache ),
+            '%d URLs: %d written, %d fresh, %d unverified, %d failed%s -> %s',
+            @st{qw/urls written fresh unverified failed/},
+            ( $st{refused} ? ", $st{refused} refused" : '' ), $crl_cache ),
     };
 }

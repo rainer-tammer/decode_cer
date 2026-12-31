@@ -64,11 +64,11 @@ sub run_cgi {
         local $ENV{REQUEST_METHOD} = 'POST';
         local $ENV{CONTENT_TYPE}   = 'application/x-www-form-urlencoded';
         local $ENV{CONTENT_LENGTH} = -s "$dir/body";
-        return scalar `$^X $inc \Q$script\E < \Q$dir\E/body 2>/dev/null`;
+        return scalar main::tool_out( qq{$^X $inc \Q$script\E < \Q$dir\E/body}, $dir );
     }
     local $ENV{REQUEST_METHOD} = 'GET';
     local $ENV{QUERY_STRING}   = $a{query} // '';
-    return scalar `$^X $inc \Q$script\E 2>/dev/null`;
+    return scalar main::tool_out( qq{$^X $inc \Q$script\E}, $dir );
 }
 
 my $enc = sub { ( my $v = shift ) =~ s/([^A-Za-z0-9_.~-])/sprintf('%%%02X',ord $1)/ge; $v };

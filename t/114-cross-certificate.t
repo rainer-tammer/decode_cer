@@ -78,7 +78,7 @@ sub decode
         HTTPS => 'on', DECODE_CER_CFG => "$d/t.cfg" );
     delete $ENV{DECODE_CER_BASE_CFG};
     my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
-    my $out = `$^X $inc \Q$script\E < \Q$d\E/req.body 2>/dev/null`;
+    my $out = main::tool_out( qq{$^X $inc \Q$script\E < \Q$d\E/req.body}, $d );
     $out =~ s/^.*?\r?\n\r?\n//s;
     return $out;
 }

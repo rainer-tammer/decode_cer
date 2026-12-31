@@ -81,7 +81,7 @@ sub decode_pem
     local $ENV{HTTP_ORIGIN} = 'https://certtool.acme.com';
     delete local $ENV{HTTP_ORIGIN} if $HEADERLESS;
     my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
-    return scalar `$^X $inc \Q$script\E < \Q$dir\E/req.body 2>/dev/null`;
+    return scalar main::tool_out( qq{$^X $inc \Q$script\E < \Q$dir\E/req.body}, $dir );
 }
 
 # POST a pasted CMS message (p_cms_text) to the CMS decoder and return the HTML
@@ -95,7 +95,7 @@ sub decode_cms
     local $ENV{CONTENT_LENGTH}    = -s "$dir/cms.body";
     local $ENV{GATEWAY_INTERFACE} = 'CGI/1.1';
     my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
-    return scalar `$^X $inc \Q$script\E < \Q$dir\E/cms.body 2>/dev/null`;
+    return scalar main::tool_out( qq{$^X $inc \Q$script\E < \Q$dir\E/cms.body}, $dir );
 }
 
 my $h = decode_pem($nosan);
@@ -171,6 +171,33 @@ SKIP: {
     like( $hk, qr/Embedded certificates \(1\)/, '... the certificate carried in the message is listed' );
     like( $hk, qr/cert-index">Certificate #1/, '... and decoded' );
     unlike( $hk, qr/could not be listed/, '... with no "could not be listed" line' );
+}
+
+# --- a CMS bundle with more certificates than MAX_BLOCKS (64): the first 64 are
+# decoded, as in the Decode box, and a warning says how many were left out.
+SKIP: {
+    skip 'no signer certificate', 5 unless -s "$dir/rcp.pem";
+    my $one = do { local $/; open my $f,'<',"$dir/rcp.pem" or last; <$f> };
+    my ($cert) = $one =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----\n?)/s;
+    skip 'no certificate in rcp.pem', 5 unless $cert;
+    open my $o, '>', "$dir/many.pem" or skip 'write', 5;
+    print $o $cert for 1 .. 66;
+    close $o;
+    system("$openssl crl2pkcs7 -nocrl -certfile $dir/many.pem -out $dir/many.p7b 2>/dev/null");
+    my $p7 = do { local $/; open my $f,'<',"$dir/many.p7b" or last; <$f> };
+    skip 'openssl could not build the bundle', 5 unless $p7 && $p7 =~ /BEGIN PKCS7/;
+    my $hm = decode_cms($p7);
+    like( $hm, qr/Embedded certificates \(66\)/, 'CMS bundle with 66 certificates: the heading counts all of them' );
+    is( scalar( () = $hm =~ /cert-index">Certificate #/g ), 64, '... 64 are decoded (MAX_BLOCKS)' );
+    like( $hm, qr/note-warn">&#9888; The message carries 66 certificates\. Only the first 64 are decoded below; 2 more are not \(the limit is 64 per request\)\./,
+          '... and a warning names the 2 that were left out' );
+    unlike( $hm, qr/cert-index">Certificate #65/, '... certificate #65 is not on the page' );
+    open $o, '>', "$dir/sixtyfour.pem" or skip 'write', 1;
+    print $o $cert for 1 .. 64;
+    close $o;
+    system("$openssl crl2pkcs7 -nocrl -certfile $dir/sixtyfour.pem -out $dir/sixtyfour.p7b 2>/dev/null");
+    my $p64 = do { local $/; open my $f,'<',"$dir/sixtyfour.p7b" or last; <$f> };
+    unlike( decode_cms($p64), qr/note-warn/, 'exactly 64 certificates: no warning' );
 }
 
 SKIP: {

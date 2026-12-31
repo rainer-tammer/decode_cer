@@ -166,16 +166,20 @@
     color:var(--text-muted);
   }
 
-  .nav-group{margin-bottom:4px;}
-  .nav-group-label{
-    font-size:0.68rem;
-    text-transform:uppercase;
-    letter-spacing:0.08em;
-    color:var(--text-faint);
-    margin:20px 0 6px;
+  /* One group per chapter: the chapter as a link, its sub-sections below it,
+     indented. Every chapter is a link and looks like one, with or without
+     sub-sections, so the list reads as the two levels the document has. */
+  .nav-group{margin-bottom:2px;}
+  .sidebar nav a.nav-chapter{
+    color:var(--text);
     font-weight:600;
+    margin-top:6px;
   }
-  .nav-group:first-of-type .nav-group-label{margin-top:0;}
+  .nav-group:first-of-type a.nav-chapter{margin-top:0;}
+  .sidebar nav a.nav-sub{
+    font-size:0.84rem;
+    padding:4px 10px 4px 22px;
+  }
 
   .sidebar nav a{
     display:block;
@@ -577,18 +581,18 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.10</span>
+      <span class="pill">v1.4.11</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
     <nav>
-<div class="nav-group"><a href="#1-the-two-building-blocks">1. The two building blocks</a></div>
-<div class="nav-group"><a href="#2-file-header-block">2. File header block</a></div>
-<div class="nav-group"><a href="#3-code-section-header">3. Code-section header</a></div>
-<div class="nav-group"><a href="#4-function-header">4. Function header</a></div>
-<div class="nav-group"><a href="#5-plain-comments-above-code-no-box">5. Plain comments above code (no box)</a></div>
-<div class="nav-group"><a href="#6-end-of-line-comments">6. End-of-line comments</a></div>
-<div class="nav-group"><a href="#quick-reference">Quick reference</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#1-the-two-building-blocks">1. The two building blocks</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#2-file-header-block">2. File header block</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#3-code-section-header">3. Code-section header</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#4-function-header">4. Function header</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#5-plain-comments-above-code-no-box">5. Plain comments above code (no box)</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#6-end-of-line-comments">6. End-of-line comments</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#quick-reference">Quick reference</a></div>
     </nav>
   </aside>
 
@@ -703,32 +707,82 @@
 </div>
 
 <script>
-  // Scroll-spy: highlight the sidebar link matching the section in view.
+  // Scroll-spy: highlight the sidebar link of the place the reader is at.
+  // The links point at chapters (a <section>) and at sub-sections (an <h3> inside
+  // one). The place is the last of these targets, in document order, whose top
+  // has reached the top of the window (a line just below where a link lands):
+  // the chapter until its first sub-section is reached, then that sub-section.
+  // The last headings of a page cannot reach the top. At the end of the page
+  // the last heading in the window is the place, or the one whose link was
+  // clicked, as long as it is in the window.
   (function(){
     var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
     // Resolve by id, not by CSS selector: section ids can start with a digit
     // (version numbers in CHANGES, numbered sections in DEVELOPER), which is a
     // valid HTML id but an invalid CSS id selector, so passing the href to
     // querySelector would throw. getElementById has no such restriction.
-    var sections = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
-    if (!('IntersectionObserver' in window) || !sections.length) return;
-    var current = null;
+    var targets = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+    var toggle = document.getElementById('nav-toggle');
+    var current = null, waiting = false, pinned = null, pinSeen = false;
+    links.forEach(function(a){ a.addEventListener('click', function(){
+      if (toggle) toggle.checked = false;
+      pinned = a.getAttribute('href').slice(1); pinSeen = false;
+      later();
+    }); });
+    if (!targets.length) return;
+    // The list is longer than the window: keep the marked entry in sight. Only
+    // the sidebar is moved (it scrolls on its own), never the page.
+    var side = document.querySelector('.sidebar');
+    function reveal(a){
+      if (!side || !a) return;
+      var s = side.getBoundingClientRect(), r = a.getBoundingClientRect();
+      if (!s.height || !r.height) return;
+      if (r.top < s.top + 12) side.scrollTop -= (s.top + 12 - r.top);
+      else if (r.bottom > s.bottom - 12) side.scrollTop += (r.bottom - s.bottom + 12);
+    }
     function setActive(id){
       if (id === current) return;
       current = id;
-      links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+      links.forEach(function(a){
+        var on = a.getAttribute('href') === '#' + id;
+        a.classList.toggle('active', on);
+        if (on) reveal(a);
+      });
     }
-    var observer = new IntersectionObserver(function(entries){
-      var visible = entries.filter(function(e){ return e.isIntersecting; });
-      if (visible.length){
-        visible.sort(function(a,b){ return a.boundingClientRect.top - b.boundingClientRect.top; });
-        setActive(visible[0].target.id);
+    function place(){
+      waiting = false;
+      var doc = document.documentElement;
+      var h = window.innerHeight || doc.clientHeight;
+      var line = 48, i;
+      var id = targets[0].id;
+      for (i = 0; i < targets.length; i++) {
+        if (targets[i].getBoundingClientRect().top <= line) id = targets[i].id; else break;
       }
-    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
-    sections.forEach(function(s){ observer.observe(s); });
-    setActive(sections[0].id);
-    var toggle = document.getElementById('nav-toggle');
-    links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
+      var atEnd = (window.pageYOffset || doc.scrollTop || 0) + h >= doc.scrollHeight - 2;
+      if (atEnd) {
+        for (i = 0; i < targets.length; i++) {
+          if (targets[i].getBoundingClientRect().top < h) id = targets[i].id; else break;
+        }
+      }
+      if (pinned) {
+        var p = document.getElementById(pinned);
+        var t = p ? p.getBoundingClientRect().top : -1;
+        var vis = p && t > -4 && t < h;
+        if (vis) pinSeen = true;
+        if (!p || (pinSeen && !vis)) pinned = null;        // scrolled away from it
+        else if (vis && atEnd) id = pinned;
+      }
+      setActive(id);
+    }
+    function later(){
+      if (waiting) return;
+      waiting = true;
+      if (window.requestAnimationFrame) window.requestAnimationFrame(place); else setTimeout(place, 50);
+    }
+    // capture: the page may scroll in the window or in an inner column
+    document.addEventListener('scroll', later, true);
+    window.addEventListener('resize', later);
+    place();
   })();
 </script>
 

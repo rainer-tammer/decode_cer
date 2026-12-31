@@ -31,7 +31,8 @@
 # (named after the input with the .md suffix stripped). A LICENSE-style input
 # is rendered verbatim inside a <pre>.
 #
-#   Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [input.md] [output.html]
+#   Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [--served-in=DIR]
+#                              [input.md] [output.html]
 #     e.g.  perl render-doc.pl --version=1.0.1 README.md
 #
 # --version sets the sidebar/hero version (otherwise read from $VERSION in a
@@ -87,6 +88,11 @@ sub esc {
 # ---- CLI: --version / --brand may appear anywhere; strip them, leaving
 #      positional [input.md] [output.html] -------------------------------
 my ($CLI_VERSION, $CLI_BRAND);
+# --served-in=DIR: the directory, relative to the Markdown file, in which the
+# HTML page is served (decode_cer: help/). The Markdown file links into it by
+# path (help/x.pdf), which is right where the Markdown itself is read (the
+# repository page); in the HTML page the same link loses that prefix (x.pdf).
+my $SERVED_IN = '';
 my (@rest, @av);
 @av = @ARGV;
 while (@av) {
@@ -95,10 +101,15 @@ while (@av) {
     elsif ($a eq '--version')         { $CLI_VERSION = @av ? shift @av : ''; }
     elsif ($a =~ /^--brand=(.*)$/s)   { $CLI_BRAND   = $1; }
     elsif ($a eq '--brand')           { $CLI_BRAND   = @av ? shift @av : ''; }
+    elsif ($a =~ /^--served-in=(.*)$/s) { $SERVED_IN = $1; }
+    elsif ($a eq '--served-in')       { $SERVED_IN   = @av ? shift @av : ''; }
     elsif ($a eq '-h' || $a eq '--help' || $a eq '-?') { help(); }
     else                              { push @rest, $a; }
 }
 @ARGV = @rest;
+$SERVED_IN =~ s{^\./}{};
+$SERVED_IN =~ s{/*$}{/} if length $SERVED_IN;      # one trailing slash
+$SERVED_IN = '' if $SERVED_IN =~ m{^/|\.\.} ;        # a plain relative directory only
 
 #------------------------------------------------------------------------------#
 # function name: usage()                                                       #
@@ -109,7 +120,8 @@ sub usage {
     my $msg = shift;
     print STDERR
       "render-doc.pl: $msg\n",
-      "Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [input.md] [output.html]\n",
+      "Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [--served-in=DIR]\n",
+      "                           [input.md] [output.html]\n",
       "  e.g.  perl render-doc.pl README.md   README.html\n";
     exit 2;
 }
@@ -122,9 +134,13 @@ sub usage {
 sub help {
     print
       "render-doc.pl -- render a Markdown document to HTML and plain text (ASCII).\n\n",
-      "Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [input.md] [output.html]\n\n",
+      "Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [--served-in=DIR]\n",
+      "                           [input.md] [output.html]\n\n",
       "  --version=V.R.M  version shown in the sidebar pill / hero\n",
       "  --brand=NAME     brand in the sidebar, mobile bar and footer (default perlmods)\n",
+      "  --served-in=DIR  directory, relative to the Markdown file, in which the HTML\n",
+      "                   page is served; a link into it loses that prefix in the page\n",
+      "                   (the Markdown links help/x.pdf, the page in help/ links x.pdf)\n",
       "  input.md         Markdown input (default README.md)\n",
       "  output.html      HTML output (default: input with .md -> .html)\n\n",
       "Writes <output>.html plus an ASCII rendering named after the input with the\n",
@@ -342,16 +358,20 @@ my $STYLE = <<'CSS';
     color:var(--text-muted);
   }
 
-  .nav-group{margin-bottom:4px;}
-  .nav-group-label{
-    font-size:0.68rem;
-    text-transform:uppercase;
-    letter-spacing:0.08em;
-    color:var(--text-faint);
-    margin:20px 0 6px;
+  /* One group per chapter: the chapter as a link, its sub-sections below it,
+     indented. Every chapter is a link and looks like one, with or without
+     sub-sections, so the list reads as the two levels the document has. */
+  .nav-group{margin-bottom:2px;}
+  .sidebar nav a.nav-chapter{
+    color:var(--text);
     font-weight:600;
+    margin-top:6px;
   }
-  .nav-group:first-of-type .nav-group-label{margin-top:0;}
+  .nav-group:first-of-type a.nav-chapter{margin-top:0;}
+  .sidebar nav a.nav-sub{
+    font-size:0.84rem;
+    padding:4px 10px 4px 22px;
+  }
 
   .sidebar nav a{
     display:block;
@@ -1164,6 +1184,28 @@ sub slug {
     return $t;
 }
 
+# ---- heading ids, unique in the page ------------------------------------
+my %SLUG_SEEN;     # ids handed out so far
+my @CUR_SUBS;      # the ### headings of the chapter being rendered: [ title, id ]
+my @SEC_NAV;       # per chapter: [ title, id, [ [ sub-title, id ], ... ] ], for nav_html()
+
+#------------------------------------------------------------------------------#
+# function name: heading_id()                                                  #
+#                                                                              #
+# The id of the next heading in the page: its slug, and from the second        #
+# heading of the same name on the slug with -1, -2 and so on (as on GitHub),   #
+# so that every heading can be linked. CHANGELOG.md has "Added" and "Fixed" in #
+# each release. Call it once per heading, in the order of the page.            #
+#------------------------------------------------------------------------------#
+sub heading_id {
+    my $base = slug(shift);
+    $base = 'section' unless length $base;
+    my ( $id, $n ) = ( $base, 0 );
+    $id = $base . '-' . ++$n while $SLUG_SEEN{$id};
+    $SLUG_SEEN{$id} = 1;
+    return $id;
+}
+
 # ---- railroad (syntax) diagram SVG loader --------------------------------
 
 #------------------------------------------------------------------------------#
@@ -1220,6 +1262,8 @@ sub inline {
             $seg =~ s{\[([^\]]+)\]\(([^)]+)\)}{
                 my ($t,$u) = ($1,$2);
                 if ($u =~ /^\#/) { $u = '#' . slug(substr($u,1)); }
+                # a link into the directory this page is served in: drop the prefix
+                elsif (length $SERVED_IN && index($u, $SERVED_IN) == 0) { $u = substr($u, length $SERVED_IN); }
                 # open PDF links (e.g. the printable A3 diagrams) in a new tab
                 my $tgt = ($u =~ /\.pdf(?:[?#]|$)/i) ? ' target="_blank" rel="noopener"' : '';
                 '<a href="' . esc($u) . '"' . $tgt . '>' . $t . '</a>';
@@ -1348,7 +1392,9 @@ sub render_body {
         if ($ln =~ /^(\#{3,4}) (.+)$/) {
             my $lvl = length $1;
             my $ht = $2; $ht =~ s/\s+$//;
-            push @out, sprintf('<h%d id="%s">%s</h%d>', $lvl, slug($ht), inline($ht), $lvl);
+            my $hid = heading_id($ht);
+            push @CUR_SUBS, [ $ht, $hid ] if $lvl == 3;
+            push @out, sprintf('<h%d id="%s">%s</h%d>', $lvl, $hid, inline($ht), $lvl);
             $i++; next;
         }
 
@@ -1436,27 +1482,22 @@ sub render_body {
 #------------------------------------------------------------------------------#
 # function name: nav_html()                                                    #
 #                                                                              #
-# Sidebar navigation built from the document's sections and their              #
-# sub-headings.                                                                #
+# Sidebar navigation built from the document's sections and their sub-         #
+# headings: one group per chapter, the chapter as a link to its section and,   #
+# below it, a link to each of its sub-sections. A chapter without sub-sections #
+# is the same kind of link, so it cannot be taken for a part of the chapter    #
+# before it. The targets are the ids the headings got when the chapters were   #
+# rendered (@SEC_NAV), so two headings of the same name lead to two places.    #
 #------------------------------------------------------------------------------#
 sub nav_html {
     my @parts;
-    for my $s (@sections) {
-        my ($title, $body) = @$s;
+    for my $s (@SEC_NAV) {
+        my ($title, $id, $subs) = @$s;
         next if $title eq 'Contents';
         (my $group = $title) =~ s/^Part\s+\d+\s*--\s*//; $group =~ s/^\s+//; $group =~ s/\s+$//;
-        my @subs;
-        for my $ln (@$body) {
-            if ($ln =~ /^### (.+)$/) { my $st = $1; $st =~ s/\s+$//; push @subs, $st; }
-        }
-        if (@subs) {
-            my $links = join('', map { '<a href="#' . slug($_) . '">' . inline($_) . '</a>' } @subs);
-            push @parts, '<div class="nav-group"><div class="nav-group-label">'
-                       . esc($group) . '</div>' . $links . '</div>';
-        } else {
-            push @parts, '<div class="nav-group"><a href="#' . slug($title) . '">'
-                       . inline($title) . '</a></div>';
-        }
+        my $links = join('', map { '<a class="nav-sub" href="#' . $_->[1] . '">' . inline($_->[0]) . '</a>' } @$subs);
+        push @parts, '<div class="nav-group"><a class="nav-chapter" href="#' . $id . '">'
+                   . inline($group) . '</a>' . $links . '</div>';
     }
     return join("\n", @parts);
 }
@@ -1468,9 +1509,13 @@ my @sec_html;
     for my $s (@sections) {
         $idx++;
         my ($title, $body) = @$s;
+        my $id = heading_id($title);
+        @CUR_SUBS = ();
+        my $html = render_body($body);
+        push @SEC_NAV, [ $title, $id, [@CUR_SUBS] ];
         push @sec_html, sprintf(
             "<section id=\"%s\">\n<div class=\"section-kicker\">%02d</div>\n<h2>%s</h2>\n%s\n</section>",
-            slug($title), $idx, inline($title), render_body($body));
+            $id, $idx, inline($title), $html);
     }
 }
 
@@ -1660,32 +1705,82 @@ $sections_html
 </div>
 
 <script>
-  // Scroll-spy: highlight the sidebar link matching the section in view.
+  // Scroll-spy: highlight the sidebar link of the place the reader is at.
+  // The links point at chapters (a <section>) and at sub-sections (an <h3> inside
+  // one). The place is the last of these targets, in document order, whose top
+  // has reached the top of the window (a line just below where a link lands):
+  // the chapter until its first sub-section is reached, then that sub-section.
+  // The last headings of a page cannot reach the top. At the end of the page
+  // the last heading in the window is the place, or the one whose link was
+  // clicked, as long as it is in the window.
   (function(){
     var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
     // Resolve by id, not by CSS selector: section ids can start with a digit
     // (version numbers in CHANGES, numbered sections in DEVELOPER), which is a
     // valid HTML id but an invalid CSS id selector, so passing the href to
     // querySelector would throw. getElementById has no such restriction.
-    var sections = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
-    if (!('IntersectionObserver' in window) || !sections.length) return;
-    var current = null;
+    var targets = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+    var toggle = document.getElementById('nav-toggle');
+    var current = null, waiting = false, pinned = null, pinSeen = false;
+    links.forEach(function(a){ a.addEventListener('click', function(){
+      if (toggle) toggle.checked = false;
+      pinned = a.getAttribute('href').slice(1); pinSeen = false;
+      later();
+    }); });
+    if (!targets.length) return;
+    // The list is longer than the window: keep the marked entry in sight. Only
+    // the sidebar is moved (it scrolls on its own), never the page.
+    var side = document.querySelector('.sidebar');
+    function reveal(a){
+      if (!side || !a) return;
+      var s = side.getBoundingClientRect(), r = a.getBoundingClientRect();
+      if (!s.height || !r.height) return;
+      if (r.top < s.top + 12) side.scrollTop -= (s.top + 12 - r.top);
+      else if (r.bottom > s.bottom - 12) side.scrollTop += (r.bottom - s.bottom + 12);
+    }
     function setActive(id){
       if (id === current) return;
       current = id;
-      links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+      links.forEach(function(a){
+        var on = a.getAttribute('href') === '#' + id;
+        a.classList.toggle('active', on);
+        if (on) reveal(a);
+      });
     }
-    var observer = new IntersectionObserver(function(entries){
-      var visible = entries.filter(function(e){ return e.isIntersecting; });
-      if (visible.length){
-        visible.sort(function(a,b){ return a.boundingClientRect.top - b.boundingClientRect.top; });
-        setActive(visible[0].target.id);
+    function place(){
+      waiting = false;
+      var doc = document.documentElement;
+      var h = window.innerHeight || doc.clientHeight;
+      var line = 48, i;
+      var id = targets[0].id;
+      for (i = 0; i < targets.length; i++) {
+        if (targets[i].getBoundingClientRect().top <= line) id = targets[i].id; else break;
       }
-    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
-    sections.forEach(function(s){ observer.observe(s); });
-    setActive(sections[0].id);
-    var toggle = document.getElementById('nav-toggle');
-    links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
+      var atEnd = (window.pageYOffset || doc.scrollTop || 0) + h >= doc.scrollHeight - 2;
+      if (atEnd) {
+        for (i = 0; i < targets.length; i++) {
+          if (targets[i].getBoundingClientRect().top < h) id = targets[i].id; else break;
+        }
+      }
+      if (pinned) {
+        var p = document.getElementById(pinned);
+        var t = p ? p.getBoundingClientRect().top : -1;
+        var vis = p && t > -4 && t < h;
+        if (vis) pinSeen = true;
+        if (!p || (pinSeen && !vis)) pinned = null;        // scrolled away from it
+        else if (vis && atEnd) id = pinned;
+      }
+      setActive(id);
+    }
+    function later(){
+      if (waiting) return;
+      waiting = true;
+      if (window.requestAnimationFrame) window.requestAnimationFrame(place); else setTimeout(place, 50);
+    }
+    // capture: the page may scroll in the window or in an inner column
+    document.addEventListener('scroll', later, true);
+    window.addEventListener('resize', later);
+    place();
   })();
 </script>
 $mermaid_script

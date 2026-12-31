@@ -176,11 +176,11 @@ if ( $^O eq 'linux' ) {
 # fixtures (CSR + `x509 -req -extfile`), and the runtime resolver in
 # t/testlib.pl auto-picks /usr/local/openssl/bin/openssl ahead of the system
 # binary, so this never changes how tests find openssl - it only advises. The
-# recommended build is OpenSSL >= 3.5.9 at /usr/local/openssl (see the README
+# recommended build is OpenSSL >= 3.5.10 at /usr/local/openssl (see the README
 # "Building a private OpenSSL 3.x on AIX" chapter); `-addext`, tlsfeature names
 # and the 3.x provider model need >= 1.1.1 / 3.x, and AIX 7.2 ships only 1.0.2.
 {
-    my ($REC_MAJ, $REC_MIN, $REC_PATCH) = (3, 5, 9);   # recommended minimum
+    my ($REC_MAJ, $REC_MIN, $REC_PATCH) = (3, 5, 10);  # recommended minimum: what the container image carries
     # Resolve the same order as t/testlib.pl find_openssl(), private build first.
     my $bin = '';
     for my $c ( $ENV{DECODE_CER_OPENSSL}, $ENV{OPENSSL},
@@ -205,8 +205,8 @@ if ( $^O eq 'linux' ) {
 
     # Two tiers. A build older than 1.1.1 (AIX 7.2's 1.0.2) cannot do -addext /
     # tlsfeature at all - the real problem, worth a loud block. A modern build
-    # that is merely older than the deployed 3.5.9 only gets a one-line parity
-    # note; >= 3.5.9 (or anything new enough) is confirmed quietly.
+    # that is merely older than the deployed 3.5.10 only gets a one-line parity
+    # note; >= 3.5.10 (or anything new enough) is confirmed quietly.
     my $cmp = sub { my ($a,$b,$c,$x,$y,$z)=@_; $a<=>$x || $b<=>$y || $c<=>$z };
     my $too_old = defined $maj ? $cmp->($maj,$min,$patch, 1,1,1) < 0 : 1;  # < 1.1.1 or unknown
     my $below_rec = defined $maj
@@ -283,18 +283,18 @@ sub MY::postamble
 # Render the documentation with the bundled Perl renderer (core modules only):
 # README.md -> README.html + README, and CHANGELOG.md -> CHANGELOG.html + CHANGELOG.
 doc ::
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer README.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer DEVELOPER.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CHANGELOG.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer COPYING.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CONTAINER.install.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer CONTAINER.publish.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer Features.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer SECURITY.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer style.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer INSTALL-additional-Perl-modules-SLES15-SP7.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer help-pdf.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer test-cert/README.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help README.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help DEVELOPER.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help CHANGELOG.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help COPYING.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help CONTAINER.install.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help CONTAINER.publish.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help Features.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help SECURITY.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help style.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help INSTALL-additional-Perl-modules-SLES15-SP7.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help help-pdf.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help test-cert/README.md
 
 # Optional: regenerate the printable A3 diagram PDFs under ./help from the
 # mermaid blocks in README.md. Guarded - needs mermaid-cli (mmdc) + a Chrome

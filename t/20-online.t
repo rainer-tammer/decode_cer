@@ -14,6 +14,9 @@ require "$FindBin::Bin/testlib.pl";
 # Globals the extracted subs read.
 our ( $ENABLE_PROXY, $PROXY, $PROXY_USER, $PROXY_PASSWD, $LOCAL_NETWORK );
 our ( @LN_GLOBS, @LN_NETS, $LN_SRC );
+# PRIVATE_NETWORK state read by _ip_in_private_net (empty here: nothing listed)
+our ( $PRIVATE_NETWORK, @PN_NETS, $PN_SRC ) = ('');
+$PN_SRC = "\0unparsed";
 $ENABLE_PROXY = 1; $PROXY = ''; $PROXY_USER = ''; $PROXY_PASSWD = '';
 $LOCAL_NETWORK = ''; $LN_SRC = "\0unparsed";
 
@@ -22,7 +25,7 @@ main::load_decls(
     'sub _split_host_port',
     'sub _looks_like_ip',
     'sub _ip_is_blocked',
-    'sub _ln_pack', 'sub _ln_parse', 'sub _net_match',
+    'sub _ln_pack', 'sub _ln_parse', 'sub _net_match', 'sub _ip_in_private_net',
     'sub _ip_in_local', 'sub _host_glob_match', 'sub host_is_local',
     'sub proxy_active', 'sub _proxy_parts', 'sub route_for_host',
 );

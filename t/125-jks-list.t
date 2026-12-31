@@ -192,7 +192,7 @@ sub run_tool
     delete $ENV{HTTPS} unless $env->{HTTPS} // 1;
     my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
     my $t   = Time::HiRes::time();
-    my $out = `$^X $inc \Q$script\E < \Q$d\E/req.body 2>/dev/null`;
+    my $out = main::tool_out( qq{$^X $inc \Q$script\E < \Q$d\E/req.body}, $d );
     my ( $head, $rest ) = split /\r?\n\r?\n/, $out, 2;
     return ( $rest, $head, Time::HiRes::time() - $t );
 }

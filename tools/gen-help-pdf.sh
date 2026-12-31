@@ -31,9 +31,16 @@ outdir="$root/help"
 # Ordered list of the README mermaid blocks: "slug|A3 title".
 # ONE entry per ```mermaid block, in document order. Update this (and the links
 # in README.md) when a diagram is added, removed or reordered. The number in a
-# slug is the file's stable name, not its position: the JWT (13), OpenPGP (12,
-# 14) and Cisco (11) diagrams come before CRL priming (10) in README.md.
+# slug is the file's stable name, not its position: README.md describes the
+# tools first (Cisco 11, JWK 08, JWT 13, OpenPGP 12 and 14, cipher rating 09),
+# then the checks (01 to 07) and, with the setup, CRL priming (10).
 set -- \
+  "11-cisco-extraction|Cisco configuration certificate extraction" \
+  "08-jwk-jwks-decode|JWK / JWKS decode" \
+  "13-jwt-jws-decode|JWT / JWS decode" \
+  "12-openpgp-key-decode|OpenPGP key decode" \
+  "14-openpgp-signature-verify|OpenPGP signature verification" \
+  "09-cipher-rating|Cipher-suite rating (Mozilla SST) - per-suite verdict" \
   "01-input-pipeline|Input pipeline" \
   "02-chain-building|Chain building & cache completion (AIA)" \
   "03-revocation-crl|Revocation - CRL" \
@@ -41,12 +48,6 @@ set -- \
   "05-sct-verification|SCT signature verification (Certificate Transparency, RFC 6962)" \
   "06-ct-log-list-prime|CT log list acquisition (prime_trust.pl)" \
   "07-trust-verification|Trust verification & RFC 5280 path validation" \
-  "08-jwk-jwks-decode|JWK / JWKS decode" \
-  "09-cipher-rating|Cipher-suite rating (Mozilla SST) - per-suite verdict" \
-  "13-jwt-jws-decode|JWT / JWS decode" \
-  "12-openpgp-key-decode|OpenPGP key decode" \
-  "14-openpgp-signature-verify|OpenPGP signature verification" \
-  "11-cisco-extraction|Cisco configuration certificate extraction" \
   "10-crl-priming|CRL priming (prime_trust.pl --crl)"
 
 note() { printf '%s\n' "$*" >&2; }

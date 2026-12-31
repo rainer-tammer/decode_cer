@@ -8,6 +8,8 @@
 use strict;
 use warnings;
 use Test::More;
+use FindBin ();
+require "$FindBin::Bin/testlib.pl";    # an "uninitialized value" warning fails this file
 
 my @files = qw(
     decode_cer.mpl

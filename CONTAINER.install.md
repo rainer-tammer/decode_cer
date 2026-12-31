@@ -15,7 +15,7 @@ optional `make container` target.
 A self-contained image that runs decode_cer as a plain CGI (no mod_perl) behind
 httpd with TLS, carrying:
 
-- the OpenSSL **3.5.9** CLI with the **legacy provider** (for old PFX/PKCS12),
+- the OpenSSL **3.5.10** CLI with the **legacy provider** (for old PFX/PKCS12),
   installed at `/usr/local/openssl`, separate from the system OpenSSL that httpd
   and the Perl modules use, the same two-OpenSSL split you run on AIX;
 - all required Perl modules (including `PDF::API2`, so the optional PDF report
@@ -120,7 +120,7 @@ That base image is built only when it is missing - the first build, or after an
 `OPENSSL_VERSION` bump - so subsequent `make container` runs reuse it and skip
 the multi-minute compile. Force a recompile with `REBUILD_OPENSSL=1 make container`
 (e.g. to pick up a new OpenSSL patch release), or drop it with
-`podman rmi localhost/decode_cer-openssl:3.5.9`.
+`podman rmi localhost/decode_cer-openssl:3.5.10`.
 
 Everything generated (staged app files, the OpenSSL source, cpanm, the build
 context) lands under `container/build`, which is safe to delete. Deleting it does
@@ -134,7 +134,7 @@ build context.
 | Base image `ubi9/ubi` | registry.access.redhat.com (public, no subscription) | podman |
 | OS packages, gcc, perl-devel, httpd, mod_ssl, openssl-devel, … | public UBI repos in the base image | `dnf` |
 | Perl modules, Crypt::X509, Crypt::OpenSSL::X509/PKCS12, Crypt::PKCS10, CryptX, Crypt::Argon2 (SSH PPK v3), CGI, IO::Socket::SSL, LWP, … | CPAN | `cpanm` |
-| OpenSSL 3.5.9 source + cpanm | github.com / cpanmin.us | `build.sh` |
+| OpenSSL 3.5.10 source + cpanm | github.com / cpanmin.us | `build.sh` |
 
 No Red Hat subscription is needed, UBI repositories are public.
 
@@ -151,7 +151,7 @@ make container
 
 If you build rootful via `sudo`, use `sudo -E` so the proxy vars survive.
 
-**Air-gapped:** drop `openssl-3.5.9.tar.gz` and `cpanm` into `container/`, and
+**Air-gapped:** drop `openssl-3.5.10.tar.gz` and `cpanm` into `container/`, and
 point `dnf`/`cpanm` at your internal mirrors. The two downloads are then skipped.
 
 ### 3.3 Image size
@@ -211,7 +211,7 @@ be set here.
 | `AIA_MAX_URLS`, `AIA_MAX_FETCHES`, `REQ_BUDGET` | optional | bounds on AIA chasing and on one request's total outbound wall-clock time (defaults 3 / 10 / 90 s) |
 | `ENABLE_PROXY`, `PROXY` | **edit** | your egress proxy, or `ENABLE_PROXY = 0` for a direct route |
 | `PROXY_USER`, `PROXY_PASSWD` | if needed | uncomment for an authenticating proxy |
-| `LOCAL_NETWORK` | **recommended** | proxy exclude: internal hosts/subnets reached **directly** (no proxy) for the online check *and* revocation (CRL/OCSP) lookups. Also whitelists which private targets may be reached at all. Set to your internal domain/subnets, e.g. `*.example.com, 10.0.0.0/8` |
+| `LOCAL_NETWORK` | **recommended** | proxy exclude: internal hosts/subnets reached **directly** (no proxy) for the online check *and* revocation (CRL/OCSP) lookups. Also whitelists which private targets the web app may reach at all; the nightly CRL priming needs no list (section 7.4). Set to your internal domain/subnets, e.g. `*.example.com, 10.0.0.0/8` |
 | `TRUST_FORWARDED_PROTO` | if behind a proxy | trust `X-Forwarded-Proto: https` from a front proxy |
 | `ALLOW_HEADERLESS_POST` | optional | `1` lets a form POST without `Sec-Fetch-Site`, `Origin` and `Referer` (a script) start lookups, the live server check, the SSH cipher test and the CSR e-mail (**default 0**: such a POST is decoded without them). A script should rather send `Origin: https://<host>` |
 | `EXEC_TIMEOUT` | optional | Longest run of one `openssl` process in seconds, `5` to `300` (**default 30**). A CRL gets 180 s, key generation and the DH parameter check 60 s |
@@ -427,7 +427,9 @@ Rules:
   (`CUSTOMER_TRUSTED_CA_DIR`) is WEB server writable!* Fix: `chmod 0755` the
   directory and `chmod 0644` the files. The same rule holds for the primed
   bundles in `trusted-ca.d` (banner: *public (`TRUSTED_CA_DIR`)*), which the
-  entrypoint and the primer keep at `root:root`.
+  entrypoint and the primer keep at `root:root`, and for the reference files
+  the primer writes next to them (CT log list, Chrome distrust list, TLS
+  policy; banner: *Reference file ... is WEB server writable!*).
 - To **untrust** a root, remove its file.
 - No rebuild or container restart is needed: the directory is read each request.
 
@@ -565,12 +567,31 @@ PRIME_CRL = 1
 With that set, the scheduled prime (and `decode_cer-ctl.sh prime`) harvests CRL
 distribution-point URLs from the cached intermediate CAs and from the web app's
 URL manifest (`CRL_URL_MANIFEST`, appended to as certificates are decoded),
-downloads each list, verifies its signature against the trust bundles, indexes
-the revoked serials, and stores a `.idx` under the CRL cache. Cache validity
+downloads each list, verifies its signature against the trust bundles and your
+internal CAs (`customer-trusted-ca.d`), indexes the revoked serials, and stores a `.idx` under the CRL cache. Cache validity
 follows each CRL's own `nextUpdate`, so a list is re-fetched only when it is due.
 Add fixed URLs with `PRIME_CRL_URLS` (comma-separated) for CDPs that no cached
 cert advertises. The base config sets `OPENSSL_BIN=/usr/local/openssl/bin/openssl`
 and the primer uses it for signature verification; no extra flag is needed.
+
+An address from the cached CAs or the manifest comes from an upload in the end,
+so the primer puts it through an address guard. A loopback, link-local or
+reserved address is never fetched, nor a redirect to one. Internal (private)
+addresses are not limited while `LOCAL_NETWORK` in `decode_cer.cfg` is empty;
+no list of internal networks is needed. With `LOCAL_NETWORK` set, an internal
+host must be covered by it, or the address must come from a certificate of a
+trusted CA (a CA in a trust store, the customer store included), which the
+web app notes in the manifest. A refused address shows in the job log
+(`decode_cer-ctl.sh logs`, `crl-cache: not fetched (refused: ...)`) and in the
+count of the summary line. An address in `PRIME_CRL_URLS` is your own and is
+fetched as it is. Set `LOCAL_NETWORK` on an installation that is open to the
+Internet.
+
+Whether a stored index is still fresh is not decided by the root process: the
+index is a file of the web user, so a child process that has given up root
+reads it. The units keep `CAP_SETUID` and `CAP_SETGID` for that (the web
+server needs them as well); if you tighten the capability set and remove them,
+priming still works, but every list is fetched again on each run.
 
 The CRL cache path comes from `CRL_CACHE` in the base config
 (`/www/certcache/crl`). The **same** key is read by the web app, so both sides
@@ -585,15 +606,16 @@ No schedule change is needed; CRL priming piggybacks on the existing
 `PRIME_SCHEDULE` / timer. Force a full refresh past still-valid caches with
 `PRIME_ARGS=--force-crl`.
 
-**Internal CA CRLs behind the proxy.** When a proxy is configured, the primer
-routes fetches through it, except hosts in `LOCAL_NETWORK` (the same list the web
-app uses to reach internal targets directly). So an internal CA's CRL
-distribution point - e.g. `http://idmca01.internal/ca.crl` - is only fetched if
-that host is covered by `LOCAL_NETWORK`. List your internal domains/subnets there
-(hostname globs, single IPs or CIDRs, comma or semicolon separated), or add
-`PRIME_ARGS=--proxy-exclude=HOST,SUBNET` for a one-off. Without it the fetch is
-thrown at the proxy, which usually cannot reach an internal-only host, and the
-CRL shows as `failed`.
+**Internal CA CRLs behind the proxy.** Nothing has to be listed. When a proxy is
+configured, the primer sends each request through it, and when the proxy does
+not deliver the CRL of an internal host, e.g. `http://idmca01.internal/ca.crl`,
+the primer asks that host once directly. A host in `LOCAL_NETWORK` (hostname
+globs, single IPs or CIDRs) or in `PRIME_ARGS=--proxy-exclude=HOST,SUBNET` is
+asked directly at once, which saves the attempt through the proxy. The CRL is
+kept when it verifies: put the certificate of the issuing CA into
+`/etc/decode_cer/customer-trusted-ca.d`, after a renewal with a new key both
+certificates. With the systemd timer, use the `decode_cer-prime.container` of
+1.4.11 or later: it mounts that directory; the earlier one did not.
 
 ### 7.5 Refreshing the SSH ratings table
 
@@ -840,7 +862,7 @@ untouched by a rebuild.
 | "could not chown cache" warning | the cache volume is fine; only matters if downloads fail to write |
 | Internal certs not trusted | root PEM present in `customer-trusted-ca.d`, readable, and (SELinux) relabelled; no red banner *Trust store ... is WEB server writable!* on the page (if there is: `chmod 0755` the directory, `chmod 0644` the files) |
 | Download never runs | `PRIME_SCHEDULE` set? timezone? check `podman logs` for the schedule line |
-| Legacy PFX won't open | confirm `OPENSSL_VER=3` and the 3.5.9 CLI: `podman exec decode_cer /usr/local/openssl/bin/openssl version` |
+| Legacy PFX won't open | confirm `OPENSSL_VER=3` and the 3.5.10 CLI: `podman exec decode_cer /usr/local/openssl/bin/openssl version` |
 | JKS won't open | the page names the reason (wrong store password, not a JKS/JCEKS file). No JRE is needed; a `.p12` belongs in the PKCS#12 tab |
 
 ### 11.1 Read-only root filesystem and its probe

@@ -166,16 +166,20 @@
     color:var(--text-muted);
   }
 
-  .nav-group{margin-bottom:4px;}
-  .nav-group-label{
-    font-size:0.68rem;
-    text-transform:uppercase;
-    letter-spacing:0.08em;
-    color:var(--text-faint);
-    margin:20px 0 6px;
+  /* One group per chapter: the chapter as a link, its sub-sections below it,
+     indented. Every chapter is a link and looks like one, with or without
+     sub-sections, so the list reads as the two levels the document has. */
+  .nav-group{margin-bottom:2px;}
+  .sidebar nav a.nav-chapter{
+    color:var(--text);
     font-weight:600;
+    margin-top:6px;
   }
-  .nav-group:first-of-type .nav-group-label{margin-top:0;}
+  .nav-group:first-of-type a.nav-chapter{margin-top:0;}
+  .sidebar nav a.nav-sub{
+    font-size:0.84rem;
+    padding:4px 10px 4px 22px;
+  }
 
   .sidebar nav a{
     display:block;
@@ -577,22 +581,22 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.10</span>
+      <span class="pill">v1.4.11</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
     <nav>
-<div class="nav-group"><a href="#1-what-you-get">1. What you get</a></div>
-<div class="nav-group"><div class="nav-group-label">2. Prerequisites</div><a href="#21-installing-a-container-runtime">2.1 Installing a container runtime</a></div>
-<div class="nav-group"><div class="nav-group-label">3. Build</div><a href="#31-command">3.1 Command</a><a href="#32-where-the-build-gets-its-packages">3.2 Where the build gets its packages</a><a href="#33-image-size">3.3 Image size</a></div>
-<div class="nav-group"><div class="nav-group-label">4. Two configuration surfaces</div><a href="#41-editing-decode_cercfg">4.1 Editing <code>decode_cer.cfg</code></a><a href="#42-the-runtime-environment-file">4.2 The runtime environment file</a><a href="#43-tls-certificate">4.3 TLS certificate</a><a href="#44-directories-mounts-and-permissions">4.4 Directories, mounts and permissions</a><a href="#45-email-a-request-opt-in">4.5 Email a request <em>(opt-in)</em></a></div>
-<div class="nav-group"><a href="#5-the-three-trust-stores">5. The three trust stores</a></div>
-<div class="nav-group"><div class="nav-group-label">6. Adding your internal CA files</div><a href="#61-to-trust-an-internal-root-the-usual-case">6.1 To TRUST an internal root (the usual case)</a><a href="#62-to-help-chain-completion-with-an-internal-intermediate">6.2 To help chain completion with an internal intermediate</a></div>
-<div class="nav-group"><div class="nav-group-label">7. The trust-store downloader / cache primer</div><a href="#71-enabling--changing-the-schedule">7.1 Enabling / changing the schedule</a><a href="#72-running-it-on-demand">7.2 Running it on demand</a><a href="#73-e-mailing-a-summary">7.3 E-mailing a summary</a><a href="#74-crl-priming-revocation-lists">7.4 CRL priming (revocation lists)</a><a href="#75-refreshing-the-ssh-ratings-table">7.5 Refreshing the SSH ratings table</a></div>
-<div class="nav-group"><div class="nav-group-label">8. Running the service</div><a href="#81-systemd-classic-unit-any-podman-identical-on-sles-and-rocky">8.1 systemd: classic unit (any Podman; identical on SLES and Rocky)</a><a href="#82-systemd-quadlet-podman--44">8.2 systemd: Quadlet (Podman &gt;= 4.4)</a><a href="#83-podman-kube-play">8.3 podman kube play</a><a href="#84-control-script-no-systemd">8.4 Control script, no systemd</a><a href="#85-installing-the-systemd-units">8.5 Installing the systemd units</a></div>
-<div class="nav-group"><div class="nav-group-label">9. Ports and exposure</div><a href="#91-container-subnet-avoiding-a-10880016-clash">9.1 Container subnet (avoiding a 10.88.0.0/16 clash)</a></div>
-<div class="nav-group"><a href="#10-updating">10. Updating</a></div>
-<div class="nav-group"><div class="nav-group-label">11. Troubleshooting</div><a href="#111-read-only-root-filesystem-and-its-probe">11.1 Read-only root filesystem and its probe</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#1-what-you-get">1. What you get</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#2-prerequisites">2. Prerequisites</a><a class="nav-sub" href="#21-installing-a-container-runtime">2.1 Installing a container runtime</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#3-build">3. Build</a><a class="nav-sub" href="#31-command">3.1 Command</a><a class="nav-sub" href="#32-where-the-build-gets-its-packages">3.2 Where the build gets its packages</a><a class="nav-sub" href="#33-image-size">3.3 Image size</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#4-two-configuration-surfaces">4. Two configuration surfaces</a><a class="nav-sub" href="#41-editing-decode_cercfg">4.1 Editing <code>decode_cer.cfg</code></a><a class="nav-sub" href="#42-the-runtime-environment-file">4.2 The runtime environment file</a><a class="nav-sub" href="#43-tls-certificate">4.3 TLS certificate</a><a class="nav-sub" href="#44-directories-mounts-and-permissions">4.4 Directories, mounts and permissions</a><a class="nav-sub" href="#45-email-a-request-opt-in">4.5 Email a request <em>(opt-in)</em></a></div>
+<div class="nav-group"><a class="nav-chapter" href="#5-the-three-trust-stores">5. The three trust stores</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#6-adding-your-internal-ca-files">6. Adding your internal CA files</a><a class="nav-sub" href="#61-to-trust-an-internal-root-the-usual-case">6.1 To TRUST an internal root (the usual case)</a><a class="nav-sub" href="#62-to-help-chain-completion-with-an-internal-intermediate">6.2 To help chain completion with an internal intermediate</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#7-the-trust-store-downloader--cache-primer">7. The trust-store downloader / cache primer</a><a class="nav-sub" href="#71-enabling--changing-the-schedule">7.1 Enabling / changing the schedule</a><a class="nav-sub" href="#72-running-it-on-demand">7.2 Running it on demand</a><a class="nav-sub" href="#73-e-mailing-a-summary">7.3 E-mailing a summary</a><a class="nav-sub" href="#74-crl-priming-revocation-lists">7.4 CRL priming (revocation lists)</a><a class="nav-sub" href="#75-refreshing-the-ssh-ratings-table">7.5 Refreshing the SSH ratings table</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#8-running-the-service">8. Running the service</a><a class="nav-sub" href="#81-systemd-classic-unit-any-podman-identical-on-sles-and-rocky">8.1 systemd: classic unit (any Podman; identical on SLES and Rocky)</a><a class="nav-sub" href="#82-systemd-quadlet-podman--44">8.2 systemd: Quadlet (Podman &gt;= 4.4)</a><a class="nav-sub" href="#83-podman-kube-play">8.3 podman kube play</a><a class="nav-sub" href="#84-control-script-no-systemd">8.4 Control script, no systemd</a><a class="nav-sub" href="#85-installing-the-systemd-units">8.5 Installing the systemd units</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#9-ports-and-exposure">9. Ports and exposure</a><a class="nav-sub" href="#91-container-subnet-avoiding-a-10880016-clash">9.1 Container subnet (avoiding a 10.88.0.0/16 clash)</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#10-updating">10. Updating</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#11-troubleshooting">11. Troubleshooting</a><a class="nav-sub" href="#111-read-only-root-filesystem-and-its-probe">11.1 Read-only root filesystem and its probe</a></div>
     </nav>
   </aside>
 
@@ -615,7 +619,7 @@
 <div class="section-kicker">01</div>
 <h2>1. What you get</h2>
 <p>A self-contained image that runs decode_cer as a plain CGI (no mod_perl) behind httpd with TLS, carrying:</p>
-<ul><li>the OpenSSL <strong>3.5.9</strong> CLI with the <strong>legacy provider</strong> (for old PFX/PKCS12), installed at <code>/usr/local/openssl</code>, separate from the system OpenSSL that httpd and the Perl modules use, the same two-OpenSSL split you run on AIX;</li><li>all required Perl modules (including <code>PDF::API2</code>, so the optional PDF report export works in the container);</li><li>the trust-store downloader (<code>prime_trust.pl</code>) on an optional schedule.</li></ul>
+<ul><li>the OpenSSL <strong>3.5.10</strong> CLI with the <strong>legacy provider</strong> (for old PFX/PKCS12), installed at <code>/usr/local/openssl</code>, separate from the system OpenSSL that httpd and the Perl modules use, the same two-OpenSSL split you run on AIX;</li><li>all required Perl modules (including <code>PDF::API2</code>, so the optional PDF report export works in the container);</li><li>the trust-store downloader (<code>prime_trust.pl</code>) on an optional schedule.</li></ul>
 <p>The image is <strong>UBI9-based</strong>, so it runs on any host with Podman and a modern kernel. RHEL 9, Rocky 10 and SLES 15 SP7 are all fine. The build runs <code>dnf</code>/<code>cpanm</code> <em>inside</em> the UBI9 container, so the build host&#x27;s distro is irrelevant.</p>
 <p><strong>SELinux vs AppArmor:</strong> Rocky/RHEL enforce SELinux: bind mounts need a <code>:Z</code> relabel and host files need <code>chcon</code>. SLES uses AppArmor, no <code>:Z</code>, no <code>chcon</code>. <code>decode_cer-ctl.sh</code> detects which and adjusts automatically; on SLES just skip the <code>chcon</code> commands shown below.</p>
 <hr>
@@ -659,10 +663,10 @@ OPENSSL_SHA256=&lt;hex&gt; ./build.sh</code></pre>
 <pre><code>&gt;&gt; resolving base image digest for registry.access.redhat.com/ubi9/ubi:latest
    pinned: registry.access.redhat.com/ubi9/ubi@sha256:0101e9ee…</code></pre>
 <p>To rebuild against an exact digest of your choosing (e.g. one you vetted earlier), pass it as <code>BASE_IMAGE=…/ubi9/ubi@sha256:&lt;hex&gt;</code> - a <code>BASE_IMAGE</code> that already carries a digest is used verbatim with no lookup. On an air-gapped host, or one whose base image is a local tag with no registry digest, use <code>PIN_BASE=0</code> to build straight from the tag. The pinned digest is folded into the OpenSSL base-image cache key, so a changed base digest also forces the OpenSSL layer to recompile on the new base rather than silently reusing the old one.</p>
-<p><strong>OpenSSL is compiled once, not every build.</strong> <code>build.sh</code> builds OpenSSL into a separate base image, <code>localhost/decode_cer-openssl:&lt;version&gt;</code> (from <code>Containerfile.openssl</code>), and the main image copies the finished tree from it. That base image is built only when it is missing - the first build, or after an <code>OPENSSL_VERSION</code> bump - so subsequent <code>make container</code> runs reuse it and skip the multi-minute compile. Force a recompile with <code>REBUILD_OPENSSL=1 make container</code> (e.g. to pick up a new OpenSSL patch release), or drop it with <code>podman rmi localhost/decode_cer-openssl:3.5.9</code>.</p>
+<p><strong>OpenSSL is compiled once, not every build.</strong> <code>build.sh</code> builds OpenSSL into a separate base image, <code>localhost/decode_cer-openssl:&lt;version&gt;</code> (from <code>Containerfile.openssl</code>), and the main image copies the finished tree from it. That base image is built only when it is missing - the first build, or after an <code>OPENSSL_VERSION</code> bump - so subsequent <code>make container</code> runs reuse it and skip the multi-minute compile. Force a recompile with <code>REBUILD_OPENSSL=1 make container</code> (e.g. to pick up a new OpenSSL patch release), or drop it with <code>podman rmi localhost/decode_cer-openssl:3.5.10</code>.</p>
 <p>Everything generated (staged app files, the OpenSSL source, cpanm, the build context) lands under <code>container/build</code>, which is safe to delete. Deleting it does <strong>not</strong> trigger an OpenSSL recompile - that is keyed off the base image, not the build context.</p>
 <h3 id="32-where-the-build-gets-its-packages">3.2 Where the build gets its packages</h3>
-<div class="table-wrap"><table><thead><tr><th>What</th><th>From</th><th>Fetched by</th></tr></thead><tbody><tr><td>Base image <code>ubi9/ubi</code></td><td>registry.access.redhat.com (public, no subscription)</td><td>podman</td></tr><tr><td>OS packages, gcc, perl-devel, httpd, mod_ssl, openssl-devel, …</td><td>public UBI repos in the base image</td><td><code>dnf</code></td></tr><tr><td>Perl modules, Crypt::X509, Crypt::OpenSSL::X509/PKCS12, Crypt::PKCS10, CryptX, Crypt::Argon2 (SSH PPK v3), CGI, IO::Socket::SSL, LWP, …</td><td>CPAN</td><td><code>cpanm</code></td></tr><tr><td>OpenSSL 3.5.9 source + cpanm</td><td>github.com / cpanmin.us</td><td><code>build.sh</code></td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>What</th><th>From</th><th>Fetched by</th></tr></thead><tbody><tr><td>Base image <code>ubi9/ubi</code></td><td>registry.access.redhat.com (public, no subscription)</td><td>podman</td></tr><tr><td>OS packages, gcc, perl-devel, httpd, mod_ssl, openssl-devel, …</td><td>public UBI repos in the base image</td><td><code>dnf</code></td></tr><tr><td>Perl modules, Crypt::X509, Crypt::OpenSSL::X509/PKCS12, Crypt::PKCS10, CryptX, Crypt::Argon2 (SSH PPK v3), CGI, IO::Socket::SSL, LWP, …</td><td>CPAN</td><td><code>cpanm</code></td></tr><tr><td>OpenSSL 3.5.10 source + cpanm</td><td>github.com / cpanmin.us</td><td><code>build.sh</code></td></tr></tbody></table></div>
 <p>No Red Hat subscription is needed, UBI repositories are public.</p>
 <p><strong>Behind a proxy:</strong> if the build host has its proxy set in the shell, rootless <code>podman build</code> forwards it into the build automatically. One gotcha: <code>cpanm</code> fetches via HTTP::Tiny, which reads the <strong>lowercase</strong> <code>https_proxy</code>, so export both cases:</p>
 <span class="file-label">code</span>
@@ -670,7 +674,7 @@ OPENSSL_SHA256=&lt;hex&gt; ./build.sh</code></pre>
 export NO_PROXY=localhost,127.0.0.1,.acme.com
 make container</code></pre>
 <p>If you build rootful via <code>sudo</code>, use <code>sudo -E</code> so the proxy vars survive.</p>
-<p><strong>Air-gapped:</strong> drop <code>openssl-3.5.9.tar.gz</code> and <code>cpanm</code> into <code>container/</code>, and point <code>dnf</code>/<code>cpanm</code> at your internal mirrors. The two downloads are then skipped.</p>
+<p><strong>Air-gapped:</strong> drop <code>openssl-3.5.10.tar.gz</code> and <code>cpanm</code> into <code>container/</code>, and point <code>dnf</code>/<code>cpanm</code> at your internal mirrors. The two downloads are then skipped.</p>
 <h3 id="33-image-size">3.3 Image size</h3>
 <p>The image is single-stage and keeps its build toolchain, so it is on the larger side. A multi-stage split (compile OpenSSL + install the CPAN modules in a builder stage, copy the results into a clean runtime base) roughly halves the size; it is left out of v1 for build reliability.</p>
 <hr>
@@ -688,7 +692,7 @@ make container</code></pre>
 <pre><code>mkdir -p /etc/decode_cer
 cp container/decode_cer.cfg.container /etc/decode_cer/decode_cer.cfg</code></pre>
 <p>Every key in the template is a setting you may tune; it is shown at its built-in default. The image-fixed paths (<code>OPENSSL_*</code>, <code>ASSET_DIR</code>, <code>CA_CACHE</code>, <code>CRL_CACHE</code>, <code>CONV_TMP</code>, <code>TRUSTED_CA_DIR</code>, <code>TLS_ENUM_OPENSSL_CONF</code>, <code>CUSTOMER_TRUSTED_CA_DIR</code>) are <strong>not</strong> in this file — they come from the baked base config above and must not be set here.</p>
-<div class="table-wrap"><table><thead><tr><th>Key</th><th>Edit?</th><th>Notes</th></tr></thead><tbody><tr><td><code>PFX_EXPORT_LEGACY</code></td><td>optional</td><td><code>1</code> allows legacy-encrypted PFX export</td></tr><tr><td><code>ENABLE_ONLINE_CHECK</code></td><td>optional</td><td><code>1</code> shows the <strong>&quot;Check a live server&quot;</strong> tab (live TLS inspector). Off by default - it makes the container open outbound TLS connections; egress uses the proxy above</td></tr><tr><td><code>ENABLE_SSH_KEY</code></td><td>optional</td><td>The <strong>&quot;SSH Key-tools&quot;</strong> tab (generate/convert SSH keys, OpenSSH + PuTTY <code>.ppk</code>) and the <strong>&quot;SSH Cert-tools&quot;</strong> tab (decode an OpenSSH <code>*-cert-v01@openssh.com</code> certificate). <strong>On by default</strong>; set <code>0</code> to hide both. Entirely local (no outbound), HTTPS-only. PPK v3 encryption uses <code>Crypt::Argon2</code> (installed in the image)</td></tr><tr><td><code>ENABLE_OPENPGP</code></td><td>optional</td><td>The <strong>&quot;OpenPGP keys &amp; signatures&quot;</strong> tab (inspect an OpenPGP / GnuPG public key, verify its self-signatures, rate algorithms and preferences, verify detached and cleartext signatures). <strong>On by default</strong>; set <code>0</code> to hide it. Public keys only, entirely local (no key-server lookups)</td></tr><tr><td><code>PGP_MAX_KEY_COUNT</code></td><td>optional</td><td>Number of OpenPGP keys read from one request, <code>1</code> to <code>250</code> (<strong>default 50</strong>). The keys beyond it are counted in a note and not shown. A value below 1 is treated as 1, a value above 250 as 250. The packets read from one input (400 times the value) and the self-signatures checked in one request (20 times the value) grow with it. <code>make container_configure</code> asks for it and refuses anything that is not a number from 1 to 250</td></tr><tr><td><code>ENABLE_JWT</code></td><td>optional</td><td>The <strong>&quot;JWT / JWS&quot;</strong> tab (decode a JSON Web Token and verify its signature with a JWK / JWKS, public key, certificate or, over HTTPS, an HMAC secret). <strong>On by default</strong>; set <code>0</code> to hide it. Fetches nothing, stores nothing</td></tr><tr><td><code>ENABLE_AIA_FETCH</code></td><td>optional</td><td><code>1</code> offers AIA caIssuers fetch of a missing issuer. Off by default (outbound)</td></tr><tr><td><code>AIA_MAX_URLS</code>, <code>AIA_MAX_FETCHES</code>, <code>REQ_BUDGET</code></td><td>optional</td><td>bounds on AIA chasing and on one request&#x27;s total outbound wall-clock time (defaults 3 / 10 / 90 s)</td></tr><tr><td><code>ENABLE_PROXY</code>, <code>PROXY</code></td><td><strong>edit</strong></td><td>your egress proxy, or <code>ENABLE_PROXY = 0</code> for a direct route</td></tr><tr><td><code>PROXY_USER</code>, <code>PROXY_PASSWD</code></td><td>if needed</td><td>uncomment for an authenticating proxy</td></tr><tr><td><code>LOCAL_NETWORK</code></td><td><strong>recommended</strong></td><td>proxy exclude: internal hosts/subnets reached <strong>directly</strong> (no proxy) for the online check <em>and</em> revocation (CRL/OCSP) lookups. Also whitelists which private targets may be reached at all. Set to your internal domain/subnets, e.g. <code>*.example.com, 10.0.0.0/8</code></td></tr><tr><td><code>TRUST_FORWARDED_PROTO</code></td><td>if behind a proxy</td><td>trust <code>X-Forwarded-Proto: https</code> from a front proxy</td></tr><tr><td><code>ALLOW_HEADERLESS_POST</code></td><td>optional</td><td><code>1</code> lets a form POST without <code>Sec-Fetch-Site</code>, <code>Origin</code> and <code>Referer</code> (a script) start lookups, the live server check, the SSH cipher test and the CSR e-mail (<strong>default 0</strong>: such a POST is decoded without them). A script should rather send <code>Origin: https://&lt;host&gt;</code></td></tr><tr><td><code>EXEC_TIMEOUT</code></td><td>optional</td><td>Longest run of one <code>openssl</code> process in seconds, <code>5</code> to <code>300</code> (<strong>default 30</strong>). A CRL gets 180 s, key generation and the DH parameter check 60 s</td></tr><tr><td><code>VALIDITY_PERIODE</code>, <code>INTERCEPT_CA</code></td><td>optional</td><td>validity-step warning schedule; intercept-CA issuer match</td></tr><tr><td><code>CONTACT_EMAIL</code></td><td>optional</td><td>reserved, not shown as of 1.0.1 (the footer contact line was removed; see README)</td></tr><tr><td><code>HSTS</code></td><td>optional</td><td>leave default unless you have a reason to change it</td></tr><tr><td>tuning knobs</td><td>optional</td><td><code>ONLINE_TIMEOUT</code>, <code>CRL_TIMEOUT</code>, <code>CRL_MAX</code>, <code>CRL_TOOBIG_TTL</code>, <code>OCSP_RETRY_DELAY</code>, <code>CA_CACHE_MAX</code>, <code>CONV_TMP_TTL</code>, <code>CONV_BUNDLE_TTL</code>, <code>MAX_POST</code>, <code>MAX_BLOCKS</code> — shown at their defaults</td></tr><tr><td><code>ALLOW_CSR_MAIL</code> + <code>CSR_MAIL_*</code> + <code>SMTP_*</code></td><td>optional</td><td>the opt-in <strong>&quot;Email this request&quot;</strong> flow on a generated CSR (section 4.5). Off by default. <code>CSR_MAIL_SENDER_DOMAINS</code> / <code>CSR_MAIL_RECIPIENTS</code> / <code>CSR_MAIL_MAX_RCPT</code> constrain the composer</td></tr><tr><td><code>PRIME_CRL</code>, <code>PRIME_CRL_URLS</code>, <code>CRL_URL_MANIFEST</code></td><td>optional</td><td>nightly CRL priming (section 7.4). <code>PRIME_CRL = 1</code> turns it on; off by default</td></tr><tr><td><code>ALLOW_CONFIG_DISPLAY</code></td><td>optional</td><td><code>1</code> enables the read-only config viewer at <code>?config</code> (lists every variable with its default, current and allowed values; secrets are redacted). Off by default</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Key</th><th>Edit?</th><th>Notes</th></tr></thead><tbody><tr><td><code>PFX_EXPORT_LEGACY</code></td><td>optional</td><td><code>1</code> allows legacy-encrypted PFX export</td></tr><tr><td><code>ENABLE_ONLINE_CHECK</code></td><td>optional</td><td><code>1</code> shows the <strong>&quot;Check a live server&quot;</strong> tab (live TLS inspector). Off by default - it makes the container open outbound TLS connections; egress uses the proxy above</td></tr><tr><td><code>ENABLE_SSH_KEY</code></td><td>optional</td><td>The <strong>&quot;SSH Key-tools&quot;</strong> tab (generate/convert SSH keys, OpenSSH + PuTTY <code>.ppk</code>) and the <strong>&quot;SSH Cert-tools&quot;</strong> tab (decode an OpenSSH <code>*-cert-v01@openssh.com</code> certificate). <strong>On by default</strong>; set <code>0</code> to hide both. Entirely local (no outbound), HTTPS-only. PPK v3 encryption uses <code>Crypt::Argon2</code> (installed in the image)</td></tr><tr><td><code>ENABLE_OPENPGP</code></td><td>optional</td><td>The <strong>&quot;OpenPGP keys &amp; signatures&quot;</strong> tab (inspect an OpenPGP / GnuPG public key, verify its self-signatures, rate algorithms and preferences, verify detached and cleartext signatures). <strong>On by default</strong>; set <code>0</code> to hide it. Public keys only, entirely local (no key-server lookups)</td></tr><tr><td><code>PGP_MAX_KEY_COUNT</code></td><td>optional</td><td>Number of OpenPGP keys read from one request, <code>1</code> to <code>250</code> (<strong>default 50</strong>). The keys beyond it are counted in a note and not shown. A value below 1 is treated as 1, a value above 250 as 250. The packets read from one input (400 times the value) and the self-signatures checked in one request (20 times the value) grow with it. <code>make container_configure</code> asks for it and refuses anything that is not a number from 1 to 250</td></tr><tr><td><code>ENABLE_JWT</code></td><td>optional</td><td>The <strong>&quot;JWT / JWS&quot;</strong> tab (decode a JSON Web Token and verify its signature with a JWK / JWKS, public key, certificate or, over HTTPS, an HMAC secret). <strong>On by default</strong>; set <code>0</code> to hide it. Fetches nothing, stores nothing</td></tr><tr><td><code>ENABLE_AIA_FETCH</code></td><td>optional</td><td><code>1</code> offers AIA caIssuers fetch of a missing issuer. Off by default (outbound)</td></tr><tr><td><code>AIA_MAX_URLS</code>, <code>AIA_MAX_FETCHES</code>, <code>REQ_BUDGET</code></td><td>optional</td><td>bounds on AIA chasing and on one request&#x27;s total outbound wall-clock time (defaults 3 / 10 / 90 s)</td></tr><tr><td><code>ENABLE_PROXY</code>, <code>PROXY</code></td><td><strong>edit</strong></td><td>your egress proxy, or <code>ENABLE_PROXY = 0</code> for a direct route</td></tr><tr><td><code>PROXY_USER</code>, <code>PROXY_PASSWD</code></td><td>if needed</td><td>uncomment for an authenticating proxy</td></tr><tr><td><code>LOCAL_NETWORK</code></td><td><strong>recommended</strong></td><td>proxy exclude: internal hosts/subnets reached <strong>directly</strong> (no proxy) for the online check <em>and</em> revocation (CRL/OCSP) lookups. Also whitelists which private targets the web app may reach at all; the nightly CRL priming needs no list (section 7.4). Set to your internal domain/subnets, e.g. <code>*.example.com, 10.0.0.0/8</code></td></tr><tr><td><code>TRUST_FORWARDED_PROTO</code></td><td>if behind a proxy</td><td>trust <code>X-Forwarded-Proto: https</code> from a front proxy</td></tr><tr><td><code>ALLOW_HEADERLESS_POST</code></td><td>optional</td><td><code>1</code> lets a form POST without <code>Sec-Fetch-Site</code>, <code>Origin</code> and <code>Referer</code> (a script) start lookups, the live server check, the SSH cipher test and the CSR e-mail (<strong>default 0</strong>: such a POST is decoded without them). A script should rather send <code>Origin: https://&lt;host&gt;</code></td></tr><tr><td><code>EXEC_TIMEOUT</code></td><td>optional</td><td>Longest run of one <code>openssl</code> process in seconds, <code>5</code> to <code>300</code> (<strong>default 30</strong>). A CRL gets 180 s, key generation and the DH parameter check 60 s</td></tr><tr><td><code>VALIDITY_PERIODE</code>, <code>INTERCEPT_CA</code></td><td>optional</td><td>validity-step warning schedule; intercept-CA issuer match</td></tr><tr><td><code>CONTACT_EMAIL</code></td><td>optional</td><td>reserved, not shown as of 1.0.1 (the footer contact line was removed; see README)</td></tr><tr><td><code>HSTS</code></td><td>optional</td><td>leave default unless you have a reason to change it</td></tr><tr><td>tuning knobs</td><td>optional</td><td><code>ONLINE_TIMEOUT</code>, <code>CRL_TIMEOUT</code>, <code>CRL_MAX</code>, <code>CRL_TOOBIG_TTL</code>, <code>OCSP_RETRY_DELAY</code>, <code>CA_CACHE_MAX</code>, <code>CONV_TMP_TTL</code>, <code>CONV_BUNDLE_TTL</code>, <code>MAX_POST</code>, <code>MAX_BLOCKS</code> — shown at their defaults</td></tr><tr><td><code>ALLOW_CSR_MAIL</code> + <code>CSR_MAIL_*</code> + <code>SMTP_*</code></td><td>optional</td><td>the opt-in <strong>&quot;Email this request&quot;</strong> flow on a generated CSR (section 4.5). Off by default. <code>CSR_MAIL_SENDER_DOMAINS</code> / <code>CSR_MAIL_RECIPIENTS</code> / <code>CSR_MAIL_MAX_RCPT</code> constrain the composer</td></tr><tr><td><code>PRIME_CRL</code>, <code>PRIME_CRL_URLS</code>, <code>CRL_URL_MANIFEST</code></td><td>optional</td><td>nightly CRL priming (section 7.4). <code>PRIME_CRL = 1</code> turns it on; off by default</td></tr><tr><td><code>ALLOW_CONFIG_DISPLAY</code></td><td>optional</td><td><code>1</code> enables the read-only config viewer at <code>?config</code> (lists every variable with its default, current and allowed values; secrets are redacted). Off by default</td></tr></tbody></table></div>
 <p>See <code>decode_cer.cfg.sample</code> in the package root for every available key, and <code>decode_cer.base.cfg</code> for the image-fixed ones.</p>
 <p>After editing <code>decode_cer.cfg</code>, <strong>restart the container</strong> so the change is picked up reliably (<code>systemctl --user restart decode_cer</code>, or the rootful/<code>ctl</code> equivalent). The app re-reads the config per request, but <code>decode_cer.cfg</code> is a single-file bind mount: an in-place edit is seen immediately, whereas an editor that saves by writing a new file and renaming it leaves the mount pointing at the old inode until the container restarts. Confirm with <code>podman exec decode_cer grep ENABLE_ONLINE_CHECK /etc/decode_cer.cfg</code>.</p>
 <h3 id="42-the-runtime-environment-file">4.2 The runtime environment file</h3>
@@ -752,7 +756,7 @@ cp acme-root-ca2.pem /etc/decode_cer/customer-trusted-ca.d/
 chmod 0644 /etc/decode_cer/customer-trusted-ca.d/*.pem          # dir 0755
 chcon -Rt container_file_t /etc/decode_cer/customer-trusted-ca.d  # SELinux hosts only</code></pre>
 <p>Rules:</p>
-<ul><li><strong>Accepted file names and formats.</strong> Files ending in <code>.pem</code>, <code>.crt</code>, <code>.cer</code>, <code>.cert</code> or <code>.der</code> are read; any other extension is ignored. PEM (one or more <code>-----BEGIN CERTIFICATE-----</code> blocks) and raw DER are both accepted, so a root exported as <code>acme-root.crt</code> or binary <code>acme-root.der</code> is picked up as well.</li><li><strong>Admin-owned, read-only to the web user.</strong> This is a security requirement: anyone who could write here could have their own root trusted. That&#x27;s why it is a separate read-only mount, never the writable cache volume.</li><li><strong>Not group- or world-writable.</strong> The tool goes by the mode bits, also on a read-only mount: a directory or certificate file with group or world write permission (for example after <code>mkdir</code> under umask 002) makes the whole directory unusable as a trust store. It is then left out of trust verification and every page shows a red banner: <em>Trust store customer (<code>CUSTOMER_TRUSTED_CA_DIR</code>) is WEB server writable!</em> Fix: <code>chmod 0755</code> the directory and <code>chmod 0644</code> the files. The same rule holds for the primed bundles in <code>trusted-ca.d</code> (banner: <em>public (<code>TRUSTED_CA_DIR</code>)</em>), which the entrypoint and the primer keep at <code>root:root</code>.</li><li>To <strong>untrust</strong> a root, remove its file.</li><li>No rebuild or container restart is needed: the directory is read each request.</li></ul>
+<ul><li><strong>Accepted file names and formats.</strong> Files ending in <code>.pem</code>, <code>.crt</code>, <code>.cer</code>, <code>.cert</code> or <code>.der</code> are read; any other extension is ignored. PEM (one or more <code>-----BEGIN CERTIFICATE-----</code> blocks) and raw DER are both accepted, so a root exported as <code>acme-root.crt</code> or binary <code>acme-root.der</code> is picked up as well.</li><li><strong>Admin-owned, read-only to the web user.</strong> This is a security requirement: anyone who could write here could have their own root trusted. That&#x27;s why it is a separate read-only mount, never the writable cache volume.</li><li><strong>Not group- or world-writable.</strong> The tool goes by the mode bits, also on a read-only mount: a directory or certificate file with group or world write permission (for example after <code>mkdir</code> under umask 002) makes the whole directory unusable as a trust store. It is then left out of trust verification and every page shows a red banner: <em>Trust store customer (<code>CUSTOMER_TRUSTED_CA_DIR</code>) is WEB server writable!</em> Fix: <code>chmod 0755</code> the directory and <code>chmod 0644</code> the files. The same rule holds for the primed bundles in <code>trusted-ca.d</code> (banner: <em>public (<code>TRUSTED_CA_DIR</code>)</em>), which the entrypoint and the primer keep at <code>root:root</code>, and for the reference files the primer writes next to them (CT log list, Chrome distrust list, TLS policy; banner: <em>Reference file ... is WEB server writable!</em>).</li><li>To <strong>untrust</strong> a root, remove its file.</li><li>No rebuild or container restart is needed: the directory is read each request.</li></ul>
 <h3 id="62-to-help-chain-completion-with-an-internal-intermediate">6.2 To help chain completion with an internal intermediate</h3>
 <p>Usually automatic: decode any certificate that carries the intermediate and it is harvested into the cache. To seed one manually into the writable cache volume:</p>
 <span class="file-label">code</span>
@@ -803,10 +807,12 @@ PRIME_ARGS=--email=from=certcache@example.com,to=ops@example.com,smtp=mail.examp
 <p>The primer can also download CRLs during the nightly run, so interactive revocation checks hit the warm cache instead of waiting on a live fetch. It is <strong>off by default</strong> and gated by <code>PRIME_CRL</code> in the mounted <code>decode_cer.cfg</code>:</p>
 <span class="file-label">code</span>
 <pre><code>PRIME_CRL = 1</code></pre>
-<p>With that set, the scheduled prime (and <code>decode_cer-ctl.sh prime</code>) harvests CRL distribution-point URLs from the cached intermediate CAs and from the web app&#x27;s URL manifest (<code>CRL_URL_MANIFEST</code>, appended to as certificates are decoded), downloads each list, verifies its signature against the trust bundles, indexes the revoked serials, and stores a <code>.idx</code> under the CRL cache. Cache validity follows each CRL&#x27;s own <code>nextUpdate</code>, so a list is re-fetched only when it is due. Add fixed URLs with <code>PRIME_CRL_URLS</code> (comma-separated) for CDPs that no cached cert advertises. The base config sets <code>OPENSSL_BIN=/usr/local/openssl/bin/openssl</code> and the primer uses it for signature verification; no extra flag is needed.</p>
+<p>With that set, the scheduled prime (and <code>decode_cer-ctl.sh prime</code>) harvests CRL distribution-point URLs from the cached intermediate CAs and from the web app&#x27;s URL manifest (<code>CRL_URL_MANIFEST</code>, appended to as certificates are decoded), downloads each list, verifies its signature against the trust bundles and your internal CAs (<code>customer-trusted-ca.d</code>), indexes the revoked serials, and stores a <code>.idx</code> under the CRL cache. Cache validity follows each CRL&#x27;s own <code>nextUpdate</code>, so a list is re-fetched only when it is due. Add fixed URLs with <code>PRIME_CRL_URLS</code> (comma-separated) for CDPs that no cached cert advertises. The base config sets <code>OPENSSL_BIN=/usr/local/openssl/bin/openssl</code> and the primer uses it for signature verification; no extra flag is needed.</p>
+<p>An address from the cached CAs or the manifest comes from an upload in the end, so the primer puts it through an address guard. A loopback, link-local or reserved address is never fetched, nor a redirect to one. Internal (private) addresses are not limited while <code>LOCAL_NETWORK</code> in <code>decode_cer.cfg</code> is empty; no list of internal networks is needed. With <code>LOCAL_NETWORK</code> set, an internal host must be covered by it, or the address must come from a certificate of a trusted CA (a CA in a trust store, the customer store included), which the web app notes in the manifest. A refused address shows in the job log (<code>decode_cer-ctl.sh logs</code>, <code>crl-cache: not fetched (refused: ...)</code>) and in the count of the summary line. An address in <code>PRIME_CRL_URLS</code> is your own and is fetched as it is. Set <code>LOCAL_NETWORK</code> on an installation that is open to the Internet.</p>
+<p>Whether a stored index is still fresh is not decided by the root process: the index is a file of the web user, so a child process that has given up root reads it. The units keep <code>CAP_SETUID</code> and <code>CAP_SETGID</code> for that (the web server needs them as well); if you tighten the capability set and remove them, priming still works, but every list is fetched again on each run.</p>
 <p>The CRL cache path comes from <code>CRL_CACHE</code> in the base config (<code>/www/certcache/crl</code>). The <strong>same</strong> key is read by the web app, so both sides stay on one path. The <code>entrypoint.sh</code> creates that directory and chowns it to the web user, so the primer (running as root) and the web app can both write it. If you point <code>CRL_CACHE</code> somewhere the entrypoint does not pre-create, the primer prints a loud <code>crl-cache: CREATED ...</code> warning and, when it finds the dir root-owned, a <code>crl-cache: ... is owned by root</code> warning, because the web app would then be locked out of updating the indexes.</p>
 <p>No schedule change is needed; CRL priming piggybacks on the existing <code>PRIME_SCHEDULE</code> / timer. Force a full refresh past still-valid caches with <code>PRIME_ARGS=--force-crl</code>.</p>
-<p><strong>Internal CA CRLs behind the proxy.</strong> When a proxy is configured, the primer routes fetches through it, except hosts in <code>LOCAL_NETWORK</code> (the same list the web app uses to reach internal targets directly). So an internal CA&#x27;s CRL distribution point - e.g. <code>http://idmca01.internal/ca.crl</code> - is only fetched if that host is covered by <code>LOCAL_NETWORK</code>. List your internal domains/subnets there (hostname globs, single IPs or CIDRs, comma or semicolon separated), or add <code>PRIME_ARGS=--proxy-exclude=HOST,SUBNET</code> for a one-off. Without it the fetch is thrown at the proxy, which usually cannot reach an internal-only host, and the CRL shows as <code>failed</code>.</p>
+<p><strong>Internal CA CRLs behind the proxy.</strong> Nothing has to be listed. When a proxy is configured, the primer sends each request through it, and when the proxy does not deliver the CRL of an internal host, e.g. <code>http://idmca01.internal/ca.crl</code>, the primer asks that host once directly. A host in <code>LOCAL_NETWORK</code> (hostname globs, single IPs or CIDRs) or in <code>PRIME_ARGS=--proxy-exclude=HOST,SUBNET</code> is asked directly at once, which saves the attempt through the proxy. The CRL is kept when it verifies: put the certificate of the issuing CA into <code>/etc/decode_cer/customer-trusted-ca.d</code>, after a renewal with a new key both certificates. With the systemd timer, use the <code>decode_cer-prime.container</code> of 1.4.11 or later: it mounts that directory; the earlier one did not.</p>
 <h3 id="75-refreshing-the-ssh-ratings-table">7.5 Refreshing the SSH ratings table</h3>
 <p>The <strong>SSH cipher test</strong> (<code>SSH_AUDIT_ENABLE=1</code>) rates a server&#x27;s algorithms against a table seeded onto the cache volume at <code>/www/certcache/ssh_rating/</code> (see §6). The image refreshes it from ssh-audit&#x27;s upstream source in place, writing as root (the dir is root-owned; the web app only reads it).</p>
 <p><strong>At startup:</strong> when <code>SSH_AUDIT_ENABLE=1</code>, the entrypoint refreshes the table once as the container starts, so a freshly started container serves a current table rather than only the image seed. It never blocks startup — a failed refresh keeps the seeded (or previous) table.</p>
@@ -914,7 +920,7 @@ systemctl restart decode_cer          # or: podman kube down/up, or ctl.sh resta
 <section id="11-troubleshooting">
 <div class="section-kicker">11</div>
 <h2>11. Troubleshooting</h2>
-<div class="table-wrap"><table><thead><tr><th>Symptom</th><th>Check</th></tr></thead><tbody><tr><td>Container exits immediately</td><td><code>podman logs decode_cer</code>, most often the TLS cert/key are missing (section 4.3)</td></tr><tr><td>&quot;could not chown cache&quot; warning</td><td>the cache volume is fine; only matters if downloads fail to write</td></tr><tr><td>Internal certs not trusted</td><td>root PEM present in <code>customer-trusted-ca.d</code>, readable, and (SELinux) relabelled; no red banner <em>Trust store ... is WEB server writable!</em> on the page (if there is: <code>chmod 0755</code> the directory, <code>chmod 0644</code> the files)</td></tr><tr><td>Download never runs</td><td><code>PRIME_SCHEDULE</code> set? timezone? check <code>podman logs</code> for the schedule line</td></tr><tr><td>Legacy PFX won&#x27;t open</td><td>confirm <code>OPENSSL_VER=3</code> and the 3.5.9 CLI: <code>podman exec decode_cer /usr/local/openssl/bin/openssl version</code></td></tr><tr><td>JKS won&#x27;t open</td><td>the page names the reason (wrong store password, not a JKS/JCEKS file). No JRE is needed; a <code>.p12</code> belongs in the PKCS#12 tab</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Symptom</th><th>Check</th></tr></thead><tbody><tr><td>Container exits immediately</td><td><code>podman logs decode_cer</code>, most often the TLS cert/key are missing (section 4.3)</td></tr><tr><td>&quot;could not chown cache&quot; warning</td><td>the cache volume is fine; only matters if downloads fail to write</td></tr><tr><td>Internal certs not trusted</td><td>root PEM present in <code>customer-trusted-ca.d</code>, readable, and (SELinux) relabelled; no red banner <em>Trust store ... is WEB server writable!</em> on the page (if there is: <code>chmod 0755</code> the directory, <code>chmod 0644</code> the files)</td></tr><tr><td>Download never runs</td><td><code>PRIME_SCHEDULE</code> set? timezone? check <code>podman logs</code> for the schedule line</td></tr><tr><td>Legacy PFX won&#x27;t open</td><td>confirm <code>OPENSSL_VER=3</code> and the 3.5.10 CLI: <code>podman exec decode_cer /usr/local/openssl/bin/openssl version</code></td></tr><tr><td>JKS won&#x27;t open</td><td>the page names the reason (wrong store password, not a JKS/JCEKS file). No JRE is needed; a <code>.p12</code> belongs in the PKCS#12 tab</td></tr></tbody></table></div>
 <h3 id="111-read-only-root-filesystem-and-its-probe">11.1 Read-only root filesystem and its probe</h3>
 <p><strong>The shipped Quadlet unit runs the container with a read-only root filesystem</strong> (<code>ReadOnly=true</code>). All persistent state is on the cache volume (<code>/www/certcache</code>) and the read-only config mounts; the only root-FS paths that stay writable are runtime scratch, provided as tmpfs by the unit:</p>
 <span class="file-label">ini</span>
@@ -944,32 +950,82 @@ Tmpfs=/var/log/httpd    # Apache logs (ephemeral; use `podman logs` for a record
 </div>
 
 <script>
-  // Scroll-spy: highlight the sidebar link matching the section in view.
+  // Scroll-spy: highlight the sidebar link of the place the reader is at.
+  // The links point at chapters (a <section>) and at sub-sections (an <h3> inside
+  // one). The place is the last of these targets, in document order, whose top
+  // has reached the top of the window (a line just below where a link lands):
+  // the chapter until its first sub-section is reached, then that sub-section.
+  // The last headings of a page cannot reach the top. At the end of the page
+  // the last heading in the window is the place, or the one whose link was
+  // clicked, as long as it is in the window.
   (function(){
     var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
     // Resolve by id, not by CSS selector: section ids can start with a digit
     // (version numbers in CHANGES, numbered sections in DEVELOPER), which is a
     // valid HTML id but an invalid CSS id selector, so passing the href to
     // querySelector would throw. getElementById has no such restriction.
-    var sections = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
-    if (!('IntersectionObserver' in window) || !sections.length) return;
-    var current = null;
+    var targets = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+    var toggle = document.getElementById('nav-toggle');
+    var current = null, waiting = false, pinned = null, pinSeen = false;
+    links.forEach(function(a){ a.addEventListener('click', function(){
+      if (toggle) toggle.checked = false;
+      pinned = a.getAttribute('href').slice(1); pinSeen = false;
+      later();
+    }); });
+    if (!targets.length) return;
+    // The list is longer than the window: keep the marked entry in sight. Only
+    // the sidebar is moved (it scrolls on its own), never the page.
+    var side = document.querySelector('.sidebar');
+    function reveal(a){
+      if (!side || !a) return;
+      var s = side.getBoundingClientRect(), r = a.getBoundingClientRect();
+      if (!s.height || !r.height) return;
+      if (r.top < s.top + 12) side.scrollTop -= (s.top + 12 - r.top);
+      else if (r.bottom > s.bottom - 12) side.scrollTop += (r.bottom - s.bottom + 12);
+    }
     function setActive(id){
       if (id === current) return;
       current = id;
-      links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+      links.forEach(function(a){
+        var on = a.getAttribute('href') === '#' + id;
+        a.classList.toggle('active', on);
+        if (on) reveal(a);
+      });
     }
-    var observer = new IntersectionObserver(function(entries){
-      var visible = entries.filter(function(e){ return e.isIntersecting; });
-      if (visible.length){
-        visible.sort(function(a,b){ return a.boundingClientRect.top - b.boundingClientRect.top; });
-        setActive(visible[0].target.id);
+    function place(){
+      waiting = false;
+      var doc = document.documentElement;
+      var h = window.innerHeight || doc.clientHeight;
+      var line = 48, i;
+      var id = targets[0].id;
+      for (i = 0; i < targets.length; i++) {
+        if (targets[i].getBoundingClientRect().top <= line) id = targets[i].id; else break;
       }
-    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
-    sections.forEach(function(s){ observer.observe(s); });
-    setActive(sections[0].id);
-    var toggle = document.getElementById('nav-toggle');
-    links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
+      var atEnd = (window.pageYOffset || doc.scrollTop || 0) + h >= doc.scrollHeight - 2;
+      if (atEnd) {
+        for (i = 0; i < targets.length; i++) {
+          if (targets[i].getBoundingClientRect().top < h) id = targets[i].id; else break;
+        }
+      }
+      if (pinned) {
+        var p = document.getElementById(pinned);
+        var t = p ? p.getBoundingClientRect().top : -1;
+        var vis = p && t > -4 && t < h;
+        if (vis) pinSeen = true;
+        if (!p || (pinSeen && !vis)) pinned = null;        // scrolled away from it
+        else if (vis && atEnd) id = pinned;
+      }
+      setActive(id);
+    }
+    function later(){
+      if (waiting) return;
+      waiting = true;
+      if (window.requestAnimationFrame) window.requestAnimationFrame(place); else setTimeout(place, 50);
+    }
+    // capture: the page may scroll in the window or in an inner column
+    document.addEventListener('scroll', later, true);
+    window.addEventListener('resize', later);
+    place();
   })();
 </script>
 

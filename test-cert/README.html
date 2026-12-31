@@ -166,16 +166,20 @@
     color:var(--text-muted);
   }
 
-  .nav-group{margin-bottom:4px;}
-  .nav-group-label{
-    font-size:0.68rem;
-    text-transform:uppercase;
-    letter-spacing:0.08em;
-    color:var(--text-faint);
-    margin:20px 0 6px;
+  /* One group per chapter: the chapter as a link, its sub-sections below it,
+     indented. Every chapter is a link and looks like one, with or without
+     sub-sections, so the list reads as the two levels the document has. */
+  .nav-group{margin-bottom:2px;}
+  .sidebar nav a.nav-chapter{
+    color:var(--text);
     font-weight:600;
+    margin-top:6px;
   }
-  .nav-group:first-of-type .nav-group-label{margin-top:0;}
+  .nav-group:first-of-type a.nav-chapter{margin-top:0;}
+  .sidebar nav a.nav-sub{
+    font-size:0.84rem;
+    padding:4px 10px 4px 22px;
+  }
 
   .sidebar nav a{
     display:block;
@@ -577,15 +581,15 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.10</span>
+      <span class="pill">v1.4.11</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
     <nav>
-<div class="nav-group"><a href="#decode--decode-pem--der">decode/ – Decode PEM / DER</a></div>
-<div class="nav-group"><a href="#jwt--jwt--jws">jwt/ – JWT / JWS</a></div>
-<div class="nav-group"><a href="#openpgp--openpgp-keys--signatures">openpgp/ – OpenPGP keys &amp; signatures</a></div>
-<div class="nav-group"><a href="#how-the-files-were-made">How the files were made</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#decode--decode-pem--der">decode/ – Decode PEM / DER</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#jwt--jwt--jws">jwt/ – JWT / JWS</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#openpgp--openpgp-keys--signatures">openpgp/ – OpenPGP keys &amp; signatures</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#how-the-files-were-made">How the files were made</a></div>
     </nav>
   </aside>
 
@@ -605,13 +609,13 @@
 <div class="section-kicker">01</div>
 <h2>decode/ – Decode PEM / DER</h2>
 <p>Paste or upload a file into <strong>Decode PEM / DER</strong>.</p>
-<div class="table-wrap"><table><thead><tr><th>File</th><th>Shows</th></tr></thead><tbody><tr><td><code>all-in-one.txt</code></td><td>Everything below at once: the leaf, the CA as a TRUSTED CERTIFICATE, public keys, a private Ed25519 key, DH and EC parameters and an OCSP response; the <strong>Key / request match</strong> section links the leaf and its public key</td></tr><tr><td><code>leaf.pem</code></td><td>Leaf certificate <code>www.acme.com</code>, issued by the test CA, valid until 2028-01-29. Shows one expected warning: its 397 days exceed the CA/B Forum maximum for certificates issued after 2026-03-15</td></tr><tr><td><code>ca.pem</code></td><td>The test CA <code>Acme Test Root CA</code> (self-signed, valid until 2036)</td></tr><tr><td><code>ca-trusted.pem</code></td><td>The same CA as an OpenSSL <strong>TRUSTED CERTIFICATE</strong>: trusted for serverAuth and clientAuth, rejected for emailProtection, alias <code>Acme Test Root CA</code></td></tr><tr><td><code>pub-rsa2048-leaf.pem</code></td><td><code>PUBLIC KEY</code> (SPKI) of the leaf – <strong>matches</strong> <code>leaf.pem</code></td></tr><tr><td><code>pub-rsa1024-pkcs1.pem</code></td><td><code>RSA PUBLIC KEY</code> (PKCS#1), 1024-bit – weak-key warning</td></tr><tr><td><code>pub-ec-p256.pem</code>, <code>pub-ed25519.pem</code>, <code>pub-x25519.pem</code>, <code>pub-dsa2048.pem</code></td><td>Public keys of the other types (DSA with a deprecation warning, X25519 as key agreement only)</td></tr><tr><td><code>test-only-ed25519.key</code>, <code>test-only-ed448.key</code></td><td>PKCS#8 <strong>private</strong> Ed25519 / Ed448 test keys (decoded over HTTPS only); the Ed25519 one matches <code>pub-ed25519.pem</code></td></tr><tr><td><code>dh-ffdhe2048.pem</code></td><td>DH parameters recognised as the RFC 7919 group <strong>ffdhe2048</strong></td></tr><tr><td><code>dh-1024.pem</code></td><td>Locally generated 1024-bit DH parameters – safe prime (with OpenSSL), weak-group warning</td></tr><tr><td><code>dhx-rfc5114-2048-256.pem</code></td><td>X9.42 DH parameters, RFC 5114 group 24 – recognised, with the RFC 8247 warning</td></tr><tr><td><code>ec-p256.pem</code>, <code>ec-p256-explicit.pem</code></td><td>EC parameters: named curve P-256, and the same curve with explicit parameters (warning)</td></tr><tr><td><code>ocsp-good.der</code> / <code>ocsp-good.pem</code></td><td>OCSP response for the leaf: <strong>good</strong>, signed by the CA, valid until 2036. Upload it together with <code>leaf.pem</code> and <code>ca.pem</code> to see the certificate match and <strong>VALID</strong></td></tr><tr><td><code>ocsp-revoked.der</code></td><td>The same responder saying <strong>revoked</strong> (keyCompromise, 2026-12-27)</td></tr><tr><td><code>ocsp-bad-signature.der</code></td><td><code>ocsp-good.der</code> with one signature byte changed – <strong>FAILED</strong> when the CA is in the input</td></tr><tr><td><code>ocsp-delegated.der</code></td><td><strong>good</strong>, signed by a delegated responder (<code>Acme Test OCSP Responder</code>, OCSP Signing EKU, issued by the test CA) whose certificate travels in the response – <strong>VALID</strong> with <code>leaf.pem</code> and <code>ca.pem</code>; without <code>ca.pem</code> the delegation is <em>not checked</em></td></tr><tr><td><code>ocsp-lookalike-ca.der</code></td><td><strong>good</strong> for the leaf&#x27;s serial, but signed by another CA with the same name and a different key – <strong>NOT AUTHORISED</strong> with <code>leaf.pem</code>; on its own <em>not checked</em> (the CA certificate comes from the response itself)</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Shows</th></tr></thead><tbody><tr><td><code>all-in-one.txt</code></td><td>Everything below at once: the leaf, the CA as a TRUSTED CERTIFICATE, public keys, a private Ed25519 key, DH and EC parameters and an OCSP response; the <strong>Key / request match</strong> section links the leaf and its public key</td></tr><tr><td><code>leaf.pem</code></td><td>Leaf certificate <code>www.acme.com</code>, issued by the test CA, valid until 2028-01-29. Without trust stores (a fresh installation before the first primer run) it shows one expected warning: its 397 days exceed the CA/B Forum maximum for certificates issued after 2026-03-15. With trust stores the test CA is found in none of them, so the certificate counts as internal and the page says that the validity-period check was skipped</td></tr><tr><td><code>ca.pem</code></td><td>The test CA <code>Acme Test Root CA</code> (self-signed, valid until 2036)</td></tr><tr><td><code>ca-trusted.pem</code></td><td>The same CA as an OpenSSL <strong>TRUSTED CERTIFICATE</strong>: trusted for serverAuth and clientAuth, rejected for emailProtection, alias <code>Acme Test Root CA</code></td></tr><tr><td><code>pub-rsa2048-leaf.pem</code></td><td><code>PUBLIC KEY</code> (SPKI) of the leaf – <strong>matches</strong> <code>leaf.pem</code></td></tr><tr><td><code>pub-rsa1024-pkcs1.pem</code></td><td><code>RSA PUBLIC KEY</code> (PKCS#1), 1024-bit – weak-key warning</td></tr><tr><td><code>pub-ec-p256.pem</code>, <code>pub-ed25519.pem</code>, <code>pub-x25519.pem</code>, <code>pub-dsa2048.pem</code></td><td>Public keys of the other types (DSA with a deprecation warning, X25519 as key agreement only)</td></tr><tr><td><code>test-only-ed25519.key</code>, <code>test-only-ed448.key</code></td><td>PKCS#8 <strong>private</strong> Ed25519 / Ed448 test keys (decoded over HTTPS only); the Ed25519 one matches <code>pub-ed25519.pem</code></td></tr><tr><td><code>dh-ffdhe2048.pem</code></td><td>DH parameters recognised as the RFC 7919 group <strong>ffdhe2048</strong></td></tr><tr><td><code>dh-1024.pem</code></td><td>Locally generated 1024-bit DH parameters – safe prime (with OpenSSL), weak-group warning</td></tr><tr><td><code>dhx-rfc5114-2048-256.pem</code></td><td>X9.42 DH parameters, RFC 5114 group 24 – recognised, with the RFC 8247 warning</td></tr><tr><td><code>ec-p256.pem</code>, <code>ec-p256-explicit.pem</code></td><td>EC parameters: named curve P-256, and the same curve with explicit parameters (warning)</td></tr><tr><td><code>ocsp-good.der</code> / <code>ocsp-good.pem</code></td><td>OCSP response for the leaf: <strong>good</strong>, signed by the CA, valid until 2036. Upload it together with <code>leaf.pem</code> and <code>ca.pem</code> to see the certificate match and <strong>VALID</strong></td></tr><tr><td><code>ocsp-revoked.der</code></td><td>The same responder saying <strong>revoked</strong> (keyCompromise, 2026-12-27)</td></tr><tr><td><code>ocsp-bad-signature.der</code></td><td><code>ocsp-good.der</code> with one signature byte changed – <strong>FAILED</strong> when the CA is in the input</td></tr><tr><td><code>ocsp-delegated.der</code></td><td><strong>good</strong>, signed by a delegated responder (<code>Acme Test OCSP Responder</code>, OCSP Signing EKU, issued by the test CA) whose certificate travels in the response – <strong>VALID</strong> with <code>leaf.pem</code> and <code>ca.pem</code>; without <code>ca.pem</code> the delegation is <em>not checked</em></td></tr><tr><td><code>ocsp-lookalike-ca.der</code></td><td><strong>good</strong> for the leaf&#x27;s serial, but signed by another CA with the same name and a different key – <strong>NOT AUTHORISED</strong> with <code>leaf.pem</code>; on its own <em>not checked</em> (the CA certificate comes from the response itself)</td></tr></tbody></table></div>
 <p>The <code>.der</code> files are binary: upload them as files rather than pasting them.</p>
 </section>
 <section id="jwt--jwt--jws">
 <div class="section-kicker">02</div>
 <h2>jwt/ – JWT / JWS</h2>
-<div class="table-wrap"><table><thead><tr><th>File</th><th>Paste into <strong>Token</strong></th><th>Key field</th><th>Result</th></tr></thead><tbody><tr><td><code>valid-es256.jwt</code>, <code>valid-rs256.jwt</code>, <code>valid-eddsa.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td><strong>VALID</strong> (key picked by <code>kid</code>), expires 2036-12-28</td></tr><tr><td><code>several.txt</code></td><td>four tokens at once</td><td><code>jwks.json</code></td><td>three VALID, one EXPIRED</td></tr><tr><td><code>expired-es256.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td><strong>EXPIRED</strong> – the signature verifies, the token expired on 2026-12-28</td></tr><tr><td><code>long-lived-es256.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td>VALID with a &quot;Long-lived token&quot; note (90 days)</td></tr><tr><td><code>hs256-no-exp.jwt</code></td><td>the token</td><td>–</td><td>NOT CHECKED without a secret; <strong>VALID</strong> with the secret from <code>hmac-test-key.txt</code> in the HMAC secret field (HTTPS only); &quot;No expiry&quot; note either way</td></tr><tr><td><code>x5c-rs256.jwt</code></td><td>the token</td><td>–</td><td>VALID with the leaf certificate carried in <code>x5c</code>, noted as &quot;Key taken from the token itself&quot;; the chain (leaf + test CA) is decoded and trust-checked below</td></tr><tr><td><code>jwe.jwt</code></td><td>the token</td><td>–</td><td>Encrypted token: header only</td></tr><tr><td><code>unsecured.jwt</code></td><td>the token</td><td>–</td><td><strong>UNSECURED</strong> (<code>alg: none</code>)</td></tr><tr><td><code>none-variant.jwt</code></td><td>the token</td><td>–</td><td><strong>UNSECURED</strong> – <code>alg: None</code>, with a note on the non-standard spelling</td></tr><tr><td><code>bad-times.jwt</code></td><td>the token</td><td>–</td><td>NOT CHECKED (HS256, no secret; the signature is a dummy), with the note &quot;Time claim is not a NumericDate (exp, iat)&quot;</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Paste into <strong>Token</strong></th><th>Key field</th><th>Result</th></tr></thead><tbody><tr><td><code>valid-es256.jwt</code>, <code>valid-rs256.jwt</code>, <code>valid-eddsa.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td><strong>VALID</strong> (key picked by <code>kid</code>), expires 2036-12-28; a &quot;Long-lived token&quot; note as well (the tokens are valid for ten years, so that the samples stay usable)</td></tr><tr><td><code>several.txt</code></td><td>four tokens at once</td><td><code>jwks.json</code></td><td>three VALID, one EXPIRED</td></tr><tr><td><code>expired-es256.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td><strong>EXPIRED</strong> – the signature verifies, the token expired on 2026-12-28</td></tr><tr><td><code>long-lived-es256.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td>VALID with a &quot;Long-lived token&quot; note (90 days)</td></tr><tr><td><code>hs256-no-exp.jwt</code></td><td>the token</td><td>–</td><td>NOT CHECKED without a secret; <strong>VALID</strong> with the secret from <code>hmac-test-key.txt</code> in the HMAC secret field (HTTPS only); &quot;No expiry&quot; note either way</td></tr><tr><td><code>x5c-rs256.jwt</code></td><td>the token</td><td>–</td><td>VALID with the leaf certificate carried in <code>x5c</code>, noted as &quot;Key taken from the token itself&quot;; the chain (leaf + test CA) is decoded and trust-checked below</td></tr><tr><td><code>jwe.jwt</code></td><td>the token</td><td>–</td><td>Encrypted token: header only</td></tr><tr><td><code>unsecured.jwt</code></td><td>the token</td><td>–</td><td><strong>UNSECURED</strong> (<code>alg: none</code>)</td></tr><tr><td><code>none-variant.jwt</code></td><td>the token</td><td>–</td><td><strong>UNSECURED</strong> – <code>alg: None</code>, with a note on the non-standard spelling</td></tr><tr><td><code>bad-times.jwt</code></td><td>the token</td><td>–</td><td>NOT CHECKED (HS256, no secret; the signature is a dummy), with the note &quot;Time claim is not a NumericDate (exp, iat)&quot;</td></tr></tbody></table></div>
 </section>
 <section id="openpgp--openpgp-keys--signatures">
 <div class="section-kicker">03</div>
@@ -638,32 +642,82 @@
 </div>
 
 <script>
-  // Scroll-spy: highlight the sidebar link matching the section in view.
+  // Scroll-spy: highlight the sidebar link of the place the reader is at.
+  // The links point at chapters (a <section>) and at sub-sections (an <h3> inside
+  // one). The place is the last of these targets, in document order, whose top
+  // has reached the top of the window (a line just below where a link lands):
+  // the chapter until its first sub-section is reached, then that sub-section.
+  // The last headings of a page cannot reach the top. At the end of the page
+  // the last heading in the window is the place, or the one whose link was
+  // clicked, as long as it is in the window.
   (function(){
     var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
     // Resolve by id, not by CSS selector: section ids can start with a digit
     // (version numbers in CHANGES, numbered sections in DEVELOPER), which is a
     // valid HTML id but an invalid CSS id selector, so passing the href to
     // querySelector would throw. getElementById has no such restriction.
-    var sections = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
-    if (!('IntersectionObserver' in window) || !sections.length) return;
-    var current = null;
+    var targets = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+    var toggle = document.getElementById('nav-toggle');
+    var current = null, waiting = false, pinned = null, pinSeen = false;
+    links.forEach(function(a){ a.addEventListener('click', function(){
+      if (toggle) toggle.checked = false;
+      pinned = a.getAttribute('href').slice(1); pinSeen = false;
+      later();
+    }); });
+    if (!targets.length) return;
+    // The list is longer than the window: keep the marked entry in sight. Only
+    // the sidebar is moved (it scrolls on its own), never the page.
+    var side = document.querySelector('.sidebar');
+    function reveal(a){
+      if (!side || !a) return;
+      var s = side.getBoundingClientRect(), r = a.getBoundingClientRect();
+      if (!s.height || !r.height) return;
+      if (r.top < s.top + 12) side.scrollTop -= (s.top + 12 - r.top);
+      else if (r.bottom > s.bottom - 12) side.scrollTop += (r.bottom - s.bottom + 12);
+    }
     function setActive(id){
       if (id === current) return;
       current = id;
-      links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+      links.forEach(function(a){
+        var on = a.getAttribute('href') === '#' + id;
+        a.classList.toggle('active', on);
+        if (on) reveal(a);
+      });
     }
-    var observer = new IntersectionObserver(function(entries){
-      var visible = entries.filter(function(e){ return e.isIntersecting; });
-      if (visible.length){
-        visible.sort(function(a,b){ return a.boundingClientRect.top - b.boundingClientRect.top; });
-        setActive(visible[0].target.id);
+    function place(){
+      waiting = false;
+      var doc = document.documentElement;
+      var h = window.innerHeight || doc.clientHeight;
+      var line = 48, i;
+      var id = targets[0].id;
+      for (i = 0; i < targets.length; i++) {
+        if (targets[i].getBoundingClientRect().top <= line) id = targets[i].id; else break;
       }
-    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
-    sections.forEach(function(s){ observer.observe(s); });
-    setActive(sections[0].id);
-    var toggle = document.getElementById('nav-toggle');
-    links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
+      var atEnd = (window.pageYOffset || doc.scrollTop || 0) + h >= doc.scrollHeight - 2;
+      if (atEnd) {
+        for (i = 0; i < targets.length; i++) {
+          if (targets[i].getBoundingClientRect().top < h) id = targets[i].id; else break;
+        }
+      }
+      if (pinned) {
+        var p = document.getElementById(pinned);
+        var t = p ? p.getBoundingClientRect().top : -1;
+        var vis = p && t > -4 && t < h;
+        if (vis) pinSeen = true;
+        if (!p || (pinSeen && !vis)) pinned = null;        // scrolled away from it
+        else if (vis && atEnd) id = pinned;
+      }
+      setActive(id);
+    }
+    function later(){
+      if (waiting) return;
+      waiting = true;
+      if (window.requestAnimationFrame) window.requestAnimationFrame(place); else setTimeout(place, 50);
+    }
+    // capture: the page may scroll in the window or in an inner column
+    document.addEventListener('scroll', later, true);
+    window.addEventListener('resize', later);
+    place();
   })();
 </script>
 

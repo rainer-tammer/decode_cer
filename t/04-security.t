@@ -14,24 +14,26 @@ require "$FindBin::Bin/testlib.pl";
 our $CONV_TMP        = '';
 our $CONV_TMP_TTL    = 300;
 our $CONV_BUNDLE_TTL = 600;
+our $HAVE_JSON       = eval { require JSON::PP; 1 } ? 1 : 0;
 # LOCAL_NETWORK state consulted by url_is_safe (empty here: no local network
 # configured, so url_is_safe treats every host purely by its resolved IPs).
 # _ln_parse() reads $LOCAL_NETWORK; "\0unparsed" forces it to (re)parse to empty.
-our ( $LOCAL_NETWORK, @LN_GLOBS, @LN_NETS, $LN_SRC );
-$LOCAL_NETWORK = ''; $LN_SRC = "\0unparsed";
+our ( $LOCAL_NETWORK, @LN_GLOBS, @LN_NETS, $LN_SRC, $PRIVATE_NETWORK, @PN_NETS, $PN_SRC );
+$LOCAL_NETWORK = ''; $LN_SRC = "\0unparsed"; $PRIVATE_NETWORK = ''; $PN_SRC = "\0unparsed";
 
 main::load_decls(
     'sub _ip_is_blocked',
     'sub _looks_like_ip',
     'sub _resolve_ips',
     'sub _ln_pack', 'sub _ln_parse', 'sub _net_match',
-    'sub _ip_in_local',
+    'sub _ip_in_local', 'sub _ip_in_private_net',
     'sub _host_glob_match',
     'sub host_is_local',
     'sub url_is_safe',
     'sub conv_tmp_dir',
     'sub conv_rand_token',
     'sub _bundle_crypt',
+    'sub _bundle_pack', 'sub _bundle_unpack',
     'sub conv_bundle_store',
     'sub conv_bundle_load',
 );
@@ -65,6 +67,26 @@ for my $ip (
     ok( !_ip_is_blocked($ip), "_ip_is_blocked allows $ip" );
 }
 
+#--- N1: PRIVATE_NETWORK, internal ranges that are not private by the standards ---
+# (the examples are documentation ranges, which the guard does not refuse by itself)
+is( _ip_in_private_net('203.0.113.5'), 0, 'PRIVATE_NETWORK empty: nothing is in it' );
+ok( !_ip_is_blocked('203.0.113.5'), '... and 203.0.113.5 counts as public' );
+$PRIVATE_NETWORK = ' 203.0.113.0/24 ; 198.51.100.7, 2001:db8:100::/48 , not-a-net, 10.0.0.0/33, example.acme.com ';
+ok( _ip_is_blocked('203.0.113.5'),   'PRIVATE_NETWORK 203.0.113.0/24: 203.0.113.5 is refused like 10.0.0.0/8' );
+ok( !_ip_is_blocked('203.0.114.1'),  '... the next network is not' );
+ok( _ip_is_blocked('198.51.100.7'),  '... a single address counts as /32' );
+ok( !_ip_is_blocked('198.51.100.8'), '... its neighbour does not' );
+ok( _ip_is_blocked('2001:db8:100::1'),  '... IPv6 ranges work the same' );
+ok( !_ip_is_blocked('2001:db8:101::1'), '... outside the /48: public' );
+ok( _ip_is_blocked('::ffff:203.0.113.5'), '... also written as an IPv4-mapped IPv6 address' );
+is( scalar @PN_NETS, 3, '... entries that are no IP or CIDR (a name, a prefix above 32) are left out' );
+ok( !_ip_is_blocked( '203.0.113.5', 1 ), '... reached when LOCAL_NETWORK covers the target' );
+ok( _ip_is_blocked( '127.0.0.1', 1 ),    'loopback stays refused, PRIVATE_NETWORK or not' );
+$PRIVATE_NETWORK = '203.0.113.0/25';
+ok( _ip_is_blocked('203.0.113.5') && !_ip_is_blocked('203.0.113.200'), 'a changed value is parsed again' );
+$PRIVATE_NETWORK = '';
+ok( !_ip_is_blocked('203.0.113.5'), 'emptied again: public again' );
+
 #--- F-02: _looks_like_ip -------------------------------------------------
 ok( _looks_like_ip('127.0.0.1'),  '_looks_like_ip: IPv4 literal' );
 ok( _looks_like_ip('::1'),        '_looks_like_ip: IPv6 literal' );
@@ -72,7 +94,7 @@ ok( !_looks_like_ip('example.com'), '_looks_like_ip: host name is not an IP' );
 
 #--- F-02: url_is_safe (needs URI) ----------------------------------------
 SKIP: {
-    skip 'URI not installed', 7 unless eval { require URI; 1 };
+    skip 'URI not installed', 10 unless eval { require URI; 1 };
 
     my @blocked = (
         [ 'http://127.0.0.1/a.crl',      'loopback literal' ],
@@ -89,6 +111,17 @@ SKIP: {
     }
     my ($ok) = url_is_safe('http://8.8.8.8/crl.crl');
     ok( $ok, 'url_is_safe allows a public IP literal' );
+
+    # PRIVATE_NETWORK: an internal range in public address space
+    local $PRIVATE_NETWORK = '203.0.113.0/24';
+    my ( $pok, $pwhy ) = url_is_safe('http://203.0.113.9/a.crl');
+    ok( !$pok, 'url_is_safe refuses an address in PRIVATE_NETWORK' );
+    is( $pwhy, 'blocked address: 203.0.113.9', '... with the reason of a private address' );
+    {
+        local $LOCAL_NETWORK = '203.0.113.0/24'; local $LN_SRC = "\0unparsed";
+        ($pok) = url_is_safe('http://203.0.113.9/a.crl');
+        ok( $pok, '... and allows it when LOCAL_NETWORK covers it' );
+    }
 }
 
 #--- F-01: conv_rand_token ------------------------------------------------
@@ -98,7 +131,7 @@ isnt( conv_rand_token(16), $t1, 'conv_rand_token: successive tokens differ' );
 
 #--- F-01: conv_bundle_store / load round-trip ----------------------------
 SKIP: {
-    skip 'Storable not installed', 8 unless eval { require Storable; 1 };
+    skip 'JSON::PP not installed', 9 unless $HAVE_JSON;      # the bundle format since 1.4.11
     require File::Temp;
     local $CONV_TMP = File::Temp::tempdir( CLEANUP => 1 );
 
@@ -125,6 +158,8 @@ SKIP: {
 
     my $got = conv_bundle_load($tok);
     is_deeply( $got, \%bundle, 'conv_bundle_load: round-trips the bundle' );
+    like( _bundle_crypt( $raw, $tok ), qr/\A\{"cert":"b:[A-Za-z0-9+\/=]+",/,
+          'behind the encryption the bundle is JSON text (details in t/129-bundle-json.t)' );
 
     is( conv_bundle_load('nope'), undef,
         'conv_bundle_load: malformed token -> undef' );

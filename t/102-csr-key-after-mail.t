@@ -24,10 +24,11 @@ my $src = do { local $/; open my $fh, '<', "$FindBin::Bin/../decode_cer.mpl" or 
 # A private, uid-owned 0700 temp dir so conv_bundle_store/_load round-trips.
 our $CONV_TMP        = File::Temp::tempdir( CLEANUP => 1 );
 our $CONV_BUNDLE_TTL = 600;
+our $HAVE_JSON       = eval { require JSON::PP; 1 } ? 1 : 0;
 chmod 0700, $CONV_TMP;
 
 main::load_decls(
-  'sub conv_rand_token', 'sub conv_tmp_dir', 'sub _bundle_crypt',
+  'sub conv_rand_token', 'sub conv_tmp_dir', 'sub _bundle_crypt', 'sub _bundle_pack', 'sub _bundle_unpack',
   'sub conv_bundle_store', 'sub conv_bundle_load', 'sub _csr_key_tok_state',
 );
 

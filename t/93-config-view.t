@@ -9,6 +9,7 @@
 use strict;
 use warnings;
 use Test::More;
+require "$FindBin::Bin/testlib.pl";    # an "uninitialized value" warning fails this file
 use FindBin ();
 use File::Temp qw(tempdir);
 
@@ -28,7 +29,7 @@ sub run_q
     local $ENV{GATEWAY_INTERFACE}   = 'CGI/1.1';
     local $ENV{DECODE_CER_BASE_CFG} = $cfg;
     local $ENV{DECODE_CER_CFG}      = $cfg;   # admin config = this cfg, so a host /etc/decode_cer.cfg can't override the test (AIX)
-    return scalar `$^X $inc \Q$script\E 2>/dev/null`;
+    return scalar main::tool_out( qq{$^X $inc \Q$script\E}, $dir );
 }
 sub run_config { run_q( $_[0], 'config' ) }
 
@@ -107,9 +108,9 @@ SKIP: {
     local $ENV{DECODE_CER_CFG}      = $cfg;
     local $ENV{DECODE_CER_IN_CONTAINER} = 1;        # make _deploy_env() report a container
     local $ENV{DECODE_CER_RWPROBE}  = 1;
-    my $rw_on  = `$^X $inc \Q$script\E 2>/dev/null`;
+    my $rw_on  = main::tool_out( qq{$^X $inc \Q$script\E}, $dir );
     local $ENV{DECODE_CER_RWPROBE}  = 0;
-    my $rw_off = `$^X $inc \Q$script\E 2>/dev/null`;
+    my $rw_off = main::tool_out( qq{$^X $inc \Q$script\E}, $dir );
     SKIP: {
         skip 'home page did not render', 2 unless $rw_on =~ /app-about-title/;
         like  ( $rw_on,  qr/href="[^"]*\?rwprobe=1"/, 'About dialog shows the rwprobe link in a container with the switch on' );

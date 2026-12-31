@@ -327,4 +327,22 @@ like( $src, qr/SSH_DEFAULT_NOTE/,
 like( $src, qr/diverges from OpenSSH's pick/,
       'the note states the divergence from OpenSSH (P-384 / RSA-3072)' );
 
+#--- a text note in a download panel is a paragraph, not a flex row ----------------
+# .conv-row is a flex row for a label and its field. Running text in it is cut
+# into columns at every <strong> and <code>: the identity note of the store
+# exports stood in three pieces, with a line that began with a semicolon.
+{
+    my @rows = $src =~ /<div class="conv-row">(.{0,60})/g;
+    cmp_ok( scalar @rows, '>=', 3, 'the tool still uses conv-row (' . scalar(@rows) . ' times)' );
+    my @text = grep { !/\A(?:<label\b|\} \. pdf_report_checkbox\(\))/ } @rows;
+    is( scalar @text, 0, 'every conv-row starts with a label or holds the PDF checkbox: none carries running text' )
+        or diag( join "\n", @text );
+    like( $src, qr/<p class="conv-note"><strong>Store exports below carry one identity:<\/strong> /,
+          'the identity note of the store exports is a paragraph' );
+    like( $src, qr/<p class="conv-note">Note: <code>\.jks<\/code> and <code>\.jceks<\/code> are the legacy \}/,
+          'so is the note on the legacy keystore formats' );
+    like( $css, qr/^\.conv-note\{margin:[^}]*\}/m, 'the stylesheet has the paragraph class' );
+    unlike( $css, qr/\.conv-note\{[^}]*display:\s*flex/, 'and it is not a flex container' );
+}
+
 done_testing();

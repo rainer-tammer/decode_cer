@@ -166,16 +166,20 @@
     color:var(--text-muted);
   }
 
-  .nav-group{margin-bottom:4px;}
-  .nav-group-label{
-    font-size:0.68rem;
-    text-transform:uppercase;
-    letter-spacing:0.08em;
-    color:var(--text-faint);
-    margin:20px 0 6px;
+  /* One group per chapter: the chapter as a link, its sub-sections below it,
+     indented. Every chapter is a link and looks like one, with or without
+     sub-sections, so the list reads as the two levels the document has. */
+  .nav-group{margin-bottom:2px;}
+  .sidebar nav a.nav-chapter{
+    color:var(--text);
     font-weight:600;
+    margin-top:6px;
   }
-  .nav-group:first-of-type .nav-group-label{margin-top:0;}
+  .nav-group:first-of-type a.nav-chapter{margin-top:0;}
+  .sidebar nav a.nav-sub{
+    font-size:0.84rem;
+    padding:4px 10px 4px 22px;
+  }
 
   .sidebar nav a{
     display:block;
@@ -577,25 +581,25 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.10</span>
+      <span class="pill">v1.4.11</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
     <nav>
-<div class="nav-group"><a href="#summary">Summary</a></div>
-<div class="nav-group"><a href="#background">Background</a></div>
-<div class="nav-group"><a href="#step-1-check-whether-the-packages-are-available-by-now">Step 1: Check whether the packages are available by now</a></div>
-<div class="nav-group"><a href="#step-2-add-the-obs-repository">Step 2: Add the OBS repository</a></div>
-<div class="nav-group"><div class="nav-group-label">Step 3: Install the packages</div><a href="#3a-repository-signing-key">3a: Repository signing key</a><a href="#3b-dependency-problem">3b: Dependency problem</a></div>
-<div class="nav-group"><a href="#step-4-disable-the-repository">Step 4: Disable the repository</a></div>
-<div class="nav-group"><a href="#step-5-verify">Step 5: Verify</a></div>
-<div class="nav-group"><a href="#side-effects-on-the-system">Side effects on the system</a></div>
-<div class="nav-group"><a href="#updating-later">Updating later</a></div>
-<div class="nav-group"><a href="#removing-everything-again">Removing everything again</a></div>
-<div class="nav-group"><a href="#other-sles-15-service-packs">Other SLES 15 service packs</a></div>
-<div class="nav-group"><a href="#alternative-without-the-ignored-dependency">Alternative without the ignored dependency</a></div>
-<div class="nav-group"><div class="nav-group-label">Optional: a newer CryptX (SSH Key-tools, OpenPGP, JWT)</div><a href="#sles-15-sp7">SLES 15 SP7</a></div>
-<div class="nav-group"><div class="nav-group-label">Optional: Crypt::Argon2 (SSH Key-tools, PuTTY PPK v3)</div><a href="#sles-15-sp7">SLES 15 SP7</a><a href="#rocky--rhel-and-other-el-clones">Rocky / RHEL (and other EL clones)</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#summary">Summary</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#background">Background</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#step-1-check-whether-the-packages-are-available-by-now">Step 1: Check whether the packages are available by now</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#step-2-add-the-obs-repository">Step 2: Add the OBS repository</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#step-3-install-the-packages">Step 3: Install the packages</a><a class="nav-sub" href="#3a-repository-signing-key">3a: Repository signing key</a><a class="nav-sub" href="#3b-dependency-problem">3b: Dependency problem</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#step-4-disable-the-repository">Step 4: Disable the repository</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#step-5-verify">Step 5: Verify</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#side-effects-on-the-system">Side effects on the system</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#updating-later">Updating later</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#removing-everything-again">Removing everything again</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#other-sles-15-service-packs">Other SLES 15 service packs</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#alternative-without-the-ignored-dependency">Alternative without the ignored dependency</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#optional-a-newer-cryptx-ssh-key-tools-openpgp-jwt">Optional: a newer CryptX (SSH Key-tools, OpenPGP, JWT)</a><a class="nav-sub" href="#sles-15-sp7">SLES 15 SP7</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#optional-cryptargon2-ssh-key-tools-putty-ppk-v3">Optional: Crypt::Argon2 (SSH Key-tools, PuTTY PPK v3)</a><a class="nav-sub" href="#sles-15-sp7-1">SLES 15 SP7</a><a class="nav-sub" href="#rocky--rhel-and-other-el-clones">Rocky / RHEL (and other EL clones)</a></div>
     </nav>
   </aside>
 
@@ -783,7 +787,7 @@ cpan Crypt::OpenSSL::X509</code></pre>
 <h2>Optional: Crypt::Argon2 (SSH Key-tools, PuTTY PPK v3)</h2>
 <p><code>Crypt::Argon2</code> is needed <strong>only</strong> for the optional <strong>SSH Key-tools</strong> (<code>ENABLE_SSH_KEY = 1</code>) when writing a <strong>PuTTY PPK v3</strong> file with a passphrase (the Argon2id KDF). Without it the tool still runs and an encrypted v3 request degrades to a v2-encrypted <code>.ppk</code>, so you only need this if you enable that feature and want PPK v3 encryption.</p>
 <p>Unlike the two modules above, it needs <strong>no OBS repository and no system Argon2 package</strong>: the CPAN distribution <strong>bundles its own copy of libargon2</strong> and compiles it privately, so it builds with nothing more than a C toolchain. No <code>libargon2</code>/<code>libargon2-devel</code> has to be installed.</p>
-<h3 id="sles-15-sp7">SLES 15 SP7</h3>
+<h3 id="sles-15-sp7-1">SLES 15 SP7</h3>
 <p>Unlike CryptX, there is <strong>no <code>perl-Crypt-Argon2</code> RPM</strong> in the SLES 15 SP7 repos (including SUSE Package Hub and the <code>devel:languages:perl</code> OBS project) &ndash; <code>zypper install perl-Crypt-Argon2</code> reports <em>&quot;Package &#x27;perl-Crypt-Argon2&#x27; not found&quot;</em>. Install it from CPAN instead, which is confirmed to build cleanly:</p>
 <span class="file-label">code</span>
 <pre><code>zypper in gcc make            # C toolchain, if not already present
@@ -814,32 +818,82 @@ dnf install perl-Crypt-Argon2        # name/availability may vary by EL release<
 </div>
 
 <script>
-  // Scroll-spy: highlight the sidebar link matching the section in view.
+  // Scroll-spy: highlight the sidebar link of the place the reader is at.
+  // The links point at chapters (a <section>) and at sub-sections (an <h3> inside
+  // one). The place is the last of these targets, in document order, whose top
+  // has reached the top of the window (a line just below where a link lands):
+  // the chapter until its first sub-section is reached, then that sub-section.
+  // The last headings of a page cannot reach the top. At the end of the page
+  // the last heading in the window is the place, or the one whose link was
+  // clicked, as long as it is in the window.
   (function(){
     var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
     // Resolve by id, not by CSS selector: section ids can start with a digit
     // (version numbers in CHANGES, numbered sections in DEVELOPER), which is a
     // valid HTML id but an invalid CSS id selector, so passing the href to
     // querySelector would throw. getElementById has no such restriction.
-    var sections = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
-    if (!('IntersectionObserver' in window) || !sections.length) return;
-    var current = null;
+    var targets = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+    var toggle = document.getElementById('nav-toggle');
+    var current = null, waiting = false, pinned = null, pinSeen = false;
+    links.forEach(function(a){ a.addEventListener('click', function(){
+      if (toggle) toggle.checked = false;
+      pinned = a.getAttribute('href').slice(1); pinSeen = false;
+      later();
+    }); });
+    if (!targets.length) return;
+    // The list is longer than the window: keep the marked entry in sight. Only
+    // the sidebar is moved (it scrolls on its own), never the page.
+    var side = document.querySelector('.sidebar');
+    function reveal(a){
+      if (!side || !a) return;
+      var s = side.getBoundingClientRect(), r = a.getBoundingClientRect();
+      if (!s.height || !r.height) return;
+      if (r.top < s.top + 12) side.scrollTop -= (s.top + 12 - r.top);
+      else if (r.bottom > s.bottom - 12) side.scrollTop += (r.bottom - s.bottom + 12);
+    }
     function setActive(id){
       if (id === current) return;
       current = id;
-      links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+      links.forEach(function(a){
+        var on = a.getAttribute('href') === '#' + id;
+        a.classList.toggle('active', on);
+        if (on) reveal(a);
+      });
     }
-    var observer = new IntersectionObserver(function(entries){
-      var visible = entries.filter(function(e){ return e.isIntersecting; });
-      if (visible.length){
-        visible.sort(function(a,b){ return a.boundingClientRect.top - b.boundingClientRect.top; });
-        setActive(visible[0].target.id);
+    function place(){
+      waiting = false;
+      var doc = document.documentElement;
+      var h = window.innerHeight || doc.clientHeight;
+      var line = 48, i;
+      var id = targets[0].id;
+      for (i = 0; i < targets.length; i++) {
+        if (targets[i].getBoundingClientRect().top <= line) id = targets[i].id; else break;
       }
-    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
-    sections.forEach(function(s){ observer.observe(s); });
-    setActive(sections[0].id);
-    var toggle = document.getElementById('nav-toggle');
-    links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
+      var atEnd = (window.pageYOffset || doc.scrollTop || 0) + h >= doc.scrollHeight - 2;
+      if (atEnd) {
+        for (i = 0; i < targets.length; i++) {
+          if (targets[i].getBoundingClientRect().top < h) id = targets[i].id; else break;
+        }
+      }
+      if (pinned) {
+        var p = document.getElementById(pinned);
+        var t = p ? p.getBoundingClientRect().top : -1;
+        var vis = p && t > -4 && t < h;
+        if (vis) pinSeen = true;
+        if (!p || (pinSeen && !vis)) pinned = null;        // scrolled away from it
+        else if (vis && atEnd) id = pinned;
+      }
+      setActive(id);
+    }
+    function later(){
+      if (waiting) return;
+      waiting = true;
+      if (window.requestAnimationFrame) window.requestAnimationFrame(place); else setTimeout(place, 50);
+    }
+    // capture: the page may scroll in the window or in an inner column
+    document.addEventListener('scroll', later, true);
+    window.addEventListener('resize', later);
+    place();
   })();
 </script>
 

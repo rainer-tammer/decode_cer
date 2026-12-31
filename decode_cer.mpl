@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.10';
+our $VERSION = '1.4.11';
 
 # Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
 # is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer
@@ -245,11 +245,17 @@ our @menu = (
 # (*.acme.com), single IPs, or CIDR subnets (192.168.0.0/16, 10.0.0.0/8,       #
 # fc00::/7). Loopback / link-local / multicast / reserved are ALWAYS refused,  #
 # even if listed here.                                                         #
+#                                                                              #
+# $PRIVATE_NETWORK lists further INTERNAL ranges that are not private by the   #
+# standards (CIDR or single IPs, comma/semicolon separated), for a company     #
+# that uses public address space inside. They are refused like 10.0.0.0/8:     #
+# reached only when $LOCAL_NETWORK covers the target. Empty = none.            #
 our $ENABLE_PROXY = 1;                 # master switch; 0 disables the proxy
 our $PROXY        = '';                # forward proxy URL ('' = direct)
 our $PROXY_USER   = '';                # optional proxy auth ('' = none)
 our $PROXY_PASSWD = '';                #
 our $LOCAL_NETWORK = '';               # internal hosts/subnets (see above)
+our $PRIVATE_NETWORK = '';             # more internal ranges, private like 10/8 (see above)
 
 # Known TLS-intercepting proxy / "SSL inspection" CAs. When a decoded 
 # certificate is issued by (or IS) one of these CAs, the result page shows a 
@@ -783,6 +789,15 @@ our $AIA_FETCH_COUNT = 0;
 our %CERT_SIG_WHY;          # (child_fp:issuer_fp) -> why the signature was not checked
 our %CRL_WHY;               # CRL URL -> why this distribution point gave no CRL
 our %AIA_WHY;               # certificate fingerprint -> why its issuer was not fetched
+# The short-lived temp files of the running request (stdin / stdout of an
+# openssl run, password files, PKCS#12 and CSR work files). Each is removed
+# right after use; what a request that ends early leaves behind is removed at
+# its end by req_tmp_cleanup(). Download bundles (cvb_*) are never listed here.
+# Both are declared WITHOUT a value: under mod_perl these lines run again at
+# the start of every request, and an assignment here would wipe what the
+# worker still knows from the request before, ahead of the cleanup below.
+our @REQ_TMP;               # paths, in the order they were created
+our $REQ_TMP_PID;           # the process the list belongs to (never a forked child); undef: none yet
 our $REQ_DEADLINE    = 0;
 
 # per-REQUEST revocation timing (seconds / count). Re-zeroed on every request
@@ -872,7 +887,10 @@ sub _pdf_rows_reset
 
 # JSON parser for the JWK / JWKS viewer. JSON::PP is core since Perl 5.14; when
 # it is absent the JWK tile stays hidden (avail gate), like the other features.
+# The download bundles are written as JSON as well (_bundle_pack), so without
+# the module no download panel is offered.
 our $HAVE_JSON = eval { require JSON::PP; 1 } ? 1 : 0;
+our $BUNDLE_JSON_WARNED;           # error-log line once per worker (_bundle_pack); no value here, see @REQ_TMP
 
 # --- OpenSSL CLI (for PKCS#8/encrypted key output and PFX generation) -----   #
 # Only the container/encryption steps shell out; everything else is pure       #
@@ -970,6 +988,7 @@ our %CFG_TYPE = (
   PROXY_USER              => 's',
   PROXY_PASSWD            => 's',
   LOCAL_NETWORK           => 's',
+  PRIVATE_NETWORK         => 's',
   VALIDITY_PERIODE        => 's',
   INTERCEPT_CA            => 's',
   ENABLE_ONLINE_CHECK     => 'b',
@@ -1228,7 +1247,15 @@ $SMTP_PORT     = 0 unless defined $SMTP_PORT && $SMTP_PORT =~ /^\d+$/
 # not just conversion ones - so a bundle left after a CSR-with-key-download is
 # cleaned up by the next hit of any kind once it is past its TTL, instead of
 # lingering until the next conversion request happens to come along.
+# Before that: what an earlier request of this worker left in its list (only
+# when its END block did not run) is removed, and the list starts empty.
+req_tmp_cleanup();
 conv_tmp_reap();
+
+# At the end of every request: remove the short-lived temp files it has left.
+# Under plain CGI this runs when the process ends; under mod_perl (Registry)
+# the END block of the script runs after each request, also after exit().
+END { req_tmp_cleanup(); }
 
 # $CGI::POST_MAX was set from the default $MAX_POST; re-apply in case the
 # config changed it (CGI reads it when the request body is parsed, below).
@@ -1443,6 +1470,7 @@ sub _openssl_child_env
 my $query = CGI->new;
 $REQ_TOOL = _current_tool($query);   # which tool's result/form this is (for New query / Tools)
 $REQ_WRITE_OK = _same_origin_post($query);   # F6: gate state-writing actions
+_key_tokens_post_only($query);               # a token for key material counts only in a POST body
 @REQ_CERT_DERS = ();                  # reset the per-submission certificate set
 %OCSP_MEM = ();                       # reset the per-request OCSP memo
 %REQ_LEAF_VERDICTS = ();              # per-leaf verdict stash: never carried into another request
@@ -1566,6 +1594,35 @@ sub is_https
     return 1 if defined $xfp && $xfp =~ /^https$/i;
   }
   return 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _key_tokens_post_only()                                       #
+#                                                                              #
+# A token that names a download bundle with private key material is            #
+# accepted only in the body of a POST. In a GET it would stand in the URL,     #
+# and with it in the access log, the browser history and a Referer header;     #
+# whoever reads it there could fetch the key while the bundle lives. For       #
+# any other request method the parameters that carry such a token, or act      #
+# on one, are removed from the request before anything reads them: dl and      #
+# cv_token (download), cv_from (hand-off to SSH Convert), p_mail_keytok        #
+# (CSR e-mail flow) and cv_discard. The request then gets the ordinary         #
+# page and the bundle is not touched. Returns the number of parameters         #
+# removed.                                                                     #
+#------------------------------------------------------------------------------#
+sub _key_tokens_post_only
+{
+  my $query  = shift;
+  my $method = uc( eval { $query->request_method } || $ENV{REQUEST_METHOD} || '' );
+  return 0 if $method eq 'POST';
+  my $n = 0;
+  for my $k (qw(dl cv_token cv_from p_mail_keytok cv_discard))
+  {
+    next unless defined $query->param($k);
+    $query->delete($k);
+    $n++;
+  }
+  return $n;
 }
 
 #------------------------------------------------------------------------------#
@@ -2171,13 +2228,20 @@ sub _ct_log_file { length $CT_LOG_LIST ? $CT_LOG_LIST : ( length $TRUSTED_CA_DIR
 #                                                                              #
 # Load the primed CT log list once per process. Returns a hashref keyed by the #
 # lower-case hex log id; each value is { key, state, desc, operator }. Empty   #
-# when the list is not primed.                                                 #
+# when the list is not primed, and when the web server user can write the      #
+# file (_ref_file_refused).                                                    #
 #------------------------------------------------------------------------------#
 sub _ct_logs
 {
+  my $f = _ct_log_file();
+  if ( _ref_file_refused( 'CT log list', $f ) )
+  {
+    %CT_LOGS_MEM    = ();     # a copy read earlier is dropped as well
+    $CT_LOGS_LOADED = 0;      # looked at again once the file is in order
+    return \%CT_LOGS_MEM;
+  }
   return \%CT_LOGS_MEM if $CT_LOGS_LOADED;
   $CT_LOGS_LOADED = 1;
-  my $f = _ct_log_file();
   return \%CT_LOGS_MEM unless length $f && -r $f;
   open my $fh, '<', $f or return \%CT_LOGS_MEM;
   while ( my $ln = <$fh> )
@@ -4926,6 +4990,8 @@ $about$spinner<main>
 HDR
   # A trust store the web server user can write is not used; say so on every page.
   print trust_unsafe_banner();
+  # The same for a reference file (CT log list, Chrome distrust list, TLS policy).
+  print ref_unsafe_banner();
   # So does a temp directory that cannot be used (the tool works on with a fallback).
   print conv_tmp_banner();
 }
@@ -5978,6 +6044,8 @@ sub _form_online { my $query = shift;
           . qq{fetches) use the proxy (<code>} . esc($PROXY) . qq{</code>).</li>\n};
       print qq{<li>Proxy excludes (reached directly): <code>} . esc($LOCAL_NETWORK)
           . qq{</code></li>\n} if length $LOCAL_NETWORK;
+      print qq{<li>Further internal ranges (refused unless in the excludes): <code>}
+          . esc($PRIVATE_NETWORK) . qq{</code></li>\n} if length $PRIVATE_NETWORK;
       print qq{<li>If a lookup can&rsquo;t connect on that route, it retries once }
           . qq{via the other route (proxy&#8596;direct), within the request budget.</li>\n};
       print qq{</ul>\n};
@@ -6338,8 +6406,9 @@ sub _cms_cert_ders
 # nothing is looked for in any other type. The set is read from the            #
 # structure (_cms_cert_ders), without a program run; only when that reader     #
 # cannot walk the message is OpenSSL asked, and only when both fail does       #
-# the page say that the certificates could not be listed. Empty string         #
-# when there are none.                                                         #
+# the page say that the certificates could not be listed. At most              #
+# MAX_BLOCKS certificates are decoded, as in the Decode box; a warning         #
+# names the rest. Empty string when there are none.                            #
 #------------------------------------------------------------------------------#
 sub _cms_embedded_certs
 {
@@ -6371,11 +6440,20 @@ sub _cms_embedded_certs
     }
   }
   return '' unless @b64;
+  # the same bound as the Decode box: each certificate costs a parse, a
+  # signature check and a place on the page
+  my $total = scalar @b64;
+  my $over  = ( $MAX_BLOCKS > 0 && $total > $MAX_BLOCKS ) ? $total - $MAX_BLOCKS : 0;
+  splice @b64, $MAX_BLOCKS if $over;
   my $html = qq{<div class="tool-section">\n}
-           . qq{<h2 class="tool-section-title">Embedded certificates (}
-           . scalar(@b64) . qq{)</h2>\n}
-           . qq{<p class="rev-detail">Certificates carried inside the message, }
-           . qq{decoded in full below.</p>\n</div>\n};
+           . qq{<h2 class="tool-section-title">Embedded certificates ($total)</h2>\n}
+           . ( $over
+               ? qq{<p class="rev-detail note-warn">&#9888; The message carries $total certificates. }
+               . qq{Only the first $MAX_BLOCKS are decoded below; $over more are not }
+               . qq{(the limit is $MAX_BLOCKS per request).</p>\n}
+               : qq{<p class="rev-detail">Certificates carried inside the message, }
+               . qq{decoded in full below.</p>\n} )
+           . qq{</div>\n};
   my $n = 0;
   for my $b64 (@b64)
   {
@@ -13867,7 +13945,8 @@ sub decode_one
     # the submission's certificate set; the OCSP section re-reads the memo.
     _ocsp_prime_once();
     my @urls = crl_urls_of($decoded);
-    _crl_manifest_add(@urls) if length $CRL_URL_MANIFEST;   # feed the priming manifest
+    # feed the priming manifest; the primer judges each address when it fetches
+    _crl_manifest_feed( $der, @urls ) if length $CRL_URL_MANIFEST && @urls;
     my $t0 = _now();
     # F3: locate the issuer (from the chain + CA cache) so the CRL signature can
     # be verified before its contents are trusted.
@@ -15907,7 +15986,8 @@ sub crl_host
 # an attacker could point them at loopback or intranet hosts. Before every     #
 # outbound request we require an http(s) scheme, reject embedded credentials,  #
 # and block any target that is - or resolves to - a loopback / private /       #
-# link-local / ULA / multicast / reserved address. When a host name cannot be  #
+# link-local / ULA / multicast / reserved address, or one in the internal      #
+# ranges of $PRIVATE_NETWORK. When a host name cannot be                       #
 # resolved locally we fail OPEN: on this host direct egress is unresolvable    #
 # and simply fails, while through the forward proxy the proxy resolves it and  #
 # enforces its own egress policy - so blocking there would break legitimate    #
@@ -15940,6 +16020,7 @@ sub _ip_is_blocked
             return 1 if ( $n & 0xFFF00000 ) == 0xAC100000;   # 172.16.0.0/12
             return 1 if ( $n & 0xFFFF0000 ) == 0xC0A80000;   # 192.168.0.0/16
             return 1 if ( $n & 0xFFC00000 ) == 0x64400000;   # 100.64.0.0/10 CGNAT
+            return 1 if _ip_in_private_net($ip);              # PRIVATE_NETWORK (N1)
         }
         return 0;
     }
@@ -15964,6 +16045,7 @@ sub _ip_is_blocked
         # ::a.b.c.d IPv4-compatible (deprecated, e.g. ::127.0.0.1) -> embedded v4 (F5)
         my $v4compat = ( !grep { $_ } @b[ 0 .. 11 ] ) && grep { $_ } @b[ 12 .. 15 ];
         return _ip_is_blocked( join( '.', @b[ 12 .. 15 ] ), $allow_internal ) if $v4compat;
+        return 1 if !$allow_internal && _ip_in_private_net($ip);   # PRIVATE_NETWORK (N1)
         return 0;
     }
     return 0;    # not an IP literal
@@ -16109,6 +16191,49 @@ sub _ip_in_local
   my ( $fam, $pk ) = _ln_pack($ip);
   return 0 unless defined $pk;
   for my $n (@LN_NETS)
+  {
+    next unless $n->[0] == $fam;
+    return 1 if _net_match( $pk, $n->[1], $n->[2] );
+  }
+  return 0;
+}
+
+our @PN_NETS;                  # [ family, packed-network, prefixlen ] from $PRIVATE_NETWORK
+our $PN_SRC = "\0unparsed";    # the $PRIVATE_NETWORK value @PN_NETS was built from
+
+#------------------------------------------------------------------------------#
+# function name: _ip_in_private_net()                                          #
+#                                                                              #
+# True when a textual IP address falls inside one of the $PRIVATE_NETWORK      #
+# ranges: internal space that is not private by the standards. The list is     #
+# parsed again only when the config value changes; an entry that is no IP      #
+# or CIDR is left out (as in $LOCAL_NETWORK, host names make no sense here).   #
+#------------------------------------------------------------------------------#
+sub _ip_in_private_net
+{
+  my $ip  = shift;
+  my $src = defined $PRIVATE_NETWORK ? $PRIVATE_NETWORK : '';
+  if ( $PN_SRC ne $src )
+  {
+    @PN_NETS = (); $PN_SRC = $src;
+    require Socket;
+    for my $raw ( split /[;,]/, $src )
+    {
+      ( my $e = $raw ) =~ s/^\s+//; $e =~ s/\s+$//;
+      next unless length $e;
+      my ( $addr, $plen ) = $e =~ m{^([0-9A-Fa-f:.]+)(?:/(\d+))?$} or next;
+      my ( $fam, $pk ) = _ln_pack($addr);
+      next unless defined $pk;
+      my $max = ( $fam == Socket::AF_INET() ) ? 32 : 128;
+      $plen = $max unless defined $plen;
+      next if $plen > $max;
+      push @PN_NETS, [ $fam, $pk, $plen ];
+    }
+  }
+  return 0 unless @PN_NETS;
+  my ( $fam, $pk ) = _ln_pack($ip);
+  return 0 unless defined $pk;
+  for my $n (@PN_NETS)
   {
     next unless $n->[0] == $fam;
     return 1 if _net_match( $pk, $n->[1], $n->[2] );
@@ -16829,6 +16954,7 @@ sub openssl_sclient
   my $dir = conv_tmp_dir();
   my ( $ofh, $outf ) = File::Temp::tempfile( 'cvscXXXXXX', DIR => $dir, SUFFIX => '.out', UNLINK => 0 );
   my ( $efh, $errf ) = File::Temp::tempfile( 'cvscXXXXXX', DIR => $dir, SUFFIX => '.err', UNLINK => 0 );
+  push @REQ_TMP, $outf, $errf;
   close $ofh; close $efh;
   my $pid = fork();
   if ( !defined $pid ) { unlink $outf, $errf; return ( '', "fork failed: $!", -1, 0 ); }
@@ -18102,16 +18228,22 @@ sub _cipher_policy_path
 # function name: _cipher_policy()                                              #
 #                                                                              #
 # Load and parse the Mozilla TLS policy JSON once per process. Returns the     #
-# policy hashref, or undef when the rating is off, JSON::PP is missing or the  #
-# file is not primed.                                                          #
+# policy hashref, or undef when the rating is off, JSON::PP is missing, the    #
+# file is not primed or the web server user can write it (_ref_file_refused).  #
 #------------------------------------------------------------------------------#
 sub _cipher_policy
 {
+    my $f = _cipher_policy_path();
+    if ( _ref_file_refused( 'Mozilla TLS policy', $f ) )
+    {
+        $CIPHER_POLICY_MEM   = undef;    # a copy read earlier is dropped as well
+        $CIPHER_POLICY_TRIED = 0;        # looked at again once the file is in order
+        return undef;
+    }
     return $CIPHER_POLICY_MEM if $CIPHER_POLICY_TRIED;
     $CIPHER_POLICY_TRIED = 1;
     $CIPHER_POLICY_MEM   = undef;
     return undef unless $RATE_CIPHERS && $HAVE_JSON;
-    my $f = _cipher_policy_path();
     return undef unless -f $f;
     my $raw = do { local $/; open my $h, '<', $f or return undef; <$h> };
     return undef unless defined $raw && length $raw;
@@ -18663,7 +18795,9 @@ sub _cipher_rating_summary
 # (trust/distrust stores, CT log list, Mozilla TLS policy) and                 #
 # gen_ssh_audit_db.pl (SSH algorithm ratings). Each row:                       #
 #   { key, label, feature, path, needed, alert, present, mtime, age_days,      #
-#     max_age, status } ; status: off|missing|stale|ok.                        #
+#     max_age, status } ; status: off|missing|unsafe|stale|ok. 'unsafe' is a   #
+# reference file the web server user can write: it is not used (see            #
+# _ref_file_refused) and the red banner names it.                              #
 # 'alert' rows drive the tiles-screen warning box; non-alert rows (root        #
 # stores, SSH ratings) are shown on the Reference data page only. A row may    #
 # carry 'stamp', a code ref returning the data's own timestamp (epoch); the    #
@@ -18674,11 +18808,11 @@ sub _primed_data_status
     my $d = sub { my $v = shift; ( defined $v && $v ne '' ) ? $v : "$TRUSTED_CA_DIR/" . shift };
     my @defs = (
         { key => 'mozilla_tls', label => 'Mozilla TLS policy', feature => 'Cipher rating',
-          path => _cipher_policy_path(), needed => $RATE_CIPHERS, alert => 1, max => 120 },
+          path => _cipher_policy_path(), needed => $RATE_CIPHERS, alert => 1, max => 120, refcheck => 1 },
         { key => 'ct_logs', label => 'CT log list', feature => 'SCT verification',
-          path => $d->( $CT_LOG_LIST, 'ct-logs.tsv' ), needed => $VERIFY_SCT, alert => 1, max => 30 },
+          path => $d->( $CT_LOG_LIST, 'ct-logs.tsv' ), needed => $VERIFY_SCT, alert => 1, max => 30, refcheck => 1 },
         { key => 'chrome_distrust', label => 'Chrome distrust', feature => 'Trust verdict',
-          path => $d->( $CHROME_DISTRUST, 'chrome_distrust.tsv' ), needed => 1, alert => 1, max => 90 },
+          path => $d->( $CHROME_DISTRUST, 'chrome_distrust.tsv' ), needed => 1, alert => 1, max => 90, refcheck => 1 },
         { key => 'mozilla_ca', label => 'Mozilla root store', feature => 'Trust verdict',
           path => $d->( $MOZILLA_CA, 'mozilla_trust.pem' ), needed => 1, alert => 0, max => 90 },
         { key => 'chrome_ca', label => 'Chrome root store', feature => 'Trust verdict',
@@ -18713,8 +18847,11 @@ sub _primed_data_status
             $age     = int( ( time - $mtime ) / 86400 ) if $mtime;
             $age     = 0 if defined $age && $age < 0;      # clock skew
         }
+        # a reference file the web server user can write is not read at all
+        my $unsafe = ( $present && $r->{refcheck} && _ref_file_refused( $r->{label}, $r->{path} ) ) ? 1 : 0;
         my $status = !$r->{needed} ? 'off'
                    : !$present     ? 'missing'
+                   : $unsafe       ? 'unsafe'
                    : ( defined $age && $r->{max} && $age > $r->{max} ) ? 'stale'
                    :                 'ok';
         push @rows, { %$r, present => $present, mtime => $mtime, age_days => $age, status => $status };
@@ -18754,7 +18891,8 @@ sub _form_refdata
     print qq{<table class="kv refdata-tbl">\n};
     print qq{<tr><th>Dataset</th><th>Status</th><th>Age</th><th>Feeds</th></tr>\n};
     my %sc = ( ok => [ 'st-success', 'current' ], stale => [ 'st-warn', 'stale' ],
-               missing => [ 'st-failed', 'missing' ], off => [ 'rev-unknown', 'feature off' ] );
+               missing => [ 'st-failed', 'missing' ], off => [ 'rev-unknown', 'feature off' ],
+               unsafe => [ 'st-failed', 'not used: web server writable' ] );
     for my $r (@$rows)
     {
         my $s   = $sc{ $r->{status} } || $sc{missing};
@@ -18933,17 +19071,91 @@ sub crl_urls_of
 }
 
 #------------------------------------------------------------------------------#
+# function name: _leads_to_trusted_ca()                                        #
+#                                                                              #
+# Does the certificate $der lead to a CA of a trust store (the customer store  #
+# or a public one)? A walk up the issuers, each step verified by signature     #
+# (find_issuer_candidates): true when the certificate or one of its issuers is #
+# in a store. The issuers come from the request ($known), the CA cache and the #
+# customer directory; where none of these holds the next issuer, the trust     #
+# stores are asked (_trust_issuer_der), so a root that is only in a bundle     #
+# counts as well.                                                              #
+#                                                                              #
+# This says where a certificate comes from and nothing else: dates, name       #
+# constraints and revocation are not looked at, and it never decides a trust   #
+# verdict. It is used to tell an address a trusted CA wrote into a certificate #
+# from one an uploader made up (_crl_manifest_feed).                           #
+#------------------------------------------------------------------------------#
+sub _leads_to_trusted_ca
+{
+  my ( $der, $known ) = @_;
+  return 0 unless $HAVE_PK && defined $der && length $der;
+  my $anchors = ca_bundle_fps();                    # fingerprints of all usable trust stores
+  my ( %seen, $cur );
+  $cur = $der;
+  for ( 1 .. 12 )
+  {
+    return 1 if $anchors->{ lc _fp($cur) };
+    last if $seen{ _fp($cur) }++;
+    my $d = eval { Crypt::X509->new( cert => $cur ) };
+    return 0 if !$d || $d->error;
+    last if _self_signed($d);                        # self-signed and in no store
+    my @cand = find_issuer_candidates( $cur, $known || [] );
+    for my $c (@cand) { return 1 if $anchors->{ lc _fp($c) }; }
+    # no issuer at hand: one that a trust store holds, and that signed this
+    # certificate, is an anchor
+    return defined _trust_issuer_der($cur) ? 1 : 0 unless @cand;
+    $cur = $cand[0];
+  }
+  return 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_manifest_feed()                                          #
+#                                                                              #
+# Hand the CRL distribution points of one certificate ($der) to the priming    #
+# manifest. Each address is written as it is, or with the word "trusted-ca"    #
+# behind it when the certificate leads to a CA of a trust store (the customer  #
+# store or a public one; _leads_to_trusted_ca).                                #
+#                                                                              #
+# The word tells prime_trust.pl where the address comes from. An address in a  #
+# certificate of a trusted CA was written by that CA and not by whoever        #
+# uploaded the certificate, so the primer fetches it from an internal host as  #
+# well, also where LOCAL_NETWORK is set and does not cover that host. That is  #
+# how the revocation of a certificate of an internal CA can be checked without #
+# listing the internal networks. An address of any other certificate gets no   #
+# word, and the primer applies its address guard to it.                        #
+#                                                                              #
+# An address with a user name, with a blank or with a character outside        #
+# printable ASCII is not written: it is no address a CA publishes, and the     #
+# word must not be forgeable through the address.                              #
+#------------------------------------------------------------------------------#
+sub _crl_manifest_feed
+{
+  my ( $der, @urls ) = @_;
+  return unless length $CRL_URL_MANIFEST;
+  @urls = grep { defined && m{\Ahttps?://[\x21-\x7e]+\z}i && !m{\Ahttps?://[^/?#]*\@}i } @urls;
+  return unless @urls;
+  my $anchored = ( $HAVE_PK && defined $der && length $der
+                   && eval { _leads_to_trusted_ca( $der, \@REQ_CERT_DERS ) } ) ? 1 : 0;
+  _crl_manifest_add( map { $anchored ? "$_ trusted-ca" : $_ } @urls );
+  return;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _crl_manifest_add()                                           #
 #                                                                              #
-# Append CRL distribution-point URLs seen on a submitted certificate to the    #
-# priming manifest ($CRL_URL_MANIFEST), one per line, so prime_trust.pl --crl  #
-# can pre-fetch and index them. Best-effort: never dies, stops appending once  #
-# the file passes $CRL_URL_MANIFEST_MAX (the primer de-duplicates on read),    #
-# and takes an exclusive lock so concurrent requests do not interleave lines.  #
+# Append entries to the priming manifest ($CRL_URL_MANIFEST), one per line, so #
+# prime_trust.pl --crl can pre-fetch and index the CRLs. An entry is an        #
+# http(s) address, or an address followed by " trusted-ca" (_crl_manifest_feed #
+# says when); anything else is dropped. Best-effort: never dies, stops         #
+# appending once the file passes $CRL_URL_MANIFEST_MAX (the primer de-         #
+# duplicates on read), and takes an exclusive lock so concurrent requests do   #
+# not interleave lines.                                                        #
 #------------------------------------------------------------------------------#
 sub _crl_manifest_add
 {
-  my @urls = grep { defined && m{^https?://} } @_;
+  my @urls = grep { defined && m{\Ahttps?://[\x21-\x7e]+(?: trusted-ca)?\z}i } @_;
   return unless @urls && length $CRL_URL_MANIFEST;
   eval {
     return if -f $CRL_URL_MANIFEST
@@ -19090,6 +19302,7 @@ sub _crl_verify
     my $inform = ( $crl_der =~ /-----BEGIN/ ) ? 'PEM' : 'DER';
     my ( $cfh, $cf )  = eval { File::Temp::tempfile( 'cvcrlXXXXXX', DIR => $dir, SUFFIX => '.crl', UNLINK => 0 ) };
     my ( $ifh, $iff ) = eval { File::Temp::tempfile( 'cvcrlXXXXXX', DIR => $dir, SUFFIX => '.pem', UNLINK => 0 ) };
+    push @REQ_TMP, grep { defined } $cf, $iff;
     return ( 0, 'a temporary file for its signature check could not be created' ) unless $cfh && $ifh;
     binmode $cfh; print $cfh $crl_der; close $cfh;
     print $ifh cert_pem_from_der($issuer_der); close $ifh;
@@ -19444,7 +19657,7 @@ sub decode_pfx
     my $said = '';
     if ( defined $pfx_cli_err && length $pfx_cli_err )
     {
-      ( my $t = _clean_err($pfx_cli_err) ) =~ s/\s+/ /g;
+      my $t = _openssl_reason($pfx_cli_err);        # the reason, without paths
       $t = substr( $t, 0, 240 ) . ' ...' if length $t > 240;
       $said = qq{<br><span class="rev-detail">OpenSSL: } . esc($t) . qq{</span>} if length $t;
     }
@@ -19554,6 +19767,7 @@ our $KDF_MAX_ITER     = 2_000_000;     # PBKDF2, PBES1 and PKCS#12 iterations
 our $KDF_MAX_SCRYPT_N = 1_048_576;     # scrypt cost N (2^20) ...
 our $KDF_MAX_SCRYPT_R = 32;            # ... block size r ...
 our $KDF_MAX_SCRYPT_P = 16;            # ... and parallelisation p
+our $KDF_MAX_BCRYPT   = 512;           # bcrypt rounds of an encrypted OpenSSH private key
 our $JKS_MAX_ITER     = 5_000_000;     # JCEKS key protection (Java writes 200000)
 our $JKS_LIST_BUDGET  = 4_000_000;     # JCEKS iterations spent on testing key passwords in ONE request
 our $PPK_MAX_MEM      = 262_144;       # PuTTY v3 Argon2: memory in KiB (256 MiB)
@@ -19823,6 +20037,14 @@ sub _kdf_refusal_parts
            . 'so the tool does not start.';
     $do    = "Create the keystore again with keytool $own.";
   }
+  elsif ( $reason =~ /bcrypt rounds/ )
+  {
+    $means = 'An encrypted OpenSSH private key states how many bcrypt rounds turn the passphrase '
+           . 'into the key. ssh-keygen writes 16 or 24; its option -a sets more. A count as high '
+           . 'as this one would keep the server busy for a long time, so the tool does not start.';
+    $do    = "If the count was set on purpose, write the key again with a lower one $own:";
+    @cmd   = ('ssh-keygen -p -a 24 -f id_key');
+  }
   elsif ( $reason =~ /scrypt/ )
   {
     $means = 'scrypt turns the passphrase into the key at a cost the file states: N and r set the '
@@ -20052,6 +20274,7 @@ sub openssl_exec
   my ( $ifh, $inf )  = File::Temp::tempfile( 'cvxXXXXXX', DIR => $dir, SUFFIX => '.in',  UNLINK => 0 );
   my ( $ofh, $outf ) = File::Temp::tempfile( 'cvxXXXXXX', DIR => $dir, SUFFIX => '.out', UNLINK => 0 );
   my ( $efh, $errf ) = File::Temp::tempfile( 'cvxXXXXXX', DIR => $dir, SUFFIX => '.err', UNLINK => 0 );
+  push @REQ_TMP, $inf, $outf, $errf;
   binmode $ifh; print $ifh ( defined $stdin ? $stdin : '' ); close $ifh;
   close $ofh; close $efh;
 
@@ -20090,13 +20313,14 @@ sub openssl_exec
 # function name: openssl_run()                                                 #
 #                                                                              #
 # openssl_exec for conversions: returns ( $stdout, undef ) on exit code 0,     #
-# else ( undef, $error ).                                                      #
+# else ( undef, $error ). The error is OpenSSL's reason in a form for the      #
+# page (_openssl_reason): no temp file path, no error queue line.              #
 #------------------------------------------------------------------------------#
 sub openssl_run
 {
   my ( $args, $stdin ) = @_;
   my ( $out, $e, $rc ) = openssl_exec( $args, $stdin );
-  return ( undef, ( $e || 'conversion failed' ) ) if $rc != 0;
+  return ( undef, ( _openssl_reason($e) || 'conversion failed' ) ) if $rc != 0;
   return ( $out, undef );
 }
 
@@ -20123,6 +20347,7 @@ sub _pfx_extract_cli
   my ( $pfh, $p12 ) =
       eval { File::Temp::tempfile( 'cvpfxXXXXXX', DIR => $dir, SUFFIX => '.p12', UNLINK => 0 ) };
   return ( undef, 'temp file error' ) unless $pfh;
+  push @REQ_TMP, $p12;
   binmode $pfh; print $pfh $der; close $pfh;
   my ( $passarg, $pwf ) = _pass_arg( defined $pass ? $pass : '', $dir );   # file:PATH
 
@@ -20214,6 +20439,7 @@ sub key_convert_file
   my ( $ifh, $inf )  = File::Temp::tempfile( 'cvcnvXXXXXX', DIR => $dir, SUFFIX => '.in',  UNLINK => 0 );
   binmode $ifh; print $ifh $input; close $ifh;
   my ( $ofh, $outf ) = File::Temp::tempfile( 'cvcnvXXXXXX', DIR => $dir, SUFFIX => '.out', UNLINK => 0 );
+  push @REQ_TMP, $inf, $outf;
   close $ofh;
   my ( undef, $err ) = openssl_run( [ @$args, '-in', $inf, '-out', $outf ] );
   my $bytes;
@@ -20270,6 +20496,7 @@ sub chain_to_p7b_der
   binmode $fh; print $fh $pem; close $fh;
   my ( $ofh, $outf ) =
       File::Temp::tempfile( 'cvp7bXXXXXX', DIR => conv_tmp_dir(), SUFFIX => '.p7b', UNLINK => 0 );
+  push @REQ_TMP, $f, $outf;
   close $ofh;
   my ( undef, $e ) =
       openssl_run( [ 'crl2pkcs7', '-nocrl', '-certfile', $f, '-outform', 'DER', '-out', $outf ] );
@@ -20427,6 +20654,34 @@ sub conv_rand_token
 }
 
 #------------------------------------------------------------------------------#
+# function name: req_tmp_cleanup()                                             #
+#                                                                              #
+# Remove the short-lived temp files the running request has listed in          #
+# @REQ_TMP and that still exist, then empty the list. Called at the start      #
+# and (END block) at the end of every request, so a request that stops         #
+# half-way (an error, an exit, a time limit) leaves no openssl input or        #
+# output, password file or key file behind. Only the process that owns the     #
+# list removes anything: a forked child that comes here leaves the files       #
+# of its parent alone, and so does a process that has no list yet (the END     #
+# block of a script that was compiled and never run). A process that is        #
+# killed hard never comes here; its files are left to conv_tmp_reap().         #
+#------------------------------------------------------------------------------#
+sub req_tmp_cleanup
+{
+  if ( defined $REQ_TMP_PID && $REQ_TMP_PID == $$ )
+  {
+    for my $p (@REQ_TMP)
+    {
+      next unless defined $p && length $p;
+      unlink $p if -f $p || -l $p;
+    }
+  }
+  @REQ_TMP     = ();
+  $REQ_TMP_PID = $$;
+  return;
+}
+
+#------------------------------------------------------------------------------#
 # function name: conv_tmp_reap()                                               #
 #                                                                              #
 # Best-effort reaper for stranded conversion temp files. The normal flow       #
@@ -20491,6 +20746,106 @@ sub _bundle_crypt
 }
 
 #------------------------------------------------------------------------------#
+# function name: _bundle_pack()                                                #
+#                                                                              #
+# Serialise a bundle (a hash of strings, with hashes and arrays of strings     #
+# inside) as JSON text for the bundle file. Every string is written as         #
+# "b:" plus the Base64 of its bytes, or "u:" plus the Base64 of its UTF-8      #
+# form when it holds characters above 255, and undef as null; so the text      #
+# is plain ASCII whatever a key, a PDF or a name contains, and comes back      #
+# byte for byte. Hash keys are plain names. Returns undef when JSON::PP is     #
+# missing (one line in the error log per worker) or the structure holds        #
+# anything else (a code reference, an object): such a bundle is not stored.    #
+#------------------------------------------------------------------------------#
+sub _bundle_pack
+{
+  my $c = shift;
+  if ( !$HAVE_JSON )
+  {
+    warn "decode_cer: JSON::PP is missing: no download can be prepared (key "
+       . "conversion, CSR key, SSH keys, PDF report, all certificates)\n"
+        unless $BUNDLE_JSON_WARNED++;
+    return undef;
+  }
+  return undef unless ref $c eq 'HASH';
+  require MIME::Base64;
+  my $enc;
+  $enc = sub {
+    my ( $v, $depth ) = @_;
+    die "too deep\n" if $depth > 4;
+    return undef unless defined $v;
+    if ( ref $v eq 'HASH' )
+    {
+      my %h;
+      for my $k ( keys %$v )
+      {
+        die "key\n" unless $k =~ /\A[A-Za-z0-9_]{1,40}\z/;
+        $h{$k} = $enc->( $v->{$k}, $depth + 1 );
+      }
+      return \%h;
+    }
+    return [ map { $enc->( $_, $depth + 1 ) } @$v ] if ref $v eq 'ARRAY';
+    die "reference\n" if ref $v;
+    my $str = "$v";
+    if ( $str =~ /[^\x00-\xFF]/ )
+    {
+      utf8::encode($str);
+      return 'u:' . MIME::Base64::encode_base64( $str, '' );
+    }
+    utf8::downgrade($str);
+    return 'b:' . MIME::Base64::encode_base64( $str, '' );
+  };
+  my $txt = eval { JSON::PP->new->ascii->canonical->encode( $enc->( $c, 0 ) ) };
+  undef $enc;                                   # the closure refers to itself
+  return $txt;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _bundle_unpack()                                              #
+#                                                                              #
+# The reverse of _bundle_pack: JSON text back into the bundle. Only what       #
+# _bundle_pack writes is accepted: an object of plain names whose values       #
+# are null, a "b:" or "u:" string, or an object or array of the same, at       #
+# most four levels deep. Anything else (a number, true or false, a string      #
+# without its mark, text that is no JSON, a bundle of an older release in      #
+# the Storable format) gives undef, which reads as an expired download.        #
+# Nothing here can create a Perl object from the file.                         #
+#------------------------------------------------------------------------------#
+sub _bundle_unpack
+{
+  my $txt = shift;
+  return undef unless $HAVE_JSON && defined $txt && $txt =~ /\A\{/;
+  require MIME::Base64;
+  my $j = eval { JSON::PP->new->max_depth(8)->decode($txt) };
+  return undef unless ref $j eq 'HASH';
+  my $dec;
+  $dec = sub {
+    my ( $v, $depth ) = @_;
+    die "too deep\n" if $depth > 4;
+    return undef unless defined $v;
+    if ( ref $v eq 'HASH' )
+    {
+      my %h;
+      for my $k ( keys %$v )
+      {
+        die "key\n" unless $k =~ /\A[A-Za-z0-9_]{1,40}\z/;
+        $h{$k} = $dec->( $v->{$k}, $depth + 1 );
+      }
+      return \%h;
+    }
+    return [ map { $dec->( $_, $depth + 1 ) } @$v ] if ref $v eq 'ARRAY';
+    die "type\n" if ref $v;                      # true / false
+    die "mark\n" unless $v =~ m{\A([bu]):([A-Za-z0-9+/]*={0,2})\z};
+    my ( $kind, $str ) = ( $1, MIME::Base64::decode_base64($2) );
+    if ( $kind eq 'u' ) { utf8::decode($str) or die "utf8\n"; }
+    return $str;
+  };
+  my $c = eval { $dec->( $j, 0 ) };
+  undef $dec;
+  return ( ref $c eq 'HASH' ) ? $c : undef;
+}
+
+#------------------------------------------------------------------------------#
 # function name: conv_bundle_store()                                           #
 #                                                                              #
 # F-01: keep private-key material server-side. Store the conversion bundle     #
@@ -20502,7 +20857,6 @@ sub _bundle_crypt
 sub conv_bundle_store
 {
   my ($c) = @_;
-  require Storable;
   require Fcntl;
   require Digest::SHA;
   my $dir = conv_tmp_dir();
@@ -20533,7 +20887,7 @@ sub conv_bundle_store
   # All-certificates PEM bundle (public certs only, no key) for a keystore
   # export; added only when present, so other bundles keep their on-disk shape.
   $bundle{certs_pem} = $c->{certs_pem} if defined $c->{certs_pem};
-  my $frozen = eval { Storable::nfreeze( \%bundle ) };
+  my $frozen = _bundle_pack( \%bundle );      # JSON text, see _bundle_pack
   return unless defined $frozen;
   for ( 1 .. 5 )    # retry on the (vanishingly unlikely) token collision
   {
@@ -20568,7 +20922,8 @@ sub conv_bundle_load
   my $p   = "$dir/cvb_" . Digest::SHA::sha256_hex($tok) . '.dat';
   return unless -f $p;
   # F7: only read a bundle we own, so a file planted by another local user is
-  # never thawed (Storable::thaw of attacker data allows object injection).
+  # never read. The content is JSON (_bundle_unpack); reading it creates no
+  # Perl object, whatever the file holds.
   my @st = stat $p;
   return unless @st && $st[4] == $> && !( $st[2] & 0022 );
   my $age = time - ( ( stat $p )[9] || 0 );
@@ -20578,10 +20933,98 @@ sub conv_bundle_load
   my $blob = <$fh>;
   close $fh;
   return unless defined $blob;
-  require Storable;
-  my $frozen = _bundle_crypt( $blob, $tok );      # token-keyed keystream (XOR)
-  my $c = eval { Storable::thaw($frozen) };
+  my $c = _bundle_unpack( _bundle_crypt( $blob, $tok ) );   # token-keyed keystream (XOR)
   return ( ref $c eq 'HASH' ) ? $c : undef;
+}
+
+#------------------------------------------------------------------------------#
+# function name: conv_bundle_discard()                                         #
+#                                                                              #
+# Delete the bundle a token names, now, before its time is up ("Discard        #
+# now"). Only the one file that belongs to the token is removed, and only      #
+# when it is a regular file of this user. Returns 1 when a bundle was          #
+# deleted, 0 when there was none (expired, discarded before, or never          #
+# there) and undef for a value that is no token.                               #
+#------------------------------------------------------------------------------#
+sub conv_bundle_discard
+{
+  my $tok = shift;
+  return undef unless defined $tok && $tok =~ /\A[a-f0-9]{32}\z/;
+  require Digest::SHA;
+  my $p  = conv_tmp_dir() . '/cvb_' . Digest::SHA::sha256_hex($tok) . '.dat';
+  my @st = lstat $p;
+  return 0 unless @st && -f _ && $st[4] == $>;
+  return unlink($p) ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _discard_item()                                               #
+#                                                                              #
+# The "Discard now" row of a download panel whose form carries cv_token:       #
+# one more button in the same form. It names cv_discard, not dl, so the        #
+# request deletes the bundle and downloads nothing.                            #
+#------------------------------------------------------------------------------#
+sub _discard_item
+{
+  return qq{<div class="conv-item conv-discard">}
+       . qq{<button type="submit" name="cv_discard" value="1" class="btn conv-btn" formnovalidate>Discard now</button>}
+       . qq{<span class="conv-desc">Delete the server copy of this key material now. The downloads of }
+       . qq{this panel then stop working. Without it the copy is removed when the time shown below is up.</span>}
+       . qq{</div>\n};
+}
+
+#------------------------------------------------------------------------------#
+# function name: _discard_form()                                               #
+#                                                                              #
+# A "Discard now" button as a small POST form of its own, for a page that      #
+# holds a token but no download form (the decoded SSH key that waits for       #
+# Convert).                                                                    #
+#------------------------------------------------------------------------------#
+sub _discard_form
+{
+  my $tok = shift;
+  return '' unless defined $tok && $tok =~ /\A[a-f0-9]{32}\z/;
+  return qq{<form method="post" action="} . esc( _form_action() ) . qq{" class="inline-post">}
+       . qq{<input type="hidden" name="cv_token" value="$tok">}
+       . qq{<button type="submit" name="cv_discard" value="1" class="btn" }
+       . qq{title="Delete the server copy of this key now">Discard now</button></form>};
+}
+
+#------------------------------------------------------------------------------#
+# function name: handle_discard()                                              #
+#                                                                              #
+# Serve "Discard now" (parameter cv_discard, POST only, see                    #
+# _key_tokens_post_only): delete the bundle of the token in cv_token and       #
+# show a short page that says what was done. No script is involved; the        #
+# page the button stood on is left by the request. Returns 1 when it           #
+# handled the request, else 0.                                                 #
+#------------------------------------------------------------------------------#
+sub handle_discard
+{
+  my $query = shift;
+  return 0 unless defined $query->param('cv_discard');
+  my $done = conv_bundle_discard( scalar $query->param('cv_token') );
+  page_head( $query, no_store => 1 );
+  print _result_header( $query, 'Download data discarded' );
+  # the usual result box: a titled section, nothing that looks like a warning
+  print qq{<div class="tool-section">\n};
+  if ($done)
+  {
+    print qq{<h2 class="tool-section-title">Server copy deleted</h2>\n}
+        . qq{<p>The server copy of the key material has been deleted.</p>\n}
+        . qq{<p class="rev-detail">The download buttons of the page you came from no longer work. }
+        . qq{Files you have already downloaded, and whatever your browser still shows, are not }
+        . qq{affected.</p>\n};
+  }
+  else
+  {
+    print qq{<h2 class="tool-section-title">Nothing to delete</h2>\n}
+        . qq{<p>There was nothing left to delete.</p>\n}
+        . qq{<p class="rev-detail">The download data had already expired or been discarded.</p>\n};
+  }
+  print qq{</div>\n};
+  page_foot( $query, new_query => 1 );
+  return 1;
 }
 
 #------------------------------------------------------------------------------#
@@ -20738,6 +21181,7 @@ sub _pw_file
   $dir = conv_tmp_dir() unless defined $dir && length $dir;
   my ( $fh, $p ) = File::Temp::tempfile( 'cvpwXXXXXX',
       DIR => $dir, SUFFIX => '.txt', UNLINK => 0 );
+  push @REQ_TMP, $p;
   binmode $fh;
   print $fh $val;
   close $fh;
@@ -20786,12 +21230,14 @@ sub make_pfx
     File::Temp::tempfile( 'cvpfxXXXXXX', DIR => $dir, SUFFIX => '.pem', UNLINK => 0 );
   };
   return ( undef, "temp file error: $@" ) unless $fh;
+  push @REQ_TMP, $path;
   # Write the PKCS#12 to a temp file (-out) and read it back, rather than
   # capturing openssl's binary stdout: stdout capture of binary output through
   # IPC::Open3 is unreliable on some platforms (observed: empty result on AIX).
   my ( $ofh, $opath ) = eval {
     File::Temp::tempfile( 'cvp12XXXXXX', DIR => $dir, SUFFIX => '.p12', UNLINK => 0 );
   };
+  push @REQ_TMP, $opath if defined $opath;
   close $ofh if $ofh;
   my ( $passarg, $pwf ) = _pass_arg( $pass, $dir );   # password via file, not env
   my ( $bytes, $errmsg );
@@ -20807,9 +21253,7 @@ sub make_pfx
           '-passout', $passarg, '-out', $opath, @leg ] );
     if ( $rc != 0 )
     {
-      ( $errmsg = ( defined $err ? $err : '' ) ) =~ s/\s+/ /g;
-      $errmsg =~ s/^\s+|\s+$//g;
-      $errmsg ||= 'pkcs12 export failed';
+      $errmsg = _openssl_reason($err) || 'pkcs12 export failed';
     }
     elsif ( defined $opath && -s $opath )
     {
@@ -20818,9 +21262,7 @@ sub make_pfx
     }
     else
     {
-      ( $errmsg = ( defined $err ? $err : '' ) ) =~ s/\s+/ /g;
-      $errmsg =~ s/^\s+|\s+$//g;
-      $errmsg ||= 'pkcs12 produced no output';
+      $errmsg = _openssl_reason($err) || 'pkcs12 produced no output';
     }
   };
   my $ex = $@;
@@ -22572,6 +23014,44 @@ sub _csr_subject_from_cert
 }
 
 #------------------------------------------------------------------------------#
+# function name: _csr_san_problem()                                            #
+#                                                                              #
+# Why a SAN row of the CSR form cannot go into the request, as a sentence for  #
+# the user, or '' when the row is in order. An empty row is no entry and is in #
+# order. The rule itself is _csr_san_ok(); this only puts its refusal into     #
+# words, by type.                                                              #
+#------------------------------------------------------------------------------#
+sub _csr_san_problem
+{
+  my ( $type, $val ) = @_;
+  return '' unless defined $val;
+  ( my $v = $val ) =~ s/[\x00-\x1f\x7f]//g;
+  $v =~ s/^\s+|\s+$//g;
+  return '' unless length $v;
+  return '' if _csr_san_ok( $type, $val );
+  my $show = length $v > 60 ? substr( $v, 0, 60 ) . '...' : $v;
+  my $head = qq{Subject alternative name "$show": };
+  my $tail = ' Correct or remove the entry. Nothing was generated.';
+  return $head . 'longer than 255 characters.' . $tail if length $v > 255;
+  $type = lc( $type // 'dns' );
+  return $head . 'not an IP address. Use an IPv4 address such as 192.0.2.10, or an IPv6 address.' . $tail
+      if $type eq 'ip';
+  if ( $type eq 'email' )
+  {
+    return $head . 'not an e-mail address (name@domain).' . $tail
+        unless $v =~ /\A[^\@\s\$\\]+\@[^\@\s\$\\]+\.[^\@\s\$\\]+\z/;
+    return $head . 'longer than an e-mail address may be (RFC 5321).' . $tail;
+  }
+  return $head . 'not a URI. A URI starts with its scheme, for example https://www.example.com/.' . $tail
+      if $type eq 'uri';
+  return $head . 'not a DNS name. Allowed are letters, digits, hyphens and dots, '
+       . 'with at least one dot; a wildcard is written *.example.com.' . $tail
+      unless $v =~ /\A[A-Za-z0-9*._\-]+\z/ && $v =~ /\./;
+  my $why = _dns_name_problem($v);
+  return $head . ( length $why ? "not a valid DNS name ($why)." : 'not a valid DNS name.' ) . $tail;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _csr_san_from_cert()                                          #
 #                                                                              #
 # SAN entries primed from a certificate PEM, as [ [ TYPE, VALUE ], ... ].      #
@@ -22611,6 +23091,7 @@ sub _csr_write_cnf
   require File::Temp;
   my ( $fh, $path ) =
       File::Temp::tempfile( 'cvcnfXXXXXX', DIR => $dir, SUFFIX => '.cnf', UNLINK => 0 );
+  push @REQ_TMP, $path;
   my ( @lines, %ctr );
   for my $e (@$san)
   {
@@ -22635,6 +23116,49 @@ sub _csr_write_cnf
 }
 
 #------------------------------------------------------------------------------#
+# function name: _openssl_reason()                                             #
+#                                                                              #
+# What OpenSSL wrote to stderr, as a short text that can be shown on a         #
+# page. Of a line of the error queue (id:error:code:library:function:          #
+# reason:source file:line:extra) only the reason and the extra text are        #
+# kept. Any other line is kept without the file paths in it: a path is         #
+# the name of one of our temp files and tells the reader nothing. Prompts      #
+# ("Enter pass phrase ...") are dropped. The first $max different pieces       #
+# (default 3) are joined with "; ". Returns '' when nothing is left.           #
+#------------------------------------------------------------------------------#
+sub _openssl_reason
+{
+  my ( $err, $max ) = @_;
+  return '' unless defined $err && length $err;
+  $max = 3 unless defined $max && $max > 0;
+  my ( @r, %seen );
+  for my $ln ( split /\r?\n/, $err )
+  {
+    next unless $ln =~ /\S/;
+    next if $ln =~ /^\s*Enter (?:PEM )?pass ?phrase/i;
+    my $t;
+    if ( $ln =~ /^[0-9A-Fa-f]+:error:[0-9A-Fa-f]*:[^:]*:[^:]*:([^:]*):[^:]*:\d+:(.*)$/ )
+    {
+      ( $t, my $extra ) = ( $1, $2 );
+      $t .= " ($extra)" if defined $extra && $extra =~ /\S/;
+    }
+    else
+    {
+      $t = $ln;
+      $t =~ s{(?:\s+(?:from|for|in|to|of))?\s+/[^\s:;,]+}{}g;      # " from /path/to/file"
+      $t =~ s{^/[^\s:;,]+:?\s*}{};                                 # a line that starts with a path
+    }
+    $t =~ s/ at \S+ line \d+\.?//g;
+    $t =~ s/^\s+|[\s.:]+$//g;
+    next unless length $t;
+    next if $seen{ lc $t }++;
+    push @r, $t;
+    last if @r >= $max;
+  }
+  return join '; ', @r;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _csr_newkey()                                                 #
 #                                                                              #
 # Generate a fresh private key file (traditional PEM). Returns ( $path, $err   #
@@ -22647,6 +23171,7 @@ sub _csr_newkey
   require File::Temp;
   my ( $kfh, $kf ) =
       File::Temp::tempfile( 'cvcsrkXXXXXX', DIR => $dir, SUFFIX => '.key', UNLINK => 0 );
+  push @REQ_TMP, $kf;
   close $kfh;
   chmod 0600, $kf;
   my @args;
@@ -22657,7 +23182,7 @@ sub _csr_newkey
   }
   else { @args = ( 'genrsa', '-out', $kf, ( $bits + 0 ) ); }
   my ( undef, $err, $rc ) = openssl_capture( \@args, undef, { timeout => 60 } );
-  if ( $rc != 0 || !( -s $kf ) ) { unlink $kf; return ( undef, _clean_err($err) || 'key generation failed' ); }
+  if ( $rc != 0 || !( -s $kf ) ) { unlink $kf; return ( undef, _openssl_reason($err) || 'key generation failed' ); }
   return ( $kf, undef );
 }
 
@@ -22688,10 +23213,13 @@ sub _csr_san_with_cn
 #------------------------------------------------------------------------------#
 # function name: csr_build()                                                   #
 #                                                                              #
-# Build the CSR from a key file + subject + SAN + digest. Returns ( $pem, $err #
-# ). The subject is handed to openssl via -subj (slashes/plus/backslash        #
-# escaped), SAN via the generated cnf; neither path lets a field value inject  #
-# a directive.                                                                 #
+# Build the CSR from a key file + subject + SAN + digest. Returns ( $pem ) or  #
+# ( undef, $err, $kind ). The subject is handed to openssl via -subj           #
+# (slashes/plus/backslash escaped), SAN via the generated cnf; neither path    #
+# lets a field value inject a directive. $err is OpenSSL's reason without      #
+# file paths (_openssl_reason); $kind says what failed: 'key' (the key         #
+# could not be read), 'timeout' or 'other'. The caller knows whether the       #
+# key was encrypted and words the message for 'key'.                           #
 #------------------------------------------------------------------------------#
 sub csr_build
 {
@@ -22716,6 +23244,7 @@ sub csr_build
   require File::Temp;
   my ( $cfh, $csrf ) =
       File::Temp::tempfile( 'cvcsrXXXXXX', DIR => $dir, SUFFIX => '.csr', UNLINK => 0 );
+  push @REQ_TMP, $csrf;
   close $cfh;
 
   my @args = ( 'req', '-new', '-key', $keyfile, '-subj', $subjstr,
@@ -22724,11 +23253,19 @@ sub csr_build
   push @args, '-passin', 'file:' . $passfile if defined $passfile && length $passfile;
 
   my ( undef, $err, $rc ) = openssl_capture( \@args );
-  my ( $pem, $e );
+  my ( $pem, $e, $kind );
   if ( $rc == 0 && -s $csrf && open my $r, '<:raw', $csrf ) { local $/; $pem = <$r>; close $r; }
-  else { $e = _clean_err($err) || 'CSR generation failed'; }
+  else
+  {
+    # what failed: the time limit, reading the key (every OpenSSL from 1.0.2
+    # to 3.x names that step in its first line), or something else
+    $kind = _exec_timed_out($rc) ? 'timeout'
+          : ( defined $err && $err =~ /(?:Could not (?:read|find|open)|unable to load|Error (?:reading|loading|opening)) (?:the )?(?:private )?key/i ) ? 'key'
+          :                        'other';
+    $e = _openssl_reason($err) || 'CSR generation failed';
+  }
   unlink grep { defined } ( $cnf, $csrf );
-  return defined $pem ? ( $pem, undef ) : ( undef, $e );
+  return defined $pem ? ( $pem, undef ) : ( undef, $e, $kind );
 }
 
 #------------------------------------------------------------------------------#
@@ -22988,6 +23525,9 @@ sub csr_generate_page
   my @san;
   for my $i ( 0 .. $#vals )
   {
+    # An entry that cannot go into the request is named and nothing is built: a
+    # request without a name the user typed must not leave the tool unnoticed.
+    if ( my $p = _csr_san_problem( $types[$i], $vals[$i] ) ) { return $fail->($p); }
     my @ok = _csr_san_ok( $types[$i], $vals[$i] );
     push @san, [ @ok ] if @ok;
   }
@@ -22996,7 +23536,7 @@ sub csr_generate_page
                            { sha256 => 1, sha384 => 1, sha512 => 1 }, 'sha256' );
   my $keymode = ( ( $query->param('p_csr_keymode') // 'new' ) eq 'existing' ) ? 'existing' : 'new';
   my $dir     = conv_tmp_dir();
-  my ( $keyfile, $passfile, $genkey, $cn_base );
+  my ( $keyfile, $passfile, $genkey, $cn_base, $key_enc );
   $cn_base = safe_name( $subj{CN} );
 
   if ( $keymode eq 'existing' )
@@ -23006,6 +23546,14 @@ sub csr_generate_page
     $kp =~ s/\r//g;
     return $fail->('Paste a PEM private key, or choose "Generate a new private key".')
         unless $kp =~ /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+    # An encrypted key without its password: say so here. OpenSSL would ask
+    # for the password on a terminal that is not there and then fail.
+    $key_enc = ( $kp =~ /-----BEGIN ENCRYPTED PRIVATE KEY-----|^Proc-Type:\s*4,ENCRYPTED/m ) ? 1 : 0;
+    {
+      my $kpw = scalar $query->param('p_csr_keypass');
+      return $fail->('This private key is protected by a password. Enter it under "Key password" and generate again.')
+          if $key_enc && !( defined $kpw && length $kpw );
+    }
     # S2b: openssl would derive the key with the cost the file states and run
     # into the time limit; refuse a key above the limits here, with the reason.
     {
@@ -23016,6 +23564,7 @@ sub csr_generate_page
     require File::Temp;
     my ( $kfh, $kf ) =
         File::Temp::tempfile( 'cvcsrkXXXXXX', DIR => $dir, SUFFIX => '.key', UNLINK => 0 );
+    push @REQ_TMP, $kf;
     binmode $kfh; print $kfh $kp; close $kfh; chmod 0600, $kf;
     $keyfile = $kf;
     my $pass = scalar $query->param('p_csr_keypass');
@@ -23040,14 +23589,28 @@ sub csr_generate_page
     $genkey = 1;
   }
 
-  my ( $csr_pem, $cerr ) = csr_build( $keyfile, \%subj, \@san, $digest, $passfile );
+  my ( $csr_pem, $cerr, $ckind ) = csr_build( $keyfile, \%subj, \@san, $digest, $passfile );
 
   my $key_pem;
   if ( $genkey && defined $keyfile && open my $r, '<:raw', $keyfile )
   { local $/; $key_pem = <$r>; close $r; }
   unlink grep { defined } ( $keyfile, $passfile );
 
-  return $fail->( $cerr || 'CSR generation failed.' ) unless defined $csr_pem;
+  unless ( defined $csr_pem )
+  {
+    # The key could not be read: say what that means for this key, in words,
+    # and leave OpenSSL's error queue out of it.
+    if ( ( $ckind // '' ) eq 'key' && !$genkey )
+    {
+      return $fail->( $key_enc
+          ? 'The private key could not be opened with this password. Check the password. '
+          . 'If it is right, the key is encrypted with an algorithm that the OpenSSL on this server does not support.'
+          : 'The private key could not be read. The PEM block is damaged or incomplete, '
+          . 'or it holds a key type that the OpenSSL on this server does not support.' );
+    }
+    return $fail->( ( $ckind // '' ) eq 'timeout' ? $cerr
+                  : 'The request could not be created. OpenSSL: ' . ( $cerr || 'no reason given' ) . '.' );
+  }
 
   #--- the new private key: store it server-side now so the SAME download token
   #    can be threaded through the e-mail flow (and the "back to the request"
@@ -23210,6 +23773,7 @@ sub _csr_key_dl_section
       . qq{<input type="password" name="out_keypass" maxlength="256" }
       . qq{autocomplete="off" data-lpignore="true" data-1p-ignore="true" }
       . qq{data-bwignore="true" data-form-type="other"></label></div>\n};
+  print _discard_item();
   print $query->end_form;
   print qq{</div>\n};
   print ttl_countdown_html( conv_bundle_remaining($tok) );   # true time left, not a fresh 10:00
@@ -24519,7 +25083,7 @@ sub _norm_mail_step
 # Lazy capability probes. The CryptX modules are required only on the first call
 # while $ENABLE_SSH_KEY is on, so a server with the feature off never loads them.
 # Results are memoised for the life of the (possibly persistent) interpreter.
-our ($_SSH_HAVE, $_SSH_ARGON2);
+our ($_SSH_HAVE, $_SSH_ARGON2, $_SSH_BCRYPT);
 
 #------------------------------------------------------------------------------#
 # function name: _ssh_have()                                                   #
@@ -24541,6 +25105,21 @@ sub _ssh_have {
 }
 
 #------------------------------------------------------------------------------#
+# function name: _ssh_have_bcrypt()                                            #
+#                                                                              #
+# True when this CryptX can derive a key with bcrypt                           #
+# (Crypt::KeyDerivation::bcrypt_pbkdf) and has the AES modes of an encrypted   #
+# OpenSSH private key. Asked once per process.                                 #
+#------------------------------------------------------------------------------#
+sub _ssh_have_bcrypt {
+    return 0 unless $ENABLE_SSH_KEY;
+    return $_SSH_BCRYPT if defined $_SSH_BCRYPT;
+    $_SSH_BCRYPT = ( eval { require Crypt::KeyDerivation; Crypt::KeyDerivation->can('bcrypt_pbkdf') ? 1 : 0 }
+                     && eval { require Crypt::Mode::CTR; require Crypt::Mode::CBC; 1 } ) ? 1 : 0;
+    return $_SSH_BCRYPT;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _ssh_have_argon2()                                            #
 #                                                                              #
 # Crypt::Argon2 is needed ONLY to ENCRYPT a PPK v3 (Argon2id KDF). PPK v3      #
@@ -24557,6 +25136,11 @@ sub _ssh_have_argon2 {
 # file and re-derives from them, so the exact values only trade server CPU for
 # brute-force cost - they do not affect interoperability.
 our ($SSH_A2_MEM, $SSH_A2_PASS, $SSH_A2_PAR) = (8192, 16, 1);   # KiB, passes, lanes
+
+# bcrypt rounds for a freshly encrypted OpenSSH private key (openssh-key-v1,
+# aes256-ctr). The file carries the number, so it only trades server CPU for
+# brute-force cost; 24 is what ssh-keygen of OpenSSH 9.4 and later writes.
+our $SSH_BCRYPT_ROUNDS = 24;
 
 # SSH curve id <-> CryptX curve_name. Kept as self-contained subs (no file-scope
 # lexicals) so the test harness can extract the engine subs individually.
@@ -24786,20 +25370,37 @@ sub _ssh_openssh_pub {
     join(' ', $alg, MIME::Base64::encode_base64($blob,''), $c) . "\n";
 }
 
-# --- OpenSSH private (openssh-key-v1, unencrypted) ---------------------------#
+# --- OpenSSH private (openssh-key-v1; encrypted when a passphrase is given) --#
 
 #------------------------------------------------------------------------------#
 # function name: _ssh_openssh_priv()                                           #
 #                                                                              #
-# Unencrypted openssh-key-v1 private key from the algorithm, the public blob,  #
-# the private fields and the comment.                                          #
+# An openssh-key-v1 private key from the algorithm, the public blob, the       #
+# private fields and the comment. Without a passphrase it is unencrypted. With #
+# one (pass => ...) it is encrypted the way ssh-keygen does it: aes256-ctr,    #
+# the key and counter derived from the passphrase with bcrypt                  #
+# ($SSH_BCRYPT_ROUNDS rounds, random salt). The caller asks _ssh_have_bcrypt() #
+# first.                                                                       #
 #------------------------------------------------------------------------------#
 sub _ssh_openssh_priv {
     my (%a) = @_;
+    my $enc = ( defined $a{pass} && length $a{pass} ) ? 1 : 0;
     my $ci  = unpack('N', _ssh_rand(4));
     my $sec = pack('N',$ci).pack('N',$ci) . _ssh_str($a{alg}) . $a{fields} . _ssh_str($a{comment});
-    my $i = 1; $sec .= chr($i++) while length($sec) % 8;
-    my $blob = "openssh-key-v1\0" . _ssh_str('none') . _ssh_str('none') . _ssh_str('')
+    my $bs  = $enc ? 16 : 8;                          # block size of the cipher
+    my $i = 1; $sec .= chr($i++) while length($sec) % $bs;
+    my ( $cipher, $kdf, $kopt ) = ( 'none', 'none', '' );
+    if ($enc)
+    {
+        require Crypt::KeyDerivation; require Crypt::Mode::CTR;
+        my $salt = _ssh_rand(16);
+        my $kiv  = Crypt::KeyDerivation::bcrypt_pbkdf( $a{pass}, $salt, $SSH_BCRYPT_ROUNDS, 'SHA512', 48 );
+        die "bcrypt key derivation failed\n" unless defined $kiv && length $kiv == 48;
+        $sec = Crypt::Mode::CTR->new( 'AES', 1 )->encrypt( $sec, substr( $kiv, 0, 32 ), substr( $kiv, 32 ) );
+        ( $cipher, $kdf ) = ( 'aes256-ctr', 'bcrypt' );
+        $kopt = _ssh_str($salt) . pack( 'N', $SSH_BCRYPT_ROUNDS );
+    }
+    my $blob = "openssh-key-v1\0" . _ssh_str($cipher) . _ssh_str($kdf) . _ssh_str($kopt)
              . pack('N',1) . _ssh_str($a{pub}) . _ssh_str($sec);
     return "-----BEGIN OPENSSH PRIVATE KEY-----\n" . _ssh_wrap($blob,70)
          . "-----END OPENSSH PRIVATE KEY-----\n";
@@ -25027,7 +25628,8 @@ sub _ssh_ppk_to_cryptx {
 # function name: _ssh_load_any()                                               #
 #                                                                              #
 # Parse any supported private key (PPK v2/v3, or OpenSSH/PEM) -> (CryptX,      #
-# comment)                                                                     #
+# comment). The comment comes from a PPK header or from the private section    #
+# of an OpenSSH key (_ssh_openssh_v1_comment); a PEM key has none (undef).     #
 #------------------------------------------------------------------------------#
 sub _ssh_load_any {
     my ($data,$pass) = @_;
@@ -25040,9 +25642,33 @@ sub _ssh_load_any {
         my ($alg,$pub,$priv,$cmt) = _ssh_parse_ppk($data,$pass);
         return (_ssh_ppk_to_cryptx($alg,$pub,$priv), $cmt);
     }
+    # An encrypted openssh-key-v1 file is opened here (_ssh_openssh_v1_decrypt)
+    # and handed on as the unencrypted file it stands for. That keeps the cost
+    # limit, tells a wrong passphrase from a format this server cannot read,
+    # and makes the comment readable, which lies inside the encrypted part.
+    if ( $data =~ /-----BEGIN OPENSSH PRIVATE KEY-----/ )
+    {
+        my ($cipher) = _ssh_openssh_v1_pub($data);
+        if ( defined $cipher && $cipher ne 'none' )
+        {
+            my ( $sec, $why ) = _ssh_openssh_v1_decrypt( $data, $pass );
+            if ( defined $sec )
+            {
+                $data = _ssh_openssh_v1_plain( $data, $sec );
+                die "this OpenSSH private key could not be read\n" unless defined $data;
+                $pass = '';
+            }
+            elsif ( $why !~ /has no bcrypt key derivation/ )
+            {
+                die( ( $why =~ /^This private key asks/ ? $why : "this OpenSSH private key was not opened: $why" ) . "\n" );
+            }
+            # else: a CryptX before 0.088. Its key classes below read the file
+            # themselves where they can, as up to 1.4.10; the round limit has
+            # been checked, the comment stays unread.
+        }
+    }
     # OpenSSH (openssh-key-v1, unencrypted) or PEM PKCS#1/PKCS#8 (incl. encrypted
-    # PKCS#8); CryptX handles these. Encrypted openssh-key-v1 (bcrypt) is not
-    # supported by CryptX and lands in the die below.
+    # PKCS#8); CryptX handles these.
     # S2b: with a passphrase each class derives a key with the cost the file
     # states; a file above the limits is refused before the first of them.
     if ( length($pass) && ( my $why = _kdf_cost_problem( $data, 'private key' ) ) ) { die "$why\n"; }
@@ -25052,9 +25678,10 @@ sub _ssh_load_any {
             length($pass) ? $x->import_key(\$data,$pass) : $x->import_key(\$data);
             $x->is_private ? $x : undef;
         };
-        return ($pk, undef) if $pk;
+        # CryptX reads the key, not its comment; an OpenSSH file carries one
+        return ( $pk, _ssh_openssh_v1_comment($data) ) if $pk;
     }
-    die "could not read this key (unsupported format, encrypted OpenSSH key, or wrong passphrase)\n";
+    die "could not read this key (unsupported format, or wrong passphrase)\n";
 }
 
 #------------------------------------------------------------------------------#
@@ -25073,17 +25700,31 @@ sub _ssh_emit {
     my $pubtext = _ssh_openssh_pub($pub,$a{comment});
 
     # OpenSSH private key. Unencrypted -> openssh-key-v1 (all key types). With a
-    # passphrase, encrypt it so the download is not an unprotected key: CryptX
-    # can passphrase-encrypt RSA/DSA/ECDSA PEM (OpenSSH loads these), but NOT the
-    # EdDSA keys (no password-protected PKCS#8 yet). For an encrypted Ed25519 /
-    # Ed448 we therefore withhold the OpenSSH private - the encrypted .ppk still
-    # carries it.
+    # passphrase it is the encrypted openssh-key-v1 file ssh-keygen writes
+    # (aes256-ctr, bcrypt), for every type OpenSSH knows. Ed448 is not one of
+    # them: its unencrypted form is a PKCS#8 PEM, and with a passphrase it is
+    # withheld - the encrypted .ppk still carries it.
+    # Only where this CryptX has no bcrypt (_ssh_have_bcrypt) the old way is
+    # left: RSA/DSA/ECDSA as a PEM in the traditional encryption, whose key
+    # comes from one MD5 round over the passphrase (the result page says so),
+    # and Ed25519 withheld like Ed448.
     my $cls = ref $a{pk};
     my $is_eddsa = ( $cls eq 'Crypt::PK::Ed25519' || $cls eq 'Crypt::PK::Ed448' );
     my ($priv, $priv_enc, $priv_note, $priv_fmt) = (undef, 0, undef, 'openssh');
     if ( length $pass )
     {
-        if ( $is_eddsa )          # CryptX cannot passphrase-encrypt an EdDSA PEM yet
+        if ( $cls eq 'Crypt::PK::Ed448' )
+        {
+            $priv_note = 'eddsa_no_enc';
+        }
+        elsif ( _ssh_have_bcrypt() )
+        {
+            $priv = eval { _ssh_openssh_priv( alg=>$alg, pub=>$pub, fields=>$fields,
+                                              comment=>$a{comment}, pass=>$pass ) };
+            if ( defined $priv && length $priv ) { $priv_enc = 1; }
+            else { undef $priv; $priv_note = 'enc_failed'; }
+        }
+        elsif ( $is_eddsa )       # this CryptX cannot passphrase-encrypt an EdDSA key
         {
             $priv_note = 'eddsa_no_enc';
         }
@@ -25094,7 +25735,7 @@ sub _ssh_emit {
                     ? eval { $a{pk}->export_key_pem('private_short', $pass, 'AES-256-CBC') } : undef;
             $pem = eval { $a{pk}->export_key_pem('private', $pass, 'AES-256-CBC') }
                 unless defined $pem && length $pem;
-            if ( defined $pem && length $pem ) { $priv = $pem; $priv_enc = 1; $priv_fmt = 'pem'; }
+            if ( defined $pem && length $pem ) { $priv = $pem; $priv_enc = 1; $priv_fmt = 'pem'; $priv_note = 'old_pem'; }
             else { $priv_note = 'enc_failed'; }
         }
     }
@@ -25201,12 +25842,128 @@ sub _ssh_openssh_v1_pub {
     my $o = 15;
     my $cipher = eval { _ssh_gs( \$blob, \$o ) };
     my $kdf    = eval { _ssh_gs( \$blob, \$o ) };
-    eval { _ssh_gs( \$blob, \$o ) };                 # kdf options
+    my $kopt   = eval { _ssh_gs( \$blob, \$o ) };     # kdf options (bcrypt: salt, rounds)
     return unless defined $cipher;
     $o += 4;                                          # uint32 number of keys
     my $pub0 = eval { _ssh_gs( \$blob, \$o ) };
     my $priv = eval { _ssh_gs( \$blob, \$o ) };       # private section
-    return ( $cipher, $kdf, $pub0, $priv );           # $priv cleartext only if cipher=none
+    return ( $cipher, $kdf, $pub0, $priv, $kopt );    # $priv cleartext only if cipher=none
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_openssh_v1_decrypt()                                     #
+#                                                                              #
+# The private section of an openssh-key-v1 file in clear: ( $section ), or (   #
+# undef, $why ). An unencrypted file gives its section as it is. An encrypted  #
+# one (bcrypt with an AES cipher in CTR or CBC mode, what ssh-keygen writes)   #
+# is opened with $pass; the two check numbers at the start of the section tell #
+# a right passphrase from a wrong one.                                         #
+#                                                                              #
+# The number of bcrypt rounds comes from the file and is the cost of opening   #
+# it: above $KDF_MAX_BCRYPT the key is refused before any work, in the words   #
+# of the other cost limits. That check stands in front of the one for bcrypt   #
+# in this CryptX (0.088 and later have it), so that a caller who falls back    #
+# to the reader of an older CryptX has the limit all the same.                 #
+#------------------------------------------------------------------------------#
+sub _ssh_openssh_v1_decrypt {
+    my ( $pem, $pass ) = @_;
+    my ( $cipher, $kdf, undef, $sec, $kopt ) = _ssh_openssh_v1_pub($pem);
+    return ( undef, 'this is not an OpenSSH private key' ) unless defined $cipher && defined $sec;
+    return ($sec) if $cipher eq 'none';
+    $kdf = '' unless defined $kdf;
+    ( my $kshow = $kdf )    =~ s/[^\x21-\x7e]/?/g;
+    ( my $cshow = $cipher ) =~ s/[^\x21-\x7e]/?/g;
+    return ( undef, 'its key derivation "' . substr( $kshow, 0, 40 ) . '" is not supported here' )
+        unless $kdf eq 'bcrypt';
+    my %c = ( 'aes256-ctr' => [ 'CTR', 32 ], 'aes192-ctr' => [ 'CTR', 24 ], 'aes128-ctr' => [ 'CTR', 16 ],
+              'aes256-cbc' => [ 'CBC', 32 ], 'aes192-cbc' => [ 'CBC', 24 ], 'aes128-cbc' => [ 'CBC', 16 ] );
+    my $c = $c{$cipher}
+        or return ( undef, 'its cipher "' . substr( $cshow, 0, 40 ) . '" is not supported here' );
+    return ( undef, 'it is encrypted and no passphrase was given' ) unless defined $pass && length $pass;
+    # key derivation options: string salt, uint32 rounds
+    $kopt = '' unless defined $kopt;
+    return ( undef, 'its key derivation options are damaged' ) unless length $kopt >= 8;
+    my $sl = unpack( 'N', substr( $kopt, 0, 4 ) );
+    return ( undef, 'its key derivation options are damaged' )
+        unless $sl >= 1 && $sl <= 64 && length $kopt == 4 + $sl + 4;
+    my $salt   = substr( $kopt, 4, $sl );
+    my $rounds = unpack( 'N', substr( $kopt, 4 + $sl, 4 ) );
+    return ( undef, 'its key derivation options are damaged' ) unless $rounds >= 1;
+    return ( undef, 'This private key asks for ' . _num_grp($rounds) . ' bcrypt rounds; more than '
+                  . _num_grp($KDF_MAX_BCRYPT) . ' are refused.' )
+        if $rounds > $KDF_MAX_BCRYPT;
+    # from here on the work is done; the limit above holds without bcrypt too
+    return ( undef, 'the CryptX of this server has no bcrypt key derivation' ) unless _ssh_have_bcrypt();
+    return ( undef, 'its private section is damaged' )
+        if length($sec) < 16 || length($sec) % 16 || length($sec) > 65536;
+    my $kiv = eval { Crypt::KeyDerivation::bcrypt_pbkdf( $pass, $salt, $rounds, 'SHA512', $c->[1] + 16 ) };
+    return ( undef, 'the key derivation failed' ) unless defined $kiv && length $kiv == $c->[1] + 16;
+    my ( $key, $iv ) = ( substr( $kiv, 0, $c->[1] ), substr( $kiv, $c->[1] ) );
+    my $pt = eval {
+        $c->[0] eq 'CTR' ? Crypt::Mode::CTR->new( 'AES', 1 )->decrypt( $sec, $key, $iv )
+                         : Crypt::Mode::CBC->new( 'AES', 0 )->decrypt( $sec, $key, $iv );
+    };
+    return ( undef, 'the decryption failed' ) unless defined $pt && length $pt == length $sec;
+    return ( undef, 'the passphrase does not open it' ) unless substr( $pt, 0, 4 ) eq substr( $pt, 4, 4 );
+    return ($pt);
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_openssh_v1_plain()                                       #
+#                                                                              #
+# The same openssh-key-v1 key as an unencrypted PEM, from the file and its     #
+# private section in clear (_ssh_openssh_v1_decrypt). In memory only: the key  #
+# classes and the comment reader then see an ordinary unencrypted file.        #
+#------------------------------------------------------------------------------#
+sub _ssh_openssh_v1_plain {
+    my ( $pem, $sec ) = @_;
+    my ( undef, undef, $pub ) = _ssh_openssh_v1_pub($pem);
+    return undef unless defined $pub && length $pub && defined $sec;
+    my $blob = "openssh-key-v1\0" . _ssh_str('none') . _ssh_str('none') . _ssh_str('')
+             . pack( 'N', 1 ) . _ssh_str($pub) . _ssh_str($sec);
+    return "-----BEGIN OPENSSH PRIVATE KEY-----\n" . _ssh_wrap( $blob, 70 )
+         . "-----END OPENSSH PRIVATE KEY-----\n";
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_openssh_v1_comment()                                     #
+#                                                                              #
+# The comment of an unencrypted openssh-key-v1 private key, or undef. The      #
+# comment stands at the end of the private section: two equal check            #
+# values, the key type, the private fields of that type (each a length-        #
+# prefixed string: 2 for Ed25519 / Ed448, 3 for ECDSA, 5 for DSA, 6 for        #
+# RSA) and then the comment. An encrypted section, an unknown key type or      #
+# a length that points beyond the data gives undef. Control characters         #
+# become a space, because the comment goes into one-line formats (a .ppk       #
+# header, an authorized_keys line); at most 255 bytes are kept.                #
+#------------------------------------------------------------------------------#
+sub _ssh_openssh_v1_comment {
+    my ($pem) = @_;
+    my ( $cipher, undef, undef, $sec ) = _ssh_openssh_v1_pub($pem);
+    return undef unless defined $cipher && $cipher eq 'none' && defined $sec && length($sec) >= 16;
+    my $o   = 8;
+    return undef unless substr( $sec, 0, 4 ) eq substr( $sec, 4, 4 );    # the two check values
+    my $str = sub {
+        return undef if $o + 4 > length $sec;
+        my $l = unpack( 'N', substr( $sec, $o, 4 ) );
+        $o += 4;
+        return undef if $l > length($sec) - $o;
+        my $v = substr( $sec, $o, $l );
+        $o += $l;
+        return $v;
+    };
+    my $type = $str->();
+    return undef unless defined $type;
+    my %fields = ( 'ssh-ed25519' => 2, 'ssh-ed448' => 2, 'ssh-dss' => 5, 'ssh-rsa' => 6 );
+    my $n = $type =~ /\Aecdsa-sha2-nistp\d+\z/ ? 3 : $fields{$type};
+    return undef unless defined $n;
+    for ( 1 .. $n ) { return undef unless defined $str->(); }
+    my $cmt = $str->();
+    return undef unless defined $cmt;
+    $cmt =~ s/[\x00-\x1f\x7f]+/ /g;
+    $cmt =~ s/^\s+|\s+$//g;
+    $cmt = substr( $cmt, 0, 255 );
+    return length $cmt ? $cmt : undef;
 }
 
 #------------------------------------------------------------------------------#
@@ -26519,7 +27276,9 @@ sub _ssh_decode_meta {
     # ---- OpenSSH / PEM private key (CryptX reads these) ----
     my ( $pk, $cmt );
     my $loaded = eval { ( $pk, $cmt ) = _ssh_load_any( $data, $pass ); 1 };
-    my $refused = ( !$loaded && $@ =~ /^(This private key asks for .*)$/m ) ? $1 : undef;   # S2b: cost limit
+    my $load_err = $loaded ? '' : ( defined $@ ? "$@" : '' );
+    $load_err =~ s/\s+\z//;
+    my $refused = ( !$loaded && $load_err =~ /^(This private key asks for .*)$/m ) ? $1 : undef;   # S2b: cost limit
     if ( $loaded && $pk ) {
         my ( $alg, $pub ) = _ssh_blobs_for($pk);
         my ( $kt, $label ) = _ssh_pub_info($pub);
@@ -26535,6 +27294,22 @@ sub _ssh_decode_meta {
                     :                                                    'private key';
         $m{enc}     = $enc;
         $m{cipher}  = $enc ? 'PEM encryption' : undef;
+        # An OpenSSH file says in its header how it is encrypted. The page
+        # describes the file that was given, also after the passphrase opened it.
+        if ( $data =~ /-----BEGIN OPENSSH PRIVATE KEY-----/ )
+        {
+            my ( $ocipher, $okdf ) = _ssh_openssh_v1_pub($data);
+            if ( defined $ocipher && $ocipher ne 'none' )
+            {
+                $m{enc}    = 1;
+                $m{cipher} = $ocipher;
+                $m{kdf}    = ( defined $okdf && $okdf ne 'none' ) ? $okdf : undef;
+                push @{ $m{notes} }, 'The passphrase opened this key.';
+                # opened by the reader of an older CryptX: the comment lies in
+                # the encrypted part and was not read
+                $m{comment_hidden} = 1 unless _ssh_have_bcrypt();
+            }
+        }
         $m{haspriv} = 1;
         $m{alg}     = $kt;
         $m{size}    = $label;
@@ -26584,12 +27359,34 @@ sub _ssh_decode_meta {
                         . 'stays on the hardware token.';
                 }
             }
-            else {
-                push @{ $m{notes} }, 'Encrypted OpenSSH private key (bcrypt): the public '
-                    . 'parameters are shown, but CryptX cannot unlock a bcrypt-encrypted '
-                    . 'openssh-key-v1 key, so the private half is not read. Convert it with '
-                    . 'ssh-keygen -p to an unencrypted key or a .ppk to work with it here.';
+            elsif ( defined $refused ) {
+                # the cost limit: the refusal in full, with the public parameters
+                push @{ $m{notes} }, _kdf_refusal_text($refused) . ' The public parameters '
+                    . 'are shown.';
             }
+            elsif ( !$enc ) {
+                push @{ $m{notes} }, 'The private half of this key could not be read; '
+                    . 'the public parameters are shown.';
+            }
+            elsif ( !length $pass ) {
+                push @{ $m{notes} }, 'This OpenSSH private key is encrypted. The public '
+                    . 'parameters are shown; with the passphrase the private half and '
+                    . 'the comment are read as well.';
+            }
+            elsif ( $load_err =~ /the passphrase does not open it/ ) {
+                push @{ $m{notes} }, 'The passphrase does not open this key. The public '
+                    . 'parameters are shown; the private half and the comment were not read.';
+            }
+            else {
+                # a cipher or key derivation this server cannot handle
+                ( my $why = $load_err ) =~ s/^this OpenSSH private key was not opened:\s*//;
+                push @{ $m{notes} }, 'This encrypted OpenSSH private key cannot be opened '
+                    . 'on this server' . ( length $why ? " ($why)" : '' ) . '. The public '
+                    . 'parameters are shown. ssh-keygen -p writes it with another '
+                    . 'passphrase setting; a .ppk of the key can be read here as well.';
+            }
+            # the comment lies in the encrypted part: say so instead of "(none)"
+            $m{comment_hidden} = 1 if $enc && !$is_sk;
             return \%m;
         }
     }
@@ -26750,12 +27547,16 @@ SSHJS
   print qq{<p class="rev-detail">Upload or paste a private key &ndash; a PuTTY }
       . qq{<code>.ppk</code> (v2 or v3), or an OpenSSH / PEM private key &ndash; and download it }
       . qq{in the other format. The output passphrase may differ from the input, so this also }
-      . qq{sets, changes or removes a passphrase. (Encrypted <code>openssh-key-v1</code> input }
-      . qq{is not supported; use an unencrypted OpenSSH key, a PEM, or a <code>.ppk</code>.)</p>\n};
+      . qq{sets, changes or removes a passphrase. An encrypted OpenSSH key }
+      . qq{(<code>ssh-keygen</code> with a passphrase) is read with its passphrase.</p>\n};
   # Hand-off from "Decode key": a validated token carries the just-decoded private
   # key server-side, so the upload/paste fields may be left empty.
+  # The token arrives in a POST only (_key_tokens_post_only), and it counts only
+  # while its bundle is still there: after "Discard now" or when the time is up
+  # the form is the plain one again and does not claim a loaded key.
   my $cv_from = $query->param('cv_from');
-  $cv_from = ( defined $cv_from && $cv_from =~ /\A[a-f0-9]{32}\z/ ) ? $cv_from : undef;
+  $cv_from = ( defined $cv_from && $cv_from =~ /\A[a-f0-9]{32}\z/ && conv_bundle_remaining($cv_from) )
+           ? $cv_from : undef;
   my $loaded = defined $cv_from;
   print $query->start_multipart_form( -method => 'POST', -action => _form_action() );
   print qq{<input type="hidden" name="p_sshkey_conv" value="1">\n};
@@ -26947,10 +27748,20 @@ sub sshkey_result_page
 
   if ( $out->{priv_note} && $out->{priv_note} eq 'eddsa_no_enc' )
   {
-    push @notes, 'The OpenSSH private key for an encrypted EdDSA (Ed25519 / Ed448) '
-               . 'key is not offered here (CryptX cannot passphrase-encrypt it yet). '
-               . 'The encrypted .ppk carries the key; or generate without a passphrase '
-               . 'to get an OpenSSH private key.';
+    push @notes, $out->{alg} eq 'ssh-ed448'
+        ? 'A private key file for OpenSSL is not offered for an Ed448 key with a passphrase '
+          . '(OpenSSH has no Ed448, so there is no OpenSSH file to encrypt). The encrypted '
+          . '.ppk carries the key; without a passphrase a PKCS#8 PEM is offered.'
+        : 'The OpenSSH private key for an encrypted Ed25519 key is not offered here: the '
+          . 'CryptX of this server has no bcrypt key derivation. The encrypted .ppk carries '
+          . 'the key; or generate without a passphrase to get an OpenSSH private key.';
+  }
+  elsif ( $out->{priv_note} && $out->{priv_note} eq 'old_pem' )
+  {
+    push @notes, 'The OpenSSH private key is written in the old PEM encryption, because the '
+               . 'CryptX of this server has no bcrypt key derivation. That format derives '
+               . 'its key from the passphrase in a single MD5 round, so it protects the key '
+               . 'only as well as the passphrase is strong. The .ppk is not affected.';
   }
   elsif ( $out->{priv_note} && $out->{priv_note} eq 'enc_failed' )
   {
@@ -27028,7 +27839,9 @@ sub sshkey_result_page
     elsif ( $out->{priv_enc} )
     {
       $label = 'OpenSSH private';
-      $pd = "OpenSSH private key (<code>$base</code>), passphrase-protected (encrypted PEM)";
+      $pd = $out->{priv_fmt} eq 'pem'
+          ? "OpenSSH private key (<code>$base</code>), passphrase-protected (old PEM encryption)"
+          : "OpenSSH private key (<code>$base</code>), passphrase-protected (aes256-ctr, bcrypt)";
     }
     else
     {
@@ -27038,6 +27851,7 @@ sub sshkey_result_page
     $item->( 'ssh_priv', $label, $pd );
   }
   $item->( 'ssh_pub', 'OpenSSH public', "OpenSSH public key (<code>$base.pub</code>) &ndash; for <code>authorized_keys</code>" );
+  print _discard_item();
   print $query->end_form;
   print qq{</div>\n};
   print ttl_countdown_html( conv_bundle_remaining($tok) );   # true time left, not a fresh 10:00
@@ -27090,8 +27904,10 @@ sub _sshkey_result_section
       push @rows, [ 'Rating', $txt ];
     }
   }
-  push @rows, [ 'Comment', defined $meta->{comment}
-                ? esc( $meta->{comment} ) : '<span class="muted">(none)</span>' ];
+  push @rows, [ 'Comment', defined $meta->{comment} ? esc( $meta->{comment} )
+                : $meta->{comment_hidden}
+                  ? '<span class="muted">not read (it lies in the encrypted part of the file)</span>'
+                : '<span class="muted">(none)</span>' ];
   push @rows, [ 'FIDO application', '<code>' . esc( $meta->{app} ) . '</code>' ]
       if defined $meta->{app} && length $meta->{app};
   push @rows, [ 'Security-key flags', esc( $meta->{sk_flags} ) ]
@@ -27141,8 +27957,12 @@ sub _sshkey_result_section
   print qq{<div class="action-row">};
   if ( defined $tok )
   {
-    print qq{<a class="btn" href="} . _tool_url('sshkey')
-        . qq{&cv_from=$tok#ssh-convert">Convert this key &rarr;</a> };
+    # a POST form, not a link: the token must not stand in a URL (K7)
+    print qq{<form method="post" action="} . esc( _form_action() ) . qq{#ssh-convert" class="inline-post">}
+        . qq{<input type="hidden" name="tool" value="sshkey">}
+        . qq{<input type="hidden" name="cv_from" value="$tok">}
+        . qq{<button type="submit" class="btn">Convert this key &rarr;</button></form> };
+    print _discard_form($tok) . ' ';
   }
   if ( defined $meta->{pubtext} && length $meta->{pubtext} )
   {
@@ -28254,26 +29074,29 @@ sub handle_download
   # rendered files. Served here (HTTPS + p_allowconv already enforced above).
   if ( $act =~ /^ssh_(ppk|priv|pub)$/ )
   {
-    my $s = $bundle->{ssh};
-    unless ( $s && ref $s eq 'HASH' )
+    my $s = ( ref $bundle->{ssh} eq 'HASH' ) ? $bundle->{ssh} : {};
+    my $base = ( defined $s->{base} && length $s->{base} ) ? $s->{base} : 'id_key';
+    my %file = ( ssh_ppk  => [ "$base.ppk", 'application/octet-stream',     $s->{ppk}  ],
+                 ssh_priv => [ $base,       'application/octet-stream',     $s->{priv} ],
+                 ssh_pub  => [ "$base.pub", 'text/plain; charset=us-ascii', $s->{pub}  ] );
+    my ( $fn, $mt, $data ) = @{ $file{$act} };
+    # A file the result does not hold (the OpenSSH private key of an EdDSA key
+    # with a passphrase, for one, or any SSH file asked for with the token of a
+    # page that has none) is not sent as an empty download.
+    unless ( defined $data && $data =~ /\S/ )
     {
       page_head( $query, no_store => 1 );
-      print _result_header( $query, 'Download session expired' );
+      print _result_header( $query, 'Download not available' );
       print qq{<div class="tool-section conv-section"><div class="conv-caution">}
-          . esc( 'This download link has expired or is no longer valid. SSH key '
-               . 'material is kept on the server only for a short time.' )
-          . qq{</div></div>\n};
+          . esc( 'This file is not part of the result. The result page lists the '
+               . 'files that can be downloaded for this key, and says why one is missing.' )
+          . qq{</div>\n}
+          . qq{<p class="rev-detail">Use your browser&rsquo;s Back button to return }
+          . qq{to the result.</p>\n</div>\n};
       page_foot( $query, new_query => 1 );
       return 1;
     }
-    my $base = ( defined $s->{base} && length $s->{base} ) ? $s->{base} : 'id_key';
-    if ( $act eq 'ssh_ppk' ) {
-      stream_download( $query, "$base.ppk", 'application/octet-stream', $s->{ppk} );
-    } elsif ( $act eq 'ssh_priv' ) {
-      stream_download( $query, $base, 'application/octet-stream', $s->{priv} );
-    } else {
-      stream_download( $query, "$base.pub", 'text/plain; charset=us-ascii', $s->{pub} );
-    }
+    stream_download( $query, $fn, $mt, $data );
     return 1;
   }
 
@@ -28314,7 +29137,20 @@ sub handle_download
   my $pem_mime = 'application/x-pem-file';
   my ( $bytes, $err, $fname, $mime );
 
-  if ( $act eq 'cert' )        { $bytes = $leaf; $fname = "$base.crt"; $mime = $pem_mime; }
+  # What the file needs has to be on the page. Its own buttons never ask for
+  # more; a hand-built request can. Said here, in words, before OpenSSL is given
+  # an empty file to complain about (a chain file without a certificate would
+  # even come out as a valid PKCS#7 with nothing in it).
+  {
+    my %need_key  = map { $_ => 1 } qw(key_trad key_pkcs8 key_enc key_der_trad key_der_pkcs8 key_der_enc
+                                       pfx pfx_root jks jks_root);
+    my %need_cert = map { $_ => 1 } qw(cert cert_der chain_p7b chain_p7b_root fullchain pfx pfx_root jks jks_root);
+    if    ( $need_key{$act}  && $key  !~ /\S/ ) { $err = 'this page holds no private key'; }
+    elsif ( $need_cert{$act} && $leaf !~ /\S/ ) { $err = 'this page holds no certificate'; }
+  }
+
+  if ( defined $err )          { }                 # nothing to convert
+  elsif ( $act eq 'cert' )     { $bytes = $leaf; $fname = "$base.crt"; $mime = $pem_mime; }
   elsif ( $act eq 'cert_der' ) { $bytes = cert_der_from_pem($leaf); $fname = "$base.der"; $mime = 'application/pkix-cert'; }
   elsif ( $act eq 'key_der_trad' )  { $bytes = pem_body_der($key); $fname = "${base}_key_trad.der"; $mime = 'application/octet-stream'; }
   elsif ( $act eq 'key_der_pkcs8' ) { ( $bytes, $err ) = key_convert_file( [qw(pkcs8 -topk8 -nocrypt -outform DER)], $key ); $fname = "${base}_key_pkcs8.der"; $mime = 'application/octet-stream'; }
@@ -28347,7 +29183,9 @@ sub handle_download
                                  $fname = "${base}_with_root." . _jks_fmt_ext($query); $mime = 'application/octet-stream'; }
   else { $err = 'unknown action'; }
 
-  if ( defined $err || !defined $bytes || $bytes eq '' )
+  # Nothing to send also covers output that is only a line end: a chain file
+  # asked for from a page that has no certificate (the key panel of a CSR).
+  if ( defined $err || !defined $bytes || $bytes !~ /\S/ )
   {
     # Render a proper, styled error page (HTTP 200 so Apache does not replace
     # it with its own ErrorDocument), rather than a bare text/plain 400.
@@ -28355,7 +29193,7 @@ sub handle_download
     print _result_header( $query, 'Conversion failed' );
     print qq{<div class="tool-section conv-section">\n}
         . qq{<div class="conv-caution">}
-        . esc( 'Conversion failed: ' . ( $err || 'empty output' ) )
+        . esc( 'Conversion failed: ' . ( $err || 'this page has nothing to put into that file' ) )
         . qq{</div>\n}
         . qq{<p class="rev-detail">Use your browser&rsquo;s Back button to return }
         . qq{to the decoded certificate, then try the download again.</p>\n}
@@ -28521,14 +29359,16 @@ sub conversion_panel
   if ( $HAVE_OPENSSL || $HAVE_JKS )
   {
     my $id_cn = ( defined $c->{cn} && length $c->{cn} ) ? $c->{cn} : 'this certificate';
-    print qq{<div class="conv-row"><strong>Store exports below carry one identity:</strong> }
+    # a paragraph, not a conv-row: that class is a flex row for a label and a
+    # field, and it would set every piece of this text as a column of its own
+    print qq{<p class="conv-note"><strong>Store exports below carry one identity:</strong> }
         . esc($id_cn)
         . ( ( defined $src_alias && length $src_alias )
             ? qq{ (source alias <code>} . esc($src_alias) . qq{</code>)} : '' )
         . qq{ &ndash; this private key and its certificate chain. A PKCS#12 or Java KeyStore built here }
         . qq{contains <strong>only this one key and chain</strong>; any other entries in a source }
         . qq{keystore are not included. To keep every certificate, use the all-certificates PEM bundle }
-        . qq{on the import result.</div>\n};
+        . qq{on the import result.</p>\n};
   }
 
   #--- PKCS#12 / PFX block ---------------------------------------------------
@@ -28561,12 +29401,13 @@ sub conversion_panel
     $item->( 'jks', 'Build keystore (no root)', 'Java KeyStore (<code>.jks</code>) or <code>.jceks</code> with key + leaf + intermediates. Password min. 6 chars.' );
     $item->( 'jks_root', 'Build keystore (with root)', 'Keystore including the root certificate.' )
         if $has_root;
-    print qq{<div class="conv-row">Note: <code>.jks</code> and <code>.jceks</code> are the legacy }
+    print qq{<p class="conv-note">Note: <code>.jks</code> and <code>.jceks</code> are the legacy }
         . qq{Sun keystore formats. On Java 8+ the <code>.p12</code> above also loads directly as a keystore }
-        . qq{of type <code>PKCS12</code>.</div>\n};
+        . qq{of type <code>PKCS12</code>.</p>\n};
     print qq{</div>\n};
   }
 
+  print _discard_item();
   print $query->end_form;
   print qq{</div>\n};
   print ttl_countdown_html( conv_bundle_remaining($cv_token) );   # true time left, not a fresh 10:00
@@ -28937,6 +29778,7 @@ sub cert_signed_by_openssl
     my ( $suf, $data ) = @_;
     my ( $fh, $pn ) = File::Temp::tempfile(
         "decsig_XXXXXX", DIR => $dir, SUFFIX => $suf, UNLINK => 0 );
+    push @REQ_TMP, $pn;
     binmode $fh; print $fh $data; close $fh;
     chmod 0600, $pn;
     push @tmp, $pn;
@@ -28953,7 +29795,7 @@ sub cert_signed_by_openssl
     if    ( $rc == 0 && $out =~ /Verified\s+OK/i ) { $ok = 1; $why = undef; }
     elsif ( $said =~ /Verification\s+Failure/i )   { $why = undef; }            # checked: it does not verify
     elsif ( _exec_timed_out($rc) )                 { $why = $err; }
-    else  { my $e = _clean_err($err); $e =~ s/\s+/ /g; $why .= length $e ? ' (' . substr( $e, 0, 120 ) . ')' : ''; }
+    else  { my $e = _openssl_reason($err); $why .= length $e ? ' (' . substr( $e, 0, 120 ) . ')' : ''; }
   };
   unlink @tmp if @tmp;
   return ( $ok, $why );
@@ -30938,6 +31780,42 @@ sub ocsp_check
 }
 
 #------------------------------------------------------------------------------#
+# function name: _trust_issuer_der()                                           #
+#                                                                              #
+# The issuer of $child_der from the trust stores, or undef: the first          #
+# certificate of a usable store (trust_stores(): present, readable, not        #
+# writable by the web user) that is a CA and verifiably signed the child; a    #
+# self-signed one is preferred.                                                #
+#                                                                              #
+# find_issuer_der() looks at the input, the CA cache and the customer          #
+# directory. A root of a public store is in the cache only when the primer put #
+# it there (it does by default; --no-cache or a bundle installed by hand leave #
+# it out). The OCSP check needs that root to give openssl an anchor, so it     #
+# asks here when the cache has none.                                           #
+#------------------------------------------------------------------------------#
+sub _trust_issuer_der
+{
+  my ($child_der) = @_;
+  return undef unless defined $child_der && length $child_der && $HAVE_PK;
+  my $first;
+  for my $st ( trust_stores() )
+  {
+    my $ders = eval { trust_store_ders( $st->{path} ) };
+    next unless ref $ders eq 'ARRAY' && @$ders;
+    # the pool given is searched first; cache and customer directory, which
+    # find_issuer_candidates adds, were asked before and held nothing
+    for my $cand ( find_issuer_candidates( $child_der, $ders ) )
+    {
+      my $x = eval { Crypt::X509->new( cert => $cand ) };
+      next if !$x || $x->error;
+      return $cand if _self_signed($x);
+      $first //= $cand;
+    }
+  }
+  return $first;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _ocsp_do()                                                    #
 #                                                                              #
 # OCSP check for a certificate DER -> (status, detail)                         #
@@ -30975,6 +31853,7 @@ sub _ocsp_do
   return ( 'unknown', "OCSP responder blocked ($why)" ) unless $ok;
 
   my $issuer_der = find_issuer_der( $cert_der, $known );
+  $issuer_der = _trust_issuer_der($cert_der) unless defined $issuer_der;
   return ( 'unknown', 'issuer certificate not available' ) unless defined $issuer_der;
   my $issuer_pem = cert_pem_from_der($issuer_der);
 
@@ -30983,7 +31862,7 @@ sub _ocsp_do
   my @tmp;
   my $mk = sub {
     my ( $fh, $p ) = File::Temp::tempfile( 'ocsp_XXXXXXXX', DIR => $dir, SUFFIX => '.tmp', UNLINK => 0 );
-    binmode $fh; print $fh $_[0]; close $fh; push @tmp, $p; return $p;
+    binmode $fh; print $fh $_[0]; close $fh; push @tmp, $p; push @REQ_TMP, $p; return $p;
   };
   my ( $status, $detail );
   my $retried = 0;
@@ -31010,6 +31889,9 @@ sub _ocsp_do
         my $x = eval { Crypt::X509->new( cert => $cur ) };
         last if !$x || $x->error || _self_signed($x);
         my $up = find_issuer_der( $cur, $known );
+        # a root that is held in a trust store only (no primed cache entry):
+        # without it openssl finds no anchor and every answer reads UNKNOWN
+        $up = _trust_issuer_der($cur) unless defined $up;
         last unless defined $up && !$seen{ _fp($up) }++;
         push @chain, $up;
         $cur = $up;
@@ -31019,7 +31901,7 @@ sub _ocsp_do
 
     # Build the (nonce-less, idempotent) request once; reuse it for a retry.
     my ( $rfh, $reqp ) = File::Temp::tempfile( 'ocsp_XXXXXXXX', DIR => $dir, SUFFIX => '.ocsp', UNLINK => 0 );
-    close $rfh; push @tmp, $reqp;
+    close $rfh; push @tmp, $reqp; push @REQ_TMP, $reqp;
     my ( undef, undef, $rc1 ) =
         openssl_capture( [ 'ocsp', '-issuer', $ip, '-cert', $cp, '-reqout', $reqp, '-no_nonce' ] );
     die "could not build OCSP request\n" if $rc1 != 0;
@@ -31272,6 +32154,8 @@ sub _fmt_secs
 # logged once per worker and every page carries a banner (trust_unsafe_banner).
 our %TRUST_DIR_WARNED;                 # error-log line once per worker
 our %TRUST_UNSAFE;                     # request-scoped: kind of a refused store => 1
+our %REF_UNSAFE;                       # request-scoped: path of a reference file => 1 refused, 0 in order
+our %REF_FILE_WARNED;                  # error-log line once per worker
 
 #------------------------------------------------------------------------------#
 # function name: _web_writable()                                               #
@@ -31557,6 +32441,91 @@ our %CHROME_SCT_VER;                      # fp -> major version string, e.g. '15
 our $CHROME_SCT_LOADED = 0;
 
 #------------------------------------------------------------------------------#
+# function name: _ref_file_refused()                                           #
+#                                                                              #
+# May a reference file be read? These are the three lists the primer           #
+# downloads and the tool only reads: the CT log list, the Chrome distrust      #
+# list and the Mozilla TLS policy. They decide what a page says (which CT      #
+# log signed, from when Chrome distrusts a root, how a cipher suite            #
+# rates), so a copy that the web server user can write is not used, the        #
+# same rule as for a trust store (_trust_path_safe). $what names the list      #
+# for the error log, $path is the file. The file and its directory are         #
+# examined with _web_writable; a file that does not exist is simply not        #
+# primed and is not refused. Returns 1 when the file is refused. The           #
+# answer is kept for the request; the reason goes to the error log once        #
+# per worker.                                                                  #
+#------------------------------------------------------------------------------#
+sub _ref_file_refused
+{
+  my ( $what, $path ) = @_;
+  return 0 unless defined $path && length $path;
+  return $REF_UNSAFE{$path} if defined $REF_UNSAFE{$path};
+  my ( $bad, $why ) = ( '', '' );
+  if ( -e $path )
+  {
+    require File::Basename;
+    for my $c ( [ 'directory', File::Basename::dirname($path) ], [ 'file', $path ] )
+    {
+      my $r = _web_writable( $c->[1] ) or next;
+      ( $bad, $why ) = ( "$c->[0] $c->[1]", $r );
+      last;
+    }
+  }
+  if ( length $bad )
+  {
+    $what = 'reference file' unless defined $what && length $what;
+    warn "decode_cer: the $what is not used: $bad is $why. A reference file must not "
+       . "be writable by the web server user: make the file and its directory "
+       . "root-owned (directory 0755, file 0644); prime_trust.pl run as root does "
+       . "that for the files it writes.\n"
+        unless $REF_FILE_WARNED{"$bad:$why"}++;
+  }
+  return $REF_UNSAFE{$path} = length $bad ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: ref_file_problems()                                           #
+#                                                                              #
+# The reference files that exist, feed an enabled check and are refused        #
+# because the web server user can write them (_ref_file_refused). Each         #
+# entry is { key, label, feature, path }; key is the row key of                #
+# _primed_data_status. Only ownership and mode are looked at, so every         #
+# page can afford it.                                                          #
+#------------------------------------------------------------------------------#
+sub ref_file_problems
+{
+  my @defs = (
+    { key => 'ct_logs', label => 'CT log list', feature => 'SCT verification',
+      path => _ct_log_file(), needed => $VERIFY_SCT },
+    { key => 'chrome_distrust', label => 'Chrome distrust list', feature => 'Chrome distrust dates',
+      path => _chrome_distrust_file(), needed => 1 },
+    { key => 'mozilla_tls', label => 'Mozilla TLS policy', feature => 'cipher rating',
+      path => _cipher_policy_path(), needed => $RATE_CIPHERS },
+  );
+  return grep { $_->{needed} && _ref_file_refused( $_->{label}, $_->{path} ) } @defs;
+}
+
+#------------------------------------------------------------------------------#
+# function name: ref_unsafe_banner()                                           #
+#                                                                              #
+# The red banner that every page carries while a reference file is             #
+# refused (ref_file_problems), naming each file and the check it feeds,        #
+# or '' when all are in order.                                                 #
+#------------------------------------------------------------------------------#
+sub ref_unsafe_banner
+{
+  my @r = ref_file_problems() or return '';
+  my @n = map { ( my $b = $_->{path} ) =~ s{.*/}{};
+                '<code>' . esc($b) . '</code> (' . esc( $_->{feature} ) . ')' } @r;
+  my $list = @n > 1 ? join( ', ', @n[ 0 .. $#n - 1 ] ) . ' and ' . $n[-1] : $n[0];
+  return page_banner( 'error',
+      '&#9888; Reference file' . ( @n > 1 ? 's ' : ' ' ) . $list . ( @n > 1 ? ' are' : ' is' )
+    . ' WEB server writable! ' . ( @n > 1 ? 'They are' : 'It is' )
+    . ' not used until ' . ( @n > 1 ? 'each file and its directory belong' : 'the file and its directory belong' )
+    . ' to root and the web server user cannot write them.' );
+}
+
+#------------------------------------------------------------------------------#
 # function name: _chrome_distrust_file()                                       #
 #                                                                              #
 # Path of the primed Chrome distrust list: $CHROME_DISTRUST, else              #
@@ -31573,13 +32542,21 @@ sub _chrome_distrust_file
 # function name: load_chrome_distrust()                                        #
 #                                                                              #
 # Load the primed Chrome distrust list (per-anchor SCTNotAfter dates and full  #
-# distrusts) once per process.                                                 #
+# distrusts) once per process. A file the web server user can write is not     #
+# read (_ref_file_refused); the built-in dates then apply.                     #
 #------------------------------------------------------------------------------#
 sub load_chrome_distrust
 {
+  my $f = _chrome_distrust_file();
+  if ( _ref_file_refused( 'Chrome distrust list', $f ) )
+  {
+    # the built-in dates apply; a copy read earlier is dropped as well
+    %CHROME_SCT_NA = (); %CHROME_SCT_VER = ();
+    $CHROME_SCT_LOADED = 0;              # looked at again once the file is in order
+    return;
+  }
   return if $CHROME_SCT_LOADED;          # once per mod_perl process
   $CHROME_SCT_LOADED = 1;
-  my $f = _chrome_distrust_file();
   return unless length $f && -r $f;
   open my $fh, '<', $f or return;
   while ( my $line = <$fh> )
@@ -32953,6 +33930,18 @@ sub _combined_verdict_model
   {
     push @dims, [ 'Certificate', 1, 'has security warnings (see below)' ];
   }
+  # The two policy cautions of the trust panel, for a publicly anchored leaf: a
+  # validity period above the maximum of its issue date, and serverAuth with
+  # clientAuth on a leaf issued on or after $CLIENTAUTH_SUNSET (not before: until
+  # then the certificate is in order and the panel only looks ahead).
+  if ( defined $v->{policy_validity} )
+  {
+    push @dims, [ 'Validity period', 1, $v->{policy_validity} ];
+  }
+  if ( $v->{policy_eku} )
+  {
+    push @dims, [ 'EKU', 1, 'serverAuth with clientAuth (see below)' ];
+  }
 
   return undef unless @dims;
 
@@ -33336,9 +34325,15 @@ sub trust_section
         if ($pub)
         {
           my ( $cap, $win ) = validity_cap_for($nb);
-          $notes .= qq{<div class="conv-caution">&#9888; }
-                  . esc( _validity_msg( $span, $cap, $win ) ) . qq{.</div>}
-              if defined $cap && $span > $cap;
+          if ( defined $cap && $span > $cap )
+          {
+            $notes .= qq{<div class="conv-caution">&#9888; }
+                    . esc( _validity_msg( $span, $cap, $win ) ) . qq{.</div>};
+            # a caution on the page: the Overall assessment must not read
+            # "all checks passed" above it. The cap is the one of the issue date.
+            $REQ_LEAF_VERDICTS{ _fp( $leaf->{der} ) }{policy_validity} =
+                "above the $cap-day maximum for its issue date";
+          }
         }
         elsif ($cust)
         {
@@ -33366,7 +34361,14 @@ sub trust_section
         if ( $eset && $eset->{'1.3.6.1.5.5.7.3.1'} && $eset->{'1.3.6.1.5.5.7.3.2'} )
         {
           my $after = ( defined $nb && _ymd($nb) ge $CLIENTAUTH_SUNSET ) ? 1 : 0;
-          $notes .= qq{<div class="conv-caution">&#9888; } . esc(
+          # The rule starts with the issue date $CLIENTAUTH_SUNSET. A leaf issued
+          # from that day on breaks it: a caution, and it counts in the Overall
+          # assessment. A leaf issued before is in order as it is; the note only
+          # looks ahead to its next reissue, so it is shown as information and
+          # the assessment stays as it is.
+          $REQ_LEAF_VERDICTS{ _fp( $leaf->{der} ) }{policy_eku} = 1 if $after;
+          $notes .= ( $after ? qq{<div class="conv-caution">&#9888; }
+                             : qq{<div class="rev-detail eku-outlook">&#9432; } ) . esc(
               $after
               ? "Dual-use EKU: this certificate asserts both serverAuth and clientAuth and "
               . "was issued on or after $CLIENTAUTH_SUNSET. The Chrome Root Program (CA/Browser "
@@ -33509,6 +34511,7 @@ sub trust_section
 # replaced or removed anchor would stay "trusted" until Apache reloaded.
 %TRUST_DER_CACHE = ();
 %TRUST_UNSAFE    = ();   # refused trust stores are looked up again for every request
+%REF_UNSAFE      = ();   # so are refused reference files
 %CERT_SIGNED_MEMO = ();   # F4 signature-verification memo (bounded per request)
 %CERT_SIG_WHY = (); %CRL_WHY = (); %AIA_WHY = ();   # reasons of this request only
 %REQ_SUBJ_SKI = ();       # L4 per-request subject/SKI decode cache
@@ -33531,6 +34534,7 @@ if ( my $cgierr = $query->cgi_error )
   exit 0;
 }
 
+if ( handle_discard($query) ) { %CRL_MEM = (); exit 0; }
 if ( handle_download($query) ) { %CRL_MEM = (); exit 0; }
 if ( viewer_pem_download($query) ) { %CRL_MEM = (); exit 0; }
 if ( crl_csv_download($query) ) { %CRL_MEM = (); exit 0; }
@@ -34179,6 +35183,20 @@ elsif ( defined $cert_in && length $cert_in )
           . qq{<strong>JWK / JWKS</strong> (JSON Web Key). Use the }
           . qq{<a href="} . _tool_url('jwk') . qq{">JWK / JWKS viewer</a> tile to }
           . qq{inspect it &ndash; this box decodes PEM/DER X.509 objects.</div>\n};
+    }
+    elsif ( $REQ_TOOL eq 'cisco' )
+    {
+      # the Cisco tile: the input is a device configuration, and the PEM
+      # message below would say nothing about what was looked for
+      print qq{<div class="login-notice">No certificate found in this Cisco }
+          . qq{configuration. The tool looks for the hex blocks under }
+          . qq{<code>crypto pki certificate chain &lt;name&gt;</code> (ASA and }
+          . qq{older IOS: <code>crypto ca certificate chain</code>), each between a }
+          . qq{<code>certificate &hellip;</code> line and <code>quit</code>. A }
+          . qq{configuration shown without them (for example by }
+          . qq{<code>show running-config brief</code>) holds no certificate; }
+          . qq{<code>show running-config</code> or <code>more system:running-config</code> }
+          . qq{prints them.</div>\n};
     }
     else
     {

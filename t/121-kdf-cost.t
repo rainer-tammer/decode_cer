@@ -212,8 +212,11 @@ SKIP: {
 }
 like( $src, qr/sub decode_key\b[\s\S]{0,1800}?_kdf_cost_problem\( \$pem, 'private key' \)[\s\S]{0,200}?_kdf_refusal_html\( \$why, "Private key \#\$n was not opened\." \)[\s\S]{0,200}?for my \$c \(\@try\)/,
       'decode_key: the check stands before the key classes and its message is shown' );
-like( $src, qr/sub _ssh_load_any\b[\s\S]{0,1400}?_kdf_cost_problem\( \$data, 'private key' \) \) \) \{ die "\$why\\n"; \}\s+for my \$cls/,
+like( $src, qr/sub _ssh_load_any\b[\s\S]{0,2600}?_kdf_cost_problem\( \$data, 'private key' \) \) \) \{ die "\$why\\n"; \}\s+for my \$cls/,
       '_ssh_load_any (SSH key tools): the check stands before the key classes' );
+# an encrypted OpenSSH key states bcrypt rounds; its reader has the limit of its own
+like( $src, qr/sub _ssh_openssh_v1_decrypt\b[\s\S]{0,2600}?\$rounds > \$KDF_MAX_BCRYPT[\s\S]{0,900}?bcrypt_pbkdf\(/,
+      '_ssh_openssh_v1_decrypt: the round limit stands before the key derivation' );
 like( $src, qr/sub decode_pfx\b[\s\S]{0,900}?_kdf_cost_problem\( \$der, 'PKCS#12', 1 \)[\s\S]{0,450}?if \( \$HAVE_OPENSSL \)/,
       'decode_pfx: the check stands before both PKCS#12 readers' );
 like( $src, qr/sub pfx_components\b[\s\S]{0,500}?return undef if _kdf_cost_problem\( \$der, 'PKCS#12', 1 \);/,
@@ -349,7 +352,7 @@ SKIP: {
         delete $ENV{DECODE_CER_BASE_CFG};
         my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
         my $t   = Time::HiRes::time();
-        my $out = `$^X $inc \Q$script\E < \Q$d\E/req.body 2>/dev/null`;
+        my $out = main::tool_out( qq{$^X $inc \Q$script\E < \Q$d\E/req.body}, $d );
         return ( $out, Time::HiRes::time() - $t );
     };
     my $huge = pem( 'ENCRYPTED PRIVATE KEY', epki( pbkdf2( INT(2147483647) ) ) );

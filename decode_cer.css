@@ -95,11 +95,17 @@ code,.mono{font-family:var(--font-mono);}
 .conv-row{display:flex;flex-wrap:wrap;align-items:center;gap:0.5em;margin:0.5em 0;}
 .conv-row .pw-input{width:16em;min-width:0;max-width:100%;box-sizing:border-box;}
 .conv-row .conv-alias{width:24em;}   /* alias field 50% wider than the password */
+/* a text note inside a download panel: running text, so not a conv-row */
+.conv-note{margin:0.6em 0;line-height:1.45;}
 /* vertical export rows: fixed-width button + description to the right */
 .conv-item{display:flex;align-items:center;gap:0.9em;margin:0.4em 0;}
 .conv-btn{min-width:16em;text-align:center;flex:0 0 auto;}
 .conv-desc{color:var(--color-muted);font-size:0.9em;}
 .conv-desc code{font-size:0.95em;}
+/* "Discard now": the last row of a download panel, set off from the downloads */
+.conv-discard{margin-top:0.9em;padding-top:0.7em;border-top:1px solid var(--color-border,#ccc);}
+/* a one-button POST form that sits in a row like a link button */
+form.inline-post{display:inline;margin:0;padding:0;}
 .pw-sm{min-width:11em;margin-left:0.3em;}
 @media(max-width:640px){.conv-item{flex-wrap:wrap;}.conv-btn{min-width:0;width:100%;}}
 /* SSH Key-tools: sub-section heading and the inline public-key block */

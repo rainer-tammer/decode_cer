@@ -1,4 +1,4 @@
-decode_cer version 1.4.10
+decode_cer version 1.4.11
 
 test-cert – sample files for trying the tools
 =============================================
@@ -21,8 +21,12 @@ Paste or upload a file into Decode PEM / DER.
 
   File: leaf.pem
   Shows: Leaf certificate www.acme.com, issued by the test CA, valid until
-	 2028-01-29. Shows one expected warning: its 397 days exceed the CA/B
-	 Forum maximum for certificates issued after 2026-03-15
+	 2028-01-29. Without trust stores (a fresh installation before the first
+	 primer run) it shows one expected warning: its 397 days exceed the CA/B
+	 Forum maximum for certificates issued after 2026-03-15. With trust
+	 stores the test CA is found in none of them, so the certificate counts
+	 as internal and the page says that the validity-period check was
+	 skipped
 
   File: ca.pem
   Shows: The test CA Acme Test Root CA (self-signed, valid until 2036)
@@ -91,7 +95,9 @@ jwt/ – JWT / JWS
   File: valid-es256.jwt, valid-rs256.jwt, valid-eddsa.jwt
   Paste into Token: the token
   Key field: jwks.json
-  Result: VALID (key picked by kid), expires 2036-12-28
+  Result: VALID (key picked by kid), expires 2036-12-28; a "Long-lived token"
+	  note as well (the tokens are valid for ten years, so that the samples
+	  stay usable)
 
   File: several.txt
   Paste into Token: four tokens at once

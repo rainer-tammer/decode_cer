@@ -1,13 +1,13 @@
 # decode_cer — Feature Overview
 
-**decode_cer** (the *Certificate Toolbox*) is a self-hosted, web-based X.509
-toolbox written in Perl (CGI or mod_perl). It decodes and validates certificates,
-keys, CSRs, CRLs, PKCS#12/PFX and Java keystores, inspects live TLS servers,
-reads JSON Web Keys, and converts between formats — all server-side, with no
-client-side crypto. Core decoding and trust checks run fully offline; the only
-outbound traffic is the opt-in revocation (OCSP/CRL), AIA and live-server checks
-and trust-store priming, each off by default and SSRF-guarded. It runs natively on
-AIX and Linux, or as a Podman container.
+**decode_cer** (the *Certificate Toolbox*) is a self-hosted, server-side
+inspection toolbox for X.509 certificates, keystores (PKCS#12, JKS/JCEKS), JOSE
+(JWK/JWT), OpenPGP public keys, SSH keys/certificates, and live TLS/SSH
+handshakes. It works offline by default and needs no Java, no `gpg` and no
+client-side crypto. The only outbound traffic is the opt-in revocation
+(OCSP/CRL), AIA, live-server and SSH checks and the refresh of the reference
+data, each off by default and SSRF-guarded. It is written in Perl (CGI or
+mod_perl) and runs natively on AIX and Linux, or as a Podman container.
 
 > **Scope.** decode_cer is an *inspection* toolbox — not a certificate authority
 > and not a browser. Its trust verdict is **store membership + a signature-verified
@@ -18,7 +18,7 @@ AIX and Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.10**.
+> the package. Reflects **v1.4.11**.
 
 ---
 
@@ -180,7 +180,12 @@ container), plus licence.
   RFC 7633 must-staple with no reachable status, is a caution. A handshake-stapled
   OCSP response is not a verified source (see *Live-server check*): it can lower
   the verdict, never raise it. A root distrusted by every store that knows it
-  reads NOT VALID.
+  reads NOT VALID. The cautions of the panels count too, so the row is never
+  greener than what stands below it: security warnings, a caution of the path
+  validation, and for a publicly anchored leaf a validity period above the
+  maximum of its issue date and the dual-use EKU. The dual-use EKU counts for a
+  leaf issued on or after 2027-03-15; before that date it is shown as
+  information.
 - **Certificate hygiene warnings** — display-only cautions in the **Security
   warnings** row (page and PDF). For a TLS-server leaf: a KeyUsage that cannot
   serve TLS, `dataEncipherment` without `keyEncipherment`, `nonRepudiation`, and
@@ -307,7 +312,14 @@ container), plus licence.
   **`PRIME_CRL_URLS`** list; each index's lifetime is capped at the CRL's own
   `nextUpdate` (a still-fresh index is skipped next run; `--force-crl` overrides).
   Because the primer builds the serial index, it even warms CRLs the request path
-  would otherwise skip as oversized.
+  would otherwise skip as oversized. Addresses from the cache and the manifest
+  are never fetched from a loopback, link-local or reserved address, redirects
+  included. Internal addresses are not limited unless `LOCAL_NETWORK` is set;
+  then the list counts, and the CRL of a CA in a trust store (an internal CA
+  in the customer store) is fetched all the same. When a proxy does not
+  deliver the CRL of an internal host, that host is asked directly. A CRL is
+  verified with the CAs of the trust stores, the customer store included. A
+  refused address is listed with its reason.
 - **OCSP check** (opt-in) — each non-root certificate queried live from its
   responder; the response signature is verified with `openssl` against the issuer's
   **full chain to a trusted root** (so a shared/delegated responder that chains
@@ -525,8 +537,8 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   proxy* reaches a split-horizon `LOCAL_NETWORK` host via the proxy, *Force direct*
   is the old bypass (the legacy `p_no_proxy=1` still maps to it).
 - **SSRF-guarded** — loopback, link-local and multicast always refused; private
-  ranges refused unless covered by `LOCAL_NETWORK`; the vetted IP is pinned against
-  DNS rebinding.
+  ranges, and internal ranges named in `PRIVATE_NETWORK`, refused unless covered
+  by `LOCAL_NETWORK`; the vetted IP is pinned against DNS rebinding.
 - Read-only: no private keys are involved.
 
 ---
@@ -548,7 +560,8 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
 - **Embedded certificates** carried in a `SignedData` are extracted and decoded in
   full through the normal per-certificate view. The set is read from the message
   structure, so it is listed for signers named by issuer and serial and for
-  signers named by subject key identifier (`SignedData` version 3) alike.
+  signers named by subject key identifier (`SignedData` version 3) alike. At most
+  `MAX_BLOCKS` (64) are decoded; a warning names the rest.
 - **Signed content** — when a `SignedData` has **attached** content, the payload is
   extracted (straight from the DER, so it works even with no embedded signer cert)
   and inspected: detected type (HTML / XML / JSON / PEM / **.eml** / plain text, or
@@ -576,14 +589,17 @@ Three boxes: **Decode key**, **Generate a new key**, **Convert an existing key**
 - **Key types** — RSA (2048 / 3072 / 4096), DSA (`ssh-dss`, 1024 bit), ECDSA
   (nistp256 / nistp384 / nistp521), Ed25519 and Ed448.
 - **Formats** — OpenSSH public lines, RFC 4716 / SSH2 public keys,
-  `openssh-key-v1`, PEM (PKCS#8 / PKCS#1 / SEC1) and PuTTY `.ppk` version 2 and 3.
+  `openssh-key-v1` (plain or passphrase-protected: bcrypt with AES in CTR or
+  CBC mode), PEM (PKCS#8 / PKCS#1 / SEC1) and PuTTY `.ppk` version 2 and 3.
 - **Decode** — inspects a public or private key, uploaded or pasted: format, key
   type, size, comment, whether the private half is present, encryption cipher
   and key derivation, the PuTTY **Private-MAC** verdict, **SHA256 and MD5
   fingerprints** and the `authorized_keys` line (one click to copy). The public
   parameters come from the cleartext public part, so an encrypted key is
-  inspected without its passphrase. Several pasted public keys are each decoded
-  into their own box.
+  inspected without its passphrase. With the passphrase an encrypted OpenSSH key
+  is opened: the private half and the comment are read, and the page says
+  whether the passphrase was missing or wrong. Several pasted public keys are
+  each decoded into their own box.
 - **Key-strength rating** — good / legacy / weak with the symmetric-equivalent
   security bits (NIST SP 800-57); an RSA key carries a note about the deprecated
   SHA-1 `ssh-rsa` signature algorithm.
@@ -595,17 +611,21 @@ Three boxes: **Decode key**, **Generate a new key**, **Convert an existing key**
 - **Generate** — default type **RSA 4096**, with a dated key-type advisory and
   the options that depend on the type (RSA size, ECDSA curve, Ed25519 / Ed448).
   Output: OpenSSH private and public key and a PuTTY `.ppk` (v3 by default, v2
-  selectable), with an optional passphrase. Legacy or OpenSSH-unsupported types
-  (DSA, Ed448) carry a warning.
+  selectable), with an optional passphrase. A passphrase-protected OpenSSH key
+  is written in the format of `ssh-keygen` (`openssh-key-v1`, aes256-ctr,
+  bcrypt). Legacy or OpenSSH-unsupported types (DSA, Ed448) carry a warning.
 - **Convert** — a `.ppk` (v2 / v3) or an OpenSSH / PEM private key into the other
   format. The output passphrase may differ from the input, so the same flow sets,
-  changes or removes a passphrase. A decoded private key can be handed straight to
-  the converter (*Convert this key*).
+  changes or removes a passphrase. A passphrase-protected OpenSSH key is read
+  with its passphrase and keeps its comment. A decoded private key can be handed
+  straight to the converter (*Convert this key*).
 - **Key handling** — generated and converted keys are held server-side only as
   ciphertext in a token bundle, streamed with `Cache-Control: no-store` and
-  discarded after `CONV_BUNDLE_TTL`; the page shows the remaining time.
+  discarded after `CONV_BUNDLE_TTL`; the page shows the remaining time, and
+  **Discard now** deletes the server copy at once.
 - **PPK v3 encryption** uses `Crypt::Argon2`; without that module an encrypted v3
-  request is written as an encrypted v2 file.
+  request is written as an encrypted v2 file. Encrypted OpenSSH keys use the
+  bcrypt key derivation of CryptX 0.088 or later.
 
 ---
 
@@ -700,7 +720,8 @@ nothing is stored.)*
 ## Conversion & download
 
 *(Opt-in "Allow conversion" checkbox, HTTPS only. Key material is streamed only to
-the requester, never stored.)*
+the requester; until then it waits on the server as an encrypted bundle that
+expires after `CONV_BUNDLE_TTL`.)*
 
 - **PEM / DER** — certificate, private key (traditional or PKCS#8), encrypted
   PKCS#8, and the full chain as PKCS#7 `.p7b`.
@@ -713,6 +734,10 @@ the requester, never stored.)*
 - **EC private keys** are written with the named curve in every download, the
   form Java, Windows and OpenSSL all read.
 - A red warning is shown whenever no root is present.
+- **Discard now** on every panel that offers a private key (key conversion, the
+  key of a generated CSR, SSH key files, a decoded SSH key that waits for
+  *Convert*): deletes the server copy at once instead of waiting for it to
+  expire. Works without JavaScript.
 - **PDF report** *(opt-in "Generate PDF report"; needs `PDF::API2`)* — the whole
   result as one PDF, on the **decode**, **PFX**, **JKS** and **live-server** pages:
   every certificate in the chain in full, the certification path, the trust table,
@@ -787,16 +812,24 @@ behind your network ACL.)*
 - Pure-Perl trust validation (no shelling out to `openssl verify`).
 - Nothing secret in a URL: keys, passphrases and the tokens of downloads and PDF
   reports travel in the body of a POST, so they reach neither the access log
-  nor the browser history.
+  nor the browser history. A token for key material is accepted from a POST
+  only; in a GET it is ignored.
+- Temp files of a request are removed when the request ends, also when it ends
+  in an error; download data waits as encrypted JSON text, and reading it back
+  yields plain strings only.
 - SSRF guard and IP-pinning on all outbound fetches, `http` and `https`: on the
   direct route the connection goes to the address that was checked.
 - Actions that connect out or write state (lookups, live server check, SSH cipher
   test, CSR e-mail, CA cache update) run only for a **same-origin form POST**.
 - **Time limit** for every `openssl` process (`EXEC_TIMEOUT`, 30 s by
   default) and **cost limits** for password-protected key files: the iterations,
-  memory and passes a file asks for are checked before a key is derived. A
+  rounds, memory and passes a file asks for are checked before a key is derived. A
   file above a limit gets a full explanation: what happened, what the number
   means, what common tools write, and the command that rewrites the file.
+- **The primer trusts nothing in the directories of the web user:** it runs as
+  root, opens only regular files there (no link, no pipe), never reads the
+  Storable CRL index as root, and fetches a CRL address that came from an
+  upload only through the address guard.
 - **Failures are named:** a lookup that fails says which host and why (name
   not resolved, refused, timed out, HTTP status, proxy, time budget), and a
   check that could not run is shown as "not checked: reason", never as a
@@ -815,7 +848,9 @@ behind your network ACL.)*
   counts as "not revoked".
 - A trust store is used only when the web server user **cannot write** it
   (directory and files, public and enterprise). A writable store is left out of
-  trust verification and every page shows a banner that names it.
+  trust verification and every page shows a banner that names it. The same
+  rule holds for the reference files: the CT log list, the Chrome distrust list
+  and the Mozilla TLS policy.
 - No authentication by design and nothing stored server-side beyond cached public
   intermediates/roots — intended to run behind your network ACL / reverse proxy.
 

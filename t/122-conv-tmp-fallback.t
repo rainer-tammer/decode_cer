@@ -37,7 +37,7 @@ plan skip_all => 'the system temp directory cannot be redirected with TMPDIR her
 main::load_decls( 'sub conv_tmp_dir', 'sub conv_tmp_banner', 'sub page_banner', 'sub esc' );
 our ( $CONV_TMP, $CONV_TMP_RANDOM, $CONV_TMP_PROBLEM, %CONV_TMP_WARNED );
 my @warned;
-$SIG{__WARN__} = sub { my $m = shift; if ( $m =~ /^decode_cer: CONV_TMP / ) { push @warned, $m; return; } warn $m; };
+$SIG{__WARN__} = sub { my $m = shift; if ( $m =~ /^decode_cer: CONV_TMP / ) { push @warned, $m; return; } main::pass_warning($m); };
 my $FALLBACK = "$d/systmp/decode_cer-$>";
 sub mode  { return sprintf '%04o', ( stat shift )[2] & 07777 }
 sub owner { return ( stat shift )[4] }
@@ -143,7 +143,9 @@ SKIP: {
             HTTPS => 'on', DECODE_CER_CFG => "$d/t.cfg" );
         delete $ENV{DECODE_CER_BASE_CFG};
         my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
-        return scalar `$^X $inc \Q$script\E < \Q$d\E/req.body 2>\Q$d\E/stderr`;
+        my $page = `$^X $inc \Q$script\E < \Q$d\E/req.body 2>\Q$d\E/stderr`;
+        main::check_tool_stderr("$d/stderr");
+        return $page;
     };
     my $h = $run->("$d/file/sub");
     like( $h, qr{</html>\s*\z}, 'unusable CONV_TMP: the page is complete' );

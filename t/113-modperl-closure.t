@@ -15,6 +15,7 @@
 use strict;
 use warnings;
 use Test::More;
+require "$FindBin::Bin/testlib.pl";    # an "uninitialized value" warning fails this file
 use FindBin ();
 
 my $file = "$FindBin::Bin/../decode_cer.mpl";

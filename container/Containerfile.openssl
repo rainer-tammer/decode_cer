@@ -11,7 +11,7 @@
 ARG BASE_IMAGE=registry.access.redhat.com/ubi9/ubi:latest
 FROM ${BASE_IMAGE}
 
-ARG OPENSSL_VERSION=3.5.9
+ARG OPENSSL_VERSION=3.5.10
 
 # Just the toolchain needed to build OpenSSL (the main image keeps its own).
 RUN dnf -y --setopt=install_weak_deps=0 install \

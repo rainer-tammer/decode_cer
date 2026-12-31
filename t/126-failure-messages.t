@@ -27,7 +27,7 @@ plan skip_all => 'no /bin/sh to stand in for a failing program' unless -x '/bin/
 
 main::load_decls(
     '$EXEC_TIMEOUT', '$HAVE_HIRES', 'sub _now', 'sub _exec_limit', 'sub _exec_timed_out',
-    'sub openssl_exec', 'sub openssl_capture', 'sub conv_tmp_dir', 'sub _clean_err',
+    'sub openssl_exec', 'sub openssl_capture', 'sub conv_tmp_dir', 'sub _clean_err', 'sub _openssl_reason',
     'sub _conn_failed', 'sub _fetch_fail_reason', 'sub crl_status', 'sub _crl_verify',
     'sub cert_signed_by_openssl', 'sub _dh_safe_prime_check', 'sub _cms_embedded_certs', 'sub _cms_cert_ders',
     'sub _tlv', 'sub _der_oid',

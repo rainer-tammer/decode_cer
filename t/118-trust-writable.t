@@ -60,6 +60,7 @@ sub run
     delete @ENV{qw(CONTENT_TYPE CONTENT_LENGTH)} unless $fields;
     my $inc = join ' ', map { '-I' . quotemeta($_) } @INC;
     my $out = `$^X $inc \Q$script\E < \Q$d\E/req.body 2>\Q$d\E/stderr`;
+    main::check_tool_stderr("$d/stderr");
     $out =~ s/^.*?\r?\n\r?\n//s;
     return $out;
 }

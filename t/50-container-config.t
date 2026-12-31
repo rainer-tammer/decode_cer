@@ -5,6 +5,7 @@
 use strict;
 use warnings;
 use Test::More;
+require "$FindBin::Bin/testlib.pl";    # an "uninitialized value" warning fails this file
 use FindBin ();
 
 my $dir = "$FindBin::Bin/..";
@@ -330,6 +331,22 @@ SKIP: {
         like( $env, qr/^DECODE_CER_RWPROBE=0$/m,
               'the probe master switch ships at 0 (off) in the env file' );
     }
+}
+
+#--- every way to run the primer sees the customer store --------------------------
+# CRL priming verifies the CRL of an internal CA with the certificate in the
+# customer store. The host-timer unit is a container of its own and needs the
+# mount as the web container has it. (The in-container schedule and
+# "decode_cer-ctl.sh prime" run inside the web container.)
+{
+    my $target = '/etc/decode_cer/customer-trusted-ca.d';
+    for my $u (qw(decode_cer.container decode_cer-prime.container))
+    {
+        my $c = slurp("$dir/container/$u");
+        like( $c, qr{^Volume=\Q$target\E:\Q$target\E:ro,[zZ]$}m, "$u mounts the customer store, read-only" );
+    }
+    my $p = slurp("$dir/container/decode_cer-prime.container");
+    like( $p, qr{:\Q$target\E:ro,z$}m, '... the prime unit with the shared label (z), so the web container keeps its access' );
 }
 
 done_testing();

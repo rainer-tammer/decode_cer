@@ -48,26 +48,31 @@ def prime_option():
         Sequence(Terminal('--proxy-exclude'), NonTerminal('LIST')),
         Sequence(Terminal('--only'),          NonTerminal('LIST')),
         Sequence(Terminal('--owner'),         NonTerminal('USER')),
+        Sequence(Terminal('--openssl'),       NonTerminal('PATH')),
+        Sequence(Terminal('--timeout'),       NonTerminal('SEC')),
         Sequence(Terminal('--url'),           NonTerminal('name=URL')),
         Sequence(Terminal('--file'),          NonTerminal('name=PATH')),
         Terminal('--no-cache'),
         Terminal('--no-distrust'),
         Terminal('--no-ct'),
         Terminal('--no-ciphers'),
+        Terminal('--crl'),
+        Terminal('--no-crl'),
         Terminal('--force-crl'),
         Terminal('--ct-refresh-key'),
         Sequence(Terminal('--email'), Optional(NonTerminal('email settings'), skip=True)))
 
 DIAGRAMS = {
     # the invocation: exactly one of --run / --dry-run is required, then any
-    # number of options; or --help on its own.
+    # number of options; or --help or --version on its own.
     'prime-trust': Diagram(
         Terminal('prime_trust.pl'),
         Choice(0,
             Sequence(
                 Choice(0, Terminal('--run'), Terminal('--dry-run')),
                 ZeroOrMore(prime_option())),
-            Terminal('--help'))),
+            Terminal('--help'),
+            Terminal('--version'))),
 
     # the --email value: a bare --email takes everything from the config;
     # otherwise a comma-separated list of key=value settings.

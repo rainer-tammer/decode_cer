@@ -20,7 +20,10 @@
 #          httpd) after editing this file. Under plain CGI each request re-reads
 #          it, so no reload is needed there.
 #
-# Every key is shown with its built-in default; uncomment to override.
+# Every key is shown commented out with its built-in default; uncomment to
+# override. Lines under a note "(example; default: ...)" are the exception:
+# the built-in value is the one the note names (empty: the feature is off,
+# or a derived path is used) and the value only shows the form.
 
 # --- external tools -------------------------------------------------------
 #OPENSSL_BIN  = /usr/bin/openssl   # the openssl command (alias: OPENSSL). Used for
@@ -40,6 +43,7 @@
 # binary is 3.x, so a 1.0.2 CLI is never handed a 3.x openssl.cnf. Leave them
 # empty to let a 3.x binary use its burned-in OPENSSLDIR/MODULESDIR.
 # IMPORTANT: pair them with a 3.x OPENSSL_BIN; do not set them for a 1.0.2 one.
+# (two examples; default: empty)
 #OPENSSL_CONF    = /usr/local/openssl/ssl/openssl.cnf
 #OPENSSL_MODULES = /usr/local/openssl/lib/ossl-modules
 #OPENSSL_VER     =              # '' (default) = auto-detect; set ('1'/'3'/'3.5.9')
@@ -52,8 +56,9 @@
 # --- limits / input -------------------------------------------------------
 #MAX_POST     = 4194304        # max request body in bytes (4 MiB)
 #MAX_BLOCKS   = 64             # max PEM blocks per request (0 = unlimited); also
-                               # the SSH keys / SSH certificates and the x5c
-                               # certificates of a JWT decoded per request
+                               # the SSH keys / SSH certificates, the x5c
+                               # certificates of a JWT and the embedded
+                               # certificates of a CMS message decoded per request
 
 # --- HTTPS detection ------------------------------------------------------
 # 0 = trust only $query->https (this server terminates TLS).
@@ -104,6 +109,7 @@
 # online certificate check. The proxy is applied iff ENABLE_PROXY is true AND
 # PROXY is a non-empty URL, so leaving PROXY empty means "direct".
 #ENABLE_PROXY  = 1             # master switch; 0 disables a configured proxy
+# (example; default: empty)
 #PROXY         = http://proxy.acme.com:3128     # '' (default) = no proxy
 #PROXY_USER    =               # set only if the proxy needs authentication
 #PROXY_PASSWD  =               # keep this file 0640 root:<web-group> if set
@@ -111,11 +117,21 @@
 # LOCAL_NETWORK: the internal hosts/subnets. Two effects, and it reads the same
 # whether or not a proxy is configured:
 #   1. targets listed here are reached DIRECTLY, never via the proxy;
-#   2. they are the ONLY private (RFC1918/CGNAT/ULA) addresses the tool will
+#   2. they are the ONLY private (RFC1918/CGNAT/ULA) addresses the web tool will
 #      connect to directly - any other private target is refused (SSRF guard).
+# The nightly CRL priming needs no list; it has a rule of its own (see below).
 # Entries: hostname globs (*.acme.com), single IPs, CIDR subnets. Loopback /
 # link-local / multicast are ALWAYS refused, even if listed.
+# (example; default: empty)
 #LOCAL_NETWORK = *.acme.com, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+#
+# PRIVATE_NETWORK: leave it unset unless you want to limit access; unset
+# limits nothing. Set it for a network that uses public address space inside:
+# further INTERNAL ranges that are not private by the standards. The SSRF
+# guard then treats them like 10.0.0.0/8: refused unless LOCAL_NETWORK covers
+# the target. Single IPs or CIDRs, comma/semicolon separated.
+# (example; default: empty)
+#PRIVATE_NETWORK = 198.51.100.0/24, 2001:db8:100::/48
 
 # --- revocation: CRL/OCSP fetching ----------------------------------------
 # CRL/OCSP lookups follow the proxy settings above automatically (local
@@ -128,11 +144,22 @@
 # CRL priming (optional): when CRL_URL_MANIFEST is set to a web-user-writable
 # path, each decode appends the CRL distribution-point URLs seen on submitted
 # certificates to it, so the nightly priming script can pre-fetch and index those
-# (big issuing-CA) CRLs. Empty = off. See prime_trust.pl --crl.
+# (big issuing-CA) CRLs. Empty = off. See prime_trust.pl --crl. A CRL is
+# verified with the CAs of the trust stores, CUSTOMER_TRUSTED_CA_DIR included.
+# (example; default: empty)
 #CRL_URL_MANIFEST = /www/certcache/spool/crl-urls.manifest
 #
 # The keys below are read by prime_trust.pl (not the web tool) to pre-warm the
 # CRL cache on the nightly run; they are listed here so one config drives both.
+# An address from the CA cache or the manifest is never fetched from a
+# loopback, link-local or reserved address. Internal (private) addresses are
+# not limited while LOCAL_NETWORK is empty: no list of internal networks is
+# needed. When the proxy does not deliver the CRL of an internal host, the
+# host is asked directly. With LOCAL_NETWORK set, an internal host must be covered by it, or
+# the address must come from a certificate of a trusted CA (a CA in a trust
+# store, CUSTOMER_TRUSTED_CA_DIR included): the CRL of your own CA is fetched
+# in either case. PRIME_CRL_URLS is your own list and is fetched as it is.
+# Set LOCAL_NETWORK on an installation that is open to the Internet.
 #PRIME_CRL      = 0            # 1 = prime_trust.pl pre-fetches/verifies/indexes CRLs
 #PRIME_CRL_URLS =              # extra CRL URLs to prime (comma/space separated)
 #
@@ -238,6 +265,7 @@
 # provider already active does not need it. A ready-made openssl-tls-enum.cnf
 # ships in the tarball (copy it to e.g. /etc/decode_cer/); the container installs
 # it at /usr/local/openssl/ssl/openssl-tls-enum.cnf and wires this key for you.
+# (example; default: empty)
 #TLS_ENUM_OPENSSL_CONF = /etc/decode_cer/openssl-tls-enum.cnf
 
 # --- intercepting-proxy (SSL inspection) CAs ------------------------------
@@ -246,6 +274,7 @@
 # the certificate was minted by the inspecting proxy, not the origin server.
 # Matched case-insensitively against the Issuer CN or Subject CN. Semicolon-
 # separated; quotes optional.
+# (example; default: empty)
 #INTERCEPT_CA = "ACME Proxy CA"; "ACME SSL Inspection CA"
 
 # --- CA cache (chain auto-completion) + trust stores ----------------------
@@ -272,6 +301,9 @@
 # The five per-store keys default to $TRUSTED_CA_DIR/<name> when blank, so you
 # normally set ONLY TRUSTED_CA_DIR. It MUST be root-owned, read-only to the web
 # user. Each primed store = a row in the "Validate trust" results table.
+# The same holds for the three reference files (CHROME_DISTRUST, CT_LOG_LIST,
+# CIPHER_POLICY_FILE): a file that the web user can write, or that lies in a
+# directory the web user can write, is not read, and every page says so.
 #TRUSTED_CA_DIR = /www/certcache/trusted-ca.d
 #MOZILLA_CA     =               # Mozilla CCADB;        '' uses $TRUSTED_CA_DIR/mozilla_trust.pem
 #CHROME_CA      =               # Chrome Root Store;    '' uses $TRUSTED_CA_DIR/chrome_trust.pem
@@ -281,6 +313,7 @@
 #TRUST_CA       =               # OPTIONAL extra admin bundle ("Configured store"), shown as its
                                #   own column IN ADDITION to the vendor stores, e.g.
                                #   /var/ssl/ca-bundle.crt. This is NOT the Mozilla store.
+# (example; default: empty)
 #CUSTOMER_TRUSTED_CA_DIR = /www/certcache/customer-trusted-ca.d
                                #   drop-in DIR of *.pem enterprise roots to trust; its own
                                #   column in the "Validate trust" table; a chain reaching one
@@ -383,6 +416,7 @@
 # ASSET_DIR: filesystem dir holding the served assets (counterpart of URL_BASE).
 # When set, each asset's cache-busting ?v= token is that file's own mtime, so a
 # CSS-only edit busts its cache even if the script is unchanged; unset = script mtime.
+# (example; default: empty)
 #ASSET_DIR = /var/www/html/decode_cer   # e.g. /opt/decode_cer/htdocs in the container
 
 # --- footer ---------------------------------------------------------------
@@ -428,6 +462,7 @@
                                         #   addresses (pki@acme.com) and/or domains (acme.com)
 #CSR_MAIL_MAX_RCPT  = 5                 # max To: recipients per message
 #CSR_MAIL_TOKEN_TTL = 3600              # seconds a preview's single-use send token stays valid
+# (two examples; default: empty)
 #SMTP_ENVELOPE_FROM = noreply@acme.com  # envelope MAIL FROM (service mailbox); mandatory when on
 #SMTP_SERVER        = mail.acme.com     # host or host:port (default port 25)
 #SMTP_PORT          =                   # empty = 25 (off/starttls) or 465 (ssl); explicit wins
@@ -436,6 +471,7 @@
 #SMTP_PASSWORD      =                   # AUTH LOGIN password (only with a user; keep this file 0640 if set)
 #SMTP_PASSWORD_FILE =                   # read the password from this 0600 file instead (wins over SMTP_PASSWORD)
 #SMTP_REPLY_TO      = from              # from (requester) | envelope (service mailbox)
+# (example; default: empty)
 #PRIMER_EMAIL_TO    = ops@acme.com      # default summary recipient (to=) for BOTH prime_trust.pl AND gen_ssh_audit_db.pl; lets a nightly/weekly job run as `prime_trust.pl --run --email` or `gen_ssh_audit_db.pl --run --email` (to= from here, from=/smtp= from SMTP_ENVELOPE_FROM/SMTP_SERVER)
 #PRIMER_EMAIL_FROM  =                   # From: header for those CLI summaries, independent of the envelope sender. Empty = use SMTP_ENVELOPE_FROM for both. The envelope MAIL FROM is always SMTP_ENVELOPE_FROM
 #SPOOL_DIR          =                   # mail spool dir; empty = <cache root>/spool (sibling of crl/cache/tmp)
@@ -446,4 +482,5 @@
 # (or label -> url); surrounding quotes are optional. The token @self expands
 # to this script's own "New query" URL. Omit MENU to keep the built-in default;
 # set it empty (MENU =) for no menu at all.
+# (example; default: the built-in menu)
 #MENU = Home => https://www.acme.com ; RZ-Tools => /rz.html ; New query => @self

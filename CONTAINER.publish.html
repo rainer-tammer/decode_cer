@@ -166,16 +166,20 @@
     color:var(--text-muted);
   }
 
-  .nav-group{margin-bottom:4px;}
-  .nav-group-label{
-    font-size:0.68rem;
-    text-transform:uppercase;
-    letter-spacing:0.08em;
-    color:var(--text-faint);
-    margin:20px 0 6px;
+  /* One group per chapter: the chapter as a link, its sub-sections below it,
+     indented. Every chapter is a link and looks like one, with or without
+     sub-sections, so the list reads as the two levels the document has. */
+  .nav-group{margin-bottom:2px;}
+  .sidebar nav a.nav-chapter{
+    color:var(--text);
     font-weight:600;
+    margin-top:6px;
   }
-  .nav-group:first-of-type .nav-group-label{margin-top:0;}
+  .nav-group:first-of-type a.nav-chapter{margin-top:0;}
+  .sidebar nav a.nav-sub{
+    font-size:0.84rem;
+    padding:4px 10px 4px 22px;
+  }
 
   .sidebar nav a{
     display:block;
@@ -577,24 +581,24 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.10</span>
+      <span class="pill">v1.4.11</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
     <nav>
-<div class="nav-group"><a href="#0-decisions-locked">0. Decisions (locked)</a></div>
-<div class="nav-group"><a href="#1-why-this-is-mostly-packaging-not-re-architecture">1. Why this is mostly packaging, not re-architecture</a></div>
-<div class="nav-group"><a href="#2-the-published-image">2. The published image</a></div>
-<div class="nav-group"><a href="#3-the-in-image-deploy-kit">3. The in-image deploy kit</a></div>
-<div class="nav-group"><a href="#4-operator-runbook--deploy-from-the-published-image">4. Operator runbook — deploy from the published image</a></div>
-<div class="nav-group"><a href="#5-maintainer-runbook--publishing">5. Maintainer runbook — publishing</a></div>
-<div class="nav-group"><a href="#6-github-actions-workflow-githubworkflowspublishyml">6. GitHub Actions workflow (<code>.github/workflows/publish.yml</code>)</a></div>
-<div class="nav-group"><a href="#7-signing--verification-cosign-keyless">7. Signing &amp; verification (cosign, keyless)</a></div>
-<div class="nav-group"><a href="#8-sbom">8. SBOM</a></div>
-<div class="nav-group"><a href="#9-changes-required-in-the-repo-to-implement-later--no-code-yet">9. Changes required in the repo (to implement later — no code yet)</a></div>
-<div class="nav-group"><a href="#10-versioning--digest-pinning">10. Versioning &amp; digest pinning</a></div>
-<div class="nav-group"><a href="#11-security-considerations">11. Security considerations</a></div>
-<div class="nav-group"><a href="#12-rollout-checklist-ordered">12. Rollout checklist (ordered)</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#0-decisions-locked">0. Decisions (locked)</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#1-why-this-is-mostly-packaging-not-re-architecture">1. Why this is mostly packaging, not re-architecture</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#2-the-published-image">2. The published image</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#3-the-in-image-deploy-kit">3. The in-image deploy kit</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#4-operator-runbook--deploy-from-the-published-image">4. Operator runbook — deploy from the published image</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#5-maintainer-runbook--publishing">5. Maintainer runbook — publishing</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#6-github-actions-workflow-githubworkflowspublishyml">6. GitHub Actions workflow (<code>.github/workflows/publish.yml</code>)</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#7-signing--verification-cosign-keyless">7. Signing &amp; verification (cosign, keyless)</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#8-sbom">8. SBOM</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#9-changes-required-in-the-repo-to-implement-later--no-code-yet">9. Changes required in the repo (to implement later — no code yet)</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#10-versioning--digest-pinning">10. Versioning &amp; digest pinning</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#11-security-considerations">11. Security considerations</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#12-rollout-checklist-ordered">12. Rollout checklist (ordered)</a></div>
     </nav>
   </aside>
 
@@ -631,8 +635,8 @@
 <section id="2-the-published-image">
 <div class="section-kicker">03</div>
 <h2>2. The published image</h2>
-<ul><li><strong>Repository:</strong> <code>ghcr.io/rainer-tammer/decode_cer</code></li><li><strong>Base:</strong> Red Hat UBI 9 (freely redistributable), <strong>linux/amd64</strong> only.</li><li><strong>Contents:</strong> unchanged from today&#x27;s build — the pinned, from-source OpenSSL (<code>OPENSSL_VERSION</code>, currently 3.5.9, verified against <code>known_openssl_sha256</code>), the CryptX / <code>Crypt::Argon2</code> / X.509 Perl stack, Apache and the app. No JRE: the JKS tab works without Java since 1.4.10.</li><li><strong>Tags per release:</strong></li></ul>
-<div class="table-wrap"><table><thead><tr><th>Tag</th><th>Meaning</th></tr></thead><tbody><tr><td><code>:X.Y.Z</code> (e.g. <code>:1.4.10</code>)</td><td>Immutable, exact <code>$VERSION</code>. <strong>Pin production to the digest of this.</strong></td></tr><tr><td><code>:X.Y</code> (e.g. <code>:1.4</code>)</td><td>Moving — latest patch of that minor.</td></tr><tr><td><code>:latest</code></td><td>Moving — latest release. Convenience only.</td></tr><tr><td><code>@sha256:…</code></td><td>The content digest. The only reference that is truly immutable.</td></tr></tbody></table></div>
+<ul><li><strong>Repository:</strong> <code>ghcr.io/rainer-tammer/decode_cer</code></li><li><strong>Base:</strong> Red Hat UBI 9 (freely redistributable), <strong>linux/amd64</strong> only.</li><li><strong>Contents:</strong> unchanged from today&#x27;s build — the pinned, from-source OpenSSL (<code>OPENSSL_VERSION</code>, currently 3.5.10, verified against <code>known_openssl_sha256</code>), the CryptX / <code>Crypt::Argon2</code> / X.509 Perl stack, Apache and the app. No JRE: the JKS tab works without Java since 1.4.10.</li><li><strong>Tags per release:</strong></li></ul>
+<div class="table-wrap"><table><thead><tr><th>Tag</th><th>Meaning</th></tr></thead><tbody><tr><td><code>:X.Y.Z</code> (e.g. <code>:1.4.11</code>)</td><td>Immutable, exact <code>$VERSION</code>. <strong>Pin production to the digest of this.</strong></td></tr><tr><td><code>:X.Y</code> (e.g. <code>:1.4</code>)</td><td>Moving — latest patch of that minor.</td></tr><tr><td><code>:latest</code></td><td>Moving — latest release. Convenience only.</td></tr><tr><td><code>@sha256:…</code></td><td>The content digest. The only reference that is truly immutable.</td></tr></tbody></table></div>
 <ul><li><strong>OCI labels</strong> (already present in <code>Containerfile</code>, extended at publish time): <code>org.opencontainers.image.source</code> → the GitHub repo, <code>…​.version</code> → <code>$VERSION</code>, <code>…​.revision</code> → the commit SHA, <code>…​.licenses</code> → <code>GPL-3.0-or-later</code>, <code>…​.base.name</code>/<code>…​.base.digest</code> → the pinned UBI9.</li></ul>
 <p>The intermediate <code>localhost/decode_cer-openssl:&lt;ver&gt;</code> builder image is <strong>not</strong> published; it exists only as a build stage the final image <code>COPY --from</code>s.</p>
 </section>
@@ -651,7 +655,7 @@ ctl                     CONTAINER.install.md         (+ any *.volume / *.network
 <pre><code><span class="c"># extract the deploy kit next to you, then deploy from it exactly as from a checkout</span>
 mkdir decode_cer-deploy &amp;&amp; cd decode_cer-deploy
 podman run --rm -v &quot;$PWD:/out:Z&quot; \
-    ghcr.io/rainer-tammer/decode_cer:1.4.10 install-assets
+    ghcr.io/rainer-tammer/decode_cer:1.4.11 install-assets
 sudo ./install.sh          # same install.sh as the source build</code></pre>
 <p>The entrypoint stays a no-op for the normal case (Apache) and only diverts when the first argument is <code>install-assets</code>:</p>
 <span class="file-label">shell</span>
@@ -675,14 +679,14 @@ exec /usr/sbin/httpd -DFOREGROUND</code></pre>
 cosign verify \
 <span class="c">  --certificate-identity-regexp &#x27;^https://github.com/rainer-tammer/decode_cer/\.github/workflows/publish\.ya?ml@refs/tags/v.*$&#x27; \</span>
 <span class="c">  --certificate-oidc-issuer &#x27;https://token.actions.githubusercontent.com&#x27; \</span>
-  ghcr.io/rainer-tammer/decode_cer:1.4.10
+  ghcr.io/rainer-tammer/decode_cer:1.4.11
 
 <span class="c"># 2. Pull (optionally by digest for reproducibility)</span>
-podman pull ghcr.io/rainer-tammer/decode_cer:1.4.10
+podman pull ghcr.io/rainer-tammer/decode_cer:1.4.11
 
 <span class="c"># 3. Lay down the deploy kit from the image</span>
 mkdir decode_cer-deploy &amp;&amp; cd decode_cer-deploy
-podman run --rm -v &quot;$PWD:/out:Z&quot; ghcr.io/rainer-tammer/decode_cer:1.4.10 install-assets
+podman run --rm -v &quot;$PWD:/out:Z&quot; ghcr.io/rainer-tammer/decode_cer:1.4.11 install-assets
 
 <span class="c"># 4. Install the service (creates /etc/decode_cer, installs the Quadlet units)</span>
 sudo ./install.sh
@@ -804,13 +808,13 @@ jobs:
 <pre><code>cosign verify-attestation --type spdxjson \
 <span class="c">  --certificate-identity-regexp &#x27;…publish…&#x27; \</span>
 <span class="c">  --certificate-oidc-issuer &#x27;https://token.actions.githubusercontent.com&#x27; \</span>
-  ghcr.io/rainer-tammer/decode_cer:1.4.10 | jq -r &#x27;.payload&#x27; | base64 -d | jq .</code></pre>
+  ghcr.io/rainer-tammer/decode_cer:1.4.11 | jq -r &#x27;.payload&#x27; | base64 -d | jq .</code></pre>
 <p>This is where the pinned OpenSSL version shows up as a verifiable claim, not just a build-time detail.</p>
 </section>
 <section id="9-changes-required-in-the-repo-to-implement-later--no-code-yet">
 <div class="section-kicker">10</div>
 <h2>9. Changes required in the repo (to implement later — no code yet)</h2>
-<div class="table-wrap"><table><thead><tr><th>File</th><th>Change</th></tr></thead><tbody><tr><td><code>container/build.sh</code></td><td>Keep the local <code>localhost/decode_cer:$VERSION</code> build. Add opt-in push: a <code>REGISTRY=</code> knob (and/or <code>PUSH=1</code>) that tags <code>…/decode_cer:$VERSION</code> and <code>podman push</code>es it. Default behaviour unchanged.</td></tr><tr><td><code>container/Containerfile</code></td><td><code>COPY</code> the deploy kit into <code>/usr/share/decode_cer/deploy/</code>. Extend the <code>LABEL</code> block with <code>source</code> / <code>revision</code> / <code>licenses</code> / <code>base.*</code> (revision/base via <code>--build-arg</code>).</td></tr><tr><td><code>container/entrypoint.sh</code></td><td>Add the <code>install-assets [dest]</code> subcommand (copy <code>/usr/share/decode_cer/deploy/.</code> → dest, then exit) ahead of the <code>exec httpd</code> path.</td></tr><tr><td><code>container/install.sh</code></td><td>Point the image check/pull at <code>ghcr.io/…</code> (overridable), instead of assuming a local <code>localhost/decode_cer</code> build. The kit it reads is the one <code>install-assets</code> just wrote, so its <code>$HERE</code>-relative logic is unchanged.</td></tr><tr><td><code>container/decode_cer.container</code>, <code>…-prime.container</code></td><td><code>Image=ghcr.io/rainer-tammer/decode_cer:1.4.10</code> (digest-pinnable). Optionally add <code>AutoUpdate=registry</code> for a moving tag. Keep a documented <code>localhost/…</code> override for source builds.</td></tr><tr><td><code>container/test-image.sh</code> (new)</td><td>A thin smoke test used by CI (and <code>make container</code> locally): run the image, hit <code>?rwprobe=1</code> and the home page, assert HTTP 200 and the expected RW/RO paths.</td></tr><tr><td><code>Makefile.PL</code></td><td>A <code>container_push</code> target wrapping <code>build.sh</code> + the push knobs.</td></tr><tr><td><code>.github/workflows/publish.yml</code> (new)</td><td>The workflow in §6.</td></tr><tr><td><code>MANIFEST</code></td><td>Add the new <code>container/test-image.sh</code> (and keep the deploy-kit files, which already ship). The workflow lives under <code>.github/</code>, which <code>MANIFEST.SKIP</code> excludes from the dist — that&#x27;s fine, it belongs to the repo, not the tarball.</td></tr><tr><td><code>CONTAINER.install.md</code></td><td>Add an &quot;<strong>Option B — pull the published image</strong>&quot; section (the §4 runbook) alongside the existing build-from-source option, and the <code>cosign verify</code> command.</td></tr><tr><td><code>make doc</code> / <code>MANIFEST</code></td><td>Wire <code>CONTAINER.publish.md</code> into <code>make doc</code> (twin) and ship it, or keep it maintainer-only like <code>prepare_release.md</code>. Recommendation: ship it — operators benefit from §4, §7.</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Change</th></tr></thead><tbody><tr><td><code>container/build.sh</code></td><td>Keep the local <code>localhost/decode_cer:$VERSION</code> build. Add opt-in push: a <code>REGISTRY=</code> knob (and/or <code>PUSH=1</code>) that tags <code>…/decode_cer:$VERSION</code> and <code>podman push</code>es it. Default behaviour unchanged.</td></tr><tr><td><code>container/Containerfile</code></td><td><code>COPY</code> the deploy kit into <code>/usr/share/decode_cer/deploy/</code>. Extend the <code>LABEL</code> block with <code>source</code> / <code>revision</code> / <code>licenses</code> / <code>base.*</code> (revision/base via <code>--build-arg</code>).</td></tr><tr><td><code>container/entrypoint.sh</code></td><td>Add the <code>install-assets [dest]</code> subcommand (copy <code>/usr/share/decode_cer/deploy/.</code> → dest, then exit) ahead of the <code>exec httpd</code> path.</td></tr><tr><td><code>container/install.sh</code></td><td>Point the image check/pull at <code>ghcr.io/…</code> (overridable), instead of assuming a local <code>localhost/decode_cer</code> build. The kit it reads is the one <code>install-assets</code> just wrote, so its <code>$HERE</code>-relative logic is unchanged.</td></tr><tr><td><code>container/decode_cer.container</code>, <code>…-prime.container</code></td><td><code>Image=ghcr.io/rainer-tammer/decode_cer:1.4.11</code> (digest-pinnable). Optionally add <code>AutoUpdate=registry</code> for a moving tag. Keep a documented <code>localhost/…</code> override for source builds.</td></tr><tr><td><code>container/test-image.sh</code> (new)</td><td>A thin smoke test used by CI (and <code>make container</code> locally): run the image, hit <code>?rwprobe=1</code> and the home page, assert HTTP 200 and the expected RW/RO paths.</td></tr><tr><td><code>Makefile.PL</code></td><td>A <code>container_push</code> target wrapping <code>build.sh</code> + the push knobs.</td></tr><tr><td><code>.github/workflows/publish.yml</code> (new)</td><td>The workflow in §6.</td></tr><tr><td><code>MANIFEST</code></td><td>Add the new <code>container/test-image.sh</code> (and keep the deploy-kit files, which already ship). The workflow lives under <code>.github/</code>, which <code>MANIFEST.SKIP</code> excludes from the dist — that&#x27;s fine, it belongs to the repo, not the tarball.</td></tr><tr><td><code>CONTAINER.install.md</code></td><td>Add an &quot;<strong>Option B — pull the published image</strong>&quot; section (the §4 runbook) alongside the existing build-from-source option, and the <code>cosign verify</code> command.</td></tr><tr><td><code>make doc</code> / <code>MANIFEST</code></td><td>Wire <code>CONTAINER.publish.md</code> into <code>make doc</code> (twin) and ship it, or keep it maintainer-only like <code>prepare_release.md</code>. Recommendation: ship it — operators benefit from §4, §7.</td></tr></tbody></table></div>
 <p>None of these change the application (<code>decode_cer.mpl</code>) or how the service runs; they are packaging and supply-chain only.</p>
 </section>
 <section id="10-versioning--digest-pinning">
@@ -841,32 +845,82 @@ jobs:
 </div>
 
 <script>
-  // Scroll-spy: highlight the sidebar link matching the section in view.
+  // Scroll-spy: highlight the sidebar link of the place the reader is at.
+  // The links point at chapters (a <section>) and at sub-sections (an <h3> inside
+  // one). The place is the last of these targets, in document order, whose top
+  // has reached the top of the window (a line just below where a link lands):
+  // the chapter until its first sub-section is reached, then that sub-section.
+  // The last headings of a page cannot reach the top. At the end of the page
+  // the last heading in the window is the place, or the one whose link was
+  // clicked, as long as it is in the window.
   (function(){
     var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
     // Resolve by id, not by CSS selector: section ids can start with a digit
     // (version numbers in CHANGES, numbered sections in DEVELOPER), which is a
     // valid HTML id but an invalid CSS id selector, so passing the href to
     // querySelector would throw. getElementById has no such restriction.
-    var sections = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
-    if (!('IntersectionObserver' in window) || !sections.length) return;
-    var current = null;
+    var targets = links.map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+    var toggle = document.getElementById('nav-toggle');
+    var current = null, waiting = false, pinned = null, pinSeen = false;
+    links.forEach(function(a){ a.addEventListener('click', function(){
+      if (toggle) toggle.checked = false;
+      pinned = a.getAttribute('href').slice(1); pinSeen = false;
+      later();
+    }); });
+    if (!targets.length) return;
+    // The list is longer than the window: keep the marked entry in sight. Only
+    // the sidebar is moved (it scrolls on its own), never the page.
+    var side = document.querySelector('.sidebar');
+    function reveal(a){
+      if (!side || !a) return;
+      var s = side.getBoundingClientRect(), r = a.getBoundingClientRect();
+      if (!s.height || !r.height) return;
+      if (r.top < s.top + 12) side.scrollTop -= (s.top + 12 - r.top);
+      else if (r.bottom > s.bottom - 12) side.scrollTop += (r.bottom - s.bottom + 12);
+    }
     function setActive(id){
       if (id === current) return;
       current = id;
-      links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+      links.forEach(function(a){
+        var on = a.getAttribute('href') === '#' + id;
+        a.classList.toggle('active', on);
+        if (on) reveal(a);
+      });
     }
-    var observer = new IntersectionObserver(function(entries){
-      var visible = entries.filter(function(e){ return e.isIntersecting; });
-      if (visible.length){
-        visible.sort(function(a,b){ return a.boundingClientRect.top - b.boundingClientRect.top; });
-        setActive(visible[0].target.id);
+    function place(){
+      waiting = false;
+      var doc = document.documentElement;
+      var h = window.innerHeight || doc.clientHeight;
+      var line = 48, i;
+      var id = targets[0].id;
+      for (i = 0; i < targets.length; i++) {
+        if (targets[i].getBoundingClientRect().top <= line) id = targets[i].id; else break;
       }
-    }, { rootMargin: '-10% 0px -70% 0px', threshold: 0 });
-    sections.forEach(function(s){ observer.observe(s); });
-    setActive(sections[0].id);
-    var toggle = document.getElementById('nav-toggle');
-    links.forEach(function(a){ a.addEventListener('click', function(){ if (toggle) toggle.checked = false; }); });
+      var atEnd = (window.pageYOffset || doc.scrollTop || 0) + h >= doc.scrollHeight - 2;
+      if (atEnd) {
+        for (i = 0; i < targets.length; i++) {
+          if (targets[i].getBoundingClientRect().top < h) id = targets[i].id; else break;
+        }
+      }
+      if (pinned) {
+        var p = document.getElementById(pinned);
+        var t = p ? p.getBoundingClientRect().top : -1;
+        var vis = p && t > -4 && t < h;
+        if (vis) pinSeen = true;
+        if (!p || (pinSeen && !vis)) pinned = null;        // scrolled away from it
+        else if (vis && atEnd) id = pinned;
+      }
+      setActive(id);
+    }
+    function later(){
+      if (waiting) return;
+      waiting = true;
+      if (window.requestAnimationFrame) window.requestAnimationFrame(place); else setTimeout(place, 50);
+    }
+    // capture: the page may scroll in the window or in an inner column
+    document.addEventListener('scroll', later, true);
+    window.addEventListener('resize', later);
+    place();
   })();
 </script>
 

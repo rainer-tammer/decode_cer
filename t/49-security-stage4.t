@@ -86,8 +86,13 @@ like( $src, qr/: \$st\[4\] != \$>\s+\? 'it does not belong to the web server use
       'conv_tmp_dir falls back when the dir is foreign-owned or writable (run in t/122-conv-tmp-fallback.t)' );
 like( $src, qr/return unless \@st && \$st\[4\] == \$> && !\( \$st\[2\] & 0022 \);/,
       'conv_bundle_load thaws only a bundle we own and that is not world-writable' );
-like( $src, qr/Storable::thaw/,
-      'the bundle is deserialised with Storable (hence the ownership guard)' );
+{
+    # 1.4.11: the bundle is JSON; reading it cannot create a Perl object
+    my ($load) = $src =~ /(sub conv_bundle_load\b.*?\n\}\n)/s;
+    like( $load, qr/_bundle_unpack\( _bundle_crypt\( \$blob, \$tok \) \)/,
+          'the bundle is read as JSON text (_bundle_unpack)' );
+    unlike( $load, qr/Storable/, 'and no longer with Storable' );
+}
 
 #--- L5: a keystore and its store password are HTTPS-only ----------------------
 like( $src, qr/avail => \( is_https\(\$query\) && \$HAVE_JKS \),/,
