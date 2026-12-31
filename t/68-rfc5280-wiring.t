@@ -18,7 +18,7 @@ my $css = do { local $/; open my $f, '<', "$dir/decode_cer.css" or die $!; <$f> 
 #--- _trust_climb: acceptance test at the anchor, backtrack on failure ----------
 like( $src, qr/if \(\$here\)\s*\{[\s\S]{0,200}\$accept->\( \\\@full \) \? \( 1, \[\$cur\] \) : \( 0, \[\$cur\] \)/,
       'a reached anchor is accepted only if $accept (RFC 5280) passes' );
-like( $src, qr/\[ \( ref \$below \? \@\$below : \(\) \), \$cur \], \$accept \)/,
+like( $src, qr/\[ \( ref \$below \? \@\$below : \(\) \), \$cur \], \$accept, \$dated \)/,
       'the leaf..anchor prefix and the accept callback are threaded down the climb' );
 
 #--- verify_trust_store: build the accept closure, return the report ------------

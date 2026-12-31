@@ -123,7 +123,7 @@ is( _outlook_model( nb => t0('2027-04-01'), na => t1('2027-07-05'), now => t0('2
     like( $h, qr{<div class="cv-outlook"><strong>&#9432; Outlook:</strong> accepted until \d{4}-\d\d-\d\d, when browsers stop trusting its root; it expires on .*<ul><li>Root &quot;Old &lt;Root>&quot;: full distrust \d{4}-\d\d-\d\d\.</li></ul></div>}s,
           'the box on the page, names escaped' );
     # which cautions leave "accepted until" standing: a check without an answer does
-    for my $c ( [ 1, revocation => 'unchecked' ], [ 1, ct => 'indeterminate' ], [ 1, validity => 'expiring' ],
+    for my $c ( [ 1, revocation => 'unchecked' ], [ 1, ct => 'indeterminate' ], [ 1, validity => 'expiring' ], [ 1, stale_cert => 1 ],
                 [ 0, ct => 'noncompliant' ], [ 0, hygiene => 1 ], [ 0, path_warn => 'x' ], [ 0, rev_ca => { all => 0, cn => 'A', src => 'CRL' } ] )
     {
         my ( $yes, $k, $v ) = @$c;

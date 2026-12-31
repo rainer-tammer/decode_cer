@@ -42,6 +42,13 @@ sub get { my $f = shift; open my $h, '<', "$d/$f" or die "$f: $!"; local $/; <$h
 put( 'ca.cnf', "[v3_ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n"
              . "[v3_leaf]\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:www.acme.com\n" );
 my $OLD = 'USERTrust RSA Certification Authority';          # a name on the built-in distrust list
+# That root has two dates in the list: Chrome's SCTNotAfter date, and the day
+# of the full distrust, from which on the tool words the verdict differently.
+# The test has to pass on either side of that day.
+my ($OFF) = main::tool_src() =~ /'\Q$OLD\E'\s*=>\s*\{[^}]*\boff\s*=>\s*'(\d{4}-\d\d-\d\d)'/;
+plan skip_all => 'the built-in distrust list has no full-distrust date for this root' unless defined $OFF;
+my @now = gmtime(time);
+my $FULL = sprintf( '%04d-%02d-%02d', $now[5] + 1900, $now[4] + 1, $now[3] ) ge $OFF ? 1 : 0;
 # the old root, the new root (self-signed) and the new root's key cross-signed by the old root
 sh(qq{req -x509 -newkey rsa:2048 -nodes -keyout old.key -out old.pem -days 3000 -subj "/O=Acme Test/CN=$OLD" -extensions v3_ca -config ca.cnf});
 sh(qq{req -x509 -newkey rsa:2048 -nodes -keyout new.key -out new.pem -days 3000 -subj "/O=Acme Test/CN=Acme New Root R1" -extensions v3_ca -config ca.cnf});
@@ -106,8 +113,8 @@ like( $h, qr{The chain as supplied:</strong> Certificate #3 &quot;Acme New Root 
       'caution: names the cross-certificate and its issuer' );
 like( $h, qr{What a browser does:</strong> It has the self-signed root &quot;Acme New Root R1&quot; in its own store, ends the chain there and ignores certificate #3 and everything above it},
       'caution: the browser ends at its own root' );
-like( $h, qr{Who uses the supplied chain:</strong> Only a client that does not have the self-signed root &quot;Acme New Root R1&quot;\. On that path this applies: &quot;\Q$OLD\E&quot; has a Chrome SCTNotAfter date of},
-      'caution: the Chrome verdict of the supplied path' );
+like( $h, qr{Who uses the supplied chain:</strong> Only a client that does not have the self-signed root &quot;Acme New Root R1&quot;\. On that path this applies: &quot;\Q$OLD\E&quot; ${\ ( $FULL ? "is distrusted for TLS in Chrome/Mozilla as of $OFF" : 'has a Chrome SCTNotAfter date of' ) }},
+      'caution: the verdict of the supplied path (' . ( $FULL ? 'full distrust' : "Chrome's SCTNotAfter" ) . ')' );
 
 #--- 3. the chain diagram and the text chain -------------------------------------
 my ($mm) = $h =~ m{<pre class="mermaid">\n(.*?)</pre>}s;
@@ -129,7 +136,7 @@ like( $h, qr{#1 www\.acme\.com -&gt; #2 Acme Issuing CA -&gt; Acme New Root R1 \
 {
     my $o = decode( $bundle, 'oldonly.pem' );
     my $c = cell( $o, 'Chrome Root Store' );
-    like( $c, qr{>DISTRUSTED\?? \([^)]*Chrome[^)]*\)</span>}, 'Chrome store without the new root: DISTRUSTED' );
+    like( $c, $FULL ? qr{>DISTRUSTED</span>} : qr{>DISTRUSTED\?? \([^)]*Chrome[^)]*\)</span>}, 'Chrome store without the new root: DISTRUSTED' );
     like( $c, qr{chain ends at this store&#39;s own root &quot;\Q$OLD\E&quot;}, 'and its row says that it ends at the old root' );
     like( cell( $o, 'Mozilla (CCADB)' ), qr{own root &quot;Acme New Root R1&quot;; cross-certificate #3}, 'Mozilla still ends at the new root' );
     like( $o, qr{<div class="conv-caution">Browser distrust: &quot;\Q$OLD\E&quot;}, 'the red browser-distrust warning is shown' );
@@ -148,6 +155,23 @@ like( $h, qr{#1 www\.acme\.com -&gt; #2 Acme Issuing CA -&gt; Acme New Root R1 \
             'leaf + issuing CA only: ends at the root, nothing ignored' );
     unlike( $o, qr{conv-caution--warn},   'no cross-certificate caution' );
     unlike( $o, qr{cross-certificate},    'no cross-certificate anywhere on the page' );
+}
+
+#--- 6. the cross-certificate is not in the input: the CA cache completed the chain with it
+# The texts must not call it a certificate of the input then.
+{
+    opendir my $dh, "$d/cache" or die; unlink map { "$d/cache/$_" } grep { !/^\./ } readdir $dh; closedir $dh;
+    put( 'cache/old.pem',   get('old.pem') );
+    put( 'cache/cross.pem', get('cross.pem') );
+    my $o = decode( get('leaf.pem') . get('sub.pem'), 'both.pem' );
+    like( cell( $o, 'Chrome Root Store' ), qr{own root &quot;Acme New Root R1&quot;; cross-certificate #3 from the CA cache and the chain above it are ignored},
+          'cross-certificate from the CA cache: the row says where it comes from' );
+    unlike( $o, qr{cross-certificate #3 in the input}, '... and does not call it a certificate of the input' );
+    like( $o, qr{<strong>&#9888; The chain was completed with a cross-certificate from the CA cache\. Browsers ignore it and the chain above it\.</strong>},
+          '... the caution says that the tool added it' );
+    unlike( $o, qr{The input contains a cross-certificate}, '... not that the input contains it' );
+    like( $o, qr{What to do:</strong> Certificate #3 is not part of the input: the tool added it \(from the CA cache\)\. Nothing to do\.},
+          '... and there is nothing to remove from a bundle' );
 }
 
 done_testing();

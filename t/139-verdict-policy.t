@@ -66,6 +66,42 @@ sub model { local %M::REQ_LEAF_VERDICTS = ( L => { %base, @_ } ); return M::_com
     is( $m->{label}, 'NOT VALID', '... and so does an expired one' );
 }
 
+#--- 1b. validity dates per store, and a certificate of the input that no store uses -----------------
+{
+    my %row = ( t => { verdict => 'TRUSTED', vstate => 'trusted' },    x => { verdict => 'EXPIRED', vstate => 'invalid' },
+                d => { verdict => 'DISTRUSTED', vstate => 'distrusted' }, u => { verdict => 'UNTRUSTED', vstate => 'untrusted' } );
+    my $trust = sub {
+        my ( $validity, @r ) = @_;
+        local %M::REQ_LEAF_VERDICTS = ( L => {%base} );
+        return M::_combined_verdict_model( 'L', [ @row{@r} ], $validity );
+    };
+    my $m = $trust->( '', qw(t x u) );
+    is_deeply( $m->{dims}[0], [ 'Trust', 1, 'trusted (path outside its dates in some stores)' ],
+               'one store trusted, the path of another outside its dates: a caution, with its reason' );
+    is( $m->{label}, 'VALID WITH CAUTIONS', '... VALID WITH CAUTIONS, not NOT VALID' );
+    is_deeply( $trust->( '', qw(t u) )->{dims}[0], [ 'Trust', 2, 'trusted' ], 'trusted and a store without a path: trusted, as before' );
+    is_deeply( $trust->( '', qw(t d) )->{dims}[0], [ 'Trust', 1, 'trusted (some stores distrust)' ], 'trusted and distrusted: the text of before' );
+    is_deeply( $trust->( '', qw(t d x) )->{dims}[0], [ 'Trust', 1, 'trusted (some stores distrust, some paths are outside their dates)' ],
+               'trusted, distrusted and outside its dates: both reasons' );
+    is_deeply( $trust->( '', qw(d x) )->{dims}[0], [ 'Trust', 0, 'DISTRUSTED or outside its dates in every store that knows the root' ],
+               'no store accepts it: a failure' );
+    is_deeply( $trust->( 'expired', qw(x x u) )->{dims}[0], [ 'Trust', 0, 'chain expired' ], 'chain-wide: the text of before' );
+    is( $trust->( 'expired', qw(x x u) )->{label}, 'NOT VALID', '... NOT VALID' );
+    # a row without {vstate}: the verdict text decides
+    {
+        local %M::REQ_LEAF_VERDICTS = ( L => {%base} );
+        my $x = M::_combined_verdict_model( 'L', [ { verdict => 'TRUSTED' }, { verdict => 'EXPIRED' } ], '' );
+        is( $x->{dims}[0][2], 'trusted (path outside its dates in some stores)', 'a row without vstate: EXPIRED is read from the verdict' );
+    }
+
+    $m = model( stale_cert => 1 );
+    is( $m->{label}, 'VALID WITH CAUTIONS', 'the input holds a certificate outside its dates that no store uses: a caution' );
+    my ($d) = grep { $_->[0] eq 'Supplied chain' } @{ $m->{dims} };
+    is_deeply( $d, [ 'Supplied chain', 1, 'holds a certificate outside its dates that no store uses (see Trust verification)' ], '... with its own input in the row' );
+    ok( ( grep { $_->[0] eq 'Trust' && $_->[1] == 2 } @{ $m->{dims} } ), '... and Trust stays "trusted"' );
+    ok( !( grep { $_->[0] eq 'Supplied chain' } @{ model()->{dims} } ), 'without such a certificate the input is not there' );
+}
+
 #--- 2. the trust panel: when it sets the two inputs ------------------------------------------------
 # trust_section with the lookups replaced, as in t/14-trust-table.t; the dates are real.
 our ( $HAVE_PK, $VALIDATE_TRUST, $ENFORCE_EKU, $STRICT_CRITICAL_EXT ) = ( 1, 1, 1, 0 );

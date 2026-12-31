@@ -1810,6 +1810,11 @@ What is looked at on every decoded certificate, whatever tool it came through.
     picks the issuer that best reaches an anchor: a **trusted** candidate first
     (stop there), otherwise a **cross-signed** (non-self-signed) candidate that
     keeps climbing toward a trusted root in preference to a self-signed dead-end.
+    A path whose certificates are all within their validity dates wins: a CA
+    certificate is often there twice with the same name and key (renewed, or
+    cross-signed by an older root), and the order of the input does not decide
+    which one is used. A certificate outside its dates is used only when no
+    other path reaches a root of the store.
   - **Effect** — a **brand-new cross-signed root** validates before it lands in
     the trust stores, e.g. Let's Encrypt's *Generation Y* **ISRG Root YR** (RSA) /
     **Root YE** (ECDSA), cross-signed by the already-trusted ISRG Root X1 / X2: the
@@ -1844,7 +1849,29 @@ What is looked at on every decoded certificate, whatever tool it came through.
 
   Both bundles are valid; Sectigo publishes the chain with and without the
   cross-certificate. The notes under the trust table and a "Chain ends at"
-  column are in the PDF report too.
+  column are in the PDF report too. A cross-certificate that is not in the
+  input but was added from the CA cache to complete the chain is named as
+  that ("cross-certificate #n from the CA cache"), and there is nothing to do.
+- **Validity dates per store.** The dates are judged on the path each store
+  builds, not over all certificates of the input.
+  - **Why** it matters: the stores can build different paths for one leaf. An
+    expired cross-certificate above the root a browser ends at does not make
+    the chain expired for that browser. Its row stays TRUSTED, while a store
+    that has only the older root, and so has to use the cross-certificate,
+    reads EXPIRED.
+  - **Rows**: EXPIRED or NOT YET VALID stands in the row of a store whose own
+    path holds a certificate outside its dates. When the rows differ, the row
+    names the certificate and a red note under the table names the stores.
+    When no store has a path within its dates, every row shows it, with one
+    note ("Chain validity: expired (certificate #2 ...)"). A store without a
+    path to one of its roots reads UNTRUSTED unless that is the case.
+  - **A certificate no store uses**: a CA certificate of the input that is
+    outside its dates and on no store's path gets an amber note ("The input
+    contains a certificate outside its validity dates that no trust store
+    uses: ..."). The results of the stores stand, but a client that follows
+    the chain as it is sent, instead of ending at its own root, can fail on
+    it. Remove it from the bundle. The Overall assessment counts it as a
+    caution (*Supplied chain*).
 - **Multi-store trust verification.** Each leaf (or, if only self-signed
   certificates were uploaded, each root on its own) is validated against **every**
   available store, as a per-store table. The **"Validate trust"** checkbox
@@ -1866,9 +1893,11 @@ What is looked at on every decoded certificate, whatever tool it came through.
     Apple yet DISTRUSTED under Chrome for a post-cutoff SCT. One validity note and
     one distrust note are shown under the table. The distrust note is red when the
     distrust applies to this certificate, and information (ⓘ) when its date is still
-    ahead or the certificate precedes it. When a certificate of the chain
-    is outside its validity dates, every cell shows **EXPIRED** or **NOT YET
-    VALID** instead of one of the four results above.
+    ahead or the certificate precedes it. **EXPIRED** or **NOT YET VALID**
+    replaces one of the four results above in the row of a store whose path
+    holds a certificate outside its validity dates (see *Validity dates per
+    store* above); when no store has a path within its dates, every row
+    shows it.
   - **Membership, not a browser verdict** — validation is a chain-and-dates
     *membership* check plus RFC 5280 name/path-length/key-usage enforcement and the
     curated distrust metadata; it does **not** enforce certificate policies or CT
@@ -2440,7 +2469,12 @@ that the panels show counts as well, so the row is never greener than what
 stands below it: security warnings on the leaf, a caution of the path
 validation, and for a publicly anchored leaf a validity period above the
 maximum of its issue date and more than `serverAuth` in a leaf issued on or after
-2027-03-15, the day that rule of the Chrome Root Program starts. It is a
+2027-03-15, the day that rule of the Chrome Root Program starts. A CA
+certificate of the input that is outside its dates and that no store uses is a
+caution too (*Supplied chain*). If the path of some stores is outside its dates
+while another store has one within them, *Trust* is a caution (*trusted (path
+outside its dates in some stores)*); only when no store has a path within its
+dates is it a failure (*chain expired*). It is a
 reading aid that summarises the panels below, not itself a browser's decision,
 and it is shown identically in the PDF report (whose cover badge mirrors it). Its
 **revocation** input folds the CRL *and* OCSP results in a fixed order:
@@ -2483,15 +2517,17 @@ no store at all — an internal CA — is a caution.
 ```mermaid
 flowchart TD
   L["leaf certificate<br/>(or a self-signed root on its own)"] --> ST["for each available trust store:<br/>Mozilla / Chrome / Microsoft / Apple /<br/>configured / Customer-Enterprise<br/>(a store the web server user can write<br/>is left out and named in a red banner)"]
-  ST --> FP{"chain reaches an anchor<br/>in THIS store?<br/>(fingerprint or SPKI)"}
+  ST --> FP{"chain reaches an anchor<br/>in THIS store?<br/>(fingerprint or SPKI; a path within<br/>its validity dates is looked for first)"}
   FP -->|"no issuer / self-signed<br/>root not in store"| UT["UNTRUSTED"]
   FP -->|"yes"| PV{"RFC 5280 path validation?<br/>name constraints / pathlen /<br/>CA cert: cA:TRUE + keyCertSign /<br/>EKU nesting / critical extensions<br/>(policies shown, not enforced)"}
   PV -->|"fails (or EKU / strict<br/>critical-ext violation)"| RJ["REJECTED"]
-  PV -->|"passes<br/>(cautions do not block)"| DV{"browser distrusts this<br/>cert in this store?<br/>(e.g. Chrome SCTNotAfter)"}
+  PV -->|"passes<br/>(cautions do not block)"| VD{"path of THIS store<br/>within its validity dates?"}
+  VD -->|"a certificate on it is<br/>expired / not yet valid"| EX["EXPIRED / NOT YET VALID<br/>(this row)"]
+  VD -->|"yes"| DV{"browser distrusts this<br/>cert in this store?<br/>(e.g. Chrome SCTNotAfter)"}
   DV -->|"yes"| DS["DISTRUSTED<br/>(Chrome 153+)"]
   DV -->|"no"| TR["TRUSTED"]
-  L --> VD{"chain validity dates ok?"}
-  VD -->|"expired / not yet valid"| EX["EXPIRED / NOT YET VALID<br/>(all cells)"]
+  EX -.->|"no store has a path<br/>within its dates"| ALL["EXPIRED / NOT YET VALID<br/>in every row"]
+  L -.->|"the input holds a CA certificate<br/>outside its dates that is on<br/>no store's path"| NT["amber note: remove it from the bundle<br/>(a caution in the Overall assessment)"]
 ```
 
 ---
@@ -3080,7 +3116,7 @@ server must not deliver the `.git` directory.
 **Get a release.** Each release has a tag, its version number:
 
 ```sh
-TAG=1.4.11
+TAG=1.4.12
 cd /usr/local/src
 git clone --branch $TAG --depth 1 https://github.com/rainer-tammer/decode_cer.git
 cd decode_cer
@@ -5122,6 +5158,18 @@ address space.
 `decode_cer-ssh-audit.container` and `decode_cer-ctl.sh`. The old units gave the
 cache and the configuration to the container that started last, and the old
 script passed volume options that Podman does not accept.
+
+### From 1.4.11 to 1.4.12
+
+Replace the scripts (or pull the new container image). No config key has to be
+set and no primer run is needed.
+
+**The trust table can read differently, without a switch.** A bundle with a CA
+certificate outside its validity dates that no trust store uses (an expired
+cross-certificate above the root the browsers end at, the certificate of a CA
+from before its renewal) read EXPIRED in every row and NOT VALID. It now reads
+TRUSTED where a store has a path within its dates, with a note that names the
+certificate, and VALID WITH CAUTIONS.
 
 ---
 

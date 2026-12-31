@@ -18,7 +18,7 @@ mod_perl) and runs natively on AIX and Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.11**.
+> the package. Reflects **v1.4.12**.
 
 ---
 
@@ -238,6 +238,11 @@ container), plus licence.
 - **Multi-store** — validated against Mozilla, **Chrome**, **Microsoft** and
   **Apple** root stores side by side, as a per-store table; a chain can read
   TRUSTED under some stores and DISTRUSTED under another.
+- **Validity dates per store** — each store is judged on the path it builds,
+  and a path within its dates is preferred. A row that is EXPIRED or NOT YET
+  VALID names the certificate. A CA certificate of the input that is outside
+  its dates and that no store uses is named in a note, with the advice to
+  remove it from the bundle.
 - **Customer / Enterprise anchors** — a drop-in directory of your own internal
   roots (admin-owned, read-only) that appears as its own trust column and also
   helps complete chains. Accepts `.pem`, `.crt`, `.cer`, `.cert` and `.der` (PEM or

@@ -21,7 +21,8 @@ use Test::More;
 use FindBin ();
 use File::Temp ();
 use File::Spec ();
-use CGI ();                                 # esc() of the tool uses CGI::escapeHTML
+# esc() of the tool uses CGI::escapeHTML
+BEGIN { eval { require CGI; 1 } or plan skip_all => 'CGI.pm not installed' }
 
 # the "system temp directory" of this test is a directory of its own
 my $d;

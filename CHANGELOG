@@ -1,4 +1,4 @@
-decode_cer version 1.4.11
+decode_cer version 1.4.12
 
 Changelog
 =========
@@ -9,6 +9,42 @@ project aims to follow Semantic Versioning (https://semver.org/).
 
 The $VERSION string in decode_cer.mpl is the authoritative build number and is
 stamped into the rendered documentation.
+
+[1.4.12] - 2026-12-31
+=====================
+
+The trust table judges the validity dates on the path of each trust store.
+
+Fixed
+-----
+
+- Trust table: an expired certificate that a store does not use no longer makes
+  every row EXPIRED. The dates are judged on the path of each store. Before, one
+  result covered the certificates of all paths, so a bundle with an expired
+  cross-certificate above the root the browsers end at read EXPIRED and NOT
+  VALID, although every browser accepts it.
+- A path within its validity dates wins. Of two issuer certificates with the
+  same name and key (a renewed or cross-signed CA) the one in date is used,
+  wherever it stands in the input. Before, the order decided.
+- A cross-certificate that the tool added from the CA cache is no longer called
+  a certificate of the input.
+- Tests: t/121 and t/122 are skipped without CGI.pm; they failed. t/114 would
+  have failed from 2027-04-15 on, the day a root of the built-in distrust list
+  is fully distrusted; it passes on either side now.
+
+Added
+-----
+
+- Note for a CA certificate outside its dates that no store uses: it names the
+  certificate and says to remove it from the bundle. The Overall assessment
+  counts it as a caution (Supplied chain).
+- An EXPIRED or NOT YET VALID row names the certificate when the rows differ,
+  and the validity note names the stores. If only some stores are affected, the
+  Overall assessment is a caution, not NOT VALID.
+
+    Upgrade note. No setup change. The assessment of a certificate can change: a
+    bundle with an outdated certificate that no store uses read EXPIRED and NOT
+    VALID, and now reads TRUSTED and VALID WITH CAUTIONS.
 
 [1.4.11] - 2026-12-31
 =====================

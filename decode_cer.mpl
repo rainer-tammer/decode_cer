@@ -35,7 +35,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.11';
+our $VERSION = '1.4.12';
 
 # Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
 # is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer
@@ -33363,10 +33363,18 @@ sub chain_distrust_info
 # merely carrying an anchor's key is not trusted) and true for issuers, which  #
 # are only reached through a verified sig. Returns (reached_bool,              #
 # \@chain_from_cur_up).                                                        #
+#                                                                              #
+# $dated (optional hashref) brings the validity dates of the issuer            #
+# certificates in. { strict => 1 }: an issuer outside its dates is not a       #
+# candidate; {dropped} counts those left out, so the caller knows whether a    #
+# walk over all of them can differ. { strict => 0 }: every issuer is a         #
+# candidate, those within their dates first. Without $dated the dates play no  #
+# part.                                                                        #
 #------------------------------------------------------------------------------#
 sub _trust_climb
 {
-  my ( $cur, $pool, $trusted_fp, $trusted_spki, $self_signed_der, $seen, $depth, $allow_spki, $budget, $below, $accept ) = @_;
+  my ( $cur, $pool, $trusted_fp, $trusted_spki, $self_signed_der, $seen, $depth, $allow_spki, $budget, $below, $accept,
+       $dated ) = @_;
   my $here = $trusted_fp->{ _fp($cur) }
       || ( $allow_spki && do { my $s = _spki_fp($cur); length $s && $trusted_spki->{$s} } );
   # Anchor reached: the ordered leaf..anchor chain is $below followed by $cur.
@@ -33385,6 +33393,17 @@ sub _trust_climb
   # budget runs out we stop exploring and report not-reached (fail closed).
   return ( 0, [$cur] ) if ref $budget && --$$budget < 0;
   my @cand = find_issuer_candidates( $cur, $pool );
+  # Validity dates of the issuers: a CA certificate is often there twice with
+  # the same name and key (renewed, or cross-signed by an older root), and one
+  # of the two can be expired. A client takes the one that is in date, so the
+  # order of the input must not decide which one the path uses.
+  if ( ref $dated && @cand )
+  {
+    my @out = map { length _cert_date_state($_) ? 1 : 0 } @cand;
+    my @in  = map { $cand[$_] } grep { !$out[$_] } 0 .. $#cand;
+    if ( $dated->{strict} ) { $dated->{dropped} += @cand - @in; @cand = @in; }
+    else                    { @cand = ( @in, map { $cand[$_] } grep { $out[$_] } 0 .. $#cand ); }
+  }
   return ( 0, [$cur] ) unless @cand;
   # try anchors/anchor-reaching paths first for a quick exit, but correctness
   # does not depend on the order - every candidate is explored until one reaches.
@@ -33398,7 +33417,7 @@ sub _trust_climb
     local $seen->{$fp} = 1;
     my ( $ok, $sub ) =
         _trust_climb( $iss, $pool, $trusted_fp, $trusted_spki, $self_signed_der, $seen, $depth - 1, 1, $budget,
-                      [ ( ref $below ? @$below : () ), $cur ], $accept );
+                      [ ( ref $below ? @$below : () ), $cur ], $accept, $dated );
     $fallback //= [ $cur, @$sub ];
     return ( 1, [ $cur, @$sub ] ) if $ok;
   }
@@ -34364,6 +34383,12 @@ sub rfc5280_validate
 # self-signed dead-end (the USERTrust and Let's Encrypt "Root YR" cases). Pure #
 # Perl - no "openssl verify".                                                  #
 #                                                                              #
+# The path is first looked for among the issuer certificates that are within   #
+# their validity dates. Only when none reaches an anchor, and a certificate    #
+# was left out for its dates, the walk is repeated over all of them: the path  #
+# it returns then holds a certificate outside its dates, and the caller        #
+# reports that (chain_validity over this chain).                               #
+#                                                                              #
 # The third return value is the RFC 5280 path-validation result for the chain  #
 # that was built.                                                              #
 #------------------------------------------------------------------------------#
@@ -34384,13 +34409,6 @@ sub verify_trust_store
     ( $cd && !$cd->error && _self_signed($cd) && cert_signed_by( $der, $der ) ) ? 1 : 0;
   };
   my @pool = ( @$others, ( map { $_->{der} } @{ ca_cache_list() } ), @$trusted_der );
-  # F2 gap 2 + F6: the LEAF is trusted only by an exact fingerprint match against
-  # an anchor (the pasted cert IS a trusted root); the SPKI shortcut must NOT
-  # apply to the leaf, only to issuers reached through a verified signature. From
-  # the leaf, climb with full backtracking so a planted look-alike issuer cannot
-  # hide a genuine path to an anchor (see _trust_climb).
-  my %seen = ( _fp($leaf_der) => 1 );
-  my $budget = 400;               # total node expansions across all branches
   # RFC 5280 acceptance: a signature path that reaches an anchor is accepted only
   # if it also passes name-constraint / path-length / key-usage validation. The
   # first passing path is kept; the first failing one is remembered so the box
@@ -34412,37 +34430,74 @@ sub verify_trust_store
     $report{fail} //= $vinfo;
     return 0;
   };
-  my ( $reached, $chain ) = _trust_climb(
-      $leaf_der, \@pool, \%trusted_fp, \%trusted_spki, $self_signed_der, \%seen, 20, 0, \$budget, [], $accept );
+  # F2 gap 2 + F6: the LEAF is trusted only by an exact fingerprint match against
+  # an anchor (the pasted cert IS a trusted root); the SPKI shortcut must NOT
+  # apply to the leaf, only to issuers reached through a verified signature. From
+  # the leaf, climb with full backtracking so a planted look-alike issuer cannot
+  # hide a genuine path to an anchor (see _trust_climb).
+  my $walk = sub {
+    my $dated  = shift;
+    my %seen   = ( _fp($leaf_der) => 1 );
+    my $budget = 400;             # total node expansions across all branches
+    return _trust_climb(
+        $leaf_der, \@pool, \%trusted_fp, \%trusted_spki, $self_signed_der, \%seen, 20, 0, \$budget, [], $accept, $dated );
+  };
+  # A path within its validity dates wins, wherever its certificates stand in
+  # the input. The second walk runs only when the first left a certificate out,
+  # so an input without an outdated CA certificate is walked once, as before.
+  my $dated = { strict => 1, dropped => 0 };
+  my ( $reached, $chain ) = $walk->($dated);
+  ( $reached, $chain ) = $walk->( { strict => 0 } ) if !$reached && $dated->{dropped};
   my $vinfo = $reached ? $report{ok} : $report{fail};       # undef if no path at all
   return ( $reached, $chain, $vinfo );
 }
 
 #------------------------------------------------------------------------------#
+# function name: _cert_date_state()                                            #
+#                                                                              #
+# Validity dates of one certificate DER against the clock: '' (within its      #
+# dates, or the dates cannot be read), 'expired' or 'not yet valid'.           #
+#------------------------------------------------------------------------------#
+sub _cert_date_state
+{
+  my $c = shift;
+  # L3: DER-parsed dates with correct RFC 5280 semantics; fall back per field.
+  my ( $nb, $na ) = _der_validity($c);
+  unless ( defined $nb && defined $na )
+  {
+    my $d = eval { Crypt::X509->new( cert => $c ) };
+    return '' if !$d || $d->error;
+    $nb = eval { $d->not_before } unless defined $nb;
+    $na = eval { $d->not_after }  unless defined $na;
+  }
+  return 'expired'       if defined $na && $na =~ /^-?\d+$/ && time > $na;
+  return 'not yet valid' if defined $nb && $nb =~ /^-?\d+$/ && time < $nb;
+  return '';
+}
+
+#------------------------------------------------------------------------------#
 # function name: chain_validity()                                              #
 #                                                                              #
-# Validity over a set of chain DERs: '', 'expired' or 'not yet valid' (store-  #
-# independent - the dates are a property of the certificates, not the          #
-# anchors).                                                                    #
+# Validity over the certificates of ONE path (DERs, leaf first): '', 'expired' #
+# or 'not yet valid', the state of the first certificate that is outside its   #
+# dates. In list context that certificate follows as second value.             #
+#                                                                              #
+# The caller passes the path of one trust store. The stores can build          #
+# different paths for the same leaf, so a certificate that only the path of    #
+# another store holds must not count: a union of all paths reported a chain as #
+# expired that every browser accepts (an expired cross-certificate above the   #
+# root the stores end at).                                                     #
 #------------------------------------------------------------------------------#
 sub chain_validity
 {
   my $ders = shift;
   for my $c (@$ders)
   {
-    # L3: DER-parsed dates with correct RFC 5280 semantics; fall back per field.
-    my ( $nb, $na ) = _der_validity($c);
-    unless ( defined $nb && defined $na )
-    {
-      my $d = eval { Crypt::X509->new( cert => $c ) };
-      next if !$d || $d->error;
-      $nb = eval { $d->not_before } unless defined $nb;
-      $na = eval { $d->not_after }  unless defined $na;
-    }
-    return 'expired'       if defined $na && $na =~ /^-?\d+$/ && time > $na;
-    return 'not yet valid' if defined $nb && $nb =~ /^-?\d+$/ && time < $nb;
+    my $st = _cert_date_state($c);
+    next unless length $st;
+    return wantarray ? ( $st, $c ) : $st;
   }
-  return '';
+  return wantarray ? ( '', undef ) : '';
 }
 
 # Combined validation verdict (C4): fold the chain-trust result together with the
@@ -34579,7 +34634,8 @@ sub _combined_verdict_model
   # ( score, short label ) per evaluated dimension; undef dimension = not checked.
   my @dims;
 
-  # Trust (chain): derived from the per-store results and the chain-wide validity.
+  # Trust (chain): derived from the per-store results and the chain-wide validity
+  # ($validity: no deciding store has a path within its dates).
   {
     my ( $score, $label );
     if ( length $validity )
@@ -34594,6 +34650,7 @@ sub _combined_verdict_model
         return $r->{vstate} if defined $r->{vstate};
         my $v = $r->{verdict} // '';
         return $v eq 'TRUSTED'    ? 'trusted'
+             : $v =~ /^(?:EXPIRED|NOT YET VALID)$/ ? 'invalid'
              : $v eq 'REJECTED'   ? 'rejected'
              : $v eq 'UNTRUSTED'  ? 'untrusted'
              : $v =~ /DISTRUST/i  ? 'distrusted'
@@ -34603,9 +34660,16 @@ sub _combined_verdict_model
       # A store that reaches an anchor and actively distrusts the certificate is
       # a failure, not an "unknown root": only a chain that reaches no anchor in
       # any store (typically an internal CA) is the cautionary case.
+      # 'invalid' here: the path of that store is outside its dates while another
+      # store has one that is not (the chain-wide case is the branch above).
       ( $score, $label ) =
-            $n{trusted}    ? ( $n{distrusted} ? ( 1, 'trusted (some stores distrust)' ) : ( 2, 'trusted' ) )
-          : $n{distrusted} ? ( 0, 'DISTRUSTED by every store that knows the root' )
+            $n{trusted}    ? ( $n{distrusted} && $n{invalid} ? ( 1, 'trusted (some stores distrust, some paths are outside their dates)' )
+                             : $n{distrusted}                ? ( 1, 'trusted (some stores distrust)' )
+                             : $n{invalid}                   ? ( 1, 'trusted (path outside its dates in some stores)' )
+                             :                                 ( 2, 'trusted' ) )
+          : $n{distrusted} ? ( 0, $n{invalid} ? 'DISTRUSTED or outside its dates in every store that knows the root'
+                                              : 'DISTRUSTED by every store that knows the root' )
+          : $n{invalid}    ? ( 0, 'chain outside its validity dates' )
           : $n{rejected}   ? ( 0, 'path rejected' )
           : $v->{sig_invalid} ? ( 0, 'signature does NOT verify against the provided issuer' )
           :                  ( 1, 'no trusted path (internal/unknown root)' );
@@ -34693,6 +34757,12 @@ sub _combined_verdict_model
   {
     push @dims, [ 'EKU', 1, 'more than serverAuth (see Trust verification)' ];
   }
+  # The input holds a certificate outside its dates that no store uses: the
+  # stores are not affected, the bundle is to be cleaned up (trust_section).
+  if ( $v->{stale_cert} )
+  {
+    push @dims, [ 'Supplied chain', 1, 'holds a certificate outside its dates that no store uses (see Trust verification)' ];
+  }
 
   return undef unless @dims;
 
@@ -34711,7 +34781,8 @@ sub _combined_verdict_model
   my $ol    = $v->{outlook};
   my $doubt = grep { $_->[1] < 2 && !( $_->[0] eq 'Revocation' && $_->[1] == 1 && !$v->{rev_ca} )
                                  && !( $_->[0] eq 'CT policy' && $_->[2] eq 'indeterminate' )
-                                 && !( $_->[0] eq 'Validity'  && $_->[2] eq 'expires soon' ) } @dims;
+                                 && !( $_->[0] eq 'Validity'  && $_->[2] eq 'expires soon' )
+                                 && !( $_->[0] eq 'Supplied chain' ) } @dims;
   my $outlook = $ol && !length $validity && ( $worst > 0 || ( $ol->{active} && ( $v->{revocation} // '' ) ne 'revoked' ) )
               ? _outlook_model( %$ol, ok => $doubt ? 0 : 1 ) : undef;
 
@@ -34762,9 +34833,14 @@ sub _combined_verdict_html
 #                                                                              #
 # Render a "Trust verification" section: for each end-entity leaf, a table     #
 # with one row per available trust store (TRUSTED, UNTRUSTED, DISTRUSTED or    #
-# REJECTED; EXPIRED / NOT YET VALID in every row when the chain is outside its #
-# validity dates), the notes under it and the path validation panel. Gated by  #
-# the "Validate trust" checkbox.                                               #
+# REJECTED; EXPIRED / NOT YET VALID when a certificate on the path of that     #
+# store is outside its validity dates), the notes under it and the path        #
+# validation panel. Gated by the "Validate trust" checkbox.                    #
+#                                                                              #
+# The dates are judged per store, on the path that store builds: a certificate #
+# of the input that a store does not use (a cross-certificate above its root,  #
+# an outdated copy of a CA) does not count for it and is named in a note       #
+# instead.                                                                     #
 #------------------------------------------------------------------------------#
 sub trust_section
 {
@@ -34815,13 +34891,11 @@ sub trust_section
     my @leaf_sct = sort { $a <=> $b } _sct_timestamps( $leaf->{der} );   # ms
     my $sct_epoch = @leaf_sct ? int( $leaf_sct[0] / 1000 ) : undef;
 
-    my %allchain;                                   # union of every store's chain (diagram)
     my @results;
     for my $st (@stores)
     {
       my ( $reached, $chain, $vinfo ) =
           verify_trust_store( $leaf->{der}, \@others, trust_store_ders( $st->{path} ) );
-      $allchain{ _fp($_) } = $_ for @$chain;
       # Browser distrust is judged against THIS store's OWN built path (its best
       # path to an anchor), never the union of all stores: a store that reaches a
       # trusted modern root must not be marked distrusted because a distrusted
@@ -34860,7 +34934,40 @@ sub trust_section
                        rejected => ( !$reached && $vinfo ) ? 1 : 0, vinfo => $vinfo,
                        chain => $chain, dinfo => $sdi, anchor_cn => $acn, anchor_key => $akey, cross => $cross };
     }
-    my $validity = chain_validity( [ values %allchain ] );
+    # Validity dates, per store: each store is judged on the path it built, never
+    # on a certificate that only the path of another store holds. (One result over
+    # the union of all paths marked every row EXPIRED when the input held an
+    # expired cross-certificate that the browser stores never use.)
+    # The stores that reached an anchor decide while there is one, as for the
+    # distrust notes below. When no store reaches an anchor the walk of each
+    # store over the input and the CA cache is all there is, and it is judged.
+    my @reached = grep { $_->{reached} } @results;
+    my @judged  = @reached ? @reached : @results;
+    for my $r (@judged)
+    {
+      my $path = $r->{chain} && @{ $r->{chain} } ? $r->{chain} : [ $leaf->{der} ];
+      ( $r->{validity}, $r->{vcert} ) = chain_validity($path);
+    }
+    $_->{validity} //= '' for @results;
+    # $validity: the chain-wide result, set when no deciding store has a path
+    # within its dates. Then every row shows it and the Overall assessment fails.
+    my @vout     = grep { length $_->{validity} } @judged;
+    my $validity = @vout < @judged ? ''
+                 : ( grep { $_->{validity} eq 'expired' } @vout ) ? 'expired' : $vout[0]{validity};
+    # A store without a path, beside one that has a path, has nothing of its own
+    # to judge (its walk can run into a certificate no deciding store uses): its
+    # row follows the chain-wide result and reads UNTRUSTED otherwise.
+    if (@reached) { $_->{validity} = $validity for grep { !$_->{reached} } @results; }
+    my %meta_of  = map { _fp( $_->{der} ) => $_ } @c;
+    # "certificate #3 "Name"" (the number when it is a certificate of the page)
+    my $cert_name = sub {
+      my $der = shift;
+      return 'a certificate' unless defined $der;
+      my $m  = $meta_of{ _fp($der) };
+      my $cn = $m ? ( chain_label( $m->{cn} ) || '' ) : ( _cn_of_der($der) || '' );
+      return ( $m && defined $m->{idx} ? "certificate #$m->{idx}" : 'the certificate' )
+           . ( length $cn ? qq{ "$cn"} : '' );
+    };
     # The distrust note speaks for whichever store actually hit a
     # distrust-listed root (if any), so a genuinely-distrusted path
     # is still explained while a cert that validates cleanly everywhere stays quiet.
@@ -34870,8 +34977,6 @@ sub trust_section
     # root no trusting store uses - the served chain holds a cross-certificate to
     # it. Its distrust must not be reported as this certificate's (the row of each
     # store says TRUSTED); it is mentioned as a path that is not used instead.
-    my @reached = grep { $_->{reached} } @results;
-    my @judged  = @reached ? @reached : @results;
     my ($da)   = grep { $_->{dinfo}{active} } @judged;
     my ($dany) = grep { length( $_->{dinfo}{msg} // '' ) } @judged;
     my $dinfo  = $da ? $da->{dinfo} : ( $dany ? $dany->{dinfo} : { active => 0, stores => {}, msg => '' } );
@@ -34895,8 +35000,12 @@ sub trust_section
           my $xn  = ( defined $x->{idx} ? "certificate #$x->{idx}" : 'the certificate' ) . qq{ "$x->{cn}"};
           my $xi  = length( $x->{issuer_cn} // '' ) ? qq{"$x->{issuer_cn}"} : 'another CA';
           my $xs  = defined $x->{idx} ? "certificate #$x->{idx}" : 'the cross-certificate';
+          # the cross-certificate can be one the tool added to complete the chain
+          my $added = $x->{from_aia} ? 'fetched via AIA' : $x->{from_cache} ? 'from the CA cache' : '';
           $sidenote = {
-            head   => 'The input contains a cross-certificate. Browsers ignore it and the chain above it.',
+            head   => length $added
+                      ? "The chain was completed with a cross-certificate $added. Browsers ignore it and the chain above it."
+                      : 'The input contains a cross-certificate. Browsers ignore it and the chain above it.',
             points => [
               [ 'The chain as supplied',
                 ucfirst($xn) . qq{ is not the self-signed root of that name. It is a cross-certificate issued by $xi, }
@@ -34907,8 +35016,10 @@ sub trust_section
               [ 'Who uses the supplied chain',
                 qq{Only a client that does not have the self-signed root $an. On that path this applies: $msg.} ],
               [ 'What to do',
-                qq{Nothing for current browsers. Keep $xs in the bundle if clients without the self-signed root }
-                . q{have to be served; otherwise it can be left out.} ],
+                length $added
+                ? ucfirst($xs) . qq{ is not part of the input: the tool added it ($added). Nothing to do.}
+                : qq{Nothing for current browsers. Keep $xs in the bundle if clients without the self-signed root }
+                  . q{have to be served; otherwise it can be left out.} ],
             ] };
         }
         else
@@ -34960,9 +35071,9 @@ sub trust_section
     for my $r (@results)
     {
       my ( $text, $cl );
-      if ( length $validity )                       # global: expired / not yet valid
+      if ( length $r->{validity} )                  # this store's path: expired / not yet valid
       {
-        ( $text, $cl ) = ( uc $validity, $cls{$validity} || 'rev-detail' );
+        ( $text, $cl ) = ( uc $r->{validity}, $cls{ $r->{validity} } || 'rev-detail' );
       }
       elsif ( $r->{rejected} )                       # path reached an anchor, failed §6.1
       {
@@ -34986,26 +35097,35 @@ sub trust_section
       $r->{verdict} = $text;
       # machine-readable state for the Overall assessment (the DISTRUSTED text
       # can be a store-specific label, so it is not matched by wording there)
-      $r->{vstate}  = length $validity ? 'invalid'
+      # 'invalid': outside its dates on a path that decides. A walk that reached
+      # no anchor and is outside its dates counts as that only chain-wide.
+      $r->{vstate}  = length $r->{validity} && ( $r->{reached} || length $validity ) ? 'invalid'
                     : $r->{rejected}   ? 'rejected'
                     : !$r->{reached}   ? 'untrusted'
                     : ( $r->{dinfo}{active} && $r->{dinfo}{stores}{ $r->{key} } ) ? 'distrusted'
                     :                    'trusted';
       my $extra = ( $text eq 'REJECTED' ) ? qq{ <span class="rev-detail">&mdash; path invalid</span>} : '';
-      # the anchor this store's path ends at (not for a chain-wide EXPIRED etc.)
+      # the anchor this store's path ends at (not for an EXPIRED row etc.)
       # Where a client with this store really ends the chain - not always where
       # the list of certificates above ends: a store that has a root with the key
       # of a cross-certificate in the input stops at its root and ignores the
-      # cross-certificate and what is above it. (Not for a chain-wide EXPIRED.)
+      # cross-certificate and what is above it. (Not for an EXPIRED row.)
       $r->{anchor_txt} = '';
-      if ( !length $validity && $r->{reached} && length( $r->{anchor_cn} // '' ) )
+      if ( length $r->{validity} && !length $validity && defined $r->{vcert} )
+      {
+        # the rows differ: say which certificate of this store's path it is
+        my $what = $cert_name->( $r->{vcert} ) . ' on the path of this store is ' . $r->{validity};
+        $extra .= qq{<br><span class="rev-detail">} . esc($what) . qq{</span>};
+      }
+      if ( !length $r->{validity} && $r->{reached} && length( $r->{anchor_cn} // '' ) )
       {
         my $x  = $r->{cross};
         my $xn = $x ? ( defined $x->{idx} ? "cross-certificate #$x->{idx}" : 'the cross-certificate of that name' ) : '';
         my $how = $r->{anchor_key}
                 ? qq{chain ends at "$r->{anchor_cn}" of the input: this store has a root with its key}
                 : qq{chain ends at this store's own root "$r->{anchor_cn}"}
-                  . ( $x ? qq{; $xn in the input and the chain above it are ignored} : '' );
+                  . ( $x ? qq{; $xn } . ( $x->{from_aia} ? 'fetched via AIA' : $x->{from_cache} ? 'from the CA cache' : 'in the input' )
+                           . q{ and the chain above it are ignored} : '' );
         # for the PDF table: short, the column is narrow
         $r->{anchor_txt} = $r->{anchor_cn}
                          . ( $r->{anchor_key} ? ' (by key)' : $x ? ' (own root; skips #' . ( $x->{idx} // '?' ) . '+)' : ' (own root)' );
@@ -35017,8 +35137,66 @@ sub trust_section
     # capture a plain-text model of this table for the PDF report (report_pdf)
     @PDF_TRUST_ROWS = map { [ $_->{label}, $_->{verdict} // 'UNKNOWN', $_->{anchor_txt} // '' ] } @results;
     my $notes = '';
-    $notes .= qq{<div class="conv-caution">Chain validity: } . esc($validity) . qq{.</div>}
-        if length $validity;
+    # Validity note: chain-wide (every row), or for the stores whose path is
+    # outside its dates while another store has a path that is not.
+    my $vnote = '';
+    if ( length $validity )
+    {
+      my ($first) = grep { defined $_->{vcert} } @vout;
+      $vnote = "Chain validity: $validity" . ( $first ? ' (' . $cert_name->( $first->{vcert} ) . ')' : '' ) . '.';
+    }
+    elsif (@vout)
+    {
+      my %by;
+      push @{ $by{ $_->{validity} . "\0" . $cert_name->( $_->{vcert} ) } }, $_->{label} for @vout;
+      $vnote = 'Chain validity: ' . join( '; ', map {
+                   my ( $st, $who ) = split /\0/, $_, 2;
+                   "$st on the path of " . _and_list( 'and', @{ $by{$_} } ) . " ($who)" } sort keys %by )
+             . '. The other stores do not use '
+             . ( keys %by > 1 ? 'these certificates' : 'this certificate' ) . ': their path is within its dates.';
+    }
+    $notes .= qq{<div class="conv-caution">} . esc($vnote) . qq{</div>} if length $vnote;
+    # A certificate of the input that is outside its dates and on no deciding
+    # path: the results above stand, but the bundle should not carry it. A client
+    # that follows the chain as it is sent, instead of ending at its own root,
+    # fails on it (the AddTrust expiry of 2020). Counts as a caution in the
+    # Overall assessment.
+    my $stale_txt = '';
+    unless ( length $validity )
+    {
+      my ( %onpath, %walked );
+      for my $r (@judged)  { $onpath{ _fp($_) } = 1 for @{ $r->{chain} || [] }; }
+      for my $r (@results) { $walked{ _fp($_) } = $_ for @{ $r->{chain} || [] }; }
+      # a CA certificate of the input (another end-entity certificate on the page
+      # is not part of this bundle), outside its dates, on no deciding path ...
+      my @stale = grep { $_->{is_ca} && $_ != $leaf && !$_->{from_cache} && !$_->{from_aia}
+                         && !$onpath{ _fp( $_->{der} ) } && length _cert_date_state( $_->{der} ) } @c;
+      # ... and belonging to this chain: it signed a certificate that a store
+      # walked over (the page can hold a second, unrelated chain)
+      if (@stale)
+      {
+        my @sder = map { $_->{der} } @stale;
+        my %signs;
+        for my $p ( values %walked ) { $signs{ _fp($_) } = 1 for find_issuer_candidates( $p, \@sder ); }
+        @stale = grep { $signs{ _fp( $_->{der} ) } } @stale;
+      }
+      if (@stale)
+      {
+        my @names = map {
+            my $st = _cert_date_state( $_->{der} );
+            my $t  = $st eq 'expired' ? $_->{not_after} : $_->{not_before};
+            $cert_name->( $_->{der} ) . " ($st" . ( defined $t ? ( $st eq 'expired' ? ' since ' : ' until ' ) . _ymd($t) : '' ) . ')' } @stale;
+        my $one = @stale == 1;
+        $stale_txt = 'The input contains ' . ( $one ? 'a certificate' : 'certificates' )
+                   . ' outside ' . ( $one ? 'its' : 'their' ) . ' validity dates that no trust store uses: '
+                   . _and_list( 'and', @names ) . '. '
+                   . 'The paths of the stores above do not contain ' . ( $one ? 'it' : 'them' )
+                   . ', so their results stand. '
+                   . 'A client that follows the chain as it is sent can fail on ' . ( $one ? 'it' : 'them' )
+                   . '. Remove ' . ( $one ? 'it' : 'them' ) . ' from the bundle.';
+        $REQ_LEAF_VERDICTS{ _fp( $leaf->{der} ) }{stale_cert} = scalar @stale;
+      }
+    }
     # red only when the distrust applies to this certificate; a date that is still
     # ahead, or that the certificate precedes, is information. So is a distrust on
     # the path of another store that only Chrome acts on, while Chrome's own path
@@ -35032,15 +35210,18 @@ sub trust_section
         if length $dnote;
     $notes .= qq{<div class="conv-caution">&#9888; } . esc($forknote) . qq{</div>}
         if length $forknote;
+    $notes .= qq{<div class="conv-caution conv-caution--warn">&#9888; } . esc($stale_txt) . qq{</div>}
+        if length $stale_txt;
     $notes .= qq{<div class="conv-caution conv-caution--warn"><strong>&#9888; } . esc( $sidenote->{head} ) . qq{</strong><ul>}
             . join( '', map { '<li><strong>' . esc( $_->[0] ) . ':</strong> ' . esc( $_->[1] ) . '</li>' } @{ $sidenote->{points} } )
             . qq{</ul></div>}
         if $sidenote;
     # the same notes for the PDF report, as [ text, 'bad' | 'info' ]
     @PDF_TRUST_NOTES = (
-        ( length $validity ? [ "Chain validity: $validity.", 'bad' ] : () ),
+        ( length $vnote    ? [ $vnote, 'bad' ] : () ),
         ( length $dnote    ? [ "Browser distrust: $dnote.",  $dhit ? 'bad' : 'info' ] : () ),
         ( length $forknote ? [ $forknote, 'bad' ]  : () ),
+        ( length $stale_txt ? [ $stale_txt, 'warn' ] : () ),
         ( $sidenote ? ( [ $sidenote->{head}, 'warn' ],
                         map { [ "- $_->[0]: $_->[1]", 'warn' ] } @{ $sidenote->{points} } ) : () ) );
 
@@ -35266,10 +35447,12 @@ sub trust_section
        . qq{an anchor, but RFC 5280 path validation fails, so the path is not }
        . qq{accepted.</li>\n}
        . qq{</ul>\n}
-       . qq{<p class="rev-detail">When a certificate of the chain is outside its }
-       . qq{validity dates, every row shows <span class="st-failed">EXPIRED</span> or }
+       . qq{<p class="rev-detail">A row shows <span class="st-failed">EXPIRED</span> or }
        . qq{<span class="rev-unknown">NOT YET VALID</span> instead of one of these }
-       . qq{four results.</p>\n}
+       . qq{four results when a certificate on the path of that store is outside its }
+       . qq{validity dates. A store takes a path within its dates where there is one, }
+       . qq{so a certificate of the input that it does not need does not count. When }
+       . qq{no store has a path within its dates, every row shows it.</p>\n}
        . qq{<p class="rev-detail">The chain is checked for validity dates and, in the }
        . qq{path validation panel, for RFC 5280 name constraints, path length, CA }
        . qq{capability (<code>basicConstraints cA:TRUE</code> with }

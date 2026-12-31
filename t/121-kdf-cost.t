@@ -21,7 +21,8 @@ use Time::HiRes ();
 use MIME::Base64 ();
 require "$FindBin::Bin/testlib.pl";
 
-use CGI ();                                 # esc() of the tool uses CGI::escapeHTML
+# esc() of the tool uses CGI::escapeHTML
+BEGIN { eval { require CGI; 1 } or plan skip_all => 'CGI.pm not installed' }
 main::load_decls( main::kdf_decls(), 'sub _kdf_refusal_html', 'sub _kdf_or_esc', 'sub esc' );
 our ( $KDF_MAX_ITER, $KDF_MAX_SCRYPT_N, $JKS_MAX_ITER, $PPK_MAX_MEM, $PPK_MAX_PASSES, $PPK_MAX_PAR, $PPK_MAX_WORK );
 my $src = main::tool_src();

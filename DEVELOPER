@@ -1,4 +1,4 @@
-decode_cer version 1.4.11
+decode_cer version 1.4.12
 
 decode_cer internals (DEVELOPER.md)
 ===================================
@@ -461,6 +461,17 @@ silently change existing verdicts).
   Entry point(s): trust_stores, trust_store_ders, customer_trust_ders,
 		  _trust_climb, verify_trust_store, trust_section
   Notes: per-store TRUSTED/UNTRUSTED/DISTRUSTED/REJECTED
+
+  Area: Validity dates per store
+  Entry point(s): _cert_date_state, chain_validity, verify_trust_store (two
+		  walks), _trust_climb ($dated), trust_section ({validity},
+		  {vcert} per result; $validity chain-wide)
+  Notes: the dates are judged on the path of each store, never over the
+	 certificates of all paths; a path within its dates is looked for first,
+	 and an issuer outside its dates is used only when no other path reaches
+	 an anchor; the stores that reached an anchor decide while there is one;
+	 a CA certificate of the input outside its dates on no deciding path
+	 sets $REQ_LEAF_VERDICTS{fp}{stale_cert} (dimension Supplied chain)
 
   Area: Distrust
   Entry point(s): load_chrome_distrust, chain_distrust_info, _distrust_entry
@@ -1440,7 +1451,10 @@ Trust, chains, hygiene & RFC 5280
 	  the notes and "Chain ends at" texts reach the PDF report; a revoked
 	  issuing CA on a store path is recorded for the Overall assessment and
 	  explained under the table; the legend names every path check and the
-	  EXPIRED / NOT YET VALID rows
+	  EXPIRED / NOT YET VALID rows; validity dates per store with the path
+	  builder replaced: a path in date stays TRUSTED beside an EXPIRED one,
+	  a store without a path stays UNTRUSTED, chain-wide when every deciding
+	  path is affected, each walk on its own when no store reaches an anchor
 
   File: 15-ca-detect
   Covers: _bc_is_ca() CA detection from the basicConstraints DER
@@ -1690,7 +1704,10 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 	  each trust row says where its store ends, the cross-certificate
 	  caution, the stores' root beside the cross-certificate in the chain
 	  diagram, both paths in the text chain; a store without the new root is
-	  DISTRUSTED with the red warning
+	  DISTRUSTED with the red warning; a cross-certificate that the CA cache
+	  added is not called a certificate of the input. The old root carries a
+	  name of the built-in distrust list; the expectations follow the date
+	  of its full distrust, so the file passes before and after that day
 
   File: 115-render-doc-intro
   Covers: render-doc.pl: the first paragraph is the lede of the page header, the
@@ -1740,7 +1757,7 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 	  _kdf_refusal_reason for every kind of file, _kdf_refusal_parts
 	  (private key, PKCS#12 with its two commands, scrypt, PuTTY, JCEKS),
 	  the HTML and the text form; the CSR generator refuses an existing key
-	  above the limit
+	  above the limit. Skipped without CGI.pm
 
   File: 122-conv-tmp-fallback
   Covers: conv_tmp_dir(): a CONV_TMP that cannot be examined (missing and not
@@ -1748,7 +1765,8 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 	  world-writable falls back to a private directory under the system temp
 	  directory; the reason is kept for the request, logged once per worker
 	  and shown by conv_tmp_banner(); a planted fallback directory is not
-	  used; end to end the page is complete and carries the banner
+	  used; end to end the page is complete and carries the banner. Skipped
+	  without CGI.pm
 
   File: 123-ec-named-curve
   Covers: K9: key_traditional writes an EC key with the OID of its curve (P-256,
@@ -2029,7 +2047,9 @@ Security hardening & DoS
 	  $SERVERAUTH_ONLY_FROM: before 2027-03-15 no caution and nothing is
 	  counted, from that day on a caution that counts; not publicly anchored
 	  and serverAuth-only: nothing; validity above the cap of the issue date
-	  is counted, the cap itself and an internal certificate are not
+	  is counted, the cap itself and an internal certificate are not; Trust
+	  when the path of some stores is outside its dates, and the Supplied
+	  chain caution
 
   File: 140-ocsp-root-cisco
   Covers: _trust_issuer_der with a root, a legacy root, an intermediate and a
@@ -2094,6 +2114,16 @@ Security hardening & DoS
 	  its self-signed twin, an old root): the chain of the input is kept,
 	  the cache fills gaps only, the leaf alone is completed from the cache;
 	  what is left out and the other chain are named
+
+  File: 148-store-validity
+  Covers: validity dates per trust store, with a generated PKI through the CGI:
+	  an expired cross-certificate that only another store's path holds
+	  leaves a store with a path in date TRUSTED; the store whose only path
+	  runs over it is EXPIRED; an expired or not yet valid certificate on
+	  every path is in every row; two certificates of one CA (one expired,
+	  either order) give the path in date; no store reaching a root; the
+	  note for a certificate no store uses, under the chain it belongs to;
+	  the Overall assessment follows the rows
 
 Validity, email & end-to-end
 

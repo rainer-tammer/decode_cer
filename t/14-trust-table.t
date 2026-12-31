@@ -1,8 +1,8 @@
 #
 # t/14-trust-table.t - trust_section() renders a per-leaf table of TRUSTED /
 # UNTRUSTED against every available store, honours the "Validate trust" flag,
-# folds a global validity problem into every cell, and shows the browser-
-# distrust note once. The crypto-bearing helpers are stubbed so the rendering
+# judges the validity dates on the path of each store (and folds a chain-wide
+# validity problem into every cell), and shows the browser-distrust note once. The crypto-bearing helpers are stubbed so the rendering
 # logic can be exercised without CryptX.
 #
 use strict; use warnings;
@@ -93,8 +93,10 @@ like( $html, qr/Certificate policies are evaluated and reported but never reject
       'closing note keeps the policy / CT caveat' );
 like( $html, qr/for RFC 5280 name constraints, path length, CA capability .{0,90} and critical extensions, and for Extended Key Usage nesting/s,
       'closing note names every check of the path validation panel' );
-like( $html, qr{every row shows <span class="st-failed">EXPIRED</span> or <span class="rev-unknown">NOT YET VALID</span> instead of one of these four results},
-      'the legend explains the EXPIRED / NOT YET VALID rows' );
+like( $html, qr{A row shows <span class="st-failed">EXPIRED</span> or <span class="rev-unknown">NOT YET VALID</span> instead of one of these four results when a certificate on the path of that store is outside its validity dates\.},
+      'the legend explains the EXPIRED / NOT YET VALID rows: the path of that store' );
+like( $html, qr{a certificate of the input that it does not need does not count\. When no store has a path within its dates, every row shows it\.},
+      '... a certificate a store does not need does not count, and when every row shows it' );
 
 # --- 2. checkbox off -> no section ------------------------------------------
 {
@@ -102,7 +104,7 @@ like( $html, qr{every row shows <span class="st-failed">EXPIRED</span> or <span 
   is( main::trust_section( \@meta ), '', 'Validate trust off -> section hidden' );
 }
 
-# --- 3. a global validity problem folds into every cell ---------------------
+# --- 3. a chain-wide validity problem folds into every cell -----------------
 {
   local $stub_validity = 'expired';
   my $h = main::trust_section( \@meta );
@@ -485,6 +487,69 @@ our ( $OCSP_PRIME_WANTED, $OCSP_TIME, %OCSP_ASKED );
     local %REQ_LEAF_VERDICTS = ();
     $h = main::trust_section( $bundle->( 'SUBCA', 'revoked' ) );
     unlike( $h, qr/Revoked issuing CA/, 'no revocation check requested: no statement about the CAs' );
+}
+
+# --- 14. validity dates are judged on the path of each store ---------------------
+# One result over the certificates of all stores' paths marked every row EXPIRED
+# as soon as one store's path (or the walk of a store that reaches nothing) held
+# an expired certificate. Each store answers for its own path now.
+{
+    no warnings 'redefine';
+    our @PDF_TRUST_NOTES; our @PDF_TRUST_ROWS;
+    # the path of Mozilla ends at a root in date, the path of Chrome runs over
+    # OLDX, Microsoft reaches nothing and walks over OLDX as well
+    local *main::verify_trust_store = sub {
+        my $k = $_[2][0];
+        return $k eq 'm' ? ( 1, [ 'LEAF', 'NEWROOT' ] ) : $k eq 'c' ? ( 1, [ 'LEAF', 'OLDX', 'OLDROOT' ] ) : ( 0, [ 'LEAF', 'OLDX' ] );
+    };
+    my $state = 'expired';
+    local *main::chain_validity = sub { my ($bad) = grep { $_ eq 'OLDX' } @{ $_[0] }; return $bad ? ( $state, $bad ) : ( '', undef ) };
+    local %REQ_LEAF_VERDICTS = ();
+    my $h = main::trust_section( \@meta );
+    is( _verdict_of( $h, 'Mozilla (CCADB)' ),   'TRUSTED',   'per store: a path within its dates stays TRUSTED' );
+    is( _verdict_of( $h, 'Chrome Root Store' ), 'EXPIRED',   'per store: the store whose own path holds the certificate is EXPIRED' );
+    is( _verdict_of( $h, 'Microsoft (CCADB)' ), 'UNTRUSTED', 'per store: a store without a path stays UNTRUSTED' );
+    like( $h, qr{Chrome Root Store</th><td><span class="st-failed">EXPIRED</span><br><span class="rev-detail">the certificate "OLDX" on the path of this store is expired</span>},
+          'the EXPIRED row names the certificate of its path' );
+    like( $h, qr{<div class="conv-caution">Chain validity: expired on the path of Chrome Root Store \(the certificate "OLDX"\)\. The other stores do not use this certificate: their path is within its dates\.</div>},
+          'the note names the store and the certificate' );
+    is( scalar( () = $h =~ /Chain validity:/g ), 1, '... once' );
+    is_deeply( [ map { $_->[1] } @PDF_TRUST_ROWS ], [ 'TRUSTED', 'EXPIRED', 'UNTRUSTED' ], 'PDF: the same three results' );
+    is( $PDF_TRUST_NOTES[0][1], 'bad', 'PDF: the note is there, as a failure' );
+    like( $PDF_TRUST_NOTES[0][0], qr/^Chain validity: expired on the path of Chrome Root Store/, '... with the same text' );
+
+    $state = 'not yet valid';
+    $h = main::trust_section( \@meta );
+    is( _verdict_of( $h, 'Chrome Root Store' ), 'NOT YET VALID', 'per store: NOT YET VALID on the path of one store' );
+    is( _verdict_of( $h, 'Mozilla (CCADB)' ),   'TRUSTED',       '... the other one stays TRUSTED' );
+    like( $h, qr{Chain validity: not yet valid on the path of Chrome Root Store}, '... and the note says so' );
+    $state = 'expired';
+
+    # only the walk of a store that reaches nothing holds the certificate
+    local *main::verify_trust_store = sub { return $_[2][0] eq 'ms' ? ( 0, [ 'LEAF', 'OLDX' ] ) : ( 1, [ 'LEAF', 'NEWROOT' ] ) };
+    $h = main::trust_section( \@meta );
+    is( _verdict_of( $h, 'Mozilla (CCADB)' ),   'TRUSTED',   'a certificate only a store without a path walks over: Mozilla TRUSTED' );
+    is( _verdict_of( $h, 'Chrome Root Store' ), 'TRUSTED',   '... Chrome TRUSTED' );
+    is( _verdict_of( $h, 'Microsoft (CCADB)' ), 'UNTRUSTED', '... and that store UNTRUSTED, not EXPIRED' );
+    unlike( $h, qr/Chain validity:/, '... no validity note' );
+
+    # every store that has a path runs over it: chain-wide, the store without a path follows
+    local *main::verify_trust_store = sub { return $_[2][0] eq 'ms' ? ( 0, ['LEAF'] ) : ( 1, [ 'LEAF', 'OLDX', 'OLDROOT' ] ) };
+    $h = main::trust_section( \@meta );
+    is_deeply( [ map { _verdict_of( $h, $_ ) } 'Mozilla (CCADB)', 'Chrome Root Store', 'Microsoft (CCADB)' ], [ ('EXPIRED') x 3 ],
+               'every deciding path holds it: chain-wide, all rows EXPIRED' );
+    like( $h, qr{<div class="conv-caution">Chain validity: expired \(the certificate "OLDX"\)\.</div>}, '... one note, with the certificate' );
+    unlike( $h, qr/on the path of this store is expired/, '... and no per-row line, the rows agree' );
+
+    # no store reaches an anchor: the walk of each store is all there is
+    local *main::verify_trust_store = sub { return ( 0, [ 'LEAF', $_[2][0] eq 'c' ? 'OLDX' : 'SUBCA' ] ) };
+    $h = main::trust_section( \@meta );
+    is_deeply( [ map { _verdict_of( $h, $_ ) } 'Mozilla (CCADB)', 'Chrome Root Store', 'Microsoft (CCADB)' ], [ 'UNTRUSTED', 'EXPIRED', 'UNTRUSTED' ],
+               'no store reaches an anchor: each walk is judged on its own' );
+    local *main::verify_trust_store = sub { return ( 0, [ 'LEAF', 'OLDX' ] ) };
+    $h = main::trust_section( \@meta );
+    is_deeply( [ map { _verdict_of( $h, $_ ) } 'Mozilla (CCADB)', 'Chrome Root Store', 'Microsoft (CCADB)' ], [ ('EXPIRED') x 3 ],
+               'no store reaches an anchor and every walk holds it: all rows EXPIRED' );
 }
 
 done_testing();
