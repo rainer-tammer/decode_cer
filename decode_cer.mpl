@@ -13546,6 +13546,7 @@ STRUCT
 sub _der_validity
 {
   my $der = shift;
+  return () unless defined $der && !ref $der && length $der;                        # nothing to parse
   my ( $t, $hl ) = _tlv( $der, 0 );                  return () unless $t  == 0x30;  # Certificate
   my ( $tt, $th ) = _tlv( $der, $hl );               return () unless $tt == 0x30;  # tbsCertificate
   my $p = $hl + $th;
@@ -33351,6 +33352,18 @@ sub chain_distrust_info
 }
 
 #------------------------------------------------------------------------------#
+# function name: _trust_walk_steps()                                           #
+#                                                                              #
+# The step limit of one path search (_trust_climb): the number of certificates #
+# it may expand before it stops. With backtracking, a crafted input of         #
+# mutually signing CA certificates fans out into a number of paths that grows  #
+# with every level; a real chain expands a handful. A search that is stopped   #
+# reports "not reached" (fail closed), and the caller says that it was         #
+# stopped.                                                                     #
+#------------------------------------------------------------------------------#
+sub _trust_walk_steps { return 400; }
+
+#------------------------------------------------------------------------------#
 # function name: _trust_climb()                                                #
 #                                                                              #
 # F6: depth-first climb from $cur toward a trust anchor, trying EVERY signing  #
@@ -33364,17 +33377,37 @@ sub chain_distrust_info
 # are only reached through a verified sig. Returns (reached_bool,              #
 # \@chain_from_cur_up).                                                        #
 #                                                                              #
+# $budget (scalar ref) is the number of steps left; below zero after the call  #
+# means that the search was stopped. $accept decides whether a path that       #
+# reached an anchor is acceptable.                                             #
+#                                                                              #
 # $dated (optional hashref) brings the validity dates of the issuer            #
 # certificates in. { strict => 1 }: an issuer outside its dates is not a       #
 # candidate; {dropped} counts those left out, so the caller knows whether a    #
 # walk over all of them can differ. { strict => 0 }: every issuer is a         #
 # candidate, those within their dates first. Without $dated the dates play no  #
 # part.                                                                        #
+#                                                                              #
+# The result does not rest on the caller passing every argument: without a     #
+# certificate nothing is reached; a missing pool, anchor index or loop guard   #
+# is empty; a missing depth or budget is the built-in limit; and without       #
+# $accept a path has to pass rfc5280_validate, so leaving the check out never  #
+# accepts more.                                                                #
 #------------------------------------------------------------------------------#
 sub _trust_climb
 {
   my ( $cur, $pool, $trusted_fp, $trusted_spki, $self_signed_der, $seen, $depth, $allow_spki, $budget, $below, $accept,
        $dated ) = @_;
+  return ( 0, [] ) unless defined $cur && !ref $cur && length $cur;
+  $pool            = []          unless ref $pool eq 'ARRAY';
+  $trusted_fp      = {}          unless ref $trusted_fp eq 'HASH';
+  $trusted_spki    = {}          unless ref $trusted_spki eq 'HASH';
+  $seen            = {}          unless ref $seen eq 'HASH';
+  $self_signed_der = sub { 0 }   unless ref $self_signed_der eq 'CODE';
+  $depth           = 20          unless defined $depth && $depth =~ /\A-?\d+\z/;
+  $budget          = \( my $steps = _trust_walk_steps() ) unless ref $budget eq 'SCALAR';
+  $accept          = sub { my $v = eval { rfc5280_validate( $_[0] ) }; ( ref $v && $v->{ok} ) ? 1 : 0 }
+      unless ref $accept eq 'CODE';
   my $here = $trusted_fp->{ _fp($cur) }
       || ( $allow_spki && do { my $s = _spki_fp($cur); length $s && $trusted_spki->{$s} } );
   # Anchor reached: the ordered leaf..anchor chain is $below followed by $cur.
@@ -33382,7 +33415,6 @@ sub _trust_climb
   # a rejected path returns not-reached so the caller backtracks to another one.
   if ($here)
   {
-    return ( 1, [$cur] ) unless $accept;
     my @full = ( ( ref $below ? @$below : () ), $cur );
     return $accept->( \@full ) ? ( 1, [$cur] ) : ( 0, [$cur] );
   }
@@ -33844,6 +33876,7 @@ sub _bc_pathlen
 sub _nc_host_match                                        # hostname under a base?
 {
   my ( $h, $b ) = @_;
+  return 0 unless defined $h && defined $b && !ref $h && !ref $b;
   $h = lc $h; $b = lc $b; $b =~ s/^\.//;                  # ".x" and "x" alike
   return 1 if $b eq '';                                   # empty base = whole type
   return 1 if $h eq $b;
@@ -33851,31 +33884,95 @@ sub _nc_host_match                                        # hostname under a bas
 }
 
 #------------------------------------------------------------------------------#
+# function name: _nc_base_host_match()                                         #
+#                                                                              #
+# Host of a URI or of a mail address against a constraint base, as RFC 5280    #
+# 4.2.1.10 defines it for these two name forms: a base that begins with a      #
+# period covers every host below it (one or more labels in front) and not the  #
+# name itself; a base without the period names exactly that host. (A dNSName   #
+# base is different: it covers the name and everything below it,               #
+# _nc_host_match.) The comparison ignores case and one trailing dot. An empty  #
+# base covers the whole name form. False for a missing host or base.           #
+#------------------------------------------------------------------------------#
+sub _nc_base_host_match
+{
+  my ( $h, $b ) = @_;
+  return 0 unless defined $h && defined $b && !ref $h && !ref $b;
+  $h = lc $h; $b = lc $b;
+  $h =~ s/\.\z//; $b =~ s/(?<=.)\.\z//;
+  return 0 unless length $h;
+  return 1 if $b eq '' || $b eq '.';                      # empty base = whole type
+  return ( length($h) > length($b) && substr( $h, -length($b) ) eq $b ) ? 1 : 0 if $b =~ /\A\./;
+  return $h eq $b ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _nc_email_match()                                             #
 #                                                                              #
-# rfc822Name constraint: an exact mailbox, or the mailbox's host under the     #
-# base.                                                                        #
+# rfc822Name constraint (RFC 5280 4.2.1.10). A base with "@" is one mailbox:   #
+# the local part has to be the same, character for character, and the host the #
+# same without regard to case (RFC 5280 7.5). Any other base is a host, or     #
+# with a leading period a domain (_nc_base_host_match). False for an address   #
+# without a host and for a missing argument.                                   #
 #------------------------------------------------------------------------------#
 sub _nc_email_match
 {
   my ( $e, $b ) = @_;
-  $e = lc $e; $b = lc $b;
-  return ( $e eq $b ) if $b =~ /\@/;                      # full mailbox base
-  my ($host) = $e =~ /\@(.+)\z/; return 0 unless defined $host;
-  return _nc_host_match( $host, $b );
+  return 0 unless defined $e && defined $b && !ref $e && !ref $b;
+  my ( $local, $host ) = $e =~ /\A(.*)\@([^\@]+)\z/s;
+  return 0 unless defined $host && length $local;
+  if ( $b =~ /\@/ )                                       # one mailbox
+  {
+    my ( $bl, $bh ) = $b =~ /\A(.*)\@([^\@]+)\z/s;
+    return ( defined $bh && $local eq $bl && lc $host eq lc $bh ) ? 1 : 0;
+  }
+  return _nc_base_host_match( $host, $b );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _nc_uri_host()                                                #
+#                                                                              #
+# The host name of a URI, for a URI name constraint: the host of the authority #
+# component (scheme "://" [userinfo "@"] host [":" port], RFC 3986 3.2), in    #
+# lower case and without a trailing dot. undef when the URI gives no host      #
+# NAME: no authority, an empty host, an IP address (dotted, "[...]", or a last #
+# label that is a number), or characters no host name has (a percent-encoded   #
+# host among them). undef as well for an authority that is not built as the    #
+# RFC says (a second "@", a backslash): parsers disagree about the host of     #
+# such a URI, so none is taken. RFC 5280 4.2.1.10 demands that a certificate   #
+# with a URI without a host name is rejected where a URI constraint applies;   #
+# rfc5280_validate does that. The text of the URI as a whole is never taken    #
+# for a host.                                                                  #
+#------------------------------------------------------------------------------#
+sub _nc_uri_host
+{
+  my $u = shift;
+  return undef unless defined $u && !ref $u;
+  return undef unless $u =~ m{\A[A-Za-z][A-Za-z0-9+.\-]*://([^/?#]*)};
+  my $auth = $1;
+  return undef unless $auth =~ m{\A(?:[A-Za-z0-9\-._~!\$&'()*+,;=:%]*\@)?([^\@:]*)(?::[0-9]*)?\z};
+  my $h = lc $1;
+  $h =~ s/\.\z//;                                        # the same host, written absolute
+  return undef unless length $h && length $h <= 253;
+  return undef unless $h =~ /\A[a-z0-9_](?:[a-z0-9_\-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_\-]*[a-z0-9_])?)*\z/;
+  return undef if $h =~ /(?:\A|\.)(?:[0-9]+|0x[0-9a-f]*)\z/;   # ends in a number: an address, not a name
+  return $h;
 }
 
 #------------------------------------------------------------------------------#
 # function name: _nc_uri_match()                                               #
 #                                                                              #
-# URI constraint: the URI's host under the base.                               #
+# URI constraint: the host of the URI (_nc_uri_host) against the base          #
+# (_nc_base_host_match). False when the URI has no host name: it is never      #
+# matched by its text. The caller rejects such a URI where a URI constraint    #
+# applies.                                                                     #
 #------------------------------------------------------------------------------#
 sub _nc_uri_match
 {
   my ( $u, $b ) = @_;
-  my ($host) = lc($u) =~ m{^[a-z][a-z0-9+.\-]*://([^/:?#]+)};
-  $host = lc $u unless defined $host;
-  return _nc_host_match( $host, $b );
+  my $h = _nc_uri_host($u);
+  return 0 unless defined $h && defined $b;
+  return _nc_base_host_match( $h, $b );
 }
 
 #------------------------------------------------------------------------------#
@@ -34095,6 +34192,9 @@ sub _policy_names
 sub rfc5280_validate
 {
   my $chain = shift;
+  # fail closed on anything that is not a list of certificates
+  return { ok => 0, checks => [ { name => 'Path validation', ok => 0, detail => 'no chain to validate' } ] }
+      unless ref $chain eq 'ARRAY' && @$chain && !grep { !defined $_ || ref $_ || !length $_ } @$chain;
   my $n     = scalar @$chain;
   my %match = (
     dns => \&_nc_host_match, email => \&_nc_email_match, uri => \&_nc_uri_match,
@@ -34120,6 +34220,19 @@ sub rfc5280_validate
       {
         for my $nm ( @{ $names{$T} } )
         {
+          # RFC 5280 4.2.1.10: a URI without a host name (no authority, or an IP
+          # address) cannot be held against a URI constraint, permitted or
+          # excluded. Where one applies the certificate MUST be rejected.
+          if ( $T eq 'uri' && !defined _nc_uri_host($nm) )
+          {
+            my ($by) = grep { @{ $_->{uri} || [] } } @excluded, @perm_groups;
+            if ($by)
+            {
+              $nc_fail = esc( _nc_name_disp( $T, $nm ) ) . ' has no host name, so the URI constraint of &laquo;'
+                       . esc( $by->{cn} || 'a CA' ) . '&raquo; cannot be applied to it (RFC 5280 4.2.1.10)';
+              last TYPE;
+            }
+          }
           for my $ex (@excluded)
           {
             for my $b ( @{ $ex->{$T} } )
@@ -34378,10 +34491,10 @@ sub rfc5280_validate
 #                                                                              #
 # Build the trust chain from $leaf_der toward an anchor in ONE store and       #
 # decide membership. $trusted_der is that store's anchor list (from            #
-# trust_store_ders). Returns ( reached_bool, \@chain ). Issuer selection       #
-# prefers a trusted candidate, then a cross-sign that keeps climbing, over a   #
-# self-signed dead-end (the USERTrust and Let's Encrypt "Root YR" cases). Pure #
-# Perl - no "openssl verify".                                                  #
+# trust_store_ders). Returns ( reached_bool, \@chain, $vinfo, $stopped ).      #
+# Issuer selection prefers a trusted candidate, then a cross-sign that keeps   #
+# climbing, over a self-signed dead-end (the USERTrust and Let's Encrypt "Root #
+# YR" cases). Pure Perl - no "openssl verify".                                 #
 #                                                                              #
 # The path is first looked for among the issuer certificates that are within   #
 # their validity dates. Only when none reaches an anchor, and a certificate    #
@@ -34389,12 +34502,18 @@ sub rfc5280_validate
 # it returns then holds a certificate outside its dates, and the caller        #
 # reports that (chain_validity over this chain).                               #
 #                                                                              #
-# The third return value is the RFC 5280 path-validation result for the chain  #
-# that was built.                                                              #
+# $vinfo is the RFC 5280 path-validation result for the chain that was built.  #
+# $stopped is 0, or the step limit when a search was stopped at it             #
+# (_trust_walk_steps) and the result may therefore be incomplete: no path was  #
+# found, or only one outside its dates. A missing leaf reaches nothing; a      #
+# missing list of other certificates or anchors is an empty one.               #
 #------------------------------------------------------------------------------#
 sub verify_trust_store
 {
   my ( $leaf_der, $others, $trusted_der ) = @_;
+  return ( 0, [], undef, 0 ) unless defined $leaf_der && !ref $leaf_der && length $leaf_der;
+  $others      = [] unless ref $others eq 'ARRAY';
+  $trusted_der = [] unless ref $trusted_der eq 'ARRAY';
   my %trusted_fp   = map { _fp($_) => 1 } @$trusted_der;
   # Index anchors by public key (SPKI) too: a cross-signed CA shares its key with
   # the self-signed root in the store, so the chain can stop at that CA as
@@ -34435,52 +34554,79 @@ sub verify_trust_store
   # apply to the leaf, only to issuers reached through a verified signature. From
   # the leaf, climb with full backtracking so a planted look-alike issuer cannot
   # hide a genuine path to an anchor (see _trust_climb).
+  my $steps = _trust_walk_steps();  # total node expansions across all branches of one walk
   my $walk = sub {
     my $dated  = shift;
     my %seen   = ( _fp($leaf_der) => 1 );
-    my $budget = 400;             # total node expansions across all branches
-    return _trust_climb(
+    my $budget = $steps;
+    my ( $ok, $path ) = _trust_climb(
         $leaf_der, \@pool, \%trusted_fp, \%trusted_spki, $self_signed_der, \%seen, 20, 0, \$budget, [], $accept, $dated );
+    return ( $ok, $path, $budget < 0 ? 1 : 0 );
   };
   # A path within its validity dates wins, wherever its certificates stand in
   # the input. The second walk runs only when the first left a certificate out,
   # so an input without an outdated CA certificate is walked once, as before.
+  # $stopped: a walk ran into the step limit before it found a path. Whatever
+  # the result then is (nothing, or a path outside its dates from the second
+  # walk), a path within its dates may exist beyond the limit.
   my $dated = { strict => 1, dropped => 0 };
-  my ( $reached, $chain ) = $walk->($dated);
-  ( $reached, $chain ) = $walk->( { strict => 0 } ) if !$reached && $dated->{dropped};
+  my ( $reached, $chain, $stopped ) = $walk->($dated);
+  $stopped = 0 if $reached;
+  if ( !$reached && $dated->{dropped} )
+  {
+    my ( $ok, $path, $cut ) = $walk->( { strict => 0 } );
+    ( $reached, $chain ) = ( $ok, $path );
+    $stopped ||= ( !$ok && $cut ) ? 1 : 0;
+  }
   my $vinfo = $reached ? $report{ok} : $report{fail};       # undef if no path at all
-  return ( $reached, $chain, $vinfo );
+  return ( $reached, $chain, $vinfo, $stopped ? $steps : 0 );
 }
 
 #------------------------------------------------------------------------------#
 # function name: _cert_date_state()                                            #
 #                                                                              #
 # Validity dates of one certificate DER against the clock: '' (within its      #
-# dates, or the dates cannot be read), 'expired' or 'not yet valid'.           #
+# dates), 'expired', 'not yet valid' or 'dates unreadable'.                    #
+#                                                                              #
+# The answer does not rest on what the caller passes. A date that can be read  #
+# is judged: an end that has passed is 'expired' even when the start cannot be #
+# read, and a start that is ahead is 'not yet valid' even when the end cannot. #
+# Otherwise a certificate with a date that cannot be read is not known to be   #
+# within its dates, and neither is a value that is no certificate at all:      #
+# 'dates unreadable'. Fail closed, as the path validation does.                #
 #------------------------------------------------------------------------------#
 sub _cert_date_state
 {
   my $c = shift;
+  return 'dates unreadable' unless defined $c && !ref $c && length $c;
   # L3: DER-parsed dates with correct RFC 5280 semantics; fall back per field.
   my ( $nb, $na ) = _der_validity($c);
   unless ( defined $nb && defined $na )
   {
     my $d = eval { Crypt::X509->new( cert => $c ) };
-    return '' if !$d || $d->error;
-    $nb = eval { $d->not_before } unless defined $nb;
-    $na = eval { $d->not_after }  unless defined $na;
+    if ( $d && !$d->error )
+    {
+      $nb = eval { $d->not_before } unless defined $nb;
+      $na = eval { $d->not_after }  unless defined $na;
+    }
   }
-  return 'expired'       if defined $na && $na =~ /^-?\d+$/ && time > $na;
-  return 'not yet valid' if defined $nb && $nb =~ /^-?\d+$/ && time < $nb;
+  for ( $nb, $na ) { undef $_ unless defined $_ && /\A-?\d+\z/; }    # epoch seconds, or no date
+  my $now = time;
+  return 'expired'          if defined $na && $now > $na;
+  return 'not yet valid'    if defined $nb && $now < $nb;
+  return 'dates unreadable' unless defined $nb && defined $na;
   return '';
 }
 
 #------------------------------------------------------------------------------#
 # function name: chain_validity()                                              #
 #                                                                              #
-# Validity over the certificates of ONE path (DERs, leaf first): '', 'expired' #
-# or 'not yet valid', the state of the first certificate that is outside its   #
-# dates. In list context that certificate follows as second value.             #
+# Validity over the certificates of ONE path (DERs, leaf first): '',           #
+# 'expired', 'not yet valid' or 'dates unreadable', the state of the first     #
+# certificate that is not within its dates (_cert_date_state). In list context #
+# that certificate follows as second value. No list, or an empty one, is       #
+# 'dates unreadable': with no certificate nothing is known to be within its    #
+# dates.                                                                       #
 #                                                                              #
 # The caller passes the path of one trust store. The stores can build          #
 # different paths for the same leaf, so a certificate that only the path of    #
@@ -34491,6 +34637,8 @@ sub _cert_date_state
 sub chain_validity
 {
   my $ders = shift;
+  return wantarray ? ( 'dates unreadable', undef ) : 'dates unreadable'
+      unless ref $ders eq 'ARRAY' && @$ders;
   for my $c (@$ders)
   {
     my $st = _cert_date_state($c);
@@ -34650,7 +34798,7 @@ sub _combined_verdict_model
         return $r->{vstate} if defined $r->{vstate};
         my $v = $r->{verdict} // '';
         return $v eq 'TRUSTED'    ? 'trusted'
-             : $v =~ /^(?:EXPIRED|NOT YET VALID)$/ ? 'invalid'
+             : $v =~ /^(?:EXPIRED|NOT YET VALID|DATES UNREADABLE)$/ ? 'invalid'
              : $v eq 'REJECTED'   ? 'rejected'
              : $v eq 'UNTRUSTED'  ? 'untrusted'
              : $v =~ /DISTRUST/i  ? 'distrusted'
@@ -34762,6 +34910,12 @@ sub _combined_verdict_model
   if ( $v->{stale_cert} )
   {
     push @dims, [ 'Supplied chain', 1, 'holds a certificate outside its dates that no store uses (see Trust verification)' ];
+  }
+  # The search for a path was stopped at its step limit for a store: its row is
+  # not a finding (trust_section).
+  if ( $v->{walk_stopped} )
+  {
+    push @dims, [ 'Path search', 1, 'stopped at its limit, the trust result is incomplete (see Trust verification)' ];
   }
 
   return undef unless @dims;
@@ -34881,7 +35035,10 @@ sub trust_section
   return '' unless @stores;                         # nothing to validate against
 
   my %cls = ( trusted => 'st-success', untrusted => 'rev-unknown',
-              expired => 'st-failed', 'not yet valid' => 'rev-unknown' );
+              expired => 'st-failed', 'not yet valid' => 'rev-unknown', 'dates unreadable' => 'st-failed' );
+  # "certificate #n ... on the path of this store" + what is wrong with its dates
+  my %vsay = ( expired => 'is expired', 'not yet valid' => 'is not yet valid',
+               'dates unreadable' => 'has validity dates that cannot be read' );
   my $multi  = ( @leaves > 1 );
   my $blocks = '';
   for my $leaf (@leaves)
@@ -34894,8 +35051,9 @@ sub trust_section
     my @results;
     for my $st (@stores)
     {
-      my ( $reached, $chain, $vinfo ) =
+      my ( $reached, $chain, $vinfo, $stopped ) =
           verify_trust_store( $leaf->{der}, \@others, trust_store_ders( $st->{path} ) );
+      $chain ||= [];
       # Browser distrust is judged against THIS store's OWN built path (its best
       # path to an anchor), never the union of all stores: a store that reaches a
       # trusted modern root must not be marked distrusted because a distrusted
@@ -34932,7 +35090,8 @@ sub trust_section
       # but RFC 5280 path validation rejected it (REJECTED, not UNTRUSTED).
       push @results, { key => $st->{key}, label => $st->{label}, reached => $reached,
                        rejected => ( !$reached && $vinfo ) ? 1 : 0, vinfo => $vinfo,
-                       chain => $chain, dinfo => $sdi, anchor_cn => $acn, anchor_key => $akey, cross => $cross };
+                       chain => $chain, dinfo => $sdi, anchor_cn => $acn, anchor_key => $akey, cross => $cross,
+                       stopped => ( $stopped || 0 ) };
     }
     # Validity dates, per store: each store is judged on the path it built, never
     # on a certificate that only the path of another store holds. (One result over
@@ -35114,7 +35273,8 @@ sub trust_section
       if ( length $r->{validity} && !length $validity && defined $r->{vcert} )
       {
         # the rows differ: say which certificate of this store's path it is
-        my $what = $cert_name->( $r->{vcert} ) . ' on the path of this store is ' . $r->{validity};
+        my $what = $cert_name->( $r->{vcert} ) . ' on the path of this store '
+                 . ( $vsay{ $r->{validity} } || "is $r->{validity}" );
         $extra .= qq{<br><span class="rev-detail">} . esc($what) . qq{</span>};
       }
       if ( !length $r->{validity} && $r->{reached} && length( $r->{anchor_cn} // '' ) )
@@ -35130,6 +35290,14 @@ sub trust_section
         $r->{anchor_txt} = $r->{anchor_cn}
                          . ( $r->{anchor_key} ? ' (by key)' : $x ? ' (own root; skips #' . ( $x->{idx} // '?' ) . '+)' : ' (own root)' );
         $extra .= qq{<br><span class="rev-detail">} . esc($how) . qq{</span>};
+      }
+      # the search for a path ran into its step limit: the result of this row is
+      # what was found up to there, and the row has to say so
+      if ( $r->{stopped} )
+      {
+        $r->{anchor_txt} = "search stopped after $r->{stopped} steps" unless length $r->{anchor_txt};
+        $extra .= qq{<br><span class="rev-detail">} . esc( "the search for a path was stopped after $r->{stopped} steps: "
+                . 'this result is incomplete' ) . qq{</span>};
       }
       $rows .= row( esc( $r->{label} ),
           qq{<span class="$cl">} . esc($text) . qq{</span>} . $extra );
@@ -35170,7 +35338,8 @@ sub trust_section
       # a CA certificate of the input (another end-entity certificate on the page
       # is not part of this bundle), outside its dates, on no deciding path ...
       my @stale = grep { $_->{is_ca} && $_ != $leaf && !$_->{from_cache} && !$_->{from_aia}
-                         && !$onpath{ _fp( $_->{der} ) } && length _cert_date_state( $_->{der} ) } @c;
+                         && !$onpath{ _fp( $_->{der} ) }
+                         && _cert_date_state( $_->{der} ) =~ /\A(?:expired|not yet valid)\z/ } @c;
       # ... and belonging to this chain: it signed a certificate that a store
       # walked over (the page can hold a second, unrelated chain)
       if (@stale)
@@ -35212,6 +35381,19 @@ sub trust_section
         if length $forknote;
     $notes .= qq{<div class="conv-caution conv-caution--warn">&#9888; } . esc($stale_txt) . qq{</div>}
         if length $stale_txt;
+    # A path search that ran into its step limit. The limit keeps a crafted
+    # input from tying up the server; the result of that store is then not a
+    # finding but the point where the search ended. Counts as a caution.
+    my $stop_txt = '';
+    if ( my @cut = grep { $_->{stopped} } @results )
+    {
+      $stop_txt = 'The search for a path was stopped after ' . $cut[0]{stopped} . ' steps for '
+                . _and_list( 'and', map { $_->{label} } @cut ) . ': the input holds too many CA certificates that '
+                . 'sign each other. The result of ' . ( @cut == 1 ? 'this store' : 'these stores' ) . ' is incomplete. '
+                . 'Decode the certificate with the CA certificates of its own chain only.';
+      $REQ_LEAF_VERDICTS{ _fp( $leaf->{der} ) }{walk_stopped} = scalar @cut;
+      $notes .= qq{<div class="conv-caution conv-caution--warn">&#9888; } . esc($stop_txt) . qq{</div>};
+    }
     $notes .= qq{<div class="conv-caution conv-caution--warn"><strong>&#9888; } . esc( $sidenote->{head} ) . qq{</strong><ul>}
             . join( '', map { '<li><strong>' . esc( $_->[0] ) . ':</strong> ' . esc( $_->[1] ) . '</li>' } @{ $sidenote->{points} } )
             . qq{</ul></div>}
@@ -35222,6 +35404,7 @@ sub trust_section
         ( length $dnote    ? [ "Browser distrust: $dnote.",  $dhit ? 'bad' : 'info' ] : () ),
         ( length $forknote ? [ $forknote, 'bad' ]  : () ),
         ( length $stale_txt ? [ $stale_txt, 'warn' ] : () ),
+        ( length $stop_txt  ? [ $stop_txt,  'warn' ] : () ),
         ( $sidenote ? ( [ $sidenote->{head}, 'warn' ],
                         map { [ "- $_->[0]: $_->[1]", 'warn' ] } @{ $sidenote->{points} } ) : () ) );
 
@@ -35452,7 +35635,9 @@ sub trust_section
        . qq{four results when a certificate on the path of that store is outside its }
        . qq{validity dates. A store takes a path within its dates where there is one, }
        . qq{so a certificate of the input that it does not need does not count. When }
-       . qq{no store has a path within its dates, every row shows it.</p>\n}
+       . qq{no store has a path within its dates, every row shows it. A certificate }
+       . qq{whose validity dates cannot be read is not within them: }
+       . qq{<span class="st-failed">DATES UNREADABLE</span>.</p>\n}
        . qq{<p class="rev-detail">The chain is checked for validity dates and, in the }
        . qq{path validation panel, for RFC 5280 name constraints, path length, CA }
        . qq{capability (<code>basicConstraints cA:TRUE</code> with }

@@ -286,7 +286,10 @@ Validation & checks
   one-line reason:
   - Name constraints — permitted/excluded dNSName, iPAddress, rfc822Name, URI,
     directoryName, accumulated down the chain; a violation names the offending
-    SAN, the subtree and the CA that imposed it. (hard)
+    SAN, the subtree and the CA that imposed it. URI and rfc822Name constraints
+    go by the host as RFC 5280 defines it (a base with a leading period is a
+    domain, without it one host), and a URI without a host name is rejected
+    where a URI constraint applies. (hard)
   - Path length — pathLenConstraint. (hard)
   - CA certificate — every issuer asserts basicConstraints cA:TRUE (and
     keyCertSign where KeyUsage is present). (hard)
@@ -321,7 +324,11 @@ Validation & checks
   path within its dates is preferred. A row that is EXPIRED or NOT YET VALID
   names the certificate. A CA certificate of the input that is outside its dates
   and that no store uses is named in a note, with the advice to remove it from
-  the bundle.
+  the bundle. A certificate whose dates cannot be read counts as outside them
+  (DATES UNREADABLE).
+- Bounded path search — the search for a path stops after a fixed number of
+  steps, so a crafted input cannot tie up the server; a row whose search was
+  stopped says that its result is incomplete.
 - Customer / Enterprise anchors — a drop-in directory of your own internal roots
   (admin-owned, read-only) that appears as its own trust column and also helps
   complete chains. Accepts .pem, .crt, .cer, .cert and .der (PEM or binary).

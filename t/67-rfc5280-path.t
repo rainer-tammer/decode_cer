@@ -28,7 +28,7 @@ main::load_decls(
     ( map { "sub $_" } qw/
         _tlv _der_oid _der_int _attr_short _dn_string _extensions_der _ext_by_oid
         _tbs_names _dn_rdns _cert_self_issued _cert_san _nc_ip_pair _nc_struct
-        _nc_nonempty _bc_pathlen _nc_host_match _nc_email_match _nc_uri_match
+        _nc_nonempty _bc_pathlen _nc_host_match _nc_base_host_match _nc_email_match _nc_uri_host _nc_uri_match
         _nc_dn_prefix _nc_ip_match _nc_ip_disp _nc_name_disp _nc_base_disp
         _nc_mask_bits _cn_of_der _bc_is_ca esc rfc5280_validate _ku_malformed
         _ext_list _cert_eku_set _eku_label _cert_policies _policy_label

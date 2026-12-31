@@ -30,8 +30,11 @@ like( $src, qr/\$report\{fail\} \/\/= \$vinfo;/,
       'the first failing path is remembered for reporting' );
 like( $src, qr/my \$vinfo = \$reached \? \$report\{ok\} : \$report\{fail\};/,
       'verify_trust_store surfaces the passing or failing report' );
-like( $src, qr/return \( \$reached, \$chain, \$vinfo \);/,
-      'verify_trust_store returns the validation info as a third value' );
+like( $src, qr/return \( \$reached, \$chain, \$vinfo, \$stopped \? \$steps : 0 \);/,
+      'verify_trust_store returns the validation info as a third value, and the step limit when a search was stopped' );
+like( $src, qr/\$accept\s+= sub \{ my \$v = eval \{ rfc5280_validate\( \$_\[0\] \) \}; \( ref \$v && \$v->\{ok\} \) \? 1 : 0 \}\s+unless ref \$accept eq 'CODE';/,
+      '_trust_climb without an accept callback validates the path itself (never accepts more)' );
+unlike( $src, qr/return \( 1, \[\$cur\] \) unless \$accept;/, 'no path is accepted without a check' );
 
 #--- trust_section: REJECTED verdict + the path-validation panel ----------------
 like( $src, qr/rejected => \( !\$reached && \$vinfo \) \? 1 : 0/,

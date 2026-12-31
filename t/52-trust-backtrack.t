@@ -10,7 +10,7 @@ use Test::More;
 use FindBin ();
 require "$FindBin::Bin/testlib.pl";
 
-main::load_decls('sub _trust_climb');
+main::load_decls( 'sub _trust_climb', 'sub _trust_walk_steps' );
 
 # --- mock the crypto/lookup helpers _trust_climb calls -------------------------
 # treat each certificate as an opaque tag string; _fp is the identity.
@@ -29,6 +29,10 @@ use warnings 'redefine';
 
 my $self_signed = sub { $SELF{ $_[0] } ? 1 : 0 };
 
+# The climb logic is the subject here, not the path validation: every path that
+# reaches an anchor is accepted ($accept), said in so many words. Without that
+# argument _trust_climb validates the path itself (see the end of this file).
+our $LEFT;                                   # steps left after the last climb
 sub climb {
     my ($leaf, $trusted, $order, $budget) = @_;
     local %GRAPH = %$order;
@@ -36,7 +40,8 @@ sub climb {
     my %tf = map { $_ => 1 } @$trusted;
     my %seen = ( $leaf => 1 );
     my $b = defined $budget ? $budget : 400;
-    my ( $ok ) = main::_trust_climb( $leaf, [], \%tf, {}, $self_signed, \%seen, 20, 0, \$b );
+    my ( $ok ) = main::_trust_climb( $leaf, [], \%tf, {}, $self_signed, \%seen, 20, 0, \$b, [], sub { 1 } );
+    $LEFT = $b;
     return $ok;
 }
 
@@ -74,6 +79,10 @@ my $t0 = time;
 is( climb('leaf', ['real_root'], \%dense, 400), 0,
     'a dense mutually-signing graph is UNTRUSTED and bounded by the budget' );
 ok( time - $t0 < 5, 'and it returns quickly (budget caps the exploration)' );
+cmp_ok( $LEFT, '<', 0, 'the caller can tell that the search was stopped: the budget is below zero' );
+climb( 'leaf', ['real_root'], \%graph, 400 );
+cmp_ok( $LEFT, '>=', 0, 'a search that found its path leaves the budget at zero or above' );
+is( main::_trust_walk_steps(), 400, 'the built-in step limit' );
 
 # cross-sign (what the former _pick_issuer test covered): an intermediate whose
 # issuer "Root YR" exists BOTH self-signed (not in any store: a dead end) AND
@@ -89,6 +98,39 @@ ok( time - $t0 < 5, 'and it returns quickly (budget caps the exploration)' );
     # X1 (ISRG Root X1) is the trusted anchor; selfYR is not in the store.
     is( climb('leaf', ['X1'], \%xsign), 1,
         'a cross-signed CA that reaches a trusted root is TRUSTED, not stopped at the self-signed dead end' );
+}
+
+# The result must not rest on the caller passing every argument.
+{
+    local %GRAPH = %graph;
+    local %SELF  = ( real_root => 1, unrelated_root => 1 );
+    my %tf = ( real_root => 1 );
+    my $all = sub { 1 };
+    # $accept left out: the path has to pass rfc5280_validate. Here that function
+    # is one that refuses, then one that dies, then one that accepts.
+    no warnings 'redefine';
+    local *main::rfc5280_validate = sub { return { ok => 0 } };
+    is( ( main::_trust_climb( 'leaf', [], \%tf, {}, $self_signed, { leaf => 1 }, 20, 0, \( my $b1 = 400 ) ) )[0], 0,
+        'no $accept: the path validation decides, and a path it refuses is not reached' );
+    local *main::rfc5280_validate = sub { die "boom\n" };
+    is( ( main::_trust_climb( 'leaf', [], \%tf, {}, $self_signed, { leaf => 1 }, 20, 0, \( my $b2 = 400 ) ) )[0], 0,
+        'no $accept and a validation that dies: not reached (fail closed)' );
+    local *main::rfc5280_validate = sub { return { ok => 1 } };
+    is( ( main::_trust_climb( 'leaf', [], \%tf, {}, $self_signed, { leaf => 1 }, 20, 0, \( my $b3 = 400 ) ) )[0], 1,
+        'no $accept and a path that validates: reached' );
+    # missing or wrong arguments: nothing is reached by accident, nothing dies, no warning
+    is_deeply( [ main::_trust_climb( undef, [], \%tf, {}, $self_signed, {}, 20, 0, \( my $b4 = 400 ), [], $all ) ], [ 0, [] ],
+               'no certificate to start from: not reached' );
+    is( ( main::_trust_climb( 'leaf', undef, undef, undef, undef, undef, undef, 0, undef, undef, $all ) )[0], 0,
+        'no pool, no anchors, no loop guard, no depth, no budget: not reached, and no error' );
+    is( ( main::_trust_climb( 'leaf', 'x', \%tf, 'y', 'z', 'q', 'deep', 0, 400, 'below', $all ) )[0], 1,
+        'arguments of the wrong kind are replaced by safe ones: the genuine path is still found' );
+    # without a budget of the caller the built-in limit holds
+    local %GRAPH = %dense;
+    my $t1 = time;
+    is( ( main::_trust_climb( 'leaf', [], \%tf, {}, $self_signed, { leaf => 1 }, 20, 0, undef, [], $all ) )[0], 0,
+        'no budget passed: the dense graph still ends, at the built-in limit' );
+    ok( time - $t1 < 5, '... quickly' );
 }
 
 done_testing();

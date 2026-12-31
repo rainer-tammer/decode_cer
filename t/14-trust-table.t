@@ -97,6 +97,8 @@ like( $html, qr{A row shows <span class="st-failed">EXPIRED</span> or <span clas
       'the legend explains the EXPIRED / NOT YET VALID rows: the path of that store' );
 like( $html, qr{a certificate of the input that it does not need does not count\. When no store has a path within its dates, every row shows it\.},
       '... a certificate a store does not need does not count, and when every row shows it' );
+like( $html, qr{A certificate whose validity dates cannot be read is not within them: <span class="st-failed">DATES UNREADABLE</span>\.},
+      '... and the third result, for dates that cannot be read' );
 
 # --- 2. checkbox off -> no section ------------------------------------------
 {
@@ -495,7 +497,6 @@ our ( $OCSP_PRIME_WANTED, $OCSP_TIME, %OCSP_ASKED );
 # an expired certificate. Each store answers for its own path now.
 {
     no warnings 'redefine';
-    our @PDF_TRUST_NOTES; our @PDF_TRUST_ROWS;
     # the path of Mozilla ends at a root in date, the path of Chrome runs over
     # OLDX, Microsoft reaches nothing and walks over OLDX as well
     local *main::verify_trust_store = sub {
@@ -550,6 +551,49 @@ our ( $OCSP_PRIME_WANTED, $OCSP_TIME, %OCSP_ASKED );
     $h = main::trust_section( \@meta );
     is_deeply( [ map { _verdict_of( $h, $_ ) } 'Mozilla (CCADB)', 'Chrome Root Store', 'Microsoft (CCADB)' ], [ ('EXPIRED') x 3 ],
                'no store reaches an anchor and every walk holds it: all rows EXPIRED' );
+
+    # a certificate whose dates cannot be read: its own result, in the failure colour
+    $state = 'dates unreadable';
+    local *main::verify_trust_store = sub {
+        my $k = $_[2][0];
+        return $k eq 'm' ? ( 1, [ 'LEAF', 'NEWROOT' ] ) : $k eq 'c' ? ( 1, [ 'LEAF', 'OLDX', 'OLDROOT' ] ) : ( 0, ['LEAF'] );
+    };
+    $h = main::trust_section( \@meta );
+    like( $h, qr{Chrome Root Store</th><td><span class="st-failed">DATES UNREADABLE</span><br><span class="rev-detail">the certificate "OLDX" on the path of this store has validity dates that cannot be read</span>},
+          'dates unreadable: the row says so, in the failure colour, and names the certificate' );
+    is( _verdict_of( $h, 'Mozilla (CCADB)' ), 'TRUSTED', '... the other store stays TRUSTED' );
+    like( $h, qr{Chain validity: dates unreadable on the path of Chrome Root Store \(the certificate "OLDX"\)}, '... and the note names the store' );
+    local *main::verify_trust_store = sub { return ( 1, [ 'LEAF', 'OLDX', 'OLDROOT' ] ) };
+    $h = main::trust_section( \@meta );
+    is_deeply( [ map { _verdict_of( $h, $_ ) } 'Mozilla (CCADB)', 'Chrome Root Store', 'Microsoft (CCADB)' ], [ ('DATES UNREADABLE') x 3 ],
+               'dates unreadable on every path: every row' );
+    like( $h, qr{<div class="conv-caution">Chain validity: dates unreadable \(the certificate "OLDX"\)\.</div>}, '... with one note' );
+}
+
+# --- 15. a path search that ran into its step limit says so ------------------------
+# verify_trust_store returns the limit as fourth value when a search was stopped.
+# The row is then not a finding: it has to say that the result is incomplete.
+{
+    no warnings 'redefine';
+    local *main::verify_trust_store = sub { return $_[2][0] eq 'm' ? ( 1, [ 'LEAF', 'ROOT' ], undef, 0 ) : ( 0, [ 'LEAF', 'X' ], undef, 400 ) };
+    local %REQ_LEAF_VERDICTS = ();
+    my $h = main::trust_section( \@meta );
+    is( _verdict_of( $h, 'Mozilla (CCADB)' ),   'TRUSTED',   'search stopped for two stores: the store that found its path is TRUSTED' );
+    is( _verdict_of( $h, 'Chrome Root Store' ), 'UNTRUSTED', '... a stopped search is not a path: UNTRUSTED' );
+    like( $h, qr{Chrome Root Store</th><td><span class="rev-unknown">UNTRUSTED</span><br><span class="rev-detail">the search for a path was stopped after 400 steps: this result is incomplete</span>},
+          '... and the row says that the result is incomplete' );
+    unlike( $h, qr{Mozilla \(CCADB\)</th><td>[^\n]*search for a path was stopped}, '... not the row of the store that found its path' );
+    like( $h, qr{<div class="conv-caution conv-caution--warn">&#9888; The search for a path was stopped after 400 steps for Chrome Root Store and Microsoft \(CCADB\): the input holds too many CA certificates that sign each other\. The result of these stores is incomplete\. Decode the certificate with the CA certificates of its own chain only\.</div>},
+          'a note under the table names the stores and says what to do' );
+    is( $REQ_LEAF_VERDICTS{LEAF}{walk_stopped}, 2, 'it is recorded for the Overall assessment' );
+    is_deeply( [ map { $_->[2] } @PDF_TRUST_ROWS ], [ 'ROOT (by key)', ('search stopped after 400 steps') x 2 ], 'PDF: the rows say it in the last column' );
+    ok( ( grep { $_->[0] =~ /^The search for a path was stopped after 400 steps/ && $_->[1] eq 'warn' } @PDF_TRUST_NOTES ), 'PDF: the note is there' );
+
+    local *main::verify_trust_store = sub { return ( 1, [ 'LEAF', 'ROOT' ], undef, 0 ) };
+    local %REQ_LEAF_VERDICTS = ();
+    $h = main::trust_section( \@meta );
+    unlike( $h, qr/search for a path was stopped/, 'no search stopped: no such line' );
+    ok( !$REQ_LEAF_VERDICTS{LEAF}{walk_stopped}, '... and nothing recorded' );
 }
 
 done_testing();

@@ -19,7 +19,9 @@
 #     reported in every row,
 #   - the Overall assessment follows the rows,
 #   - the order of the input does not change the result,
-#   - a certificate outside its dates that no store uses gets a note.
+#   - a certificate outside its dates that no store uses gets a note,
+#   - the date check itself fails closed: a date that cannot be read is not
+#     "in date", whatever the caller passes.
 #
 # The PKI is made with openssl in a temporary directory; nothing is fetched.
 #
@@ -228,6 +230,43 @@ for my $c ( [ 'expired one first', $L . $SE . $S, 2 ], [ 'expired one last', $L 
     is_deeply( rows($b2), [ 'TRUSTED', 'TRUSTED', 'UNTRUSTED' ], 'second chain, its CA there twice: TRUSTED' );
     like(   $b2, qr{${STALE}certificate #4 &quot;Acme Issuing CA 2&quot;}, 'the note stands under the chain the certificate belongs to' );
     unlike( $b1, $STALE, '... and not under the other one' );
+}
+
+#--- 8. the date check on its own: fail closed ----------------------------------------------
+# Up to 1.4.11 a certificate whose dates could not be read counted as within
+# them, and a readable end in the past was ignored when the start was not
+# readable. No path can hold such a certificate today (it cannot be decoded),
+# but the answer of the function must not rest on that.
+{
+    require MIME::Base64;
+    main::load_decls( map { "sub $_" } qw(_tlv _der_validity _asn1_time_epoch _cert_date_state chain_validity) );
+    ( my $b64 = get('sub.pem') ) =~ s/-----[^-]+-----//g;
+    my $der = MIME::Base64::decode_base64($b64);
+    # the validity of sub.pem as it stands in the DER: two UTCTime values
+    my $was = "\x17\x0d" . '240101000000Z' . "\x17\x0d" . '440101000000Z';
+    my $at  = index( $der, $was );
+    ok( $at > 0, 'the validity field of the test certificate is found' );
+    my $with = sub { my ( $nb, $na ) = @_; my $x = $der; substr( $x, $at, length $was ) = "\x17\x0d$nb\x17\x0d$na"; return $x };
+    is( main::_cert_date_state($der),                                           '',                 'both dates readable, now between them: in date' );
+    is( main::_cert_date_state( $with->( '240101000000Z', '250101000000Z' ) ), 'expired',          'end in the past: expired' );
+    is( main::_cert_date_state( $with->( '430101000000Z', '440101000000Z' ) ), 'not yet valid',    'start ahead: not yet valid' );
+    is( main::_cert_date_state( $with->( '240101000000Z', '25AB01000000Z' ) ), 'dates unreadable', 'end unreadable: not known to be in date' );
+    is( main::_cert_date_state( $with->( '240101000000Z', '251301000000Z' ) ), 'dates unreadable', 'end with month 13: the same' );
+    is( main::_cert_date_state( $with->( '24XX01000000Z', '440101000000Z' ) ), 'dates unreadable', 'start unreadable, end ahead: the same' );
+    is( main::_cert_date_state( $with->( '24XX01000000Z', '25YY01000000Z' ) ), 'dates unreadable', 'both unreadable: the same' );
+    is( main::_cert_date_state( $with->( '24XX01000000Z', '250101000000Z' ) ), 'expired',          'start unreadable, end in the past: expired, the readable date is judged' );
+    is( main::_cert_date_state( $with->( '430101000000Z', '44AB01000000Z' ) ), 'not yet valid',    'end unreadable, start ahead: not yet valid' );
+    is( main::_cert_date_state($_), 'dates unreadable', 'no certificate (' . ( !defined $_ ? 'undef' : ref $_ ? 'a reference' : length $_ ? 'text' : 'empty' ) . '): not in date' )
+        for undef, '', 'not a certificate', [], substr( $der, 0, 40 );
+
+    my $bad = $with->( '240101000000Z', '25AB01000000Z' );
+    my $exp = $with->( '240101000000Z', '250101000000Z' );
+    is( scalar main::chain_validity( [$der] ), '', 'chain_validity: one certificate in date' );
+    is_deeply( [ main::chain_validity( [ $der, $bad ] ) ], [ 'dates unreadable', $bad ], 'chain_validity: names the certificate whose dates cannot be read' );
+    is_deeply( [ main::chain_validity( [ $der, $exp, $bad ] ) ], [ 'expired', $exp ],   'chain_validity: the first certificate that is not in date decides' );
+    is( scalar main::chain_validity($_), 'dates unreadable', 'chain_validity with ' . ( !defined $_ ? 'nothing' : ref $_ eq 'ARRAY' ? 'an empty list' : 'no list' ) . ': not in date' )
+        for undef, [], 'text', {};
+    is_deeply( [ main::_der_validity($_) ], [], '_der_validity with ' . ( defined $_ ? ( ref $_ ? 'a reference' : 'no certificate' ) : 'nothing' ) . ': no dates, no warning' ) for undef, '', 'xx', [];
 }
 
 main::unseal_trust( "$d/trust", "$d/cust" );

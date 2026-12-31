@@ -9,7 +9,8 @@ is stamped into the rendered documentation.
 
 ## [1.4.12] - 2026-12-31
 
-The trust table judges the validity dates on the path of each trust store.
+The trust table judges the validity dates on the path of each trust store;
+URI and mail name constraints follow RFC 5280; the checks fail closed.
 
 ### Fixed
 
@@ -23,6 +24,19 @@ The trust table judges the validity dates on the path of each trust store.
   used, wherever it stands in the input. Before, the order decided.
 - **A cross-certificate that the tool added from the CA cache** is no longer
   called a certificate of the input.
+- **URI name constraints go by the host of the URI.** Userinfo and port are
+  not the host, and a URI is never matched by its text. A URI without a host
+  name (no authority, an IP address) under a CA that sets a URI constraint
+  rejects the path. Before, such a URI could pass a permitted subtree or
+  slip past an excluded one.
+- **A URI or rfc822 base without a leading period names one host**; with the
+  period, the hosts below it. Before, either form covered both. A mailbox
+  base compares the local part exactly.
+- **Validity dates that cannot be read are not "in date".** A readable date
+  is judged, otherwise the row reads DATES UNREADABLE. No certificate of
+  that kind could get onto a path so far; the check no longer relies on it.
+- **The checks of the trust path do not rely on their caller**: a missing
+  argument gives "not valid" or "not reached", never a pass.
 - **Tests: `t/121` and `t/122` are skipped without `CGI.pm`**; they failed.
   `t/114` would have failed from 2027-04-15 on, the day a root of the
   built-in distrust list is fully distrusted; it passes on either side now.
@@ -35,10 +49,16 @@ The trust table judges the validity dates on the path of each trust store.
 - **An EXPIRED or NOT YET VALID row names the certificate** when the rows
   differ, and the validity note names the stores. If only some stores are
   affected, the Overall assessment is a caution, not NOT VALID.
+- **A path search that runs into its step limit says so**: the row reads
+  "result incomplete", a note names the stores, and the Overall assessment
+  counts it as a caution (*Path search*). The limit itself (400 steps
+  against a crafted input) is unchanged.
 
 > **Upgrade note.** No setup change. The assessment of a certificate can
 > change: a bundle with an outdated certificate that no store uses read
-> EXPIRED and NOT VALID, and now reads TRUSTED and VALID WITH CAUTIONS.
+> EXPIRED and NOT VALID, and now reads TRUSTED and VALID WITH CAUTIONS. A
+> path under a CA with URI or rfc822 name constraints can read REJECTED
+> where it passed (dNSName constraints are unchanged).
 
 ## [1.4.11] - 2026-12-31
 

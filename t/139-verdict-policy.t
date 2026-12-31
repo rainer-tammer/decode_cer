@@ -100,6 +100,20 @@ sub model { local %M::REQ_LEAF_VERDICTS = ( L => { %base, @_ } ); return M::_com
     is_deeply( $d, [ 'Supplied chain', 1, 'holds a certificate outside its dates that no store uses (see Trust verification)' ], '... with its own input in the row' );
     ok( ( grep { $_->[0] eq 'Trust' && $_->[1] == 2 } @{ $m->{dims} } ), '... and Trust stays "trusted"' );
     ok( !( grep { $_->[0] eq 'Supplied chain' } @{ model()->{dims} } ), 'without such a certificate the input is not there' );
+
+    # dates that cannot be read are a failure of that path, like an expired one
+    {
+        local %M::REQ_LEAF_VERDICTS = ( L => {%base} );
+        my $x = M::_combined_verdict_model( 'L', [ { verdict => 'TRUSTED' }, { verdict => 'DATES UNREADABLE' } ], '' );
+        is( $x->{dims}[0][2], 'trusted (path outside its dates in some stores)', 'DATES UNREADABLE in one store: a caution' );
+        is_deeply( $trust->( 'dates unreadable', qw(x x) )->{dims}[0], [ 'Trust', 0, 'chain dates unreadable' ], 'dates unreadable chain-wide: a failure' );
+    }
+    # a path search that was stopped at its limit: the trust result is not complete
+    $m = model( walk_stopped => 1 );
+    is( $m->{label}, 'VALID WITH CAUTIONS', 'a path search stopped at its limit: a caution' );
+    ($d) = grep { $_->[0] eq 'Path search' } @{ $m->{dims} };
+    is_deeply( $d, [ 'Path search', 1, 'stopped at its limit, the trust result is incomplete (see Trust verification)' ], '... with its own input in the row' );
+    ok( !( grep { $_->[0] eq 'Path search' } @{ model()->{dims} } ), 'no search stopped: the input is not there' );
 }
 
 #--- 2. the trust panel: when it sets the two inputs ------------------------------------------------

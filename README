@@ -1680,6 +1680,14 @@ Trust verification
     (renewed, or cross-signed by an older root), and the order of the input does
     not decide which one is used. A certificate outside its dates is used only
     when no other path reaches a root of the store.
+  - Search limit — the search tries every issuer certificate and goes back when
+    a path ends without a root. CA certificates that sign each other make the
+    number of paths grow with every level, so one search stops after 400 steps;
+    a real chain needs a handful. A search that was stopped is not a finding,
+    and the page says so: the row of that store reads "the search for a path was
+    stopped after 400 steps: this result is incomplete", an amber note names the
+    stores, and the Overall assessment counts it as a caution (Path search).
+    Decode the certificate with the CA certificates of its own chain only.
   - Effect — a brand-new cross-signed root validates before it lands in the
     trust stores, e.g. Let's Encrypt's Generation Y ISRG Root YR (RSA) / Root YE
     (ECDSA), cross-signed by the already-trusted ISRG Root X1 / X2: the chain
@@ -1729,6 +1737,10 @@ added from the CA cache to complete the chain is named as that
     store has a path within its dates, every row shows it, with one note ("Chain
     validity: expired (certificate #2 ...)"). A store without a path to one of
     its roots reads UNTRUSTED unless that is the case.
+  - Dates that cannot be read: a certificate whose notBefore or notAfter cannot
+    be read is not within its dates. A date that can be read is judged (an end
+    in the past is EXPIRED whatever the start says); otherwise the row reads
+    DATES UNREADABLE. The check fails closed.
   - A certificate no store uses: a CA certificate of the input that is outside
     its dates and on no store's path gets an amber note ("The input contains a
     certificate outside its validity dates that no trust store uses: ..."). The
@@ -2163,6 +2175,19 @@ when the leaf has an EKU extension:
   rfc822Name, URI, directoryName) accumulated down the chain and checked against
   every subordinate's subject DN and SANs, intersected across all constraining
   CAs. A violation names the offending name, the subtree and the imposing CA.
+  The name forms follow RFC 5280 4.2.1.10:
+  - dNSName: the base covers that name and every name below it.
+  - URI: the constraint is on the host of the URI, taken from its authority
+    (scheme://[userinfo@]host[:port]); userinfo and port are not the host. A
+    base with a leading period (.acme.com) covers the hosts below it and not
+    acme.com itself; a base without it names that one host. A URI that gives no
+    host name (no authority as in urn:..., an IP address, or an authority that
+    parsers read differently) cannot be held against a URI constraint: under a
+    CA that sets one, permitted or excluded, the path is rejected ("has no host
+    name, so the URI constraint of ... cannot be applied to it").
+  - rfc822Name: a base with @ is one mailbox (local part exact, host without
+    regard to case); a base without a period is one host; with a leading period
+    the hosts below it.
 - Path length — non-self-issued intermediates counted against each CA's
   pathLenConstraint.
 - CA certificate — an issuer that does not assert basicConstraints cA:TRUE is
@@ -5670,6 +5695,12 @@ cross-certificate above the root the browsers end at, the certificate of a CA
 from before its renewal) read EXPIRED in every row and NOT VALID. It now reads
 TRUSTED where a store has a path within its dates, with a note that names the
 certificate, and VALID WITH CAUTIONS.
+
+A path under a CA with URI or rfc822 name constraints can read REJECTED. These
+constraints are now applied as RFC 5280 defines them (and as OpenSSL does): a
+base without a leading period names one host and no longer the hosts below it,
+and a URI without a host name is rejected where a URI constraint applies.
+dNSName constraints, the common case, are unchanged.
 
 --------------------------------------------------------------------------------
 

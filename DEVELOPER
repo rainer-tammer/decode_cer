@@ -471,7 +471,36 @@ silently change existing verdicts).
 	 and an issuer outside its dates is used only when no other path reaches
 	 an anchor; the stores that reached an anchor decide while there is one;
 	 a CA certificate of the input outside its dates on no deciding path
-	 sets $REQ_LEAF_VERDICTS{fp}{stale_cert} (dimension Supplied chain)
+	 sets $REQ_LEAF_VERDICTS{fp}{stale_cert} (dimension Supplied chain).
+	 _cert_date_state fails closed: a readable date is judged, anything
+	 else, a value that is no certificate included, is dates unreadable
+
+  Area: Step limit of the path search
+  Entry point(s): _trust_walk_steps (400), _trust_climb ($budget),
+		  verify_trust_store (fourth return value), trust_section
+		  ({stopped} per result)
+  Notes: a search that ran into the limit reports "not reached" and the limit as
+	 fourth value; the row, an amber note and the PDF say that the result is
+	 incomplete, $REQ_LEAF_VERDICTS{fp}{walk_stopped} adds the dimension
+	 Path search
+
+  Area: URI and rfc822 name constraints
+  Entry point(s): _nc_uri_host, _nc_base_host_match, _nc_uri_match,
+		  _nc_email_match, rfc5280_validate
+  Notes: RFC 5280 4.2.1.10: the host of the URI's authority (never the text of
+	 the URI; an authority that parsers read differently gives none); a base
+	 with a leading period is a domain, without it one host; a URI without a
+	 host name under any URI constraint rejects the path. dNSName keeps its
+	 own rule (_nc_host_match)
+
+  Area: Arguments of the path checks
+  Entry point(s): _trust_climb, verify_trust_store, rfc5280_validate,
+		  chain_validity, _cert_date_state, _der_validity, the _nc_*
+		  matchers
+  Notes: each function is right on its own: a missing or wrong argument gives
+	 "not reached", "not valid", "no match" or dates unreadable, never a
+	 pass and never a warning; _trust_climb without $accept validates the
+	 path with rfc5280_validate
 
   Area: Distrust
   Entry point(s): load_chrome_distrust, chain_distrust_info, _distrust_entry
@@ -1454,7 +1483,10 @@ Trust, chains, hygiene & RFC 5280
 	  EXPIRED / NOT YET VALID rows; validity dates per store with the path
 	  builder replaced: a path in date stays TRUSTED beside an EXPIRED one,
 	  a store without a path stays UNTRUSTED, chain-wide when every deciding
-	  path is affected, each walk on its own when no store reaches an anchor
+	  path is affected, each walk on its own when no store reaches an
+	  anchor; DATES UNREADABLE as a result of its own; a search that was
+	  stopped at its limit: row, note, PDF and the record for the Overall
+	  assessment
 
   File: 15-ca-detect
   Covers: _bc_is_ca() CA detection from the basicConstraints DER
@@ -1473,7 +1505,11 @@ Trust, chains, hygiene & RFC 5280
 	  siblings
 
   File: 52-trust-backtrack
-  Covers: _trust_climb explores every issuer candidate and backtracks
+  Covers: _trust_climb explores every issuer candidate and backtracks; the
+	  budget tells the caller that a search was stopped; without $accept the
+	  path validation decides (refusing, dying, accepting); missing and
+	  wrong arguments reach nothing by accident; no budget passed: the
+	  built-in limit
 
   File: 57-viewers
   Covers: Trust Store & Cached CA viewers (registration, summary index, fp
@@ -2048,8 +2084,8 @@ Security hardening & DoS
 	  counted, from that day on a caution that counts; not publicly anchored
 	  and serverAuth-only: nothing; validity above the cap of the issue date
 	  is counted, the cap itself and an internal certificate are not; Trust
-	  when the path of some stores is outside its dates, and the Supplied
-	  chain caution
+	  when the path of some stores is outside its dates, the Supplied chain
+	  caution and the Path search caution
 
   File: 140-ocsp-root-cisco
   Covers: _trust_issuer_der with a root, a legacy root, an intermediate and a
@@ -2123,7 +2159,23 @@ Security hardening & DoS
 	  every path is in every row; two certificates of one CA (one expired,
 	  either order) give the path in date; no store reaching a root; the
 	  note for a certificate no store uses, under the chain it belongs to;
-	  the Overall assessment follows the rows
+	  the Overall assessment follows the rows; _cert_date_state,
+	  chain_validity and _der_validity on their own, with the validity field
+	  of a certificate overwritten and with values that are no certificate
+
+  File: 149-uri-email-constraints
+  Covers: URI and rfc822 name constraints: _nc_uri_host (userinfo, port,
+	  trailing dot, no authority, IP addresses, percent-encoding, two @,
+	  backslash), _nc_base_host_match (domain with a period, one host
+	  without), the two matchers, and 20 paths through rfc5280_validate with
+	  certificates made by openssl; rfc5280_validate with no chain
+
+  File: 150-walk-limit
+  Covers: eight CA certificates that sign each other, through the CGI: the
+	  search stops at its limit, every row says that its result is
+	  incomplete, the note names the stores, the Overall assessment counts
+	  it, the page comes back promptly; a store that has a root finds its
+	  path in the same input; a plain chain shows nothing of this
 
 Validity, email & end-to-end
 

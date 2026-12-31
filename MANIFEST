@@ -248,6 +248,8 @@ t/145-internal-hosts.t
 t/146-nist-dates.t
 t/147-download-chain.t
 t/148-store-validity.t
+t/149-uri-email-constraints.t
+t/150-walk-limit.t
 t/jks-fixtures.pl
 t/data/jks/openjdk21.fix
 t/data/decode/ca-trusted.pem
