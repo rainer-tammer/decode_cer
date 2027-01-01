@@ -555,7 +555,8 @@ per request — PGP_MAX_KEY_COUNT, 1 to 250.)
   EXPIRED, REVOKED, NOT VALID) and grouped notes with affected items, solution
   and references: small RSA / DSA keys, SHA-1 or MD5 self-signatures, signatures
   that do not verify, a missing back-signature, cipher preferences without AES,
-  legacy DSA / ElGamal, obsolete v3 keys, a key with no expiry, key flags or
+  legacy DSA / ElGamal, 256-bit curves (good with a remark, legacy after 2027,
+  as in the SSH tools), obsolete v3 keys, a key with no expiry, key flags or
   features.
 - Packet structure of the key, always shown: offset, tag, length and content of
   every packet.
@@ -725,9 +726,10 @@ Three boxes: Decode key, Generate a new key, Convert an existing key.
   passphrase was missing or wrong. Several pasted public keys are each decoded
   into their own box.
 - Key-strength rating — good / legacy / weak with the symmetric-equivalent
-  security bits (NIST SP 800-57) and the NIST date of the key type; elliptic
-  curves below 384 bits (Ed25519, P-256) are legacy. An RSA key carries a note
-  about the deprecated SHA-1 ssh-rsa signature algorithm.
+  security bits (NIST SP 800-57) and the NIST date of the key type; 256-bit
+  curves (Ed25519, P-256) are good with a remark and turn legacy after 2027, in
+  the SSH Cert-tools too. An RSA key carries a note about the deprecated SHA-1
+  ssh-rsa signature algorithm.
 - FIDO / security keys — sk-ssh-ed25519@openssh.com and
   sk-ecdsa-sha2-nistp256@openssh.com keys are labelled -SK (FIDO), rated by the
   underlying curve, and show the FIDO application string; an unencrypted id_*_sk

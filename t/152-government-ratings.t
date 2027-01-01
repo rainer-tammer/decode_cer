@@ -298,6 +298,8 @@ is( $model->('old')->{ncsc}{pq_text}, 'no - the server does not offer TLS 1.3', 
     is( $cell->( 3, 0 ), 'bad: fails (RSA-2048 +0)', '... one value: no count' );
     is( ( _gov_matrix( [ gov_rating( $s{cnsa} ) ] ) )[3][1][2]{parts}[0][1], 'quantum-safe', '... a quantum-safe value says so' );
     $h = gov_section( [ gov_rating( \%f ) ], '' );
+    my %both; $both{"$1 $2"}++ while $h =~ /<td class="(gov-\w+)"><div class="(tier-\w+)">/g;
+    is( join( ', ', sort keys %both ), 'gov-bad tier-weak, gov-none tier-none, gov-ok tier-good, gov-warn tier-legacy', 'page: the background of a cell has the color of its first line, gray for "not listed"' );
     is( scalar( () = $h =~ /<th scope="col">/g ), scalar(@GOV_AGENCY), 'page: the matrix has a column for each agency' );
     is( scalar( () = $h =~ /<details class="gov-detail"/g ), scalar(@GOV_AGENCY), '... and a folded box for each of them' );
     unlike( $h, qr/<details[^>]*\bopen\b/, '... all of them closed' );

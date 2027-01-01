@@ -974,7 +974,8 @@ part is still shown.
   112-bit security (RSA or DSA under 2048 bits), SHA-1 or MD5 self-signatures,
   self-signatures that do not verify, a signing subkey without a valid
   back-signature, cipher preferences without AES, legacy DSA / ElGamal keys, keys on
-  an elliptic curve below 384 bits (Ed25519, Curve25519, P-256: legacy, see
+  a 256-bit elliptic curve (Ed25519, Curve25519, P-256: good to the end of 2027 with the
+  remark "legacy after 2027 (NIST)", legacy from 2028 on, see
   *[Key types and the NIST dates](#key-types-and-the-nist-dates)*), an obsolete v3
   key, or a key with no expiry, key flags or features.
 - **Packet structure:** every packet with its offset, tag, length and content,
@@ -1146,19 +1147,19 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
 
   | Tier | Colour | Meaning |
   |---|---|---|
-  | **good** | green | Meets the modern 128-bit (or higher) target; recommended. |
-  | **legacy** | amber | Still works, but below the 128-bit target, or of a type NIST has deprecated &ndash; plan to replace. |
+  | **good** | green | Meets the modern 128-bit (or higher) target; recommended. A 256-bit curve has the remark that it turns legacy. |
+  | **legacy** | amber | Still works, but below the 128-bit target, or of a type NIST no longer allows &ndash; plan to replace. |
   | **weak** | red | Avoid / effectively broken or removed from current SSH. |
 
   The mapping is:
 
   | Key type | Algorithm id | Size | Security (bits) | Rating |
   |---|---|---|---|---|
-  | Ed25519 | `ssh-ed25519` | fixed | ~128 | **legacy** |
+  | Ed25519 | `ssh-ed25519` | fixed | ~128 | **good** to the end of 2027, then **legacy** |
   | Ed448 | `ssh-ed448` | fixed | ~224 | **good** |
   | ECDSA P-521 | `ecdsa-sha2-nistp521` | 521 | 256 | **good** |
   | ECDSA P-384 | `ecdsa-sha2-nistp384` | 384 | 192 | **good** |
-  | ECDSA P-256 | `ecdsa-sha2-nistp256` | 256 | 128 | **legacy** |
+  | ECDSA P-256 | `ecdsa-sha2-nistp256` | 256 | 128 | **good** to the end of 2027, then **legacy** |
   | RSA | `ssh-rsa` / `rsa-sha2-*` | &ge; 3072 | 128 (4096 a little above) | **good** |
   | RSA | `ssh-rsa` / `rsa-sha2-*` | 2048 | 112 | **legacy** |
   | RSA | &mdash; | &le; 1024 | &le; 80 | **weak** |
@@ -1178,16 +1179,18 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
     so this stays advisory and never lowers the key's rating.
   - **DSA** is `ssh-dss`, SHA-1, 1024-bit only, and removed in OpenSSH 10.0; it is
     always **weak**.
-  - **Ed25519 and ECDSA P-256** have 128-bit strength and are **legacy** all the same:
-    NIST deprecated elliptic curves below 384 bits on 2026-12-30 and disallows them for
-    new signatures after 2027. The rating names the date. See
+  - **Ed25519 and ECDSA P-256** have 128-bit strength and are **good** with the remark
+    "legacy after 2027 (NIST)": NIST deprecated elliptic curves below 384 bits on 2026-12-30
+    and disallows them for new signatures after 2027. From 2028 on the rating is **legacy**,
+    by the clock of the server, without an update. The SSH Cert-tools and the SSH cipher
+    test have the same rule. See
     *[Key types and the NIST dates](#key-types-and-the-nist-dates)*.
   - **Scope.** The rating judges a **standalone key** (type + size). It is *not* a live
     server audit &ndash; it says nothing about the ciphers, key-exchange or MAC algorithms a
     server negotiates. It is **display only**.
   - **Relationship to the key-type advisory.** The dated **Key-type advisory** below the
-    *Generate* menu says the same for a key that is about to be made: RSA 3072+ or ECDSA
-    nistp384/521.
+    *Generate* menu is stricter for a key that is about to be made, because it will be in
+    use for years: RSA 3072+ or ECDSA nistp384/521.
 - **Generate** — **RSA** (2048/3072/4096), **DSA** (ssh-dss, 1024-bit),
   **ECDSA** (nistp256/384/521) and **EdDSA** (**Ed25519** or **Ed448**), with an
   optional passphrase and a choice of PPK **v3** (modern; Argon2id + HMAC-SHA-256,
@@ -1286,7 +1289,8 @@ and **host** certificates.
   `@cert-authority` entry or in `TrustedUserCAKeys`).
 
 **Rating.** The subject key and the CA key are rated **good / legacy / weak** by
-type and size (the same model as SSH Key-tools), and the certificate's
+type and size (the same model as SSH Key-tools; Ed25519 and P-256 are good with the
+remark "legacy after 2027" and legacy from 2028 on), and the certificate's
 **signature algorithm** is rated against the ssh-audit table: a certificate whose
 CA signed it with the legacy SHA-1 `ssh-rsa` algorithm is flagged **weak** with a
 hint to reissue it using an `rsa-sha2-512` CA signature.
@@ -1646,7 +1650,7 @@ presented as good — and the negotiation markers (`ext-info-*`, `kex-strict-*`)
 are shown as such; neither changes the overall verdict. An RSA host key and the
 DH group exchange are rated by their size as well, as in the SSH Key-tools: below
 3072 bits *legacy*, below 2048 bits *weak*. For the group exchange it is the
-smallest prime the server accepts. ECDSA host keys with P-384 and P-521 are
+smallest prime the server accepts. ECDSA host keys are
 *good*, also as in the SSH Key-tools, where ssh-audit says legacy. Ed25519, Curve25519
 and P-256 alone are *good* with the remark "legacy after 2027" and turn *legacy* in 2028,
 when NIST disallows them; the hybrids with these curves are not concerned. MACs are shown
@@ -1713,8 +1717,8 @@ The ratings come from a pipe-delimited table
 out of the web-user-owned `$CA_CACHE`). Tier mapping: any ssh-audit *failure* →
 **weak**; else any *hard warning* → **legacy**; else **good** (post-quantum-only
 "soft" warnings annotate the reason but do not demote). Two ratings are our
-own and a refresh keeps them: ECDSA host keys with P-384 and P-521 are *good*, and 256-bit
-curves are *legacy* after 2027. A ready-made table ships
+own and a refresh keeps them: ECDSA host keys are *good*, and 256-bit curves, those with
+P-256 included, are *legacy* after 2027. A ready-made table ships
 in the tarball at `data/ssh_audit_db.txt`; build or refresh it with
 `gen_ssh_audit_db.pl` (see *Refreshing the SSH ratings table*). Ratings derived from **ssh-audit** (MIT, ©
 Joe Testa; see `COPYING`).
@@ -2961,7 +2965,10 @@ Where the tool uses the dates:
 - the **NIST status** row of a certificate, a signing request, a private or a public key,
   and of EC parameters. It is neutral and changes no verdict: browsers accept a server
   certificate with a P-256 key, and the Baseline Requirements allow it;
-- the **ratings** of SSH and OpenPGP keys: a curve below 384 bits is *legacy*;
+- the **ratings** of SSH keys, SSH certificates, SSH servers and OpenPGP keys: a 256-bit
+  curve (Ed25519, Curve25519, P-256, in OpenPGP also brainpoolP256r1) is *good* to the end
+  of 2027, with the remark "legacy after 2027 (NIST)", and *legacy* from 2028 on, by the
+  clock of the server;
 - the **security notes** of the SSH cipher test and of the OpenPGP tool, and the key-type
   advisory of the SSH key generator.
 

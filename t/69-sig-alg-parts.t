@@ -12,9 +12,9 @@ require "$FindBin::Bin/testlib.pl";
 
 main::load_decls(
     ( map { "sub $_" } qw/_tlv _der_oid _spki_from_cert_der _ec_curve_info
-        _extensions_der _ext_by_oid _policy_name _unotice_text
+        _extensions_der _ext_by_oid _policy_label _unotice_text
         _decode_cert_policies _norm_hash/ ),
-    '%SIG_ALG_PARTS', '%EC_CURVE', '%EC_CURVE_INFO', '%POLICY_OID',
+    '%SIG_ALG_PARTS', '%EC_CURVE', '%EC_CURVE_INFO', '%POLICY_NAME',
 );
 
 our ( %SIG_ALG_PARTS, %EC_CURVE_INFO );   # predeclare (silence "used only once")

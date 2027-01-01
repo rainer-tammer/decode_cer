@@ -2109,6 +2109,22 @@ sub _nist_key_status
 }
 
 #------------------------------------------------------------------------------#
+# function name: _curve256_tier()                                              #
+#                                                                              #
+# The rating of a 256-bit elliptic curve (Ed25519, Curve25519, P-256,          #
+# brainpoolP256r1), the one place for it: ( tier, remark ). Good with a remark #
+# to the end of 2027, legacy from 2028 on, when NIST disallows it. The clock   #
+# decides, $year is for the tests. Used for SSH keys and algorithms            #
+# (_ssh_key_rating, _ssh_rating) and for OpenPGP keys (_pgp_key_rating).       #
+#------------------------------------------------------------------------------#
+sub _curve256_tier
+{
+    my $year = shift // ( gmtime time )[5] + 1900;
+    return ( 'good', 'legacy after 2027 (NIST)' ) if $year <= 2027;
+    return ( 'legacy', '256-bit curve, disallowed by NIST after 2027' );
+}
+
+#------------------------------------------------------------------------------#
 # function name: _nist_row()                                                   #
 #                                                                              #
 # The "NIST status" row of a key (_nist_key_status) for a result table, or ''  #
@@ -3447,7 +3463,7 @@ sub _outlook_model
            advice => ( @extra ? _eku_private_use(@extra) : '' ) };
 }
 
-# Well-known certificate-policy OIDs, for a readable label in the policy row.
+# Well-known certificate-policy OIDs: names for every place that shows a policy.
 our %POLICY_NAME = (
   '2.5.29.32.0'      => 'anyPolicy',
   '2.23.140.1.1'     => 'EV',
@@ -3737,17 +3753,6 @@ sub _decode_qc_statements
   return @ids;
 }
 
-our %POLICY_OID = (
-  '2.5.29.32.0' => 'anyPolicy',
-);
-
-#------------------------------------------------------------------------------#
-# function name: _policy_name()                                                #
-#                                                                              #
-# A policy OID with its registered name in brackets when known.                #
-#------------------------------------------------------------------------------#
-sub _policy_name { my $o = shift; return $POLICY_OID{$o} ? "$o ($POLICY_OID{$o})" : $o; }
-
 #------------------------------------------------------------------------------#
 # function name: _unotice_text()                                               #
 #                                                                              #
@@ -3792,7 +3797,7 @@ sub _decode_cert_policies
     my $q = $p + $ph;
     my ( $ot, $oh, $ol, $otot ) = _tlv( $v, $q );   # policyIdentifier OID
     push @lines, 'Policy: '
-        . ( $ot == 0x06 ? _policy_name( _der_oid( substr( $v, $q + $oh, $ol ) ) ) : '?' );
+        . ( $ot == 0x06 ? _policy_label( _der_oid( substr( $v, $q + $oh, $ol ) ) ) : '?' );
     $q += $otot;
     if ( $q < $pend )                               # optional policyQualifiers
     {
@@ -11819,18 +11824,47 @@ sub _pgp_usage
 }
 
 #------------------------------------------------------------------------------#
+# function name: _pgp_curve256()                                               #
+#                                                                              #
+# True for an OpenPGP key on a 256-bit elliptic curve (Ed25519, Curve25519,    #
+# NIST and brainpool P-256). Not for the quantum-safe algorithms that are      #
+# combined with such a curve.                                                  #
+#------------------------------------------------------------------------------#
+sub _pgp_curve256
+{
+  my $k = shift;
+  my $a = $k->{algo} // 0;
+  return 1 if $a == 25 || $a == 27;
+  return ( $a == 18 || $a == 19 || $a == 22 ) && $k->{cx} && ( $k->{bits} // 0 ) < 384 ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_key_detail()                                             #
+#                                                                              #
+# A key as the assessment names it: algorithm and size, with the remark of     #
+# _curve256_tier as long as a 256-bit curve is good.                           #
+#------------------------------------------------------------------------------#
+sub _pgp_key_detail
+{
+  my $k = shift;
+  my ( $tier, $remark ) = _curve256_tier();
+  return _pgp_alg_short($k) . ( $tier eq 'good' && _pgp_curve256($k) ? "; $remark" : '' );
+}
+
+#------------------------------------------------------------------------------#
 # function name: _pgp_key_rating()                                             #
 #                                                                              #
 # Strength rating of an OpenPGP key: ( tier, security bits, note ). RSA uses   #
 # the thresholds of the SSH key rating; DSA and ElGamal are weak below 2048    #
-# bits and legacy above (RFC 9580 deprecates both for new keys); an elliptic   #
-# curve below 384 bits (Curve25519, NIST and brainpool P-256, secp256k1) is    #
-# legacy, a longer one good; v3 keys are weak. The note names the NIST dates   #
-# (_nist_key_status). The quantum-safe algorithms of RFC 9980 are good.        #
+# bits and legacy above (RFC 9580 deprecates both for new keys); a 256-bit     #
+# curve is good to the end of 2027 and legacy after that, as in the SSH tools  #
+# (_curve256_tier), a longer one good; v3 keys are weak. The note names the    #
+# NIST dates (_nist_key_status). The quantum-safe algorithms of RFC 9980 are   #
+# good. $year is for the tests.                                                #
 #------------------------------------------------------------------------------#
 sub _pgp_key_rating
 {
-  my $k = shift;
+  my ( $k, $year ) = @_;
   my ( $a, $b ) = ( $k->{algo} // 0, $k->{bits} // 0 );
   return ( 'none', 0, 'the key could not be read' ) if $k->{err};
   return ( 'weak', 0, 'v3 keys are obsolete (MD5 fingerprint)' ) if ( $k->{ver} // 4 ) < 4;
@@ -11853,15 +11887,19 @@ sub _pgp_key_rating
     return ( 'weak', $b >= 1024 ? 80 : 0, 'ElGamal below 2048 bits' ) if $b < 2048;
     return ( 'legacy', $b >= 3072 ? 128 : 112, 'ElGamal is deprecated for new keys' );
   }
+  if ( _pgp_curve256($k) )
+  {
+    my ( $tier, $remark ) = _curve256_tier($year);
+    return ( $tier, 128, $remark );
+  }
   if ( $a == 18 || $a == 19 || $a == 22 )
   {
     return ( 'none', 0, 'unknown curve' ) unless $k->{cx};
-    my %sec = ( 255 => 128, 256 => 128, 384 => 192, 448 => 224, 512 => 256, 521 => 256 );
+    my %sec = ( 384 => 192, 448 => 224, 512 => 256, 521 => 256 );
     my $c = $k->{cx};
     my $n = ( _nist_key_status( $c =~ /^(?:ed|x)(?:25519|448)$/ ? ($c) : ( 'ec', $b, $k->{curve} ) ) )[1] // '';
-    return ( $b < 384 ? 'legacy' : 'good', $sec{$b} // 0, $n );
+    return ( 'good', $sec{$b} // 0, $n );
   }
-  return ( 'legacy', 128, ( _nist_key_status( $a == 27 ? 'ed25519' : 'x25519' ) )[1] ) if $a == 25 || $a == 27;
   return ( 'good', 224, ( _nist_key_status( $a == 28 ? 'ed448' : 'x448' ) )[1] // '' ) if $a == 26 || $a == 28;
   if ( my $q = $PGP_PQ{$a} )                               # NIST category 1, 3, 5: as hard to break as AES-128, -192, -256
   {
@@ -12157,7 +12195,7 @@ sub _pgp_assessment
   my @dims;
 
   my ($pt) = _pgp_key_rating($P);
-  push @dims, [ 'Primary key', $pt, _pgp_alg_short($P) ];
+  push @dims, [ 'Primary key', $pt, _pgp_key_detail($P) ];
   $bump->($pt);
 
   my @ss     = map { $_->[1] } _pgp_self_sigs($key);
@@ -12178,7 +12216,7 @@ sub _pgp_assessment
     my ( $wt, $wk ) = ( 'good', $sk[0] );
     for my $s (@sk) { my ($t) = _pgp_key_rating($s); ( $wt, $wk ) = ( $t, $s ) if ( $rank{$t} // 0 ) > ( $rank{$wt} // 0 ); }
     if ( $role->[0] eq 'Signing subkey' && grep { $_->{needs_back} && !$_->{back} } @sk ) { $wt = 'weak'; }
-    push @dims, [ $role->[0], $wt, _pgp_alg_short($wk) ];
+    push @dims, [ $role->[0], $wt, _pgp_key_detail($wk) ];
     $bump->($wt);
   }
 
@@ -12212,10 +12250,10 @@ sub _pgp_assessment
 #                                                                              #
 # The grouped security notes of an evaluated key, in the structure             #
 # _issue_notes_section and the PDF reports share: weak or legacy key           #
-# algorithms and sizes, weak signature hashes, self-signatures that do not     #
-# verify, signing subkeys without a back-signature, cipher preferences without #
-# AES, obsolete v3 keys, and a missing expiry, key flags or features           #
-# subpacket.                                                                   #
+# algorithms and sizes, 256-bit curves (also while they are good, as in the    #
+# SSH cipher test), weak signature hashes, self-signatures that do not verify, #
+# signing subkeys without a back-signature, cipher preferences without AES,    #
+# obsolete v3 keys, and a missing expiry, key flags or features subpacket.     #
 #------------------------------------------------------------------------------#
 sub _pgp_issues
 {
@@ -12225,7 +12263,7 @@ sub _pgp_issues
   my $rfc  = [ 'RFC 9580, OpenPGP', 'https://www.rfc-editor.org/rfc/rfc9580' ];
   my $nist = [ 'NIST SP 800-57 Part 1 Rev. 5', 'https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-57pt1r5.pdf' ];
   my @keys = ( [ 'primary key', $P ], map { [ 'subkey', $_ ] } grep { !$_->{err} && !$_->{revoked} } @{ $key->{subs} } );
-  my ( @weak, @legacy, @v3 );
+  my ( @weak, @legacy, @v3, @c256 );
   for my $e (@keys)
   {
     my ( $role, $k ) = @$e;
@@ -12234,6 +12272,7 @@ sub _pgp_issues
     my $id = ( $role eq 'primary key' ? 'Primary key ' : 'Subkey ' ) . _pgp_hex( $k->{keyid} ) . ' (' . _pgp_alg_short($k) . ')';
     push @weak,   [ $role, $k, $id, $bits ] if $t eq 'weak';
     push @legacy, [ $role, $k, $id, $bits ] if $t eq 'legacy';
+    push @c256,   $id if $t eq 'good' && _pgp_curve256($k);
   }
   my @out;
   if (@v3)
@@ -12303,6 +12342,10 @@ sub _pgp_issues
         refs => [ [ 'Bhargavan & Leurent, Sweet32', 'https://sweet32.info/' ] ] };
     }
   }
+  my $ec_text = 'NIST deprecated elliptic curves below 384 bits on 2026-12-30 and '
+              . 'disallows them for new signatures and key agreement after 2027; '
+              . 'NSA, CISA and NIST advise to replace them quickly. '
+              . 'Existing signatures may still be verified.';
   if (@legacy)
   {
     my $one   = @legacy == 1 ? $legacy[0] : undef;
@@ -12314,13 +12357,16 @@ sub _pgp_issues
     push @out, { sev => 'warn', title => $title,
       desc => join( ' ',
               ( ( grep { ( $_->[3] // 0 ) < 128 } @legacy ) ? 'Keys of this size still give about 112-bit security but are below the 128-bit target.' : () ),
-              ( $ec ? 'NIST deprecated elliptic curves below 384 bits on 2026-12-30 and disallows them for new signatures and key agreement after 2027; NSA, CISA and NIST advise to replace them quickly. Existing signatures may still be verified.' : () ),
+              ( $ec ? $ec_text : () ),
               ( $elg ? 'RFC 9580 deprecates ElGamal: such keys must not be generated or encrypted to.' : () ),
               ( ( grep { ( $_->[1]{algo} // 0 ) == 17 } @legacy ) ? 'RFC 9580 deprecates DSA: such keys must not be generated or used to sign or verify.' : () ) ),
       affected => [ map { $_->[2] } @legacy ],
       sol => 'Use NIST P-384 (or RSA 3072-bit and more) when the key is next replaced.',
       refs => [ ( $ec ? $NIST_TIMELINE_REF : () ), $rfc ] };
   }
+  push @out, { sev => 'warn', title => '256-bit elliptic curves', desc => $ec_text, affected => \@c256,
+    sol => 'Use NIST P-384 (or RSA 3072-bit and more) when the key is next replaced.',
+    refs => [ $NIST_TIMELINE_REF, $rfc ] } if @c256;
   my @miss;
   push @miss, 'expiry'    unless $key->{expires} || $key->{revoked};
   push @miss, 'key flags' unless defined $key->{flags};
@@ -13152,7 +13198,7 @@ sub _pgp_render_sig
   push @dims, 'Hash ' . $t->( $tc{ $v->{hash_tier} } // 'tier-none', $v->{hash_tier} ) . " ($hn)";
   if ($key)
   {
-    push @dims, 'Signing key ' . $t->( $tc{ $v->{key_tier} } // 'tier-none', $v->{key_tier} ) . ' (' . esc( _pgp_alg_short( $v->{signer} ) ) . ')';
+    push @dims, 'Signing key ' . $t->( $tc{ $v->{key_tier} } // 'tier-none', $v->{key_tier} ) . ' (' . esc( _pgp_key_detail( $v->{signer} ) ) . ')';
     push @dims, 'Key at signing time ' . ( $v->{bad_key} ? $t->( 'tier-weak', 'not valid' ) : $t->( 'st-success', 'valid' ) );
     my $now_st = $key->{revoked} ? $t->( 'st-failed', 'revoked' ) : $key->{expired} ? $t->( 'st-failed', 'expired' )
                : $t->( 'st-success', 'valid' ) . ( $key->{expires} ? ' (expires ' . esc( _pgp_date( $key->{expires} ) ) . ')' : '' );
@@ -13943,7 +13989,7 @@ sub _ext_rows
                  ( defined $inh ? "inhibit policy mapping after $inh certificate(s)" : () ) ] );
     },
     '2.5.29.54' => sub { my $n = _decode_inhibit_anypolicy( $_[0] ); defined $n ? "after $n certificate(s)" : undef },
-    '2.5.29.33' => sub { $list->( [ map { _policy_name( $_->[0] ) . ' -> ' . _policy_name( $_->[1] ) } _decode_policy_mappings( $_[0] ) ] ) },
+    '2.5.29.33' => sub { $list->( [ map { _policy_label( $_->[0] ) . ' -> ' . _policy_label( $_->[1] ) } _decode_policy_mappings( $_[0] ) ] ) },
     '1.3.6.1.5.5.7.1.3' => sub { $list->( [ map { _qc_name($_) } _decode_qc_statements( $_[0] ) ] ) },
     '1.3.6.1.5.5.7.1.1' => sub {
       my ( $ocsp, $ca ) = _decode_aia( $_[0] );
@@ -15088,7 +15134,7 @@ sub decode_one
       my @p = _decode_policy_mappings($val);
       $out .= row( 'Policy mappings' . ( $crit ? ' (critical)' : '' ),
           '<pre class="block">'
-          . join( "\n", map { esc( _policy_name( $_->[0] ) . ' -> ' . _policy_name( $_->[1] ) ) } @p )
+          . join( "\n", map { esc( _policy_label( $_->[0] ) . ' -> ' . _policy_label( $_->[1] ) ) } @p )
           . '</pre>' ) if @p;
     }
   }
@@ -17059,10 +17105,11 @@ sub render_chain
       last;
     }
     # what was not in the input is said as such
-    my $add = join ', ', map { my $m = $byidx{$_}; $m->{from_cache} ? "#$_ from the CA cache" : $m->{from_aia} ? "#$_ fetched via AIA" : () }
-                         sort { $a <=> $b } grep { $seen{$_} } keys %byidx;
+    my @idx = sort { $a <=> $b } grep { $seen{$_} } keys %byidx;
+    my $add = join ' and ', map { my ( $how, $txt ) = @$_; my @n = map { "#$_" } grep { $byidx{$_}{$how} } @idx; @n ? join( ', ', @n ) . " $txt" : () }
+                            [ 'from_cache', 'from the CA cache' ], [ 'from_aia', 'fetched via AIA' ];
     push @lines, join( ' -> ', @path ) . "  [$status"
-               . ( defined $alt ? '; the chain as supplied' . ( length $add ? ", completed with $add" : '' ) : length $add ? "; $add" : '' ) . ']';
+               . ( defined $alt ? '; the chain as supplied' : '' ) . ( length $add ? ( defined $alt ? ',' : ';' ) . " completed with $add" : '' ) . ']';
     push @lines, $alt if defined $alt;
   }
 
@@ -20515,7 +20562,7 @@ sub _gov_matrix
       for my $p ( @{ $row ? $row->[1] : [] } ) { push @{ $val{ $p->[0] } }, @{ $p->[1] }; $n += @{ $p->[1] }; }
       my @lev = grep { $val{$_} } qw(bad warn none);
       my %c   = ( level => $lev[0] // 'ok', parts => [], names => [], more => 0 );
-      if ( !$n ) { $c{parts} = [ [ 'none', '-' ] ]; }
+      if ( !$n ) { @c{qw(level parts)} = ( 'none', [ [ 'none', '-' ] ] ); }
       elsif (@lev)
       {
         $c{parts} = [ map { [ $_, $n > 1 ? sprintf( $words{$_}[1], scalar @{ $val{$_} }, $n ) : $words{$_}[0] ] } @lev ];
@@ -20544,7 +20591,7 @@ sub gov_section
   my ( $model, $partial, $intro ) = @_;
   return '' unless $model && @$model;
   my %cls = ( pq => 'tier-good', ok => 'tier-good', none => 'tier-none', warn => 'tier-legacy', bad => 'tier-weak' );
-  my %bg  = ( pq => 'gov-ok', ok => 'gov-ok', none => 'gov-warn', warn => 'gov-warn', bad => 'gov-bad' );
+  my %bg  = ( pq => 'gov-ok', ok => 'gov-ok', none => 'gov-none', warn => 'gov-warn', bad => 'gov-bad' );
   my $b   = sub { my ( $l, $part ) = @_; return qq{<span class="$cls{$l}">} . esc( _gov_words( $l, $part ) ) . qq{</span>}; };
   my $out = qq{<div class="tool-section" id="gov-rating">\n<h2 class="tool-section-title">Government ratings</h2>\n}
         . qq{<p class="rev-detail">} . esc( $intro // $GOV_INTRO ) . ' Rules as of ' . esc($GOV_ASOF) . qq{.</p>\n};
@@ -28230,28 +28277,29 @@ sub _ssh_sk_flags {
 #                                                                              #
 # SSH key strength rating: key type + size -> ( tier, security-bits, note ).   #
 # Tiers: 'good' (recommended), 'legacy' (works, plan to replace), 'weak'       #
-# (avoid / effectively broken). A key of a type that NIST has deprecated       #
-# (elliptic curves below 384 bits: Ed25519, P-256) is legacy at 128-bit        #
-# strength; the note names the NIST dates (_nist_key_status). Rates the KEY    #
-# (type + size); the signature algorithm (ssh-rsa SHA-1 vs rsa-sha2-*) is      #
-# judged separately. Security bits are the symmetric-equivalent strength (NIST #
-# SP 800-57).                                                                  #
+# (avoid / effectively broken). Ed25519 and P-256 are good to the end of 2027  #
+# and legacy after that (_curve256_tier), the note says so; for the other      #
+# types it names the NIST dates (_nist_key_status). Rates the KEY (type +      #
+# size); the signature algorithm (ssh-rsa SHA-1 vs rsa-sha2-*) is judged       #
+# separately. Security bits are the symmetric-equivalent strength (NIST SP     #
+# 800-57). $year is for the tests.                                             #
 #------------------------------------------------------------------------------#
 sub _ssh_key_rating
 {
-    my ( $type, $bits ) = @_;          # type: rsa|dsa|ecdsa|ed25519|ed448
+    my ( $type, $bits, $year ) = @_;   # type: rsa|dsa|ecdsa|ed25519|ed448
     $type = lc( $type // '' );
     $bits ||= 0;
 
     my $nist = ( $type eq 'ecdsa' ? _nist_key_status( 'ec', $bits, "nistp$bits" ) : _nist_key_status( $type, $bits ) )[1] // '';
 
-    return ( 'legacy', 128, "256-bit curve; $nist" )                 if $type eq 'ed25519';
+    my ( $t256, $n256 ) = _curve256_tier($year);
+    return ( $t256, 128, $n256 )                                       if $type eq 'ed25519';
     return ( 'good', 224, "Strong; client support is thinner; $nist" ) if $type eq 'ed448';
 
     if ( $type eq 'ecdsa' ) {
         return ( 'good',   256, "NIST P-521; $nist" ) if $bits >= 521;
         return ( 'good',   192, "NIST P-384; $nist" ) if $bits >= 384;
-        return ( 'legacy', 128, "NIST P-256; $nist" ) if $bits >= 256;
+        return ( $t256,    128, "NIST P-256; $n256" ) if $bits >= 256;
         return ( 'weak',     0, 'Curve below P-256 / unrecognised' );
     }
     if ( $type eq 'rsa' ) {
@@ -28271,11 +28319,11 @@ sub _ssh_key_rating
 #                                                                              #
 # Map a decoded key's SSH algorithm id + human size label to _ssh_key_rating.  #
 # The size label (e.g. "RSA (4096-bit)") carries the modulus bits for RSA/DSA; #
-# EC and Ed sizes come from the algorithm id itself.                           #
+# EC and Ed sizes come from the algorithm id itself. $year is for the tests.   #
 #------------------------------------------------------------------------------#
 sub _ssh_rate_from_meta
 {
-    my ( $alg, $size ) = @_;
+    my ( $alg, $size, $year ) = @_;
     $alg = lc( $alg // '' );
     my ( $type, $bits );
     if    ( $alg eq 'ssh-ed25519'
@@ -28286,7 +28334,7 @@ sub _ssh_rate_from_meta
     elsif ( $alg eq 'ssh-dss' )               { $type = 'dsa'; $bits = 1024; }
     else { return; }                          # unknown type -> no rating row
     $bits = $1 if !defined $bits && defined $size && $size =~ /(\d+)\s*-?\s*bit/i;
-    my ( $tier, $sbits, $note ) = _ssh_key_rating( $type, $bits // 0 );
+    my ( $tier, $sbits, $note ) = _ssh_key_rating( $type, $bits // 0, $year );
     if ( $alg =~ /^sk-/ ) {                    # FIDO / security-key variant
         $note = ( defined $note && length $note ) ? "$note; hardware-backed (FIDO)"
                                                   : 'Hardware-backed (FIDO)';
@@ -28368,8 +28416,8 @@ our ( %_SSH_AUDIT_DB, %_SSH_AUDIT_META, $_SSH_AUDIT_LOADED );
 # mtime or size of the file changes.                                           #
 #                                                                              #
 # One rating is our own: ssh-audit calls every ECDSA host key legacy, because  #
-# a bad random number generator reveals the key. With P-384 and P-521 it is    #
-# good here, as in _ssh_key_rating; P-256 stays legacy.                        #
+# a bad random number generator reveals the key. It is good here, as in        #
+# _ssh_key_rating; for P-256 _ssh_rating adds the year it turns legacy.        #
 #------------------------------------------------------------------------------#
 sub _ssh_audit_db {
     my $path = _ssh_audit_db_path();
@@ -28388,9 +28436,9 @@ sub _ssh_audit_db {
         next if $ln =~ /^\s*#/ || $ln !~ /\S/;
         my ( $cat, $alg, $tier, $since, $reason ) = split /\|/, $ln, 5;
         next unless defined $tier;
-        ( $tier, $reason ) = ( 'good', ( $1 eq '384' ? 192 : 256 ) . ' bits of security; needs a good random number generator' )
+        ( $tier, $reason ) = ( 'good', { 256 => 128, 384 => 192, 521 => 256 }->{$1} . ' bits of security; needs a good random number generator' )
             if $tier eq 'legacy' && ( $reason // '' ) =~ /random number generator/ && $cat eq 'key'
-            && $alg =~ /\Aecdsa-sha2-nistp(384|521)(?:-cert-v01\@openssh\.com)?\z/;
+            && $alg =~ /\A(?:sk-)?ecdsa-sha2-nistp(256|384|521)(?:-cert-v01)?(?:\@openssh\.com)?\z/;
         $_SSH_AUDIT_DB{$cat}{$alg} = { tier => $tier, since => $since // '', reason => $reason // '' };
     }
     close $fh;
@@ -28930,16 +28978,15 @@ sub _ssh_curve256 {
 # function name: _ssh_rating()                                                 #
 #                                                                              #
 # The rating of one entry of the ratings table ({ tier, reason }, name $n) as  #
-# it is shown: ( $tier, $reason ). A 256-bit curve the table calls good stays  #
-# good to the end of 2027, with a remark, and is legacy from 2028 on, when     #
-# NIST disallows it. $year is for the tests.                                   #
+# it is shown: ( $tier, $reason ). A 256-bit curve the table calls good gets   #
+# the tier and the remark of _curve256_tier. $year is for the tests.           #
 #------------------------------------------------------------------------------#
 sub _ssh_rating {
     my ( $n, $e, $year ) = @_;
     my ( $tier, $reason ) = ( $e->{tier}, $e->{reason} // '' );
     return ( $tier, $reason ) unless $tier eq 'good' && _ssh_curve256($n);
-    return ( 'legacy', '256-bit curve, disallowed by NIST after 2027' ) if ( $year // ( gmtime time )[5] + 1900 ) > 2027;
-    return ( 'good', 'legacy after 2027 (NIST)' . ( length $reason ? "; $reason" : '' ) );
+    my ( $t256, $n256 ) = _curve256_tier($year);
+    return ( $t256, $n256 . ( $t256 eq 'good' && length $reason ? "; $reason" : '' ) );
 }
 
 #------------------------------------------------------------------------------#
@@ -29533,9 +29580,8 @@ sub ssh_audit_ratings_page {
         return page_foot( $query, new_query => 1 );
     }
     print qq{<p class="rev-detail">Derived from } . esc( $meta->{'source-project'} // 'ssh-audit' )
-        . qq{, generated } . esc( $meta->{generated} // '?' ) . qq{. Rated differently here: ECDSA host keys with }
-        . qq{P-384 and P-521 are good, as in the SSH Key-tools; 256-bit curves are legacy after 2027, when }
-        . qq{NIST disallows them.</p>\n};
+        . qq{, generated } . esc( $meta->{generated} // '?' ) . qq{. Rated differently here: ECDSA host keys }
+        . qq{are good, as in the SSH Key-tools; 256-bit curves turn legacy after 2027, when NIST disallows them.</p>\n};
     my %title = ( key => 'Host-key algorithms', kex => 'Key exchange', enc => 'Ciphers',
                   mac => 'MACs', ssh1 => 'SSHv1' );
     for my $cat (qw( key kex enc mac ssh1 )) {
@@ -31001,6 +31047,11 @@ sub _ssh_cert_verdict {
     push @dims, [ 'Signing CA', ( $r->{trust} eq 'trusted' ? ( 'good', '', 'in your trusted set' ) : ( 'legacy', '', 'not in your trusted set' ) ) ]
         if defined $r->{trust};
     my ( $sl, $cl ) = map { ( $_->{label} // '' ) =~ s/ \(([^()]*)\)\z/, $1/r } @{$r}{qw(subject cakey)};     # "RSA, 3072-bit"
+    for ( [ \$sl, $r->{subject}{alg}, $subj ], [ \$cl, $r->{cakey}{alg}, $ca ] )
+    {
+        my ( $label, $alg, $tier ) = @$_;
+        $$label .= '; ' . ( _curve256_tier() )[1] if ( $tier // '' ) eq 'good' && _ssh_curve256($alg);
+    }
     push @dims, [ 'Subject key', $subj // 'none', $sl, ( defined $subj ? () : 'not rated' ) ],
                 [ 'CA key', $ca // 'none', $cl, ( defined $ca ? () : 'not rated' ) ],
                 [ 'Signature algorithm', $r->{sig} // 'none', $c->{sig_alg} // '', ( defined $r->{sig} ? () : 'not rated' ) ];
@@ -36196,11 +36247,11 @@ sub _policy_check
     my $leaf = _cert_policies( $chain->[0] ) || {};
     return ( 'the leaf names no policy, and no CA in the path requires one', 0 ) unless %$leaf;
     my @l = sort keys %$leaf;
-    return ( 'policy ' . _policy_names(@l) . ' of the leaf is not covered by the CAs above it, so no policy '
+    return ( ( @l > 1 ? 'policies ' : 'policy ' ) . _policy_names(@l) . ' of the leaf ' . ( @l > 1 ? 'are' : 'is' ) . ' not covered by the CAs above it, so no policy '
            . 'is valid for this path; no CA requires one', 0 );
   }
   my @ok  = sort grep { $_ ne $ANY } keys %set;
-  my $txt = @ok ? 'policy ' . _policy_names(@ok) . ' is valid for this path' : 'anyPolicy: no restriction';
+  my $txt = @ok ? ( @ok > 1 ? 'policies ' : 'policy ' ) . _policy_names(@ok) . ( @ok > 1 ? ' are' : ' is' ) . ' valid for this path' : 'anyPolicy: no restriction';
   $txt .= ", as $who requires" if $explicit == 0;
   return ( $txt, 0 );
 }

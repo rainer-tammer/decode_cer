@@ -95,6 +95,7 @@ is( row( cert( 'leaf', 'CA', pol => ['any'] ), $any ), 'anyPolicy: no restrictio
 like( row( cert( 'leaf', 'CA', pol => ['Q'] ), cert( 'CA', 'Root', pol => ['P'] ) ), qr/^policy 1\.3\.6\.1\.4\.1\.99999\.2 of the leaf is not covered .* no CA requires one$/, 'a leaf policy the CA does not cover' );
 like( row( cert( 'leaf', 'CA' ), cert( 'CA', 'Root', pol => ['P'], req => 0 ) ), qr/^&laquo;CA&raquo; requires/, 'the CA that requires a policy is named' );
 is( row( cert( 'leaf', 'Root', pol => ['P'] ) ), 'policy 1.3.6.1.4.1.99999.1 is valid for this path', 'leaf directly under the root' );
+is( row( cert( 'leaf', 'Root', pol => [ 'DV', 'P' ] ) ), 'policies 1.3.6.1.4.1.99999.1, 2.23.140.1.2.1 (DV) are valid for this path', 'two policies' );
 is_deeply( [ main::_policy_check( [$root] ) ]->[1], 0, 'a root on its own: no caution' );
 
 #--- longer paths: counters, self-issued certificates, mapping inhibited ---------

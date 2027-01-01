@@ -174,6 +174,13 @@ like( $h, qr{#1 www\.acme\.com -&gt; #2 Acme Issuing CA -&gt; Acme New Root R1 \
           '... and there is nothing to remove from a bundle' );
 }
 
+#--- a server certificate alone: what the CA cache added is said once, with all numbers ----
+{
+    put( "cache/$_.pem", get("$_.pem") ) for qw(sub new);
+    like( decode( get('leaf.pem'), 'both.pem' ), qr{<li><span class="v-mono">#1 www\.acme\.com -&gt; #2 Acme Issuing CA -&gt; #3 Acme New Root R1  \[complete -&gt; self-signed root; completed with #2, #3 from the CA cache\]</span></li>},
+          'text chain: one certificate, completed from the cache' );
+}
+
 #--- the government ratings name the certificates, and a cross-certificate as such ---------
 SKIP: {
     skip 'Crypt::X509 not installed', 3 unless eval { require Crypt::X509; require MIME::Base64; 1 };

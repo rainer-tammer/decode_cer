@@ -26,7 +26,7 @@ main::load_decls( '$NIST_TIMELINE_REF', 'sub _ssh_alg_name_ok' );
 main::load_decls( main::pdf_decls() );
 main::load_decls( map { "sub $_" } qw(
     _ssh_audit_port_ok _ssh_in_cidr _ssh_audit_ip_blocked
-    _ssh_audit_db _ssh_audit_db_path _ssh_audit_rate _ssh_aead_only _ssh_curve256 _ssh_rating
+    _ssh_audit_db _ssh_audit_db_path _ssh_audit_rate _ssh_aead_only _ssh_curve256 _curve256_tier _ssh_rating
     _ssh_audit_verdict _ssh_audit_verdict_html _ssh_audit_badge _tier_class
     _ssh_audit_uniq _ssh_audit_parse_kexinit
     _ssh_audit_probe _ssh_audit_read _ssh_audit_read_banner _ssh_audit_v2_packet
@@ -253,8 +253,13 @@ SKIP: {
     my $e = $db->{ $n->[0] }{ $n->[1] } or next;
     is_deeply( [ main::_ssh_rating( $n->[1], $e, $_ ) ], [ @$e{qw(tier reason)} ], "$n->[1], $_: as in the table" ) for 2027, 2028;
   }
-  my $p256 = $db->{key}{'ecdsa-sha2-nistp256'};
-  is( ( main::_ssh_rating( 'ecdsa-sha2-nistp256', $p256, $_ ) )[1], $p256->{reason}, "ecdsa-sha2-nistp256, $_: legacy already, with its own reason" ) for 2027, 2028;
+  # ssh-audit calls every ECDSA host key legacy; here P-256 is rated like the other 256-bit curves
+  for my $n (qw(ecdsa-sha2-nistp256 ecdsa-sha2-nistp256-cert-v01@openssh.com sk-ecdsa-sha2-nistp256@openssh.com sk-ecdsa-sha2-nistp256-cert-v01@openssh.com))
+  {
+    my $e = $db->{key}{$n};
+    is( join( ': ', main::_ssh_rating( $n, $e, 2027 ) ), 'good: legacy after 2027 (NIST); 128 bits of security; needs a good random number generator', "$n, 2027: good" );
+    is( join( ': ', main::_ssh_rating( $n, $e, 2028 ) ), 'legacy: 256-bit curve, disallowed by NIST after 2027', "$n, 2028: legacy" );
+  }
   # the year of the clock is used when none is given
   my $now = ( gmtime time )[5] + 1900;
   is_deeply( [ main::_ssh_audit_rate( 'kex', ['curve25519-sha256'] ) ]->[0][0]{tier}, $now > 2027 ? 'legacy' : 'good', "the test rates by the year of the clock ($now)" );
@@ -289,10 +294,10 @@ SKIP: {
   my $c = do { local $/; <$css> };
   like( $c, qr/^\.verdict-\Q$_\E\{background:/m, "style sheet: the badge has a color for $_" ) for qw(good legacy weak);
 }
-# ECDSA host keys: P-384 and P-521 are good, as in the SSH Key-tools; P-256 stays legacy
+# ECDSA host keys are good, as in the SSH Key-tools; for P-256 the year is added when it is shown (see above)
 {
   my ($db) = main::_ssh_audit_db();
-  for my $c ( [ 384, 'good', '192 bits of security; needs a good random number generator' ], [ 521, 'good', '256 bits of security; needs a good random number generator' ], [ 256, 'legacy', 'using weak random number generator could reveal the key' ] )
+  for my $c ( [ 384, 'good', '192 bits of security; needs a good random number generator' ], [ 521, 'good', '256 bits of security; needs a good random number generator' ], [ 256, 'good', '128 bits of security; needs a good random number generator' ] )
   {
     is_deeply( [ @{ $db->{key}{"ecdsa-sha2-nistp$c->[0]$_"} }{qw(tier reason)} ], [ @$c[ 1, 2 ] ], "ecdsa-sha2-nistp$c->[0]$_: $c->[1]" ) for '', '-cert-v01@openssh.com';
   }

@@ -52,9 +52,9 @@ The `.der` files are binary: upload them as files rather than pasting them.
 
 | File | Shows |
 |------|-------|
-| `alice.asc` | Ed25519 + Cv25519 + signing subkey with back-signature, certified by Bob – LEGACY (elliptic curves below 384 bits, deprecated by NIST) |
+| `alice.asc` | Ed25519 + Cv25519 + signing subkey with back-signature, certified by Bob – GOOD with the remark "legacy after 2027 (NIST)", LEGACY from 2028 on (256-bit elliptic curves) |
 | `bob.asc` | RSA 3072, no expiry |
-| `carol.asc` | ECDSA / ECDH NIST P-256, expires 2027-12-28 – LEGACY for the same reason; signer of the signature samples |
+| `carol.asc` | ECDSA / ECDH NIST P-256, expires 2027-12-28 – GOOD with the same remark, EXPIRED after its date; signer of the signature samples |
 | `legacy.asc` | A key as GnuPG 1.x made them around 2000: DSA 1024, SHA-1, CAST5 / 3DES / IDEA – WEAK, five security notes |
 | `heidi.asc` | Expired (2020) |
 | `ivan.asc` | Revoked key, plus a revoked second user ID |

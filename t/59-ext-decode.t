@@ -11,11 +11,11 @@ use File::Temp ();
 use MIME::Base64 ();
 require "$FindBin::Bin/testlib.pl";
 
-main::load_decls( '%DN_ATTR', '%QC_OID', '%POLICY_OID',
+main::load_decls( '%DN_ATTR', '%QC_OID', '%POLICY_NAME',
     map { "sub $_" } qw/_tlv _extensions_der _ext_by_oid _der_int _der_oid _nc_ip
       _attr_short _dn_string _general_name _decode_name_constraints
       _decode_policy_constraints _decode_inhibit_anypolicy _decode_policy_mappings
-      _decode_qc_statements _policy_name _qc_name/ );
+      _decode_qc_statements _policy_label _qc_name/ );
 
 # small DER TLV builder for the synthetic cases (lengths < 128)
 sub tlv { my ( $tag, $v ) = @_; return chr($tag) . chr( length $v ) . $v; }

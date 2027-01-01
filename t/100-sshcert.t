@@ -25,7 +25,7 @@ main::load_decls(
     'sub _ssh2_blocks', 'sub _ssh2_first_body',
     'sub _ssh_gs', 'sub _ssh_hx', 'sub _ssh_gu32', 'sub _ssh_gu64', 'sub _ssh_str',
     'sub _ssh_fp', 'sub _ssh_keybits', 'sub _ssh_pub_info',
-    'sub _nist_key_status', 'sub _ssh_key_rating', 'sub _ssh_rate_from_meta', 'sub _ssh_ssh2cx',
+    'sub _nist_key_status', 'sub _curve256_tier', 'sub _ssh_key_rating', 'sub _ssh_rate_from_meta', 'sub _ssh_ssh2cx',
     'sub _ssh_audit_db', 'sub _ssh_audit_db_path', 'sub _ssh_curve256', 'sub _ssh_rating',
     'sub _ssh_cert_base', 'sub _ssh_cert_pairs', 'sub _tier_class',
     'sub _ssh_cert_known_crit', 'sub _ssh_cert_known_ext', 'sub _sshcert_opt_row',
@@ -117,7 +117,7 @@ sub to_line { my ( $t, $b ) = @_; "$t " . MIME::Base64::encode_base64( $b, '' ) 
 
     my $sp = _ssh_cert_pubparams( $c->{subject} );
     is( $sp->{alg}, 'ecdsa-sha2-nistp256', 'subject key type' );
-    is( $sp->{rate}[0], 'legacy', 'subject key on P-256 rated legacy' );
+    is( $sp->{rate}[0], ( gmtime time )[5] + 1900 > 2027 ? 'legacy' : 'good', 'subject key on P-256: good, legacy from 2028 on' );
     like( "@{[ map { $_->[0] } @{ $sp->{params} } ]}", qr/Curve/, 'subject params include the curve' );
 }
 
@@ -412,6 +412,13 @@ sub to_line { my ( $t, $b ) = @_; "$t " . MIME::Base64::encode_base64( $b, '' ) 
     like( $h, qr{<table class="kv cv-combined">.*Overall assessment.*<span class="verdict-badge verdict-weak">EXPIRED</span> the certificate has expired}s, 'box: the badge and the reason' );
     like( $h, qr{Signature: <span class="tier-good">valid</span> &middot; Validity: <span class="tier-weak">expired</span> &middot; Signing CA: <span class="tier-good">in your trusted set</span>}, '... the checks' );
     like( $h, qr{Subject key: <span class="tier-good">good</span> \(Ed25519\) &middot; CA key: .*?\(RSA, 4096-bit\) &middot; Signature algorithm: .*?\(&lt;x&gt;\)}, '... the algorithms, escaped' );
+    # the remark on a 256-bit curve stands at the key, as long as the key is good
+    my $detail = sub { my %k = @_; my $m = _ssh_cert_verdict( \%c, { %r, subject => { %{ $r{subject} }, %k } } ); return ( grep { $_->[0] eq 'Subject key' } @{ $m->{dims} } )[0][2] };
+    my $remark = ( _curve256_tier() )[1];
+    is( $detail->( alg => 'ssh-ed25519', label => 'Ed25519 (255-bit)' ), "Ed25519, 255-bit; $remark", '... the remark on a 256-bit curve' );
+    is( $detail->( alg => 'ecdsa-sha2-nistp256', label => 'ECDSA nistp256 (256-bit)' ), "ECDSA nistp256, 256-bit; $remark", '... on P-256' );
+    is( $detail->( alg => 'ecdsa-sha2-nistp384', label => 'ECDSA nistp384 (384-bit)' ), 'ECDSA nistp384, 384-bit', '... none on P-384' );
+    is( $detail->( alg => 'ssh-ed25519', label => 'Ed25519 (255-bit)', rate => ['legacy'] ), 'Ed25519, 255-bit', '... nor when the key is legacy' );
     my ($page) = main::tool_src() =~ /^(sub _sshcert_result_section\b.*?^\})/ms;
     like( $page, qr/print _ssh_audit_verdict_html\( _ssh_cert_verdict\( \$c,/, '... at the top of the result page' );
     # valid until the second before "valid before", as in OpenSSH

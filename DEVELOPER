@@ -781,10 +781,12 @@ silently change existing verdicts).
 	 prime of the group exchange (at most one more connection for the
 	 sizes); _ssh_audit_rate takes the result of the probe to rate by size
 	 and to leave out MACs that are never used (_ssh_aead_only);
-	 _ssh_audit_db overrules ssh-audit for ECDSA P-384 and P-521,
-	 _ssh_rating for 256-bit curves by the year (used by the test, the
-	 rating list and Cert-tools); own SSRF guard (_ssh_audit_ip_blocked,
-	 _ssh_audit_port_ok); ratings from $SSH_AUDIT_DB
+	 _ssh_audit_db overrules ssh-audit for ECDSA host keys, _curve256_tier
+	 rates 256-bit curves by the year (the one place, used by _ssh_rating
+	 for algorithms in the test, the rating list and Cert-tools, by
+	 _ssh_key_rating for keys in Key-tools and Cert-tools, and by
+	 _pgp_key_rating for OpenPGP keys); own SSRF guard
+	 (_ssh_audit_ip_blocked, _ssh_audit_port_ok); ratings from $SSH_AUDIT_DB
 
   Area: SSH Cert-tools
   Entry point(s): sshcert_decode_page, _ssh_cert_decode, _ssh_cert_verify,
@@ -2339,9 +2341,9 @@ Validity, email & end-to-end
 	  parsing, rating tiers (good/legacy/weak, unrated, markers), RFC 4251
 	  algorithm-name limits, and a loopback server that hangs up mid-probe
 	  (no SIGPIPE), and the ratings table being re-read when the file
-	  changes; MACs that are not used; the own ratings of ECDSA P-384 and
-	  P-521 and of 256-bit curves, by year; the overall assessment, which
-	  never reads good when nothing was rated
+	  changes; MACs that are not used; the own ratings of ECDSA host keys
+	  and of 256-bit curves, by year; the overall assessment, which never
+	  reads good when nothing was rated
 
   File: 100-sshcert
   Covers: SSH Cert-tools engine: decode an OpenSSH certificate

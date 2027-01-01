@@ -39,7 +39,7 @@ our $SSH_BCRYPT_ROUNDS = 4;                              # low cost for the test
 
 main::load_decls(
     'sub _ssh2_blocks', 'sub _ssh2_first_body',
-    'sub _ssh_key_rating', 'sub _ssh_rate_from_meta',
+    'sub _curve256_tier', 'sub _ssh_key_rating', 'sub _ssh_rate_from_meta',
     'sub _ssh_ssh2cx', 'sub _ssh_cx2ssh',
     'sub _ssh_rand', 'sub _ssh_str', 'sub _ssh_mpint', 'sub _ssh_h2b', 'sub _ssh_bfix',
     'sub _ssh_wrap', 'sub _ssh_gs', 'sub _ssh_hx',

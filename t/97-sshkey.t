@@ -33,7 +33,7 @@ our ( $SSH_A2_MEM, $SSH_A2_PASS, $SSH_A2_PAR ) = ( 8192, 3, 1 );   # low cost fo
 
 main::load_decls(
     'sub _ssh2_blocks', 'sub _ssh2_first_body',
-    'sub _nist_key_status', 'sub _ssh_key_rating', 'sub _ssh_rate_from_meta',
+    'sub _nist_key_status', 'sub _curve256_tier', 'sub _ssh_key_rating', 'sub _ssh_rate_from_meta',
     'sub _ssh_ssh2cx', 'sub _ssh_cx2ssh',
     'sub _ssh_rand', 'sub _ssh_str', 'sub _ssh_mpint', 'sub _ssh_h2b', 'sub _ssh_bfix',
     'sub _ssh_wrap', 'sub _ssh_gs', 'sub _ssh_hx',
@@ -230,12 +230,23 @@ for my $i ( 1 .. 8 )
 }
 
 # --- SSH key strength rating ------------------------------------------------
-# curves below 384 bits: deprecated by NIST on 2026-12-30, so legacy, at the
-# strength they always had
-is_deeply( [ main::_ssh_key_rating('ed25519') ], [ 'legacy', 128, '256-bit curve; deprecated, disallowed after 2027 (NIST)' ],
-           'ed25519: legacy, 128-bit, with the NIST date' );
-is_deeply( [ main::_ssh_key_rating('ecdsa',256) ], [ 'legacy', 128, 'NIST P-256; deprecated, disallowed after 2027 (NIST)' ],
-           'ECDSA P-256: the same' );
+# 256-bit curves: good with a remark to the end of 2027, legacy from 2028 on, as in
+# the SSH cipher test; the clock decides when no year is given
+my $now  = ( gmtime time )[5] + 1900;
+my $c256 = $now > 2027 ? 'legacy' : 'good';
+for my $y ( 2026, 2027 )
+{
+    is_deeply( [ main::_ssh_key_rating( 'ed25519', 0, $y ) ], [ 'good', 128, 'legacy after 2027 (NIST)' ], "ed25519, $y: good, 128-bit, with the remark" );
+    is_deeply( [ main::_ssh_key_rating( 'ecdsa', 256, $y ) ], [ 'good', 128, 'NIST P-256; legacy after 2027 (NIST)' ], "ECDSA P-256, $y: the same" );
+}
+for my $y ( 2028, 2035 )
+{
+    is_deeply( [ main::_ssh_key_rating( 'ed25519', 0, $y ) ], [ 'legacy', 128, '256-bit curve, disallowed by NIST after 2027' ], "ed25519, $y: legacy" );
+    is_deeply( [ main::_ssh_key_rating( 'ecdsa', 256, $y ) ], [ 'legacy', 128, 'NIST P-256; 256-bit curve, disallowed by NIST after 2027' ], "ECDSA P-256, $y: legacy" );
+    is( ( main::_ssh_key_rating( 'ecdsa', 384, $y ) )[0], 'good', "ECDSA P-384, $y: not touched" );
+}
+is( ( main::_ssh_key_rating(@$_) )[0], $c256, "@$_: by the year of the clock ($now)" ) for ['ed25519'], [ 'ecdsa', 256 ];
+is( ( main::_ssh_rate_from_meta( 'ssh-ed25519', 'Ed25519 (255-bit)', $_->[0] ) )[0], $_->[1], "meta Ed25519, $_->[0]: $_->[1]" ) for [ 2027, 'good' ], [ 2028, 'legacy' ];
 is( ( main::_ssh_key_rating('ecdsa',384) )[0], 'good',  'ECDSA P-384 stays good' );
 is( ( main::_ssh_key_rating('ecdsa',521) )[0], 'good',  'ECDSA P-521 stays good' );
 is( ( main::_ssh_key_rating('ed448') )[0],     'good',  'ed448 stays good' );
@@ -257,7 +268,7 @@ is( ( main::_ssh_key_rating('dsa',1024) )[0], 'weak',   'DSA weak' );
 is( ( main::_ssh_rate_from_meta('ssh-rsa','RSA (4096-bit)') )[0], 'good',   'meta RSA-4096' );
 is( ( main::_ssh_rate_from_meta('ssh-rsa','RSA (2048-bit)') )[0], 'legacy', 'meta RSA-2048' );
 is( ( main::_ssh_rate_from_meta('ecdsa-sha2-nistp384','ECDSA nistp384 (384-bit)') )[1], 192, 'meta P-384' );
-is( ( main::_ssh_rate_from_meta('ssh-ed25519','Ed25519 (255-bit)') )[0], 'legacy', 'meta Ed25519' );
+is( ( main::_ssh_rate_from_meta('ssh-ed25519','Ed25519 (255-bit)') )[0], $c256, 'meta Ed25519' );
 is( scalar( main::_ssh_rate_from_meta('ssh-unknown','') ), undef, 'unknown alg -> no rating' );
 
 # ---- FIDO / security-key (sk-*) public keys -------------------------------
@@ -281,7 +292,7 @@ is( scalar( main::_ssh_rate_from_meta('ssh-unknown','') ), undef, 'unknown alg -
     is( $m->{app}, 'ssh:',                         'sk-ed25519 FIDO application extracted' );
     is( $m->{comment}, 'alice@yubikey',            'sk-ed25519 comment preserved' );
     my ( $tier, undef, $note ) = _ssh_rate_from_meta( $m->{alg}, $m->{size} );
-    is( $tier, 'legacy',                           'sk-ed25519 rated legacy' );
+    is( $tier, $c256,                              'sk-ed25519 rated by its curve' );
     like( $note, qr/hardware-backed \(FIDO\)/,     'sk-ed25519 rating notes hardware-backed' );
 
     my $e    = Crypt::PK::ECC->new; $e->generate_key('secp256r1');
@@ -294,7 +305,7 @@ is( scalar( main::_ssh_rate_from_meta('ssh-unknown','') ), undef, 'unknown alg -
     like( $m2->{size}, qr/ECDSA-SK nistp256.*FIDO/, 'sk-ecdsa labelled as a FIDO security key' );
     is( $m2->{app}, 'ssh:',                          'sk-ecdsa FIDO application extracted' );
     my ( $t2, undef, $n2 ) = _ssh_rate_from_meta( $m2->{alg}, $m2->{size} );
-    is( $t2, 'legacy',                               'sk-ecdsa (P-256) rated legacy' );
+    is( $t2, $c256,                                  'sk-ecdsa (P-256) rated by its curve' );
     like( $n2, qr/hardware-backed/,                  'sk-ecdsa rating notes hardware-backed' );
 }
 

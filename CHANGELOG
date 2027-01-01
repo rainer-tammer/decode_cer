@@ -60,6 +60,8 @@ Fixed
 - Chain analysis: a certificate added from the CA cache or via AIA is named, the
   chain no longer reads "as supplied" alone. The revocation time shows a total
   only for the parts it lists.
+- Certificate policies have their short name (DV, OV, IV, EV) in the table of
+  the page and in the PDF report, not only in the path validation.
 - A v1 certificate wrote warnings to the error log.
 
 Added
@@ -87,10 +89,12 @@ Changed
   the PDF report, with the worst rating for each kind of algorithm.
 - SSH cipher test: RSA host keys and the DH group exchange are rated by size
   too. 2048 bits are legacy, as for DH group 14 and in the SSH Key-tools, less
-  is weak. The test may make one more connection for it. ECDSA host keys with
-  P-384 and P-521 are good. Ed25519, Curve25519 and P-256 stay good with the
-  remark "legacy after 2027 (NIST)" and turn legacy in 2028. MACs are "not used"
-  and no longer count when every cipher offered protects the data itself.
+  is weak. The test may make one more connection for it. MACs are "not used" and
+  no longer count when every cipher offered protects the data itself.
+- Ed25519, Curve25519 and P-256 have one rating in the SSH cipher test, the SSH
+  Key-tools, the SSH Cert-tools and the OpenPGP Key-tools: good with the remark
+  "legacy after 2027 (NIST)", and legacy from 2028 on, by the clock. ECDSA host
+  keys are no longer legacy by themselves in the cipher test.
 - Online check: the overall assessment stands at the top of the page.
 - SSH Cert-tools: the overall assessment is the same box as in the SSH cipher
   test, with every check.

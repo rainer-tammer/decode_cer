@@ -34,7 +34,7 @@ my @subs = $src =~ /^sub (_?pgp_\w+)/mg;
 ok( scalar(@subs) > 40, 'found the OpenPGP subs in decode_cer.mpl (' . scalar(@subs) . ')' );
 main::load_decls(
     ( map { "%$_" } qw(PGP_PK_ALGO PGP_HASH PGP_HASH_BITS PGP_SYM PGP_COMP PGP_AEAD PGP_CURVE PGP_SIGTYPE PGP_TAG PGP_KNOWN_SUB) ),
-    '$PGP_MAX_PACKETS', '$PGP_MAX_KEY_COUNT', '$PGP_MAX_SIGS', '$NIST_TIMELINE_REF', 'sub _nist_key_status',
+    '$PGP_MAX_PACKETS', '$PGP_MAX_KEY_COUNT', '$PGP_MAX_SIGS', '$NIST_TIMELINE_REF', 'sub _nist_key_status', 'sub _curve256_tier',
     'sub esc', 'sub row', 'sub row_text', 'sub row_copy', 'sub _tier_class', 'sub _issue_notes_section',
     ( map { "sub $_" } grep { $_ ne 'pgp_decode_page' && $_ ne '_form_pgp' } @subs ), 'sub _looks_like_pgp',
 );
@@ -53,6 +53,15 @@ my $D   = "$FindBin::Bin/data/openpgp";
 sub slurp { my $f = shift; open my $fh, '<:raw', "$D/$f" or die "$D/$f: $!"; local $/; my $d = <$fh>; close $fh; return $d; }
 sub parse { my ( $raw, $now ) = @_; return pgp_parse_input( $raw, $now // $NOW ); }
 sub one   { my ( $k, $n, $e ) = parse( slurp(shift) ); die "parse: $e" if $e; die 'not one key' unless @$k == 1; return ( $k->[0], $n ); }
+# run $code as if it were this year: the rating of 256-bit curves depends on it
+sub in_year
+{
+    my ( $y, $code ) = @_;
+    my $tier = \&_curve256_tier;
+    no warnings qw(redefine once);
+    local *main::_curve256_tier = sub { return $tier->($y) };
+    return $code->();
+}
 sub fp    { _pgp_hex( $_[0]{primary}{fp} ) }
 sub selfok
 {
@@ -99,14 +108,26 @@ for my $f ( sort keys %FP )
     ok( $sig && $sig->{back}, 'alice: signing subkey carries a valid back-signature (0x19)' );
     my ($u) = @{ $k->{uids} };
     is( scalar @{ $u->{third} || [] }, 1, 'alice: one certification by another key, kept apart' );
-    my ( $w, $l ) = _pgp_assessment($k);
-    is( $l, 'LEGACY - plan to replace this key', 'alice: Ed25519 / Cv25519, deprecated by NIST: assessed LEGACY' );
-    my ($note) = grep { $_->{title} =~ /^Legacy/ } _pgp_issues($k);
-    like( $note->{desc}, qr/^NIST deprecated elliptic curves below 384 bits on 2026-12-30 and disallows them for new signatures and key agreement after 2027/,
-          '... the note names NIST and the dates' );
-    unlike( $note->{desc}, qr/112-bit/, '... and does not call a 128-bit key a 112-bit one' );
-    is( $note->{refs}[0][1], 'https://csrc.nist.gov/projects/crypto-transitions/timelines', '... with the timelines as the first reference' );
-    is( $note->{sol}, 'Use NIST P-384 (or RSA 3072-bit and more) when the key is next replaced.', '... and P-384 or RSA as the way out' );
+    # 256-bit curves: good with a remark to the end of 2027, legacy from 2028 on, as in the SSH tools
+    for my $y ( 2027, 2028 )
+    {
+        in_year( $y, sub {
+            my ( $w, $l, $dims ) = _pgp_assessment($k);
+            my $good = $y < 2028;
+            is( $l, $good ? 'GOOD' : 'LEGACY - plan to replace this key', "alice, $y: Ed25519 / Cv25519: " . ( $good ? 'good' : 'legacy' ) );
+            is( $dims->[0][2], 'Ed25519' . ( $good ? '; legacy after 2027 (NIST)' : '' ), '... the line of the primary key' . ( $good ? ' has the remark' : '' ) );
+            is( $dims->[2][2], _pgp_alg_short( $k->{subs}[0] ) . ( $good ? '; legacy after 2027 (NIST)' : '' ), '... and that of the encryption subkey' );
+            my @note = grep { $_->{desc} =~ /NIST deprecated/ } _pgp_issues($k);
+            is( join( '|', map { $_->{title} } @note ), $good ? '256-bit elliptic curves' : 'Legacy key algorithms or sizes', '... one security note on it' );
+            my $note = $note[0];
+            like( $note->{desc}, qr/^NIST deprecated elliptic curves below 384 bits on 2026-12-30 and disallows them for new signatures and key agreement after 2027; NSA, CISA and NIST advise to replace them quickly\. Existing signatures may still be verified\.$/,
+                  '... which names NIST and the dates' );
+            unlike( $note->{desc}, qr/112-bit/, '... and does not call a 128-bit key a 112-bit one' );
+            is( scalar @{ $note->{affected} }, 3, '... and lists the three keys' );
+            is( $note->{refs}[0][1], 'https://csrc.nist.gov/projects/crypto-transitions/timelines', '... with the timelines as the first reference' );
+            is( $note->{sol}, 'Use NIST P-384 (or RSA 3072-bit and more) when the key is next replaced.', '... and P-384 or RSA as the way out' );
+        } );
+    }
     my ($kb) = one('alice.gpg');
     is( fp($kb), $FP{'alice.asc'}, 'binary .gpg input gives the same key as the armoured one' );
 }
@@ -119,7 +140,19 @@ for my $f ( sort keys %FP )
 {
     my ($k) = one('carol.asc');
     is( _pgp_alg_short( $k->{primary} ), 'ECDSA NIST P-256', 'carol: ECDSA NIST P-256' );
-    is_deeply( [ _pgp_key_rating( $k->{primary} ) ], [ 'legacy', 128, 'deprecated, disallowed after 2027 (NIST)' ], 'carol: P-256 is legacy, with the NIST date' );
+    is_deeply( [ _pgp_key_rating( $k->{primary}, $_ ) ], [ 'good', 128, 'legacy after 2027 (NIST)' ], "carol, $_: P-256 is good, with the remark" ) for 2026, 2027;
+    is_deeply( [ _pgp_key_rating( $k->{primary}, $_ ) ], [ 'legacy', 128, '256-bit curve, disallowed by NIST after 2027' ], "carol, $_: P-256 is legacy" ) for 2028, 2035;
+    is( ( _pgp_key_rating( $k->{primary} ) )[0], ( gmtime time )[5] + 1900 > 2027 ? 'legacy' : 'good', '... without a year the clock decides' );
+    # every 256-bit curve, in the old and the new encoding; no other key changes with the year
+    for my $c ( [ 22, 'ed25519', 255 ], [ 18, 'x25519', 255 ], [ 19, 'secp256r1', 256 ], [ 18, 'brainpoolp256r1', 256 ], [ 25, undef, 255 ], [ 27, undef, 255 ],
+                [ 19, 'secp384r1', 384 ], [ 19, 'brainpoolp512r1', 512 ], [ 26, undef, 448 ], [ 28, undef, 448 ], [ 1, undef, 3072 ], [ 1, undef, 2048 ], [ 17, undef, 2048 ], [ 30, undef, 0 ], [ 35, undef, 0 ] )
+    {
+        my $key = { ver => 4, algo => $c->[0], cx => $c->[1], curve => $c->[1], bits => $c->[2] };
+        my @t = map { ( _pgp_key_rating( $key, $_ ) )[0] } 2027, 2028;
+        my $c256 = $c->[2] == 255 || $c->[2] == 256;
+        is( _pgp_curve256($key) ? 1 : 0, $c256 ? 1 : 0, 'algorithm ' . $c->[0] . ' ' . ( $c->[1] // '' ) . ": 256-bit curve: " . ( $c256 ? 'yes' : 'no' ) );
+        $c256 ? is( "@t", 'good legacy', '... good, legacy from 2028 on' ) : is( $t[0], $t[1], "... $t[0] in both years" );
+    }
 }
 {
     my ($k) = one('dave.asc');
@@ -262,7 +295,9 @@ ok( !_looks_like_pgp("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE---
 # Each has its own line now, on the page and in the PDF report.
 {
     my ($k) = one('alice.asc');
-    my $h = _pgp_render_key( $k, 1, 1 );
+    my $h = in_year( 2027, sub { return _pgp_render_key( $k, 1, 1 ) } );
+    like( $h, qr{<th>Rating</th><td><span class="tier-good">good</span> &ndash; ~128-bit security <span class="muted">\(legacy after 2027 \(NIST\)\)</span>}, 'page: the rating of the primary key with the remark' );
+    like( in_year( 2028, sub { return _pgp_render_key( $k, 1, 1 ) } ), qr{<div class="cv-dim">&middot; Primary key <span class="tier-legacy">legacy</span> \(Ed25519\)</div>.*<th>Rating</th><td><span class="tier-legacy">legacy</span>}s, 'page: from 2028 on legacy' );
     my ($box) = $h =~ m{<div class="cv-dims">(.*?)</div></td></tr>}s;
     ok( defined $box, 'assessment: the box with the verdicts is there' );
     my @lines = ( $box // '' ) =~ m{<div class="cv-dim">(.*?)</div>}gs;
@@ -270,15 +305,15 @@ ok( !_looks_like_pgp("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE---
     is( join( '', map { qq{<div class="cv-dim">$_</div>} } @lines ), $box, 'assessment: nothing stands between the lines' );
     ok( !( grep { !/^&middot; / } @lines ), 'assessment: every line starts with a middle dot' );
     ok( !( grep { /&middot;.*&middot;/ } @lines ), 'assessment: one verdict per line, no second middle dot' );
-    like( $lines[0], qr{^&middot; Primary key <span class="tier-legacy">legacy</span> \(Ed25519\)$}, 'assessment: first line is the primary key' );
+    like( $lines[0], qr{^&middot; Primary key <span class="tier-good">good</span> \(Ed25519; legacy after 2027 \(NIST\)\)$}, 'assessment: first line is the primary key' );
     like( $lines[-1], qr{^&middot; Status <span class="[^"]+">valid</span> \(expires \d{4}-\d\d-\d\d\)$}, 'assessment: last line is the status' );
 
     # the PDF report prints the same verdicts, one per line, as label, verdict
     # word and detail; the word is coloured by its state as on the page
-    my ( undef, undef, $dims ) = _pgp_assessment($k);
+    my ( undef, undef, $dims ) = in_year( 2027, sub { return _pgp_assessment($k) } );
     my @pp = _pgp_dim_parts($dims);
     is( scalar @pp, 6, 'pdf: the same six verdicts' );
-    is_deeply( $pp[0], [ 'Primary key: ', 'legacy', ' (Ed25519)', 'warn' ], 'pdf: label, verdict word, detail and state' );
+    is_deeply( $pp[0], [ 'Primary key: ', 'good', ' (Ed25519; legacy after 2027 (NIST))', 'ok' ], 'pdf: label, verdict word, detail and state' );
     is( join( '', @{ $pp[-1] }[ 0, 1 ] ), 'Status: valid', 'pdf: the status line' );
     is( $pp[-1][3], 'ok', 'pdf: a valid status is green' );
     is_deeply( [ map { $_->[3] } _pgp_dim_parts( [ [ 'Primary key', 'good', 'x' ], [ 'Primary key', 'legacy', 'x' ], [ 'Primary key', 'weak', 'x' ],
@@ -319,6 +354,8 @@ ok( !_looks_like_pgp("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE---
     # a signature assessment is laid out the same way
     my ($v) = sigcheck( 'carol.asc', 'sig/release.txt.carol.asc', 'sig/release.txt' );
     my $sh = _pgp_render_sig( $v, 1, 1 );
+    my $c256 = ( _curve256_tier() )[0];
+    like( $sh, qr{Signing key <span class="tier-$c256">$c256</span> \(ECDSA NIST P-256@{[ $c256 eq 'good' ? '; legacy after 2027 \(NIST\)' : '' ]}\)}, 'html: the signing key with its rating and the remark' );
     my ($sbox) = $sh =~ m{<div class="cv-dims">(.*?)</div></td></tr>}s;
     my @sl = ( $sbox // '' ) =~ m{<div class="cv-dim">(.*?)</div>}gs;
     cmp_ok( scalar @sl, '>=', 4, 'signature assessment: its verdicts are lines as well (' . scalar(@sl) . ')' );
