@@ -60,6 +60,15 @@ online check and the SSH cipher test, OpenSSL 4.
 - **Certificate policies** have their short name (DV, OV, IV, EV) in the table
   of the page and in the PDF report, not only in the path validation.
 - A v1 certificate wrote warnings to the error log.
+- **Missing SubjectAltName:** the warning also stood at certificates for code
+  signing, mail or clients only, which are never matched to a host name.
+- **OpenPGP Key-tools:** for a keyring beyond the packet limit the number of
+  keys read so far was shown as the total; it reads "at least" now. User IDs of
+  an expired key read "valid", they are expired. Certifications by other keys
+  were called unverified because the signer's key is not in the input, which is
+  not always so. A cipher that a key prefers several times is listed once.
+- **OpenPGP Key-tools, PDF report:** it has the notes on the input now, such as
+  a limit that was reached, and the foot of a page names the key on that page.
 
 ### Added
 

@@ -19,7 +19,6 @@
 #   - a value names the certificates it comes from,
 #   - the section of the page and of the PDF report: escaped, complete, and never
 #     part of the assessment,
-#   - the prompts for the routine check are not part of the package,
 #   - the documents in reference-material/ are the ones their README names.
 #
 use strict; use warnings;
@@ -322,14 +321,7 @@ is( $model->('old')->{ncsc}{pq_text}, 'no - the server does not offer TLS 1.3', 
     like( $reset, qr/\@PDF_GOV_ROWS = \(\)/, '... and emptied for every request' );
 }
 
-#--- 7. the routine check stays in the source repository ------------------------------------------------------------
-{
-    open my $m, '<', "$root/MANIFEST" or die "MANIFEST: $!";
-    my @l = grep { /government-ratings\.md/ } <$m>;
-    is_deeply( \@l, [], 'check-government-ratings.md is not in MANIFEST' );
-}
-
-#--- 8. the reference documents are the ones their README names -----------------------------------------------------------
+#--- 7. the reference documents are the ones their README names -----------------------------------------------------------
 {
     require Digest::SHA;
     open my $fh, '<', "$root/reference-material/README.md" or die "reference-material/README.md: $!";

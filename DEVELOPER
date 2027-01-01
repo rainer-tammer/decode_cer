@@ -2267,8 +2267,7 @@ Security hardening & DoS
 	  of the NSA advisory with the end of CNSA 1.0; a server that refuses
 	  TLS 1.3; the steps with the years; group names and the search by
 	  elimination (simulated server); four model servers; the matrix, the
-	  section and the PDF; nothing without the option;
-	  check-government-ratings.md is not in the package; the files in
+	  section and the PDF; nothing without the option; the files in
 	  reference-material/ have the SHA-256 their README names
 
   File: 153-nist-catalog
@@ -2312,7 +2311,8 @@ Validity, email & end-to-end
   Covers: prime_trust.pl --email config fallback (_merge_smtp_cfg)
 
   File: 89-e2e-cgi
-  Covers: end-to-end: run the real CGI with a pasted cert, assert the HTML; a
+  Covers: end-to-end: run the real CGI with a pasted cert, assert the HTML; no
+	  SubjectAltName is a warning for a server certificate only; a
 	  header-less POST is decoded without the revocation lookup unless
 	  ALLOW_HEADERLESS_POST = 1; CMS: a BER message, an EnvelopedData
 	  without a "could not be listed" line, a SignedData signed with -keyid
@@ -2446,11 +2446,12 @@ decode_cer.cfg.sample, and gate the feature on it.
 15.5 A change in a government rating
 ------------------------------------
 
-1. Run the prompts of check-government-ratings.md (source repository only: it is
-   not listed in MANIFEST, so make dist leaves it out) and accept the list of
-   differences. For NIST, download the new catalog and run NIST_CATALOG=<file>
-   prove t/153-nist-catalog.t: it names every date that changed. The program
-   itself downloads nothing for the ratings.
+1. Compare the rules with the current documents of the agencies.
+   reference-material/README.md lists them with version and address. Look for a
+   newer version, an erratum, or an RFC in place of a draft, and write down the
+   differences before you change anything. For NIST, download the new catalog
+   and run NIST_CATALOG=<file> prove t/153-nist-catalog.t: it names every date
+   that changed. The program itself downloads nothing for the ratings.
 2. Change the lines of $GOV_RULES (TLS) or $GOV_SSH_RULES (SSH). The first rule
    that matches counts; a value without a rule is "not listed". A level with a
    year holds to the end of that year, then the next step follows, or bad.

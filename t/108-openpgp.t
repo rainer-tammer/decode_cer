@@ -181,6 +181,12 @@ for my $f ( sort keys %FP )
     like( $l, qr/^EXPIRED/, 'heidi: assessed EXPIRED' );
     my ($k2) = @{ ( parse( slurp('heidi.asc'), 1577836800 ) )[0] };    # 2020-01-01
     ok( !$k2->{expired}, 'heidi: not yet expired on 2020-01-01' );
+    # user IDs and subkeys end with their key
+    is_deeply( [ map { _pgp_uid_status( $k, $_ ) } @{ $k->{uids} } ],   [ ('expired') x @{ $k->{uids} } ], 'heidi: the user IDs are expired too' );
+    is_deeply( [ map { _pgp_uid_status( $k2, $_ ) } @{ $k2->{uids} } ], [ ('valid') x @{ $k2->{uids} } ],  'heidi: and valid on 2020-01-01' );
+    my ($row) = _pgp_render_key( $k, 1, 1 ) =~ m{User IDs \(\d+\)</h3>(.*?)</table>}s;
+    like( $row, qr{<span class="st-failed">expired</span></td></tr>}, 'heidi: the page says so' );
+    unlike( $row, qr{<span class="st-success">valid</span></td></tr>}, '... and no user ID reads valid' );
 }
 {
     my ($k) = one('ivan.asc');
@@ -190,6 +196,35 @@ for my $f ( sort keys %FP )
     my @rev = grep { $_->{revoked} } @{ $k->{uids} };
     is( scalar(@rev), 1, 'ivan: the second user ID is revoked (0x30)' );
     is( $rev[0]{text}, 'Ivan Old <ivan.old@acme.com>', 'ivan: the revoked user ID is the old one' );
+    is_deeply( [ map { _pgp_uid_status( $k, $_ ) } @{ $k->{uids} } ], [ 'revoked', 'revoked' ], 'ivan: no user ID of a revoked key is valid' );
+}
+{
+    # [ key expiry, subkey expiry, key expired, subkey expired, key revoked, subkey revoked ] => [ end, status ]
+    for my $c (
+        [ [ undef, undef, 0, 0, 0, 0 ] => [ undef, '' ],        'neither ends' ],
+        [ [ 200,   undef, 0, 0, 0, 0 ] => [ 200,   '' ],        'no date of its own: the one of the key' ],
+        [ [ 200,   undef, 1, 0, 0, 0 ] => [ 200,   'expired' ], 'an expired key ends its subkeys' ],
+        [ [ 200,   300,   1, 0, 0, 0 ] => [ 200,   'expired' ], 'the earlier date counts: the key' ],
+        [ [ 1000,  900,   0, 1, 0, 0 ] => [ 900,   'expired' ], 'the earlier date counts: the subkey, by number and not by text' ],
+        [ [ undef, 300,   0, 0, 1, 0 ] => [ 300,   'revoked' ], 'a revoked key revokes its subkeys' ],
+        [ [ 200,   300,   1, 1, 0, 1 ] => [ 200,   'revoked' ], 'revoked goes before expired' ],
+      )
+    {
+        my ( $ke, $se, $kx, $sx, $kr, $sr ) = @{ $c->[0] };
+        is_deeply( [ _pgp_sub_expiry( { expires => $ke, expired => $kx, revoked => $kr }, { expires => $se, expired => $sx, revoked => $sr } ) ],
+                   $c->[1], "subkey: $c->[2]" );
+    }
+    is( _pgp_uid_status( {}, { valid => 0 } ), 'invalid', 'user ID: without a valid self-signature it is invalid' );
+}
+{
+    is_deeply( _pgp_pref_list( pack 'C*', 3, 2, 1, 0, 0, 0, 3 ), [ 3, 2, 1, 0 ], 'preferences: each algorithm once, in the order of the key' );
+    is_deeply( _pgp_pref_list(undef), [], 'preferences: no data, no entries' );
+    my ($k) = one('legacy.asc');
+    local $k->{pref_sym} = [ 3, 2, 1, 0 ];
+    my ($note) = grep { $_->{title} eq 'Cipher preferences without AES' } _pgp_issues($k);
+    like( $note->{desc}, qr/^The key prefers CAST5, 3DES, IDEA\. /, 'security note: names the ciphers, "plaintext" is none' );
+    my $h = _pgp_render_key( $k, 1, 1 );
+    like( $h, qr/CAST5, 3DES, IDEA, plaintext &ndash; /, 'preferences: the row has every entry' );
 }
 {
     my ($k) = one('legacy.asc');
@@ -341,12 +376,28 @@ ok( !_looks_like_pgp("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE---
     like( $src, qr/my \$dot = "\\x\{b7\} ";/, 'pdf: each line is led by a middle dot' );
     unlike( $src, qr/join\( '  \|  ', map/, 'pdf: the one-line form joined by bars is gone' );
   SKIP: {
-    skip 'PDF::API2 not installed', 2 unless eval { require PDF::API2; 1 };
+    skip 'PDF::API2 not installed', 5 unless eval { require PDF::API2; 1 };
     local $HAVE_PDF = 1;
     my ($lk) = one('legacy.asc');
     my ($hk) = one('heidi.asc');
     my $pdf = pgp_report_pdf( [ $k, $lk, $hk ], {} );
     ok( defined $pdf && $pdf =~ /^%PDF-/, 'pdf: a report with good, weak and expired keys is produced' );
+
+    # the texts of a report with a note on the input
+    my @text;
+    {
+        no warnings 'redefine';
+        my $draw = \&PDF::API2::Content::text;
+        local *PDF::API2::Content::text = sub { push @text, $_[1]; goto &$draw };
+        pgp_report_pdf( [ $k, $lk, $hk ], { notes => ['The input holds 60 keys; the first 3 are shown.'] } );
+    }
+    my @foot = map { /^key ([0-9A-F]{16})  -  page \d+$/ ? $1 : () } @text;
+    my %seen;
+    is_deeply( [ grep { !$seen{$_}++ } @foot ], [ map { _pgp_hex( $_->{primary}{keyid} ) } $k, $lk, $hk ],
+               'pdf: the foot of each page names the key it shows, not always the first' );
+    my $all = join "\n", @text;
+    like( $all, qr/The input holds 60 keys; the first 3 are shown\..*Key 1 of 3/s, 'pdf: the notes on the input stand in front of the first key' );
+    like( $all, qr/Key 3 of 3 - .*\nexpired\n/s, 'pdf: the user ID of an expired key reads expired' );
     my $doc = eval { PDF::API2->from_string($pdf) };
     ok( $doc && $doc->page_count >= 3, 'pdf: it opens' );
   }
@@ -505,12 +556,35 @@ sub sigcheck
         unlike( join( ' ', @$n ), qr/too many packets/, 'no "too many packets" note' );
         ok( !( grep { !$_->{uids}[0]{self} } @$k ), 'every key shown has its verified self-certification' );
         is( scalar @{ $k->[0]{uids}[0]{third} }, 40, 'the certifications by other keys are listed' );
+        my $page = _pgp_render_key( $k->[0], 1, 1 );
+        like( $page, qr/Listed, not verified: only the self-signatures of a key are checked\./, '... and the page says why they are not verified' );
+        unlike( main::tool_src(), qr/keys are not part of the input/, '... not that the signer is missing, which may be wrong' );
 
         # the packet limit itself still holds, and the note names it
         local $PGP_MAX_KEY_COUNT = 1;
         ( $k, $n ) = parse( $raw->( $pub, $uid, $sig ) . ( $raw->($third) x 2100 ) . $raw->(@rest) );
-        like( join( ' ', @$n ), qr/too many packets; the packets before it are shown\. The limit is 2000 packets per input; it grows with PGP_MAX_KEY_COUNT\./,
+        like( join( ' ', @$n ), qr/more than 2000 packets; only the first 2000 were read\. The limit grows with PGP_MAX_KEY_COUNT\./,
               'more packets than the limit: the note says what the limit is and what raises it' );
+        like( join( ' ', @$n ), qr/Key 1 may be incomplete: the packet limit was reached there\./, '... and which key was cut' );
+        unlike( join( ' ', @$n ), qr/The input holds/, '... one key: nothing about a number of keys' );
+
+        # a keyring beyond the packet limit: the number of keys is not known
+        ( $k, $n ) = parse( $big x 60 );
+        like( join( ' ', @$n ), qr/The input holds at least 45 keys; only the first is shown - aborted reading after packet limit reached\./,
+              '60 keys, cut in the 45th: "at least"' );
+        unlike( join( ' ', @$n ), qr/may be incomplete/, '... the key shown is complete' );
+        {
+            local $PGP_MAX_KEY_COUNT = 3;
+            ( $k, $n ) = parse( $big x 60 );
+            like( join( ' ', @$n ), qr/holds at least 45 keys; the first 3 are shown - aborted reading after packet limit reached\./, 'the same for several keys' );
+        }
+        {
+            local $PGP_MAX_KEY_COUNT = 250;
+            no warnings 'redefine';
+            local *main::_pgp_max_packets = sub { 50 };
+            ( $k, $n ) = parse( $big x 3 );
+            like( join( ' ', @$n ), qr/only the first 50 were read\. Key 2 may be incomplete/, 'no advice to raise a setting that is at its maximum' );
+        }
 
         # self-signature checks are limited per request: the ones beyond the
         # limit are shown as not checked, the first ones are verified

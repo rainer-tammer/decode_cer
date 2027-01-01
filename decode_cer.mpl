@@ -3026,6 +3026,19 @@ sub _ip_reserved_class
 }
 
 #------------------------------------------------------------------------------#
+# function name: _eku_allows_server()                                          #
+#                                                                              #
+# 1 when a certificate may be used for a TLS server: its Extended Key Usage    #
+# has serverAuth, or there is none.                                            #
+#------------------------------------------------------------------------------#
+sub _eku_allows_server
+{
+  my $der = shift;
+  my $eku = _cert_eku_set($der);
+  return !$eku || $eku->{'1.3.6.1.5.5.7.3.1'} ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _tls_leaf_hygiene()                                           #
 #                                                                              #
 # TLS-server leaf hygiene (display only; never a trust verdict). Flags a       #
@@ -3038,9 +3051,7 @@ sub _tls_leaf_hygiene
 {
   my ($der) = @_;
   my @notes;
-  my $eku    = _cert_eku_set($der);
-  my $server = ( !$eku ) || $eku->{'1.3.6.1.5.5.7.3.1'};   # serverAuth, or unrestricted
-  return () unless $server;                                 # these are TLS-server concerns
+  return () unless _eku_allows_server($der);                # these are TLS-server concerns
   my $ku     = _cert_ku_bits($der);
 
   if ( $ku )
@@ -11387,9 +11398,9 @@ sub _pgp_parse_sig
     if    ( $t == 2 && length $d == 4 ) { $s->{created} = unpack 'N', $d; }
     elsif ( $t == 3 && length $d == 4 ) { $s->{sig_exp} = unpack 'N', $d; }
     elsif ( $t == 9 && length $d == 4 ) { $s->{key_exp} = unpack 'N', $d; }
-    elsif ( $t == 11 ) { $s->{pref_sym}  = [ unpack 'C*', $d ]; }
-    elsif ( $t == 21 ) { $s->{pref_hash} = [ unpack 'C*', $d ]; }
-    elsif ( $t == 22 ) { $s->{pref_comp} = [ unpack 'C*', $d ]; }
+    elsif ( $t == 11 ) { $s->{pref_sym}  = _pgp_pref_list($d); }
+    elsif ( $t == 21 ) { $s->{pref_hash} = _pgp_pref_list($d); }
+    elsif ( $t == 22 ) { $s->{pref_comp} = _pgp_pref_list($d); }
     elsif ( $t == 34 ) { $s->{pref_aead} = [ map { $PGP_AEAD{$_} // "id $_" } unpack 'C*', $d ]; }
     elsif ( $t == 39 )
     {
@@ -12334,7 +12345,7 @@ sub _pgp_issues
   {
     unless ( grep { $_ >= 7 && $_ <= 13 } @$ps )
     {
-      my $list = join ', ', map { $PGP_SYM{$_} // "id $_" } @$ps;
+      my $list = join( ', ', map { $PGP_SYM{$_} // "id $_" } grep { $_ } @$ps ) || 'no cipher';
       push @out, { sev => 'weak', title => 'Cipher preferences without AES',
         desc => "The key prefers $list. A sender that follows the preferences encrypts with one of them; IDEA, 3DES, CAST5 and Blowfish are 64-bit block ciphers.",
         affected => [ "Preferred symmetric algorithms: $list" ],
@@ -12474,25 +12485,32 @@ sub pgp_parse_input
   my ( $streams, $notes, $err ) = _pgp_streams($raw);
   return ( [], $notes, $err ) if $err;
   my @keys;
+  my $max = _pgp_max_keys();
+  my $cut = 0;      # 1: the packet limit ended the reading, so there may be more keys
   for my $s (@$streams)
   {
     my ( $pk, $perr ) = _pgp_packets( $s->{data} );
-    push @$notes, ucfirst( $s->{label} ) . ": $perr; the packets before it are shown."
-                  . ( $perr eq 'too many packets'
-                      ? ' The limit is ' . _pgp_max_packets() . ' packets per input; it grows with PGP_MAX_KEY_COUNT.' : '' )
+    my $over = ( $perr // '' ) eq 'too many packets' ? 1 : 0;
+    $cut ||= $over;
+    push @$notes, ucfirst( $s->{label} ) . ': '
+                  . ( $over ? 'more than ' . _pgp_max_packets() . ' packets; only the first ' . _pgp_max_packets() . ' were read.'
+                              . ( $max < 250 ? ' The limit grows with PGP_MAX_KEY_COUNT.' : '' )
+                            : "$perr; the packets before it are shown." )
         if $perr;
     my ( $ks, $gerr ) = _pgp_group($pk);
     return ( [], $notes, 'secret' ) if $gerr && $gerr eq 'secret';
     push @$notes, ucfirst( $s->{label} ) . ': no public-key packet found.' unless $ks && @$ks;
     for my $k ( @{ $ks || [] } ) { $k->{stream} = $s->{label}; push @keys, $k; }
+    $keys[-1]{cut} = 1 if $over && $ks && @$ks;
   }
   return ( [], $notes, 'No OpenPGP public key found in the input.' ) unless @keys;
-  my $max = _pgp_max_keys();
   if ( @keys > $max )
   {
-    push @$notes, 'The input holds ' . scalar(@keys) . ' keys; ' . ( $max == 1 ? 'only the first is shown.' : "the first $max are shown." );
+    push @$notes, 'The input holds ' . ( $cut ? 'at least ' : '' ) . scalar(@keys) . ' keys; ' . ( $max == 1 ? 'only the first is shown' : "the first $max are shown" )
+                  . ( $cut ? ' - aborted reading after packet limit reached.' : '.' );
     splice @keys, $max;
   }
+  push @$notes, map { 'Key ' . ( $_ + 1 ) . ' may be incomplete: the packet limit was reached there.' } grep { $keys[$_]{cut} } 0 .. $#keys;
   local $PGP_VERIFY_LEFT = _pgp_max_verify();
   _pgp_evaluate( $_, $now ) for @keys;
   push @$notes, 'The input holds more than ' . _pgp_max_verify() . ' self-signatures; the ones beyond that number '
@@ -12530,6 +12548,47 @@ sub _pgp_sig_status_html
          : $s->{ok}          ? '<span class="st-success">valid</span>'
          :                     '<span class="st-failed">invalid</span>';
   return "$st <span class=\"muted\">" . esc($what) . '</span>';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_pref_list()                                              #
+#                                                                              #
+# The algorithm numbers of a preference subpacket in their order, each one     #
+# once: some old keys fill the list up with zeros.                             #
+#------------------------------------------------------------------------------#
+sub _pgp_pref_list
+{
+  my $d = shift // '';
+  my %seen;
+  return [ grep { !$seen{$_}++ } unpack 'C*', $d ];
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_uid_status()                                             #
+#                                                                              #
+# Status word of a user ID: revoked, expired, valid or invalid. A user ID is   #
+# not valid any more when its key is revoked or expired.                       #
+#------------------------------------------------------------------------------#
+sub _pgp_uid_status
+{
+  my ( $key, $u ) = @_;
+  return 'revoked' if $u->{revoked};
+  return 'invalid' unless $u->{valid};
+  return $key->{revoked} ? 'revoked' : $key->{expired} ? 'expired' : 'valid';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_sub_expiry()                                             #
+#                                                                              #
+# When a subkey ends, as ( time or undef, status word or empty ). It ends with #
+# its primary key at the latest, so the earlier of the two dates counts.       #
+#------------------------------------------------------------------------------#
+sub _pgp_sub_expiry
+{
+  my ( $key, $sk ) = @_;
+  my ($end) = sort { $a <=> $b } grep { $_ } $key->{expires}, $sk->{expires};
+  my $st = $sk->{revoked} || $key->{revoked} ? 'revoked' : $sk->{expired} || $key->{expired} ? 'expired' : '';
+  return ( $end, $st );
 }
 
 #------------------------------------------------------------------------------#
@@ -12680,7 +12739,7 @@ sub _pgp_render_key
     for my $x (@u)
     {
       my $sig = $x->{self} || _pgp_latest( @{ $x->{bad} || [] } ) || _pgp_latest( grep { $_->{self} } @{ $x->{sigs} } );
-      my $ust = $x->{revoked} ? 'revoked' : $x->{valid} ? 'valid' : 'invalid';
+      my $ust = _pgp_uid_status( $key, $x );
       # v4: the key expiry this self-signature states. v5/v6 carry it on the
       # direct-key signature, so show the key's effective expiry there.
       my $uexp = ( $sig && $sig->{key_exp} ) ? _pgp_date( ( $P->{created} // 0 ) + $sig->{key_exp} )
@@ -12704,7 +12763,8 @@ sub _pgp_render_key
       if ( $sk->{err} ) { $h .= '<tr><td colspan="7" class="cert-error">' . esc( $sk->{err} ) . "</td></tr>\n"; next; }
       my ($t) = _pgp_key_rating($sk);
       my $bs  = $sk->{binding} || _pgp_latest( @{ $sk->{bad} || [] } );
-      my $sst = $sk->{revoked} ? '<span class="st-failed">revoked</span>' : $sk->{expired} ? '<span class="st-failed">expired</span>' : '';
+      my ( $end, $sst ) = _pgp_sub_expiry( $key, $sk );
+      $sst = qq{<span class="st-failed">$sst</span>} if $sst;
       my $back = $sk->{needs_back}
         ? ( $sk->{back} ? '<br><span class="muted">back-signature</span> <span class="st-success">valid</span>'
                         : '<br><span class="muted">back-signature</span> <span class="st-failed">' . esc( $sk->{back_why} || 'invalid' ) . '</span>' )
@@ -12716,7 +12776,7 @@ sub _pgp_render_key
           . '<td>' . esc( _pgp_alg_short($sk) ) . '</td>'
           . '<td>' . esc( $sk->{usage} ) . ( $sk->{usage_inferred} ? ' <span class="muted">(inferred)</span>' : '' ) . '</td>'
           . '<td class="dt">' . esc( _pgp_date( $sk->{created} ) ) . '</td>'
-          . '<td class="dt">' . ( $sk->{expires} ? esc( _pgp_date( $sk->{expires} ) ) : 'never' ) . ( $sst ? " $sst" : '' ) . '</td>'
+          . '<td class="dt">' . ( $end ? esc( _pgp_date($end) ) : 'never' ) . ( $sst ? " $sst" : '' ) . '</td>'
           . '<td>' . _pgp_sig_status_html($bs) . $back . '</td>'
           . qq{<td><span class="} . _tier_class($t) . qq{">$t</span></td></tr>\n};
     }
@@ -12734,7 +12794,7 @@ sub _pgp_render_key
   $h .= qq{<h3 class="result-subhead">Certifications by other keys</h3>\n};
   if (@tp)
   {
-    $h .= qq{<p class="rev-detail">Not verified: the signers' keys are not part of the input.</p>\n}
+    $h .= qq{<p class="rev-detail">Listed, not verified: only the self-signatures of a key are checked.</p>\n}
         . qq{<table class="list"><thead><tr><th>User ID</th><th>Signer</th><th>Type</th><th>Created</th><th>Algorithm / hash</th></tr></thead><tbody>\n};
     for my $e (@tp)
     {
@@ -13345,7 +13405,8 @@ sub pgp_decode_page
   # end, as on the other tools' result pages.
   if ( $HAVE_PDF && $query->param('p_pdfreport') )
   {
-    my $bytes = eval { pgp_report_pdf( $keys, { generated => scalar( gmtime() ) . ' UTC', sigs => \@sv } ) };
+    my $bytes = eval { pgp_report_pdf( $keys, { generated => scalar( gmtime() ) . ' UTC', sigs => \@sv,
+                                                notes => [ @$notes, @{ $sigin ? $sigin->{notes} : [] } ] } ) };
     my $err   = $@;
     my $id = @$keys && $keys->[0]{primary}{keyid} ? _pgp_hex( $keys->[0]{primary}{keyid} )
            : @sv && defined $sv[0]{s}{issuer} ? _pgp_hex( $sv[0]{s}{issuer} ) : 'openpgp';
@@ -13401,10 +13462,11 @@ sub _pgp_dim_parts
 #------------------------------------------------------------------------------#
 # function name: pgp_report_pdf()                                              #
 #                                                                              #
-# OpenPGP report. Drawing: _pdf_kit(). One section per signature and per key:  #
-# assessment, primary key, user IDs, subkeys, preferences, certifications by   #
-# other keys, security notes and packet structure. Returns the PDF bytes, or   #
-# undef when PDF::API2 is absent.                                              #
+# OpenPGP report. Drawing: _pdf_kit(). The notes on the input ($ctx->{notes}), #
+# then one section per signature and per key: assessment, primary key, user    #
+# IDs, subkeys, preferences, certifications by other keys, security notes and  #
+# packet structure. The foot of a page names its key. Returns the PDF bytes,   #
+# or undef when PDF::API2 is absent.                                           #
 #------------------------------------------------------------------------------#
 sub pgp_report_pdf
 {
@@ -13417,7 +13479,7 @@ sub pgp_report_pdf
   my $tag   = $first && $first->{keyid} ? 'key ' . _pgp_hex( $first->{keyid} )
             : @$sigs && defined $sigs->[0]{s}{issuer} ? 'signature by ' . _pgp_hex( $sigs->[0]{s}{issuer} ) : 'OpenPGP';
   my ( $gfx, $txt, $y );
-  my $K = _pdf_kit( title => ( @$sigs ? 'OpenPGP signature report' : 'OpenPGP key report' ), tag => $tag,
+  my $K = _pdf_kit( title => ( @$sigs ? 'OpenPGP signature report' : 'OpenPGP key report' ), tag => \$tag,
                     when => $ctx->{generated} || ( gmtime() . ' UTC' ), gfx => \$gfx, txt => \$txt, y => \$y );
   my ( $pdf, $FN, $ML, $CW ) = @$K{qw(pdf FN ML CW)};
   my %C = %{ $K->{C} };
@@ -13461,12 +13523,15 @@ sub pgp_report_pdf
   };
 
   $new_page->();
+  # the notes of the page on the input: limits reached, damaged parts
+  $para->( $_, color => $C{bad}, size => 9 ) for @{ $ctx->{notes} || [] };
   my $ns = scalar @$sigs;
   my $si = 0;
   for my $v (@$sigs)
   {
     $si++;
     my $s  = $v->{s};
+    $tag = 'signature by ' . _pgp_hex( $s->{issuer} ) if defined $s->{issuer};
     my $pu = $v->{key} && $v->{key}{primary_uid} ? $v->{key}{primary_uid}{text} : undef;
     $new_page->() if $si > 1;
     $section->( "Signature $si of $ns - " . ( defined $pu ? $pu : 'key ' . ( defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : 'unknown' ) ) );
@@ -13512,6 +13577,7 @@ sub pgp_report_pdf
     $i++;
     my $P  = $key->{primary};
     my $pu = $key->{primary_uid};
+    $tag = 'key ' . _pgp_hex( $P->{keyid} ) if $P->{keyid};
     $new_page->() if $i > 1 || @$sigs;
     $section->( "Key $i of $n" . ( $pu ? ' - ' . $pu->{text} : '' ) );
     if ( $P->{err} ) { $para->( 'The public-key packet could not be read: ' . $P->{err}, color => $C{bad} ); next; }
@@ -13547,7 +13613,7 @@ sub pgp_report_pdf
       [ map {
           my $x = $_;
           my $sig = $x->{self} || _pgp_latest( @{ $x->{bad} || [] } );
-          my $ust = $x->{revoked} ? 'revoked' : $x->{valid} ? 'valid' : 'invalid';
+          my $ust = _pgp_uid_status( $key, $x );
           [ [ $x->{text} ], [ ( $pu && $x == $pu ) ? 'yes' : '' ], [ $sigtxt->($sig) ],
             [ $sig ? _pgp_date( $sig->{created} ) : '' ], [ $ust, $stcol->($ust) ] ]
         } @u ] ) if @u;
@@ -13559,12 +13625,13 @@ sub pgp_report_pdf
           my $sk = $_;
           my ($t) = _pgp_key_rating($sk);
           my $bs = $sk->{binding} || _pgp_latest( @{ $sk->{bad} || [] } );
+          my ( $end, $sst ) = _pgp_sub_expiry( $key, $sk );
           my ( $bt, $bc ) = $sigtxt->($bs);
           $bt =~ s/,.*//;
           $bt .= $sk->{needs_back} ? ( $sk->{back} ? ', back-sig ok' : ', no back-sig' ) : '';
           [ [ _pgp_hex( $sk->{keyid} ) . "\n" . _pgp_fp_text( $sk->{fp} ), undef, 1 ], [ _pgp_alg_short($sk) ], [ $sk->{usage} ],
             [ _pgp_date( $sk->{created} ) ],
-            [ $sk->{revoked} ? 'revoked' : $sk->{expires} ? _pgp_date( $sk->{expires} ) : 'never', $sk->{revoked} || $sk->{expired} ? $C{bad} : undef ],
+            [ $sst eq 'revoked' ? 'revoked' : $end ? _pgp_date($end) : 'never', $sst ? $C{bad} : undef ],
             [ $bt, ( $sk->{needs_back} && !$sk->{back} ) ? $C{bad} : $bc ], [ $t, $tcol{$t} ] ]
         } @s ] ) if @s;
 
@@ -13582,7 +13649,7 @@ sub pgp_report_pdf
     $sub->('Certifications by other keys');
     if (@tp)
     {
-      $para->( "Not verified: the signers' keys are not part of the input.", size => 8.5, color => $C{soft} );
+      $para->( 'Listed, not verified: only the self-signatures of a key are checked.', size => 8.5, color => $C{soft} );
       $grid->( [ [ 'User ID', 0.34 ], [ 'Signer', 0.40 ], [ 'Created', 0.13 ], [ 'Type, hash', 0.13 ] ],
         [ map { my ( $u, $s ) = @$_;
                 [ [ $u->{text} ], [ defined $s->{issuer_fp} ? _pgp_hex( $s->{issuer_fp} ) : defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : 'unknown', undef, 1 ],
@@ -14763,9 +14830,10 @@ sub decode_one
           : 'SHA-1 signature - rejected by modern browsers (SHA-1 is not accepted on a leaf or intermediate certificate)';
     }
     push @warn, 'self-signed end-entity certificate' if $selfsigned && !$is_ca;
-    # No SubjectAltName on an end-entity cert: modern browsers match the hostname
-    # against the SAN only and ignore the CN, so a CN-only leaf is rejected.
-    if ( !$is_ca )
+    # No SubjectAltName on a server certificate: modern browsers match the hostname
+    # against the SAN only and ignore the CN, so a CN-only leaf is rejected. A
+    # certificate for code signing, mail or clients only is never matched to a host.
+    if ( !$is_ca && _eku_allows_server($der) )
     {
       my $san = $decoded->SubjectAltName;
       push @warn, 'no SubjectAltName - rejected by modern browsers (the CN is not used for hostname matching)'
@@ -15308,9 +15376,10 @@ sub _pdf_state
 # The drawing routines of the three PDF reports (report_pdf, pgp_report_pdf,   #
 # ssh_report_pdf): page furniture, headings, tables, text. $a{title} is the    #
 # text at the right of the page head, $a{tag} the text in front of the page    #
-# number, $a{when} the time of the report. $a{gfx}, $a{txt} and $a{y} are      #
-# references to the caller's own variables for the current page and position,  #
-# which it can use to draw by itself.                                          #
+# number, or a reference to it if it changes from page to page, $a{when} the   #
+# time of the report. $a{gfx}, $a{txt} and $a{y} are references to the         #
+# caller's own variables for the current page and position, which it can use   #
+# to draw by itself.                                                           #
 #                                                                              #
 # Returns a hash: pdf, the fonts FN, FB, FM, the measures ML, CW, MB, the      #
 # colours C, and the routines. need(h) starts a new page when less than h is   #
@@ -15357,7 +15426,7 @@ sub _pdf_kit
     my ( $left, $right ) = ( "decode_cer v$VERSION  |  generated $a{when}", "  -  page $np" );
     my $room = $CW - 16 - $$txt->advancewidth( "$left$right", font => $FN, fontsize => 8 );
     $$txt->translate( $ML, $MB - 20 ); $$txt->text($left);
-    $$txt->translate( $PW - $MR, $MB - 20 ); $$txt->text_right( $fit1->( $a{tag}, $FN, 8, $room ) . $right );
+    $$txt->translate( $PW - $MR, $MB - 20 ); $$txt->text_right( $fit1->( ref $a{tag} ? ${ $a{tag} } : $a{tag}, $FN, 8, $room ) . $right );
     $$y = $PH - $MT;
   };
   my $need = sub {
@@ -19887,10 +19956,10 @@ sub _tls_issue_defs
 # Government ratings of a TLS server (online check, option "Government         #
 # ratings").                                                                   #
 #------------------------------------------------------------------------------#
-# The agencies, in the order of the page. asof is the day the rules below were last
-# compared with the sources; check-government-ratings.md in the source repository
-# holds the routine for that. need is a version the agency requires, and the text when
-# the server refused it.
+# The agencies, in the order of the page. $GOV_ASOF is the day the rules below were
+# last compared with the sources (see DEVELOPER.md, "A change in a government
+# rating"). need is a version the agency requires, and the text when the server
+# refused it.
 $GOV_ASOF = '2027-01-01';
 our @GOV_AGENCY = (
   { id => 'bsi', name => 'BSI (Germany)', short => 'BSI', land => 'Germany',

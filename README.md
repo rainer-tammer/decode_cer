@@ -958,8 +958,9 @@ part is still shown.
   **long key ID**, creation and expiry time, status and usage (from the key-flags
   subpacket, or inferred from the algorithm when an old key has none).
 - **User IDs** with their self-signature (verified, algorithm and hash, type),
-  creation, expiry and status (valid / revoked / invalid), and which one is
-  primary.
+  creation, expiry and status (valid / expired / revoked / invalid), and which
+  one is primary. The user IDs and subkeys of an expired or revoked key are not
+  valid either.
 - **Subkeys** with key ID and fingerprint, algorithm, usage, creation and
   expiry, binding signature and, for a signing subkey, the **back-signature**
   (primary-key binding, 0x19) that proves the subkey's holder agreed to the
@@ -967,8 +968,8 @@ part is still shown.
 - **Preferences:** symmetric ciphers, hashes, compression, AEAD modes and the
   features subpacket (MDC / SEIPDv2).
 - **Certifications by other keys** (the web of trust): signer, type, date and
-  algorithm. They are listed, not verified, because the signers' keys are not in
-  the input.
+  algorithm. They are listed, not verified: only the self-signatures of a key
+  are checked.
 - **Security notes:** each weakness grouped with an explanation, the affected
   keys or signatures, a solution and references &ndash; for example a key below
   112-bit security (RSA or DSA under 2048 bits), SHA-1 or MD5 self-signatures,
@@ -4061,7 +4062,7 @@ not):
 | `$OPENSSL_VER`   | `''` (auto-detect)              | Normally the version is auto-detected from `openssl version` and drives the capability model (provider env, `-legacy`, export encryption). Set this (`1`, `3`, `3.5.9`) **only** to override a misreporting/patched build; a value disagreeing with the detected major version is honoured but logged |
 | `$PERSIST_FORM_STATE` | `1`                        | Remember form option toggles (checkboxes, selects) in the browser between queries via **localStorage** — never a cookie, never sent to the server. A value is stored only once the user toggles a control, so server-side form defaults are untouched until then. `0` = never remember |
 | `$PFX_EXPORT_LEGACY` | `0`                         | `1` builds the **download** PFX with the old RC2-40/3DES + SHA-1-MAC scheme (adds `-legacy`; 3.x only, ignored on 1.0.2) for ancient consumers (legacy Windows import, old keytool). 3.x otherwise emits AES-256/PBKDF2/SHA-256-MAC. *Reading* old PFX is unaffected, that is handled by the legacy provider |
-| `$PGP_MAX_KEY_COUNT` | `50`                         | Largest number of OpenPGP keys the **OpenPGP Key-tools** show from one request. Allowed values are `1` to `250`. A value below `1` is treated as `1` and a value above `250` as `250` (so `0` gives one key and `500` gives 250 keys); a value that is not a whole number is ignored and the default `50` applies. When the input holds more keys than the limit, the first ones are shown and a note says how many the input holds. Two other limits are calculated from this value, so that it alone decides how much of a keyring is shown. **Packets read from one input:** 400 times the value, but at least 2000 and at most 100000 (`50` gives 20000, `250` gives 100000). **Self-signatures checked in one request:** 20 times the value, but at least 1000 (`50` gives 1000, `250` gives 5000); the self-signatures beyond that are listed as *not checked*, with a note. Measured with ECDSA P-256 self-signatures only, the slowest input takes about 1.5 s at `50` and about 5 s at `250` |
+| `$PGP_MAX_KEY_COUNT` | `50`                         | Largest number of OpenPGP keys the **OpenPGP Key-tools** show from one request. Allowed values are `1` to `250`. A value below `1` is treated as `1` and a value above `250` as `250` (so `0` gives one key and `500` gives 250 keys); a value that is not a whole number is ignored and the default `50` applies. When the input holds more keys than the limit, the first ones are shown and a note says how many the input holds. Two other limits are calculated from this value, so that it alone decides how much of a keyring is shown. **Packets read from one input:** 400 times the value, but at least 2000 and at most 100000 (`50` gives 20000, `250` gives 100000); reading stops there, and the note gives the number of keys as "at least". **Self-signatures checked in one request:** 20 times the value, but at least 1000 (`50` gives 1000, `250` gives 5000); the self-signatures beyond that are listed as *not checked*, with a note. Measured with ECDSA P-256 self-signatures only, the slowest input takes about 1.5 s at `50` and about 5 s at `250` |
 | `$PRIMER_EMAIL_TO` | `''`                          | Default summary recipient (`to=`) for the CLI mailers `prime_trust.pl` **and** `gen_ssh_audit_db.pl`, so a scheduled run can be a bare `--run --email` (with `from=`/`smtp=` from `SMTP_ENVELOPE_FROM`/`SMTP_SERVER`). Not used by the web app |
 | `$PRIMER_EMAIL_FROM` | `''`                        | `From:` **header** for those CLI summaries, independent of the envelope sender. `''` = use `SMTP_ENVELOPE_FROM` for both header and envelope. The envelope `MAIL FROM` is always `SMTP_ENVELOPE_FROM`; a `header_from=` on `--email` overrides this per run. Not used by the web app |
 | `$PROXY`         | `''`                            | Forward proxy URL (`''` = direct). Used by CRL, OCSP and the online check |

@@ -470,7 +470,7 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   the primary key (RSA, DSA, ECDSA, EdDSA, Ed25519, Ed448). Unverified bindings
   do not count; revocations count only when they verify.
 - **Certifications by other keys** are listed (signer, type, date, algorithm)
-  but not verified, as the signers' keys are not in the input.
+  but not verified; only the self-signatures of a key are.
 - **Rating and security notes** — an overall assessment (*GOOD*, *LEGACY*,
   *WEAK*, *EXPIRED*, *REVOKED*, *NOT VALID*) and grouped notes with affected
   items, solution and references: small RSA / DSA keys, SHA-1 or MD5

@@ -175,7 +175,7 @@ make container_push REGISTRY=ghcr.io/rainer-tammer   # tag + push :X.Y.Z :X.Y :l
 ```
 
 **CI (the normal path):** push the release tag and let GitHub Actions do it (§6).
-This matches the existing release flow (`prepare_release.md` → tag `X.Y.Z` or `X.Y.Z.L`, without a `v`).
+The tag is the version number: `X.Y.Z` or `X.Y.Z.L`, without a `v`.
 
 ## 6. GitHub Actions workflow (`.github/workflows/publish.yml`)
 
@@ -308,9 +308,9 @@ build-time detail.
 | `container/test-image.sh` (new) | A thin smoke test used by CI (and `make container` locally): run the image, hit `?rwprobe=1` and the home page, assert HTTP 200 and the expected RW/RO paths. |
 | `Makefile.PL` | A `container_push` target wrapping `build.sh` + the push knobs. |
 | `.github/workflows/publish.yml` (new) | The workflow in §6. |
-| `MANIFEST` | Add the new `container/test-image.sh` (and keep the deploy-kit files, which already ship). The workflow lives under `.github/`, which `MANIFEST.SKIP` excludes from the dist — that's fine, it belongs to the repo, not the tarball. |
+| `MANIFEST` | Add the new `container/test-image.sh` (and keep the deploy-kit files, which already ship). The workflow lives under `.github/`, which is not listed in `MANIFEST`: it belongs to the repo, not the tarball. |
 | `CONTAINER.install.md` | Add an "**Option B — pull the published image**" section (the §4 runbook) alongside the existing build-from-source option, and the `cosign verify` command. |
-| `make doc` / `MANIFEST` | Wire `CONTAINER.publish.md` into `make doc` (twin) and ship it, or keep it maintainer-only like `prepare_release.md`. Recommendation: ship it — operators benefit from §4, §7. |
+| `make doc` / `MANIFEST` | Nothing to do: `CONTAINER.publish.md` is built by `make doc` and ships with the package. |
 
 None of these change the application (`decode_cer.mpl`) or how the service runs; they
 are packaging and supply-chain only.
@@ -348,7 +348,7 @@ are packaging and supply-chain only.
 5. Add `test-image.sh` and the `publish.yml` workflow (build → test → push → SBOM →
    sign), with `id-token: write` + `packages: write`.
 6. Add the `cosign verify` command and the "Option B — pull" runbook to
-   `CONTAINER.install.md`; decide whether to ship `CONTAINER.publish.md`.
+   `CONTAINER.install.md`.
 7. Cut the next release tag; let CI publish. **Validate on a clean host with no
    checkout:** `cosign verify` → pull → `install-assets` → `install.sh` →
    `configure.sh` → start → `?rwprobe=1` green.

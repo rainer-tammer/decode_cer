@@ -106,6 +106,16 @@ like( $h, qr/no SubjectAltName - rejected by modern browsers/,
 unlike( decode_pem($withsan), qr/no SubjectAltName/,
         'a leaf that has a SAN raises no no-SAN warning' );
 
+# only a certificate that can serve TLS is matched to a host name
+for my $c ( [ 'codeSigning', 0 ], [ 'emailProtection', 0 ], [ 'clientAuth', 0 ], [ 'serverAuth', 1 ], [ 'clientAuth,serverAuth', 1 ] )
+{
+    my ( $eku, $warn ) = @$c;
+    ( my $name = "eku$eku" ) =~ tr/,//d;
+    my $page = decode_pem( mkleaf( $name, "extendedKeyUsage=$eku" ) );
+    like( $page, qr/Extended key usage/, "a leaf for $eku is decoded" );
+    ( $warn ? \&like : \&unlike )->( $page, qr/no SubjectAltName/, $warn ? '... without a SAN: warned' : '... needs no SAN: no warning' );
+}
+
 my $hm = decode_pem($muststaple);
 like( $hm, qr/OCSP must-staple set \(RFC 7633\)/, 'must-staple leaf is noted end-to-end' );
 unlike( $hm, qr/no SubjectAltName/, 'must-staple leaf has a SAN - no false no-SAN' );
