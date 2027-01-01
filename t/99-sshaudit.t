@@ -26,10 +26,11 @@ main::load_decls( '$NIST_TIMELINE_REF', 'sub _ssh_alg_name_ok' );
 main::load_decls( main::pdf_decls() );
 main::load_decls( map { "sub $_" } qw(
     _ssh_audit_port_ok _ssh_in_cidr _ssh_audit_ip_blocked
-    _ssh_audit_db _ssh_audit_db_path _ssh_audit_rate
+    _ssh_audit_db _ssh_audit_db_path _ssh_audit_rate _ssh_aead_only _ssh_curve256 _ssh_rating
+    _ssh_audit_verdict _ssh_audit_verdict_html _ssh_audit_badge _tier_class
     _ssh_audit_uniq _ssh_audit_parse_kexinit
     _ssh_audit_probe _ssh_audit_read _ssh_audit_read_banner _ssh_audit_v2_packet
-    _ssh_audit_v2_hostkey _ssh_wstr _ssh_v2_wire
+    _ssh_audit_v2_kex _ssh_wstr _ssh_v2_wire
     _ssh_audit_issue_defs _ssh_audit_issues ssh_report_pdf ) );
 
 sub p4 { Socket::inet_pton( Socket::AF_INET(),  $_[0] ) }
@@ -88,7 +89,7 @@ ok( main::_ssh_audit_ip_blocked( p6('::ffff:127.0.0.1'),'x' ), 'IPv4-mapped loop
 SKIP: {
     my ($db) = main::_ssh_audit_db();
     skip 'ratings table not generated (run tools/gen_ssh_audit_db.pl)', 7 unless %$db;
-    is( ( main::_ssh_audit_rate( 'key', ['ssh-ed25519'] ) )[1], 'good', 'ssh-ed25519 good' );
+    is( ( main::_ssh_audit_rate( 'key', ['rsa-sha2-512'] ) )[1], 'good', 'rsa-sha2-512 good' );
     is( ( main::_ssh_audit_rate( 'key', ['ssh-rsa'] ) )[1],     'weak', 'ssh-rsa (SHA-1 sig) weak' );
     is( ( main::_ssh_audit_rate( 'key', ['ssh-dss'] ) )[1],     'weak', 'ssh-dss weak' );
     is( ( main::_ssh_audit_rate( 'enc', ['3des-cbc'] ) )[1],    'weak', '3des-cbc weak' );
@@ -217,6 +218,92 @@ SKIP: {
   ok( @{ $by{sha1}{refs} } >= 1 && $by{sha1}{refs}[0][1] =~ m{^https://},
       'issues: each note carries a reference URL' );
 }
+# MACs beside ciphers that protect the data themselves are never used: not rated, no note, no effect on the result
+{
+  my @mac  = qw(umac-64-etm@openssh.com hmac-sha1 hmac-md5 hmac-sha2-512 made-up-mac);
+  my $of   = sub { return { hostkey => [], kex => [], enc => [ split ' ', $_[0] ], mac => \@mac } };
+  for my $enc ( 'aes256-gcm@openssh.com', 'aes128-gcm@openssh.com chacha20-poly1305@openssh.com', 'AEAD_AES_256_GCM' )
+  {
+    my ( $rows, $worst, $unrated ) = main::_ssh_audit_rate( 'mac', \@mac, $of->($enc) );
+    is( join( '|', map { $_->{tier} } @$rows ) . " $worst $unrated", join( '|', ('not used') x @mac ) . ' good 0', "ciphers $enc: the MACs are not used" );
+    is( $rows->[1]{reason}, 'every cipher offered has its own integrity check', '... with the reason' );
+    is_deeply( [ main::_ssh_audit_issues( $of->($enc) ) ], [], '... and no security note on them' );
+  }
+  is( ( main::_ssh_audit_rate( 'mac', ['AEAD_AES_256_GCM'], { enc => ['AEAD_AES_256_GCM'] } ) )[0][0]{tier}, 'good', 'RFC 5647: AEAD_AES_256_GCM is used as the MAC too' );
+  for my $enc ( 'aes256-gcm@openssh.com aes256-ctr', 'aes256-cbc', 'none', 'aes256-gcm@openssh.com none', 'aes256-gcm@example.com', '' )
+  {
+    my ( $rows, $worst, $unrated ) = main::_ssh_audit_rate( 'mac', \@mac, $of->($enc) );
+    is( "$rows->[1]{tier} $worst $unrated", 'weak weak 1', 'ciphers ' . ( $enc || '(none read)' ) . ': the MACs count' );
+    ok( scalar( grep { $_->{id} eq 'md5' } main::_ssh_audit_issues( $of->($enc) ) ), '... and so do the notes' );
+  }
+  is( ( main::_ssh_audit_rate( 'mac', ['hmac-sha1'] ) )[1], 'weak', 'without the result of a probe a MAC is rated as in the table' );
+}
+# 256-bit curves: good with a remark to the end of 2027, legacy from 2028 on, without an update of the tool
+{
+  my ($db) = main::_ssh_audit_db();
+  my $pq = 'does not provide protection against post-quantum attacks';
+  for my $n ( [ key => 'ssh-ed25519' ], [ key => 'sk-ssh-ed25519@openssh.com' ], [ key => 'x509v3-ecdsa-sha2-nistp256' ], [ kex => 'curve25519-sha256' ], [ kex => 'curve25519-sha256@libssh.org' ], [ kex => 'ecdh-sha2-nistp256' ] )
+  {
+    my $e = $db->{ $n->[0] }{ $n->[1] };
+    is( join( ': ', main::_ssh_rating( $n->[1], $e, $_ ) ), "good: legacy after 2027 (NIST); $pq", "$n->[1], $_: good" ) for 2026, 2027;
+    is( join( ': ', main::_ssh_rating( $n->[1], $e, $_ ) ), 'legacy: 256-bit curve, disallowed by NIST after 2027', "$n->[1], $_: legacy" ) for 2028, 2035;
+  }
+  for my $n ( [ kex => 'mlkem768x25519-sha256' ], [ kex => 'mlkem768nistp256-sha256' ], [ kex => 'sntrup761x25519-sha512@openssh.com' ], [ kex => 'ecdh-sha2-nistp384' ], [ kex => 'curve448-sha512' ], [ key => 'ssh-mldsa44-ed25519' ], [ key => 'ssh-ed448' ], [ key => 'ecdsa-sha2-nistp384' ], [ key => 'rsa-sha2-512' ] )
+  {
+    my $e = $db->{ $n->[0] }{ $n->[1] } or next;
+    is_deeply( [ main::_ssh_rating( $n->[1], $e, $_ ) ], [ @$e{qw(tier reason)} ], "$n->[1], $_: as in the table" ) for 2027, 2028;
+  }
+  my $p256 = $db->{key}{'ecdsa-sha2-nistp256'};
+  is( ( main::_ssh_rating( 'ecdsa-sha2-nistp256', $p256, $_ ) )[1], $p256->{reason}, "ecdsa-sha2-nistp256, $_: legacy already, with its own reason" ) for 2027, 2028;
+  # the year of the clock is used when none is given
+  my $now = ( gmtime time )[5] + 1900;
+  is_deeply( [ main::_ssh_audit_rate( 'kex', ['curve25519-sha256'] ) ]->[0][0]{tier}, $now > 2027 ? 'legacy' : 'good', "the test rates by the year of the clock ($now)" );
+}
+# the overall assessment, the same for the page and the PDF report
+{
+  my $v = sub { my $r = main::_ssh_audit_verdict( { proto => '2', @_ } ); return "$r->{tier}: $r->{text} | " . join( ', ', map { "$_->[0] $_->[1]" . ( length $_->[2] ? " ($_->[2])" : '' ) } @{ $r->{dims} } ) };
+  my @good = ( hostkey => ['ecdsa-sha2-nistp384'], kex => [qw(ecdh-sha2-nistp384 ext-info-s kex-strict-s-v00@openssh.com)], enc => ['aes256-ctr'], mac => ['hmac-sha2-512-etm@openssh.com'] );
+  is( $v->(@good), 'good: All rated algorithms good | Host keys good, Key exchange good, Ciphers good, MACs good', 'verdict: good, the markers are no algorithms' );
+  is( $v->( @good, mac => [qw(hmac-sha2-512-etm@openssh.com hmac-sha2-512)] ), 'legacy: Legacy algorithms present | Host keys good, Key exchange good, Ciphers good, MACs legacy (1 of 2)', 'verdict: legacy, with the number' );
+  is( $v->( @good, mac => [qw(hmac-sha1 hmac-sha2-512 hmac-md5)], hostkey => [qw(rsa-sha2-512 rsa-sha2-256 ecdsa-sha2-nistp384)], rsa_bits => 2048 ), 'weak: Weak algorithms present | Host keys legacy (2 of 3), Key exchange good, Ciphers good, MACs weak (2 of 3)', 'verdict: weak, the sizes count' );
+  is( $v->( @good, enc => ['aes256-gcm@openssh.com'], mac => [qw(hmac-sha1 hmac-md5)] ), 'good: All rated algorithms good | Host keys good, Key exchange good, Ciphers good, MACs not used', 'verdict: MACs that are not used do not count' );
+  is( $v->( @good, enc => [qw(aes256-ctr made-up-cipher)] ), 'good: All rated algorithms good (1 algorithm not in the ratings table) | Host keys good, Key exchange good, Ciphers good (1 of 2), MACs good', 'verdict: an unrated algorithm is named' );
+  # nothing to judge by must never read "good"
+  is( $v->(), 'not rated: The algorithms could not be read | ', 'verdict: no algorithms read' );
+  is( $v->( hostkey => [], kex => [], enc => [], mac => [] ), 'not rated: The algorithms could not be read | ', '... empty lists' );
+  is( $v->( kex => ['made-up-1'], enc => [qw(made-up-2 made-up-3)] ), 'not rated: None of the algorithms is in the ratings table | Key exchange unrated, Ciphers unrated', '... none of them in the table' );
+  { local $SSH_AUDIT_DB = '/nonexistent/table'; like( $v->(@good), qr/^not rated: None of the algorithms/, '... no ratings table at all' ); }
+  like( $v->( @good, proto => '1.99' ), qr/^weak: Weak algorithms present \| .*, SSHv1 weak \(offered\)$/, 'verdict: SSHv1 beside SSHv2 is weak' );
+  is( $v->( proto => '1', ssh1_ciphers => ['3des'] ), 'weak: Weak algorithms present | SSHv1 weak (offered)', '... and alone' );
+
+  no warnings qw(redefine once);
+  local *main::esc = sub { my $s = shift // ''; my %e = qw(& &amp; < &lt; > &gt; " &quot;); $s =~ s/([&<>"])/$e{$1}/g; return $s };
+  my $h = main::_ssh_audit_verdict_html( main::_ssh_audit_verdict( { proto => '2', @good, mac => ['hmac-sha1'] } ) );
+  like( $h, qr{<th>Overall assessment</th><td><div class="cv-verdict"><span class="verdict-badge verdict-weak">WEAK</span> Weak algorithms present</div><div class="cv-dims">Host keys: <span class="tier-good">good</span>.*MACs: <span class="tier-weak">weak</span> \(1 of 1\)</div>}s, 'page: the box with the badge' );
+  like( main::_ssh_audit_verdict_html( main::_ssh_audit_verdict( {} ) ), qr{verdict-none">NOT RATED</span> The algorithms could not be read</div></td>}, '... without lists' );
+  my ($page) = main::tool_src() =~ /^(sub ssh_audit_page\b.*?^\})/ms;
+  like( $page, qr{_ssh_audit_verdict_html\(\$verdict\).*<th>Target</th>}s, 'page: it stands first, before the target' );
+  my ($pdf) = main::tool_src() =~ /^(sub ssh_report_pdf\b.*?^\})/ms;
+  like( $pdf, qr/my \$v\s+= _ssh_audit_verdict\(\$res\);/, 'PDF: the same assessment' );
+  open my $css, '<', "$FindBin::Bin/../decode_cer.css" or die $!;
+  my $c = do { local $/; <$css> };
+  like( $c, qr/^\.verdict-\Q$_\E\{background:/m, "style sheet: the badge has a color for $_" ) for qw(good legacy weak);
+}
+# ECDSA host keys: P-384 and P-521 are good, as in the SSH Key-tools; P-256 stays legacy
+{
+  my ($db) = main::_ssh_audit_db();
+  for my $c ( [ 384, 'good', '192 bits of security; needs a good random number generator' ], [ 521, 'good', '256 bits of security; needs a good random number generator' ], [ 256, 'legacy', 'using weak random number generator could reveal the key' ] )
+  {
+    is_deeply( [ @{ $db->{key}{"ecdsa-sha2-nistp$c->[0]$_"} }{qw(tier reason)} ], [ @$c[ 1, 2 ] ], "ecdsa-sha2-nistp$c->[0]$_: $c->[1]" ) for '', '-cert-v01@openssh.com';
+  }
+  # only this reason of ssh-audit is overruled: if a new table calls them weak, or names another reason, it counts
+  require File::Temp;
+  my ( $fh, $tmp ) = File::Temp::tempfile( UNLINK => 1 );
+  print $fh "key|ecdsa-sha2-nistp384|weak|5.7|using weak random number generator could reveal the key\nkey|ecdsa-sha2-nistp521|legacy|5.7|another reason\nkex|ecdsa-sha2-nistp384|legacy||random number generator\n"; close $fh;
+  local $SSH_AUDIT_DB = $tmp;
+  ($db) = main::_ssh_audit_db();
+  is( join( ' ', map { $_->{tier} } $db->{key}{'ecdsa-sha2-nistp384'}, $db->{key}{'ecdsa-sha2-nistp521'}, $db->{kex}{'ecdsa-sha2-nistp384'} ), 'weak legacy legacy', 'another rating of a newer table is kept' );
+}
 # a clean, modern offer raises no advisories
 {
   my $res = {
@@ -233,7 +320,8 @@ SKIP: {
   my @hk = qw(ssh-ed25519 ssh-ed25519-cert-v01@openssh.com sk-ssh-ed25519@openssh.com sk-ssh-ed25519-cert-v01@openssh.com
               ecdsa-sha2-nistp256 ecdsa-sha2-nistp256-cert-v01@openssh.com sk-ecdsa-sha2-nistp256@openssh.com
               webauthn-sk-ecdsa-sha2-nistp256@openssh.com x509v3-ecdsa-sha2-nistp256);
-  my @kx = qw(curve25519-sha256 curve25519-sha256@libssh.org ecdh-sha2-nistp256 ecdh-sha2-curve25519);
+  my @kx = qw(curve25519-sha256 curve25519-sha256@libssh.org ecdh-sha2-nistp256 ecdh-sha2-curve25519
+              gss-curve25519-sha256-toWM5Slw5Ew8Mqkay+al2g== gss-nistp256-sha256-toWM5Slw5Ew8Mqkay+al2g==);
   my ($n) = grep { $_->{id} eq 'ec256' } main::_ssh_audit_issues( { hostkey => \@hk, kex => \@kx } );
   is_deeply( $n->{affected}, [ @hk, @kx ], 'issues: every 256-bit host key and key exchange is named' );
   # an advice must not name what another note warns of
@@ -257,7 +345,7 @@ SKIP: {
     mac     => [qw(hmac-sha2-256-etm@openssh.com hmac-sha1)],
   };
   my $pdf = main::ssh_report_pdf( $res, { host => 'ssh01.example:22', banner => $res->{banner},
-      versions => 'SSHv2', hostkey => 'RSA 3072-bit', worst => 'weak', unrated => 0,
+      versions => 'SSHv2', hostkey => 'RSA 3072-bit',
       generated => 'Sat Dec 26 00:00:00 2026 UTC' } );
   ok( defined $pdf && length $pdf > 800, 'ssh_report_pdf returns PDF bytes' );
   like( substr( $pdf, 0, 5 ), qr/^%PDF-/, '... with a PDF header' );

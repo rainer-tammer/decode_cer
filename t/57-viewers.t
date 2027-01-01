@@ -2,7 +2,9 @@
 # t/57-viewers.t - Trust Store Viewer & Cached CA Viewer.
 # Covers: the two tools are registered; the summary index round-trips and is
 # reused from its on-disk file (so lists do not re-decode every certificate);
-# and the fingerprint abbreviation helpers. A guarded functional block builds
+# the fingerprint abbreviation helpers; and the filter box: names and fingerprint
+# are searched apart, the count names hidden matches (run with node, when it is
+# installed). A guarded functional block builds
 # the custom-store rows from real generated roots when openssl is present.
 #
 use strict; use warnings;
@@ -116,6 +118,44 @@ like( main::_fp_short( 'ab' x 32 ), qr/^(?:[0-9a-f]{2}:){4}[0-9a-f]{2}&hellip;/,
   local %CHROME_SCT_NA = ( $fp => time + 86400 * 3650 ); # ~10 years in the future
   my $f = main::_viewer_distrust( 'Future Root', uc $fp );
   ok( !$f->{active}, 'a future SCTNotAfter date is not yet an active distrust' );
+}
+
+#--- the filter box -------------------------------------------------------------
+{
+  no warnings qw(redefine once);
+  local *main::esc = sub { my $s = shift // ''; my %e = ( '&' => '&amp;', '<' => '&lt;', '>' => '&gt;', '"' => '&quot;' ); $s =~ s/([&<>"])/$e{$1}/g; return $s };
+  main::load_decls('sub _ts_data');
+  my $fp = 'E59AAA81' . '0' x 56;
+  is( main::_ts_data( $fp, 'D-TRUST "BR" Root', '', 'D-Trust GmbH' ), ' data-f="d-trust &quot;br&quot; root d-trust gmbh" data-fp="e59aaa81' . '0' x 56 . '"',
+      'filter data: the names and the fingerprint are apart, lower case and escaped' );
+  is( scalar( () = $src =~ /_ts_data\( \$fp, \$r->\{cn\}, \$r->\{org\}/g ), 3, '... in all three lists, with the organization they show' );
+  unlike( $src, qr/<tr[^>\n]* data-f="/, '... and no row writes them itself' );
+
+  my ($js) = $src =~ /^<<'VJS'|<<'VJS'[^\n]*\n(.*?)^VJS$/ms;
+  my ($fn) = $js =~ /(  function fpHit\(.*?)  function applyRow\(/s;
+  ok( $fn, 'the search functions of the viewer script are found' );
+  my ($node) = grep { -x } map { "$_/node" } split /:/, $ENV{PATH} // '';
+  SKIP: {
+    skip 'node is not installed (the search functions are not run)', 1 unless $node;
+    my $f2 = 'd7a7a0fb5d7e2731d771e9484ebcdef71d5f0c3e0a2948782bc83ee0ea699ef4';
+    # query, names, fingerprint, distrusted and hidden, found?
+    my @c = (
+      [ 'aaa', 'd-trust br root ca 1 2020 d-trust gmbh', 'e59aaa8160c8' . '0' x 52, 0 ], [ 'aaa', 'aaa certificate services comodo ca limited', $f2, 1 ],
+      [ 'comodo', 'aaa certificate services comodo ca limited', $f2, 1 ], [ '', 'x', $f2, 1 ], [ 'd7a7a0', 'x', $f2, 1 ], [ 'd7:a7:a0', 'x', $f2, 1 ], [ 'd7:a7', 'x', $f2, 1 ],
+      [ 'd7 a7 a0 fb', 'x', $f2, 1 ], [ 'd7a7', 'x', $f2, 0 ], [ '7a7a0f', 'x', $f2, 0 ], [ '5d7e27', 'x', $f2, 1 ], [ $f2, 'x', $f2, 1 ],
+      [ "d7:a7:a0:fb:5d\x{2026}69:9e:f4", 'x', $f2, 1 ], [ 'd7:a7:a0...9e:f4', 'x', $f2, 1 ], [ "d7:a7:a0\x{2026}69:9e:f5", 'x', $f2, 0 ], [ 'zz:d7', 'x', $f2, 0 ], [ ':', 'x', $f2, 0 ], [ '...', 'x', $f2, 0 ],
+    );
+    require JSON::PP;
+    my ( $th, $tn ) = File::Temp::tempfile( SUFFIX => '.js', UNLINK => 1 );
+    print $th "$fn\nvar c=" . JSON::PP->new->ascii->encode( \@c ) . ";\n"
+        . 'console.log(c.map(function(x){ var t={dataset:{q:x[0]}}; return found({dataset:{f:x[1],fp:x[2]},closest:function(){return t;}})?1:0; }).join(" "));';
+    close $th;
+    my $got = `"$node" "$tn" 2>&1`; chomp $got;
+    is( $got, join( ' ', map { $_->[3] } @c ), 'search: words in the names only, a fingerprint with and without colons, from the start of a byte, and in the short form' );
+  }
+  like( $js, qr/hid\?', '\+hid\+' distrusted hidden'/, 'the count names a match that is hidden because it is distrusted' );
+  like( $js, qr/function showDis\(\)\{.*?recount\('ts-pub-tb'\);/s, 'the checkbox updates the count' );
+  like( $js, qr/addEventListener\('pageshow',restore\)/, 'after a reload the list goes by the restored text and checkbox' );
 }
 
 #--- functional: custom-store rows from real roots (needs openssl) -------------

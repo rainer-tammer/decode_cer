@@ -70,11 +70,11 @@ shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
   Tile: JWT / JWS
   What it does: Decode a JSON Web Token or JWS (compact or JSON): header with
 		the algorithm rated, claims with their meaning and times against
-		the clock, and signature verification (HS / RS / PS / ES /
-		EdDSA) with a JWK / JWKS, a PEM public key, a certificate, the
-		token's own x5c, or an HMAC secret (HTTPS only); security notes.
-		Nothing fetched or stored, no PDF; on by default (ENABLE_JWT),
-		needs JSON::PP and CryptX
+		the clock, and signature verification (HS / RS / PS / ES / EdDSA
+		/ ML-DSA) with a JWK / JWKS, a PEM public key, a certificate,
+		the token's own x5c, or an HMAC secret (HTTPS only); security
+		notes. Nothing fetched or stored, no PDF; on by default
+		(ENABLE_JWT), needs JSON::PP and CryptX
 
   Tile: OpenPGP keys & signatures
   What it does: Inspect an OpenPGP (GnuPG / PGP) public key, v4 or v6: algorithm
@@ -107,9 +107,9 @@ shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
   Tile: SSH cipher test
   What it does: Connect to an SSH server and rate the host-key, key-exchange,
 		cipher and MAC algorithms it offers as good / legacy / weak,
-		with grouped security notes and an optional PDF report. Reads
-		the cleartext handshake only; off by default (SSH_AUDIT_ENABLE),
-		HTTPS only
+		with grouped security notes, optional government ratings and an
+		optional PDF report. Reads the cleartext handshake only; off by
+		default (SSH_AUDIT_ENABLE), HTTPS only
 
   Tile: Trust Store Viewer
   What it does: Browse the public root stores (incl. distrusted) and your
@@ -758,11 +758,17 @@ or Python at run time.)
 
 - Connects to an SSH server and rates the algorithms it offers: host-key,
   key-exchange, cipher and MAC for SSHv2, the cipher set for SSHv1, each as good
-  / legacy / weak with the reason. An algorithm the table does not know is shown
-  as unrated, never as good.
+  / legacy / weak with the reason. RSA host keys and the DH group exchange are
+  rated by size as well (below 3072 bits legacy, below 2048 bits weak), 256-bit
+  curves turn legacy after 2027, when NIST disallows them, and MACs that no
+  cipher of the server needs are shown as not used. An algorithm the table does
+  not know is shown as unrated, never as good.
 - Handshake only — reads the banner and KEXINIT (or the SSHv1 public-key
   packet). No key exchange is completed, nothing is encrypted and no login is
   attempted.
+- Overall assessment at the top of the page and of the PDF report: good, legacy,
+  weak or not rated, and the worst rating for host keys, key exchange, ciphers
+  and MACs.
 - SSH versions and host keys — a Supported SSH versions line names each version
   with its host-key type and size; a dual-stack SSH-1.99 host is shown as
   separate SSHv2 and SSHv1 sections. SSHv1 is always rated weak.
@@ -771,6 +777,12 @@ or Python at run time.)
   encrypt-and-MAC, the 1024-bit Diffie-Hellman group), each with a description,
   the affected algorithms, a fix and references. Advisory; the result stays
   driven by the per-algorithm ratings.
+- Optional government ratings (opt-in checkbox, for the page and the PDF
+  report): key exchange, host keys, ciphers and MACs compared with BSI
+  TR-02102-4, NIST (transition timelines), NSA CNSA 2.0 (RFC 9212 and its
+  successor draft) and the Canadian ITSP.40.062, side by side in one table.
+  Takes the size of the RSA host key and of the smallest prime of the DH group
+  exchange into account. Information only, it never changes the result.
 - PDF report (with PDF::API2) — target, banner, versions, host key, the rated
   algorithm tables and the security notes.
 - Rating list — the complete ratings table, grouped by category, on its own
@@ -830,8 +842,9 @@ Trust store & cache browsing
   / Apple) and your enterprise roots from customer-trusted-ca.d. Each public
   root shows which stores carry it (per-store badges), its status (Trusted /
   Expired / a browser distrust such as Chrome SCTNotAfter, with distrusted roots
-  behind a toggle), key, expiry and SHA-256. Filter box; click a row for the
-  full decode; per-cert PEM download.
+  behind a toggle), key, expiry and SHA-256. The filter searches name,
+  organization and SHA-256 and names matches among the hidden roots; click a row
+  for the full decode; per-cert PEM download.
 - Cached CA Viewer — a read-only browse of the harvested intermediates and roots
   used to complete chains: role (Root / Intermediate), issuer, key, expiry,
   SHA-256, with the same filter / detail / PEM download. A clear reminder that

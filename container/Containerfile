@@ -6,9 +6,10 @@
 # (UBI repos are public).                                                      #
 #                                                                              #
 # Two OpenSSL installations on purpose, mirroring the AIX layout:              #
-#   - system libssl        -> httpd TLS termination + Perl XS modules          #
+#   - system libssl        -> httpd TLS termination                            #
 #   - /usr/local/openssl    -> OpenSSL 3.5.10 CLI, the app's OPENSSL_BIN, with #
 #                             the legacy provider available for old PFX/PKCS12 #
+#                             and the Perl XS modules (see "Perl dependencies")#
 # The 3.5.10 binary is rpath-linked to its own libs, so it is self-contained   #
 # and never collides with the system OpenSSL the web server uses.              #
 #                                                                              #

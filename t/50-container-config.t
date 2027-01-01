@@ -48,6 +48,10 @@ SKIP: {
         or diag( "offending line(s):\n" . join( "\n", @bad ) );
     like( $httpd, qr/^\s*LimitRequestBody\s+\d+\s*$/m,
           'LimitRequestBody stands alone on its line' );
+    # mod_cgid: without a limit of its own for the script, TimeOut ends a page that is still being worked on
+    my ($script) = $httpd =~ /^\s*CGIDScriptTimeout\s+(\d+)\s*$/m;
+    my ($budget) = main::tool_src() =~ /^our \$REQ_BUDGET\s*=\s*(\d+);/m;
+    cmp_ok( $script // 0, '>', $budget, "the web server waits longer for the script than the request budget ($budget s)" );
     like( $httpd, qr/^\s*ErrorDocument\s+413\s+"/m,
           'a friendly ErrorDocument replaces the bare 413 page' );
     like( $httpd, qr/ErrorDocument 413 .*Upload too large/,

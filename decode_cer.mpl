@@ -870,7 +870,7 @@ our @PDF_SERVER_ROWS;     # online check: [label, value, state, mono] rows
 our @PDF_CIPHER_ROWS;     # online check: the tls_enumerate() row structure
 our $PDF_CIPHER_RATED;    # online check: 1 if the Mozilla rating was run
 our @PDF_TLS_ISSUES;      # online check: grouped TLS/SSL "Security notes" for the PDF
-our ( $GOV_ASOF, $GOV_INTRO );   # government ratings: date of the rules and introduction, set next to them
+our ( $GOV_ASOF, $GOV_INTRO, $GOV_SSH_INTRO );   # government ratings: date of the rules and the introductions, set next to them
 our @PDF_GOV_ROWS;        # online check: the government ratings (gov_rating), one per agency
 our $PDF_GOV_REMARK = ''; #   "   what could not be tested for them
 
@@ -7789,6 +7789,7 @@ sub _glossary_entries
 {
   return (
     [ 'ACME', q{Automatic Certificate Management Environment. The protocol (RFC 8555) that automates certificate issuance and renewal, popularised by Let's Encrypt.} ],
+    [ 'AEAD', q{Authenticated Encryption with Associated Data. A cipher that encrypts the data and protects it against changes in one step (AES-GCM, ChaCha20-Poly1305), so no separate MAC is used.} ],
     [ 'AES', q{Advanced Encryption Standard. The symmetric block cipher behind most TLS and SSH record encryption; seen in suite names as <code>AES-GCM</code> (AEAD) or the older <code>AES-CBC</code> / <code>AES-CTR</code> modes.} ],
     [ 'AIA', q{Authority Information Access. A certificate extension (RFC 5280) that tells a verifier where to find online information about the issuing CA - chiefly the <em>CA Issuers</em> URL (used to fetch a missing intermediate) and the <em>OCSP</em> responder URL.} ],
     [ 'AKI', q{Authority Key Identifier. Identifies the public key of the CA that signed this certificate; pairs with the SKI to link a certificate to its issuer.} ],
@@ -7798,7 +7799,7 @@ sub _glossary_entries
     [ 'BasicConstraints (<code>cA</code>)', q{The extension that marks whether a certificate may act as a CA (<code>cA:TRUE</code>) and, via <code>pathLenConstraint</code>, how many CAs may sit below it in a path.} ],
     [ 'Bearer token', q{A token that grants access to whoever presents it, such as a JWT sent in an <code>Authorization: Bearer</code> header. A leaked one can be used by anyone until it expires.} ],
     [ 'BER', q{Basic Encoding Rules. The looser superset of DER; the CMS decoder normalises BER input to DER before it parses the message.} ],
-    [ 'BSI TR-02102', q{Technical guideline of the German Federal Office for Information Security (BSI) on cryptographic mechanisms and key lengths. Part 2 covers TLS and names, for each mechanism, the year up to which it is recommended.} ],
+    [ 'BSI TR-02102', q{Technical guideline of the German Federal Office for Information Security (BSI) on cryptographic mechanisms and key lengths. Part 2 covers TLS, part 4 SSH; both name, for each mechanism, the year up to which it is recommended.} ],
     [ 'CA', q{Certificate Authority. An entity that issues and signs certificates; a trust anchor is usually a self-signed root CA.} ],
     [ 'CAA', q{Certification Authority Authorization. A DNS record naming which CAs may issue certificates for a domain.} ],
     [ 'CA/B Forum', q{CA/Browser Forum. The body whose Baseline Requirements govern publicly trusted certificates.} ],
@@ -7807,10 +7808,12 @@ sub _glossary_entries
     [ 'Cleartext signature', q{An OpenPGP signed message that keeps its text readable (<code>-----BEGIN PGP SIGNED MESSAGE-----</code>), as in <code>SHA256SUMS.asc</code> files. The signature covers the text with trailing spaces removed and CR LF line endings.} ],
     [ 'CMS', q{Cryptographic Message Syntax. The IETF successor to PKCS#7 for signed and enveloped data.} ],
     [ 'CN', q{Common Name. The subject's primary name field (for TLS historically the hostname, now carried in the SAN).} ],
-    [ 'CNSA 2.0', q{Commercial National Security Algorithm Suite 2.0. The algorithms the NSA requires for US national security systems: ML-KEM-1024, ML-DSA-87, AES-256 and SHA-384 or SHA-512.} ],
+    [ 'CNSA 2.0', q{Commercial National Security Algorithm Suite 2.0. The algorithms the NSA requires for US national security systems: ML-KEM-1024, ML-DSA-87, AES-256 and SHA-384 or SHA-512. CNSA 1.0 is the classical suite before it (P-384, RSA with 3072 bits), accepted as an interim step.} ],
+    [ 'Composite', q{A key or signature made of a quantum-safe and a classical algorithm that counts as one, such as ML-DSA-65 with ECDSA (RFC 10073). This tool shows its name and does not check it.} ],
     [ 'CRL', q{Certificate Revocation List. A CA-signed, periodically published list of revoked certificate serial numbers. Its location is the <em>CRL distribution point</em> (CRL DP).} ],
     [ 'CSR', q{Certificate Signing Request (PKCS#10). A signed request carrying a public key and subject, submitted to a CA to obtain a certificate.} ],
     [ 'CT', q{Certificate Transparency. Public append-only logs of issued certificates; see SCT.} ],
+    [ 'Cyber Centre', q{Canadian Centre for Cyber Security. Its guidance ITSP.40.062 covers TLS, IPsec, SSH and S/MIME.} ],
     [ 'DER', q{Distinguished Encoding Rules. The binary encoding of an X.509 structure; PEM is its base64 wrapping.} ],
     [ 'Detached signature', q{A signature kept in a file of its own (<code>file.asc</code> / <code>file.sig</code>), apart from the file it signs. Verifying it needs the signature, the file and the signer's public key.} ],
     [ 'DH / DHE', q{Diffie-Hellman key agreement over a prime-number group, described by DH parameters (prime p and generator g); DHE is its ephemeral use in TLS. The named groups of RFC 7919 (ffdhe2048 and larger) are the safe choice; groups below 2048 bits are within reach of precomputation (Logjam).} ],
@@ -7841,15 +7844,20 @@ sub _glossary_entries
     [ 'JWS', q{JSON Web Signature (RFC 7515). A signed payload in compact form (<code>header.payload.signature</code>) or as JSON. A JWT is usually a JWS whose payload is a set of claims.} ],
     [ 'JWT', q{JSON Web Token (RFC 7519). A signed (or encrypted) JSON credential carrying claims, used by OAuth 2.0 and OpenID Connect; usually a JWS. The JWT / JWS tile decodes one and verifies its signature.} ],
     [ 'KDF', q{Key Derivation Function. Stretches a passphrase into an encryption key to protect a private key on disk (OpenSSH <code>bcrypt</code>-pbkdf, PuTTY-v3 <code>Argon2</code>).} ],
+    [ 'KEM', q{Key Encapsulation Mechanism. One side derives a secret from the public key of the other and sends a ciphertext from which the other recovers the same secret. ML-KEM works this way.} ],
     [ 'KEX', q{Key Exchange. The SSH negotiation that agrees a shared secret (e.g. <code>curve25519-sha256</code>, ECDH, Diffie-Hellman); the SSH cipher test rates the algorithms a server offers.} ],
     [ 'Key ID', q{A short OpenPGP key identifier: the last 8 octets of a v4 fingerprint or the first 8 octets of a v6 fingerprint. Key IDs can be made to collide; compare the full fingerprint to identify a key.} ],
     [ 'KU', q{Key Usage. The low-level operations a key is permitted (e.g. <code>keyCertSign</code>, <code>digitalSignature</code>, <code>keyEncipherment</code>).} ],
+    [ 'LMS / XMSS', q{Stateful hash-based signatures (NIST SP 800-208), used to sign firmware; HSS is LMS on several levels. Each one-time key inside may sign only once, so the signer has to keep count.} ],
     [ 'MAC', q{Message Authentication Code. A keyed integrity tag on each record (usually HMAC-based, or an AEAD cipher's built-in tag); the SSH cipher test rates the MAC algorithms a server offers.} ],
     [ 'MDC', q{Modification Detection Code. The integrity check of OpenPGP's SEIPD version 1 encryption; a key advertises support for it in its features subpacket. SEIPD version 2 (RFC 9580) uses AEAD instead.} ],
     [ 'MITM', q{Man-in-the-Middle. An attacker who intercepts a connection; trust validation exists to detect exactly this.} ],
     [ 'ML-DSA', q{Module-Lattice-Based Digital Signature Algorithm (FIPS 204). A quantum-safe signature in three sizes: ML-DSA-44, ML-DSA-65 and ML-DSA-87.} ],
     [ 'ML-KEM', q{Module-Lattice-Based Key-Encapsulation Mechanism (FIPS 203). The quantum-safe replacement for the key agreement, in three sizes: ML-KEM-512, ML-KEM-768 and ML-KEM-1024. It cannot sign.} ],
     [ 'mTLS', q{Mutual TLS. TLS in which both client and server present certificates.} ],
+    [ 'NCSC', q{National Cyber Security Centre (United Kingdom). Publishes <em>Using TLS to protect data</em> and the timeline of the migration to quantum-safe algorithms.} ],
+    [ 'NIST', q{National Institute of Standards and Technology (USA). Publishes the FIPS standards and the SP 800 series; its transition timelines say until when an algorithm may be used.} ],
+    [ 'NSA', q{National Security Agency (USA). Publishes the CNSA suites.} ],
     [ 'OCSP', q{Online Certificate Status Protocol. A request/response protocol for checking a single certificate's revocation status in real time.} ],
     [ 'OCSP stapling', q{The server delivering a signed OCSP response inside the TLS handshake (RFC 6066), so the client need not contact the responder. <em>Must-staple</em> (RFC 7633) is a certificate flag that requires it. The live-server check shows and consistency-checks a stapled response, but does not treat it as a verified <q>not revoked</q>.} ],
     [ 'OID', q{Object Identifier. The dotted-number namespace (e.g. <code>2.5.29.19</code>) that names X.509 extensions and algorithms.} ],
@@ -8663,6 +8671,20 @@ sub _ts_clear
 }
 
 #------------------------------------------------------------------------------#
+# function name: _ts_data()                                                    #
+#                                                                              #
+# The attributes of a viewer row that the filter box searches: data-f with the #
+# names shown in the row and data-fp with the SHA-256 in hex. They are kept    #
+# apart, so that a word is not found in the digits of a fingerprint            #
+# (_viewer_js).                                                                #
+#------------------------------------------------------------------------------#
+sub _ts_data
+{
+  my ( $fp, @names ) = @_;
+  return qq{ data-f="} . esc( lc join ' ', grep { defined && length } @names ) . qq{" data-fp="} . esc( lc( $fp // '' ) ) . qq{"};
+}
+
+#------------------------------------------------------------------------------#
 # function name: _ts_legend()                                                  #
 #                                                                              #
 # Legend under the Public CA roots table: the store letters and the badge      #
@@ -8707,8 +8729,7 @@ sub _trust_row_html
           ? qq{<span class="pill pill-distrusted">} . esc( $di->{label} || 'Distrusted' ) . qq{</span>}
           : qq{<span class="pill pill-trusted">Trusted</span>} );
   my $dattr = $di->{active} ? ' data-dis="1"' : '';
-  my $ff    = esc( lc( $r->{cn} . ' ' . $r->{org} . ' ' . $fp ) );
-  return qq{<tr$dattr data-f="$ff">}
+  return qq{<tr$dattr} . _ts_data( $fp, $r->{cn}, $r->{org} ) . qq{>}
        . qq{<td><div class="cn">} . esc( $r->{cn} ) . qq{</div>}
        . ( length $r->{org} ? qq{<div class="org">} . esc( $r->{org} ) . qq{</div>} : '' ) . qq{</td>}
        . qq{<td><span class="store-badges">} . join( '', @sb ) . qq{</span></td>}
@@ -8812,7 +8833,7 @@ sub _form_truststore
       my $fp = $r->{fp};
       my $st = $r->{expired} ? qq{<span class="pill pill-distrusted">Expired</span>}
                              : qq{<span class="pill pill-enterprise">Enterprise &middot; Trusted</span>};
-      print qq{<tr data-f="} . esc( lc( $r->{cn} . ' ' . $fp ) ) . qq{">}
+      print qq{<tr} . _ts_data( $fp, $r->{cn}, $r->{org} ) . qq{>}
           . qq{<td><div class="cn">} . esc( $r->{cn} ) . qq{</div>}
           . ( length $r->{org} ? qq{<div class="org">} . esc( $r->{org} ) . qq{</div>} : '' ) . qq{</td>}
           . qq{<td>$st</td><td>} . esc( $r->{key} ) . qq{</td>}
@@ -8866,7 +8887,7 @@ sub _form_cachedca
       my $fp   = $r->{fp};
       my $pill = $r->{selfsigned} ? 'pill-root' : 'pill-intermediate';
       my $role = $r->{selfsigned} ? 'Root' : 'Intermediate';
-      print qq{<tr data-f="} . esc( lc( $r->{cn} . ' ' . $r->{issuer_cn} . ' ' . $fp ) ) . qq{">}
+      print qq{<tr} . _ts_data( $fp, $r->{cn}, $r->{org}, $r->{issuer_cn} ) . qq{>}
           . qq{<td><div class="cn">} . esc( $r->{cn} ) . qq{</div>}
           . ( length $r->{org} ? qq{<div class="org">} . esc( $r->{org} ) . qq{</div>} : '' ) . qq{</td>}
           . qq{<td><span class="pill $pill">$role</span></td>}
@@ -8893,6 +8914,11 @@ sub _form_cachedca
 # Small progressive-enhancement JS shared by both viewers: tab switch, the     #
 # distrusted toggle, and a client-side filter box over the rows already in the #
 # page. Everything works without it (all rows render; the first tab shows).    #
+#                                                                              #
+# The filter finds its text in the names of a row. It is also looked for in    #
+# the SHA-256 when it can only be a fingerprint: hex digits with colons, or    #
+# six and more without, from the start of a byte; the short form of the table  #
+# (start ... end) works too.                                                   #
 #------------------------------------------------------------------------------#
 sub _viewer_js
 {
@@ -8900,18 +8926,34 @@ sub _viewer_js
   # addEventListener (inline on* handlers would be blocked by the same policy).
   return qq{<script nonce="$CSP_NONCE">\n} . <<'VJS' . qq{</script>\n};
 (function(){
-  function applyRow(r){
+  function fpHit(q,fp){
+    var hex=q.split(/\u2026|\.\.\./).map(function(p){ return p.replace(/[:\s]/g,''); });
+    if(!hex.every(function(h){ return /^[0-9a-f]+$/.test(h); })) return false;
+    if(hex.length===2) return fp.indexOf(hex[0])===0 && fp.slice(-hex[1].length)===hex[1];
+    var h=hex[0];
+    if(hex.length>2 || (h.length<6 && q.indexOf(':')<0)) return false;
+    for(var i=fp.indexOf(h);i>=0;i=fp.indexOf(h,i+1)) if(i%2===0) return true;
+    return false;
+  }
+  function found(r){
     var tbl=r.closest('table');
     var q=(tbl&&tbl.dataset.q)||'';
-    var hideDis=(r.dataset.dis==='1' && r.dataset.dishide==='1');
-    var hideQ=(q && (r.dataset.f||'').indexOf(q)<0);
-    r.style.display=(hideDis||hideQ)?'none':'';
+    return !q || (r.dataset.f||'').indexOf(q)>=0 || fpHit(q,r.dataset.fp||'');
   }
+  function disHidden(r){ return r.dataset.dis==='1' && r.dataset.dishide==='1'; }
+  function applyRow(r){ r.style.display=(disHidden(r)||!found(r))?'none':''; }
   function recount(tbId){
     var tb=document.getElementById(tbId); if(!tb) return;
     var cnt=document.getElementById(tbId.replace(/-tb$/,'-count')); if(!cnt) return;
-    var vis=0; tb.querySelectorAll('tr').forEach(function(r){ if(r.style.display!=='none') vis++; });
-    cnt.textContent=vis+' shown';
+    var vis=0, hid=0;
+    tb.querySelectorAll('tr').forEach(function(r){ if(r.style.display!=='none') vis++; else if(disHidden(r)&&found(r)) hid++; });
+    cnt.textContent=vis+' shown'+(hid?', '+hid+' distrusted hidden':'');
+  }
+  function filter(inp){
+    var tb=document.getElementById(inp.dataset.for); if(!tb) return;
+    tb.closest('table').dataset.q=inp.value.trim().toLowerCase();
+    tb.querySelectorAll('tr').forEach(applyRow);
+    recount(inp.dataset.for);
   }
   document.querySelectorAll('.ts-tabs button').forEach(function(btn){
     btn.addEventListener('click',function(){
@@ -8922,16 +8964,13 @@ sub _viewer_js
     });
   });
   var dis=document.getElementById('ts-showdis');
-  if(dis) dis.addEventListener('change',function(){
-    document.querySelectorAll('tr[data-dis="1"]').forEach(function(r){ r.dataset.dishide=dis.checked?'':'1'; applyRow(r); });
-  });
+  function showDis(){
+    document.querySelectorAll('tr[data-dis="1"]').forEach(function(r){ r.dataset.dishide=(dis&&dis.checked)?'':'1'; applyRow(r); });
+    recount('ts-pub-tb');
+  }
+  if(dis) dis.addEventListener('change',showDis);
   document.querySelectorAll('.ts-search').forEach(function(inp){
-    inp.addEventListener('input',function(){
-      var tb=document.getElementById(inp.dataset.for); if(!tb) return;
-      tb.closest('table').dataset.q=inp.value.trim().toLowerCase();
-      tb.querySelectorAll('tr').forEach(applyRow);
-      recount(inp.dataset.for);
-    });
+    inp.addEventListener('input',function(){ filter(inp); });
   });
   document.querySelectorAll('.ts-clear').forEach(function(btn){
     btn.addEventListener('click',function(){
@@ -8939,7 +8978,10 @@ sub _viewer_js
       if(inp){ inp.value=''; inp.dispatchEvent(new Event('input',{bubbles:true})); inp.focus(); }
     });
   });
-  document.querySelectorAll('tr[data-dis="1"]').forEach(function(r){ r.dataset.dishide='1'; applyRow(r); });
+  // after a reload the browser may have put back the text and the checkbox: go by them
+  function restore(){ showDis(); document.querySelectorAll('.ts-search').forEach(filter); }
+  restore();
+  window.addEventListener('pageshow',restore);
 })();
 VJS
 }
@@ -15927,51 +15969,70 @@ sub report_pdf
 
   # ---- online check: government ratings ------------------------------------
   # asked for with the option of the form: the rating, or the reason why there is none
-  if ( !$ctx->{gov} && length( $ctx->{gov_remark} // '' ) )
-  {
-    $band->('Government ratings');
-    $para->( 'Not rated: ' . $ctx->{gov_remark} . '.', color => $C{warn}, size => 8.5 );
-  }
-  if ( $ctx->{gov} && @{ $ctx->{gov} } )
-  {
-    my %col = ( pq => $C{ok}, ok => $C{ok}, none => $C{soft}, warn => $C{warn}, bad => $C{bad} );
-    $band->('Government ratings');
-    $para->( "$GOV_INTRO Rules as of $GOV_ASOF.", color => $C{soft}, size => 8.5, keep => 30 );
-    $para->( ucfirst( $ctx->{gov_remark} ) . '.', color => $C{warn}, size => 8.5 ) if length( $ctx->{gov_remark} // '' );
-    my $w = ( $CW - 105 ) / @{ $ctx->{gov} };
-    $grid->( [ [ '', 105 ], map { [ $_->{agency}{short}, $w ] } @{ $ctx->{gov} } ],
-             [ [ 'Overall', map { [ _gov_words( $_->{level} ), $col{ $_->{level} } ] } @{ $ctx->{gov} } ],
-               [ 'Quantum-safe key exchange',
-                 map { [ $_->{pq_text}, defined $_->{pq} ? ( $_->{pq} ? $C{ok} : $C{bad} ) : $C{soft} ] } @{ $ctx->{gov} } ],
-               map { [ $_->[0], map { [ join( ', ', map { $_->[1] } @{ $_->{parts} } ), $col{ $_->{level} } ] } @{ $_->[1] } ] }
-                   _gov_matrix( $ctx->{gov} ) ] );
-    for my $r ( @{ $ctx->{gov} } )
-    {
-      $K->{sub}->( $r->{agency}{name} );
-      for my $row ( @{ $r->{rows} } )
-      {
-        my $label = $row->[0];
-        for my $p ( @{ $row->[1] } )
-        {
-          my ( $l, $v, $t ) = @$p;
-          $kv->( [ [ $label, _gov_words( $l, 1 ) . ': ' . join( ', ', @$v ) . ( length $t ? " - $t" : '' ), 0, $col{$l} ] ],
-                 label_w => 160, tight => 1 );
-          $label = '';
-        }
-      }
-      $kv->( [ [ 'Dates', $r->{agency}{dates} ], [ 'Source', $r->{agency}{doc} ] ], label_w => 160 );
-    }
-  }
+  _pdf_gov( $K, $band, $ctx, $GOV_INTRO );
 
   return $pdf->stringify;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pdf_gov()                                                    #
+#                                                                              #
+# The government ratings in a PDF report (online check and SSH cipher test):   #
+# the matrix, then every value by agency. $head prints the heading of the      #
+# section in the style of the report, $ctx has gov (the model of gov_rating or #
+# gov_rating_ssh) and gov_remark, $intro is the introduction. Without a model  #
+# the remark says why there is none; without both nothing is printed.          #
+#------------------------------------------------------------------------------#
+sub _pdf_gov
+{
+  my ( $K, $head, $ctx, $intro ) = @_;
+  my ( $para, $grid, $kv, $CW ) = @$K{qw(para grid kv CW)};
+  my %C   = %{ $K->{C} };
+  my $gov = $ctx->{gov};
+  my $rem = $ctx->{gov_remark} // '';
+  if ( !$gov || !@$gov )
+  {
+    return unless length $rem;
+    $head->('Government ratings');
+    $para->( 'Not rated: ' . $rem . '.', color => $C{warn}, size => 8.5 );
+    return;
+  }
+  my %col = ( pq => $C{ok}, ok => $C{ok}, none => $C{soft}, warn => $C{warn}, bad => $C{bad} );
+  $head->('Government ratings');
+  $para->( "$intro Rules as of $GOV_ASOF.", color => $C{soft}, size => 8.5, keep => 30 );
+  $para->( ucfirst($rem) . '.', color => $C{warn}, size => 8.5 ) if length $rem;
+  my $w = ( $CW - 105 ) / @$gov;
+  $grid->( [ [ '', 105 ], map { [ $_->{agency}{short}, $w ] } @$gov ],
+           [ [ 'Overall', map { [ _gov_words( $_->{level} ), $col{ $_->{level} } ] } @$gov ],
+             [ 'Quantum-safe key exchange',
+               map { [ $_->{pq_text}, defined $_->{pq} ? ( $_->{pq} ? $C{ok} : $C{bad} ) : $C{soft} ] } @$gov ],
+             map { [ $_->[0], map { [ join( ', ', map { $_->[1] } @{ $_->{parts} } ), $col{ $_->{level} } ] } @{ $_->[1] } ] }
+                 _gov_matrix($gov) ] );
+  for my $r (@$gov)
+  {
+    $K->{sub}->( $r->{agency}{name} );
+    for my $row ( @{ $r->{rows} } )
+    {
+      my $label = $row->[0];
+      for my $p ( @{ $row->[1] } )
+      {
+        my ( $l, $v, $t ) = @$p;
+        $kv->( [ [ $label, _gov_words( $l, 1 ) . ': ' . join( ', ', @$v ) . ( length $t ? " - $t" : '' ), 0, $col{$l} ] ],
+               label_w => 160, tight => 1 );
+        $label = '';
+      }
+    }
+    $kv->( [ [ 'Dates', $r->{agency}{dates} ], [ 'Source', $r->{agency}{doc} ] ], label_w => 160 );
+  }
+  return;
 }
 
 #------------------------------------------------------------------------------#
 # function name: ssh_report_pdf()                                              #
 #                                                                              #
 # SSH cipher-test PDF report. Drawing: _pdf_kit(). $ctx: host, banner,         #
-# versions, hostkey, worst, unrated, generated. Returns the PDF bytes, or      #
-# undef when PDF::API2 is absent.                                              #
+# versions, hostkey, worst, unrated, generated, gov and gov_remark (_pdf_gov). #
+# Returns the PDF bytes, or undef when PDF::API2 is absent.                    #
 #------------------------------------------------------------------------------#
 sub ssh_report_pdf
 {
@@ -15990,7 +16051,7 @@ sub ssh_report_pdf
   my %tcol = ( good=>$C{ok}, legacy=>$C{warn}, weak=>$C{bad} );
   my $alg_grid = sub {
     my ( $cat, $names ) = @_;
-    my ($rows) = _ssh_audit_rate( $cat, $names );
+    my ($rows) = _ssh_audit_rate( $cat, $names, $res );
     $grid->( [ [ 'Algorithm', 0.46 ], [ 'Rating', 0.12 ], [ 'Note', 0.42 ] ],
              [ map { [ [ $_->{name}, undef, 1 ], [ $_->{tier}, $tcol{ $_->{tier} } // $C{soft} ], $_->{reason} // '' ] } @$rows ],
              state_col => 1 );
@@ -15999,17 +16060,14 @@ sub ssh_report_pdf
   $new_page->();
 
   # Overall verdict badge + one-line summary.
-  my $worst = $ctx->{worst} // 'good';
-  my %vst   = ( good=>'ok', legacy=>'warn', weak=>'bad' );
-  my %vlab  = ( good=>'All rated algorithms good', legacy=>'Legacy algorithms present',
-                weak=>'Weak algorithms present' );
+  my $v   = _ssh_audit_verdict($res);
+  my %vst = ( good=>'ok', legacy=>'warn', weak=>'bad' );
   $need->(24);
-  $K->{badge}->( uc( $worst eq 'good' ? 'OK' : $worst ), $vst{$worst} // 'soft', 9 );
+  $K->{badge}->( uc $v->{tier}, $vst{ $v->{tier} } // 'soft', 9 );
   $y -= 22;
-  my $unote = $ctx->{unrated}
-      ? " ($ctx->{unrated} algorithm" . ( $ctx->{unrated}==1 ? '' : 's' ) . ' not in the ratings table)'
-      : '';
-  $para->( ( $vlab{$worst} // 'Result' ) . $unote, color=>$C{soft}, size=>9 );
+  $para->( $v->{text}, color=>$C{soft}, size=>9 );
+  $para->( join( ', ', map { "$_->[0]: $_->[1]" . ( length $_->[2] ? " ($_->[2])" : '' ) } @{ $v->{dims} } ), color=>$C{soft}, size=>9 )
+      if @{ $v->{dims} };
 
   $section->('Target');
   my @t = ( [ 'Host / port', $ctx->{host} ] );
@@ -16039,6 +16097,8 @@ sub ssh_report_pdf
       'Weaknesses grouped across the algorithms the server offers. Advisory: the '
     . 'result above is driven by the per-algorithm ratings.',
       'Security notes (' . scalar(@issues) . ')' );
+
+  _pdf_gov( $K, $section, $ctx, $GOV_SSH_INTRO );          # asked for with the option of the form
 
   return $pdf->stringify;
 }
@@ -19701,19 +19761,129 @@ ncsc | csig  | /SHA-1$|MD5$/ | bad | not recommended
 ncsc | hsig  | ecdsa_secp256r1_sha256 rsa_pss_rsae_sha256 rsa_pss_pss_sha256 rsa_pkcs1_sha256 | ok |
 ncsc | hsig  | /^mldsa/ | pq | acceptable, not yet part of the TLS profiles
 GOV
+# The same for SSH servers, rated by the SSH cipher test (gov_rating_ssh): the agencies
+# and their rules, in the format above. Sources: TR-02102-4 (tables 2 to 5), the NIST
+# catalog of the transition timelines (it has no SSH names: assigned by algorithm),
+# RFC 9212 and draft-becker-cnsa2-ssh-profile-08, ITSP.40.062 (tables 14 to 17).
+#   kind    sproto (protocol version), skex (key exchange), skey (host-key algorithm),
+#           senc (encryption), smac (MAC)
+#   values  a name, with its size where one was read: "rsa-sha2-512 (3072 bits)"
+our @GOV_SSH_AGENCY = (
+  { id => 'bsi', name => 'BSI (Germany)', short => 'BSI', land => 'Germany',
+    doc => 'TR-02102-4, version 2026-01, and the application notes of December 2026',
+    url => 'https://www.bsi.bund.de/EN/Themen/Unternehmen-und-Organisationen/Standards-und-Zertifizierung/Technische-Richtlinien/TR-nach-Thema-sortiert/tr02102/tr-02102.html',
+    dates => 'classical key exchange alone until the end of 2031',
+    other => 'not in the tables of the guideline' },
+  { id => 'nist', name => 'NIST (USA)', short => 'NIST', land => 'USA',
+    doc => 'transition timelines of 2026-12-30; NIST has no list of algorithms for SSH',
+    url => 'https://csrc.nist.gov/projects/crypto-transitions/timelines',
+    dates => 'P-256 and Ed25519 disallowed after 2027, RSA, P-384 and finite-field DH disallowed from 2033 (planned)',
+    other => 'not named in the timelines' },
+  { id => 'cnsa', name => 'NSA CNSA 2.0 (USA, national security systems)', short => 'NSA CNSA 2.0', land => 'USA, national security systems',
+    doc => 'RFC 9212 (CNSA 1.0) and draft-becker-cnsa2-ssh-profile-08 of December 2026 (CNSA 2.0, work in progress)',
+    url => 'https://datatracker.ietf.org/doc/draft-becker-cnsa2-ssh-profile/',
+    dates => 'new acquisitions since 2027-01-01, equipment without it phased out by the end of 2030, mandatory by the end of 2031',
+    other => 'not in CNSA 2.0 or 1.0' },
+  { id => 'cccs', name => 'Cyber Centre (Canada)', short => 'Cyber Centre', land => 'Canada',
+    doc => 'ITSP.40.062, version 3 of January 2025, section 5',
+    url => 'https://www.cyber.gc.ca/en/guidance/guidance-securely-configuring-network-protocols-itsp40062',
+    dates => 'none for SSH; quantum-safe algorithms are to follow when the standards of the protocols are final',
+    other => 'not in the tables of the guidance' },
+);
+our $GOV_SSH_RULES = <<'GOVSSH';
+bsi  | sproto | SSH-2 | ok | recommended
+bsi  | sproto | SSH-1 | bad | not recommended, it has cryptographic weaknesses
+bsi  | skex | mlkem768nistp256-sha256 mlkem1024nistp384-sha384 | pq | hybrid, the BSI intends to recommend it once its RFC is adopted (RFC 10042, published in 2026)
+bsi  | skex | ecdh-sha2-nistp384 ecdh-sha2-nistp521 diffie-hellman-group15-sha512 diffie-hellman-group16-sha512 | ok:2031 | as the only key exchange
+bsi  | skex | ecdh-sha2-nistp256 | warn:2031 | the BSI advises to replace 256-bit curves by 384 bits or more soon
+bsi  | skex | diffie-hellman-group-exchange-sha256>=3000 | ok:2031 | as the only key exchange
+bsi  | skex | diffie-hellman-group-exchange-sha256>=0 | bad | the server accepts a prime below 3000 bits
+bsi  | skex | diffie-hellman-group-exchange-sha256 | warn:2031 | 3000 bits are needed, the size of the prime could not be read
+bsi  | skex | /-sha1(?:-|\s|$)/ | bad | SHA-1 is not recommended
+bsi  | skex | /^(?:diffie-hellman|gss)-group(?:1|14)-/ | bad | below 3000 bits
+bsi  | skey | /^(?:x509v3-)?ecdsa-sha2-nistp(?:384|521)$/ | ok | until 2032 or later
+bsi  | skey | /^(?:x509v3-)?ecdsa-sha2-nistp256$/ | warn | listed, but the BSI advises to replace 256-bit curves by 384 bits or more soon
+bsi  | skey | rsa-sha2-256>=3000 rsa-sha2-512>=3000 | none | not in the tables of the guideline
+bsi  | skey | rsa-sha2-256>=0 rsa-sha2-512>=0 | bad | below 3000 bits, the guideline sets a security level of 120 bits
+bsi  | skey | pgp-sign-dss | ok:2029 | with 3000 bits or more (not checked here)
+bsi  | skey | /^(?:x509v3-)?ssh-(?:rsa|dss)(?:-cert-v0[01]@openssh\.com)?(?:\s|$)/ | bad | SHA-1 is not recommended
+bsi  | senc | /^aes(?:128|256)-gcm(?:@openssh\.com)?$/ AEAD_AES_128_GCM AEAD_AES_256_GCM aes128-ctr aes192-ctr aes256-ctr | ok | until 2032 or later
+bsi  | senc | /^(?:none|3?des|arcfour|blowfish|cast128|idea)(?:\W|\d|$)/ | bad | weak or no encryption
+bsi  | smac | hmac-sha2-256 hmac-sha2-512 AEAD_AES_128_GCM AEAD_AES_256_GCM | ok | until 2032 or later
+bsi  | smac | /^hmac-sha2-(?:256|512)-etm@openssh\.com$/ | none | the recommended HMAC in a variant of OpenSSH that is not in the table
+bsi  | smac | /^hmac-sha1/ | bad | HMAC-SHA-1 is no longer recommended
+bsi  | smac | /^(?:none|hmac-(?:md5|ripemd))/ | bad | weak or no protection
+nist | sproto | SSH-2 | ok | NIST has no list of algorithms for SSH, its dates for the algorithms apply
+nist | sproto | SSH-1 | bad | its RSA key transport and its ciphers are disallowed
+nist | skex | /^mlkem(?:512|768|1024)/ | pq | ML-KEM (FIPS 203), alone or as a hybrid
+nist | skex | /^(?:ecdh-sha2|gss)-nistp256(?:-|$)/ | warn:2027 | deprecated since 2026-12-30, disallowed after 2027
+nist | skex | /^(?:ecdh-sha2|gss)-nistp(?:384|521)(?:-|$)/ | ok:2028,warn:2032 | acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)
+nist | skex | /^(?:diffie-hellman|gss)-group1[4-8]-sha(?:256|512)(?:-|$)/ | ok:2028,warn:2032 | acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)
+nist | skex | /^(?:diffie-hellman|gss)-group14-sha1(?:-|$)/ | warn:2030 | SHA-1 is deprecated and disallowed after 2030
+nist | skex | /^(?:diffie-hellman|gss)-group1-/ | bad | 1024 bits, disallowed
+nist | skex | /^diffie-hellman-group-exchange-|^gss-gex-/ | bad | the server chooses the prime, NIST approves only the groups of RFC 3526 and RFC 7919
+nist | skex | /^(?:gss-)?curve(?:25519|448)-/ | bad | alone not approved: NIST disallows key agreement outside SP 800-56A, which does not name it
+nist | skex | /^sntrup/ | bad | neither sntrup nor X25519 alone is approved
+nist | skey | /^(?:ssh-)?mldsa-?(?:44|65|87)/ | pq | ML-DSA (FIPS 204), alone or with a classical signature
+nist | skey | rsa-sha2-256>=2048 rsa-sha2-512>=2048 x509v3-rsa2048-sha256 | ok:2028,warn:2032 | acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)
+nist | skey | rsa-sha2-256>=0 rsa-sha2-512>=0 | bad | below 2048 bits, disallowed
+nist | skey | /^rsa-sha2-(?:256|512)(?:-cert-v01@openssh\.com)?$/ | warn:2032 | 2048 bits are needed, the size of the key could not be read
+nist | skey | /^(?:x509v3-|sk-)?(?:ecdsa-sha2-nistp256|ssh-ed25519)(?:-cert-v01)?(?:@openssh\.com)?$/ | warn:2027 | deprecated since 2026-12-30, disallowed after 2027
+nist | skey | /^(?:x509v3-)?(?:ecdsa-sha2-nistp(?:384|521)|ssh-ed448)(?:-cert-v01@openssh\.com)?$/ | ok:2028,warn:2032 | acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)
+nist | skey | /^(?:x509v3-)?ssh-(?:rsa|dss)(?:-cert-v0[01]@openssh\.com)?(?:\s|$)/ pgp-sign-dss | bad | signatures with SHA-1 and DSA are disallowed
+nist | senc | /^aes(?:128|192|256)-(?:ctr|cbc|gcm(?:@openssh\.com)?)$/ AEAD_AES_128_GCM AEAD_AES_256_GCM rijndael-cbc@lysator.liu.se | ok | AES is acceptable
+nist | senc | * | bad | not approved, of the ciphers of SSH NIST accepts AES only
+nist | smac | /^hmac-sha2-(?:256|384|512)(?:-96)?(?:-etm@openssh\.com)?$/ AEAD_AES_128_GCM AEAD_AES_256_GCM | ok | acceptable
+nist | smac | /^hmac-sha1(?:-96)?(?:-etm@openssh\.com)?$/ | warn:2030 | HMAC-SHA-1 is deprecated and disallowed after 2030
+nist | smac | * | bad | not approved
+cnsa | sproto | SSH-2 | ok |
+cnsa | sproto | SSH-1 | bad | not allowed
+cnsa | skex | /^mlkem1024-sha384$/ | pq | ML-KEM-1024
+cnsa | skex | ecdh-sha2-nistp384 diffie-hellman-group15-sha512 diffie-hellman-group16-sha512 | warn:2031 | CNSA 1.0, only as an interim step
+cnsa | skex | /^mlkem1024nistp384-/ | bad | the draft requires ML-KEM-1024 alone, the NSA names no hybrid for SSH
+cnsa | skex | * | bad | ML-KEM-1024 is required
+cnsa | skey | ssh-mldsa-87 | pq | ML-DSA-87
+cnsa | skey | /^(?:x509v3-)?ecdsa-sha2-nistp384$/ /^rsa-sha2-512\s\((?:3072|4096)\sbits\)$/ | warn:2031 | CNSA 1.0, only as an interim step
+cnsa | skey | rsa-sha2-512>=0 | bad | RFC 9212 allows RSA with 3072 and 4096 bits only
+cnsa | skey | rsa-sha2-512 | warn:2031 | only as an interim step with 3072 or 4096 bits, the size of the key could not be read
+cnsa | skey | * | bad | ML-DSA-87 is required
+cnsa | senc | /^aes256-gcm(?:@openssh\.com)?$/ AEAD_AES_256_GCM | ok |
+cnsa | senc | * | bad | AES-256 in GCM is required
+cnsa | smac | AEAD_AES_256_GCM | ok |
+cnsa | smac | * | bad | AES-256 in GCM protects the data itself, no other MAC is allowed
+cccs | sproto | SSH-2 | ok | recommended
+cccs | sproto | SSH-1 | bad | serious vulnerabilities, it must not run
+cccs | skex | ecdh-sha2-nistp256 ecdh-sha2-nistp384 ecdh-sha2-nistp521 ecmqv-sha2 /^gss-nistp(?:256-sha256|384-sha384|521-sha512)-/ | ok | recommended
+cccs | skex | /^diffie-hellman-group1[5-8]-sha512$/ /^gss-group1[5-8]-sha512-/ | ok | sufficient
+cccs | skex | rsa2048-sha256 diffie-hellman-group14-sha256 /^gss-group14-sha256-/ | warn | to be phased out
+cccs | skey | /^(?:x509v3-)?ecdsa-sha2-nistp(?:256|384|521)$/ ssh-ed25519 ssh-ed448 | ok | recommended
+cccs | skey | rsa-sha2-256>=2048 rsa-sha2-512>=2048 /^rsa-sha2-(?:256|512)$/ x509v3-rsa2048-sha256 | ok | sufficient
+cccs | skey | rsa-sha2-256>=0 rsa-sha2-512>=0 | none | listed without a size, but this key is below 2048 bits
+cccs | skey | x509v3-ecdsa-sha2-nistp224 | warn | to be phased out
+cccs | senc | /^aes(?:128|256)-gcm(?:@openssh\.com)?$/ AEAD_AES_128_GCM AEAD_AES_256_GCM | ok | recommended
+cccs | senc | aes128-ctr aes192-ctr aes256-ctr | ok | sufficient
+cccs | senc | cast128-ctr 3des-ctr | warn | to be phased out
+cccs | senc | /-cbc(?:\W|$)/ | bad | CBC is not to be used in SSH
+cccs | senc | none | bad | no encryption
+cccs | smac | AEAD_AES_128_GCM AEAD_AES_256_GCM | ok | recommended
+cccs | smac | hmac-sha2-256 hmac-sha2-512 | ok | sufficient
+cccs | smac | /^hmac-sha2-(?:256|512)-etm@openssh\.com$/ | none | the listed HMAC in a variant of OpenSSH that is not in the table
+cccs | smac | hmac-sha1 | warn | to be phased out
+cccs | smac | none | bad | no protection
+GOVSSH
 our %GOV_PARSED;              # agency -> kind -> [ rule, ... ], read once per process (_gov_rules)
 
 #------------------------------------------------------------------------------#
 # function name: _gov_rules()                                                  #
 #                                                                              #
-# The rules of $GOV_RULES by agency and kind, parsed once per process. A line  #
-# that cannot be read is a mistake in the table: it is named in the error log  #
-# and left out.                                                                #
+# The rules of $GOV_RULES (TLS) and $GOV_SSH_RULES (SSH) by agency and kind,   #
+# parsed once per process. A line that cannot be read is a mistake in the      #
+# table: it is named in the error log and left out.                            #
 #------------------------------------------------------------------------------#
 sub _gov_rules
 {
   return \%GOV_PARSED if %GOV_PARSED;
-  for my $l ( split /\n/, $GOV_RULES )
+  for my $l ( split /\n/, $GOV_RULES . ( $GOV_SSH_RULES // '' ) )
   {
     next unless $l =~ /\S/;
     # the values may hold a | inside a /regex/, so the columns are not simply split
@@ -19725,7 +19895,7 @@ sub _gov_rules
       my $re;
       if    ( $v eq '*' )               { $re = qr/./; }
       elsif ( $v =~ m{^/(.+)/$} )       { $re = eval { qr/$1/ }; }
-      elsif ( $v =~ /^(\w+)>=(\d+)$/ )  { push @m, [ $1, $2 ]; next; }
+      elsif ( $v =~ /^([\w-]+)>=(\d+)$/ )  { push @m, [ $1, $2 ]; next; }
       else                              { $re = qr/^\Q$v\E$/; }
       push @m, $re if $re;
     }
@@ -19741,7 +19911,8 @@ sub _gov_rules
 #                                                                              #
 # The rating of one value by one agency: ( level, text ). $year is the year to #
 # judge in, the current one by default. A key is given as RSA-2048, DSA-3072,  #
-# EC-<curve> or the name of its algorithm.                                     #
+# EC-<curve> or the name of its algorithm, an SSH algorithm by its name, with  #
+# the size behind it where it is known: rsa-sha2-512 (3072 bits).              #
 #------------------------------------------------------------------------------#
 sub _gov_rate
 {
@@ -19752,7 +19923,7 @@ sub _gov_rate
     my $hit = 0;
     for my $m ( @{ $r->{match} } )
     {
-      if ( ref $m eq 'ARRAY' ) { $hit = 1 if $value =~ /^\Q$m->[0]\E-(\d+)$/ && $1 >= $m->[1]; }
+      if ( ref $m eq 'ARRAY' ) { $hit = 1 if $value =~ /^\Q$m->[0]\E(?:-| \()(\d+)(?: bits\))?$/ && $1 >= $m->[1]; }
       elsif ( $value =~ $m )   { $hit = 1; }
       last if $hit;
     }
@@ -19884,6 +20055,44 @@ sub _gov_cert_facts
 }
 
 #------------------------------------------------------------------------------#
+# function name: _gov_rows()                                                   #
+#                                                                              #
+# Rate the values of a server by the rules of one agency: the part that TLS    #
+# and SSH share. $f has the year and refused (gov_rating), @kinds the kinds of #
+# values, each [ kind, label, \@values ]. Returns { agency, level, rows } as   #
+# gov_rating describes it, with pq => 1 when a key exchange is quantum-safe.   #
+#------------------------------------------------------------------------------#
+sub _gov_rows
+{
+  my ( $ag, $f, @kinds ) = @_;
+  my %rank  = ( pq => 0, ok => 0, none => 1, warn => 1, bad => 2 );       # for the result
+  my %order = ( bad => 0, warn => 1, none => 2, pq => 3, ok => 4 );       # of the entries, as in the table
+  my %r = ( agency => $ag, level => 'ok', rows => [] );
+  for my $k (@kinds)
+  {
+    my ( $kind, $label, $vals ) = @$k;
+    my ( @parts, %at, %seen );
+    for my $v ( grep { !$seen{$_}++ } @{ $vals || [] } )
+    {
+      my ( $lev, $text ) = _gov_rate( $ag, $kind, $v, $f->{year} );
+      my $key = "$lev\0$text";
+      if ( !exists $at{$key} ) { $at{$key} = @parts; push @parts, [ $lev, [], $text ]; }
+      push @{ $parts[ $at{$key} ][1] }, $v;
+      $r{level} = $lev if $rank{$lev} > $rank{ $r{level} };
+      $r{pq} = 1 if $kind =~ /^(?:group|skex)$/ && $lev eq 'pq';
+    }
+    if ( $kind eq 'proto' && ( my $need = $ag->{need} ) )     # required, and the server refused it
+    {
+      if ( grep { $_ eq $need->[0] } @{ $f->{refused} || [] } )
+      { push @parts, [ 'bad', [ $need->[0] ], $need->[1] ]; $r{level} = 'bad'; }
+    }
+    @parts = sort { $order{ $a->[0] } <=> $order{ $b->[0] } } @parts;
+    push @{ $r{rows} }, [ $label, \@parts ] if @parts;
+  }
+  return \%r;
+}
+
+#------------------------------------------------------------------------------#
 # function name: gov_rating()                                                  #
 #                                                                              #
 # Rate a TLS server by the rules of the agencies. Pure function over the       #
@@ -19900,36 +20109,14 @@ sub _gov_cert_facts
 sub gov_rating
 {
   my $f = shift;
-  my %rank = ( pq => 0, ok => 0, none => 1, warn => 1, bad => 2 );
   my $tls13 = grep { $_ eq 'TLSv1.3' } @{ $f->{protos} || [] };
   my @out;
   for my $ag (@GOV_AGENCY)
   {
-    my %r = ( agency => $ag, level => 'ok', rows => [] );
-    for my $k ( [ 'proto', 'Protocol versions', $f->{protos} ], [ 'group', 'Key exchange (TLS 1.3)', $f->{groups} ],
+    my %r = %{ _gov_rows( $ag, $f, [ 'proto', 'Protocol versions', $f->{protos} ], [ 'group', 'Key exchange (TLS 1.3)', $f->{groups} ],
                 [ 'suite', 'Cipher suites', $f->{suites} ], [ 'key', 'Keys of the certificates', $f->{keys} ],
                 [ 'csig', 'Signatures of the certificates', $f->{csigs} ],
-                [ 'hsig', 'Signature of the handshake', [ grep { length } $f->{hsig} // '' ] ] )
-    {
-      my ( $kind, $label, $vals ) = @$k;
-      my ( @parts, %at, %seen );
-      for my $v ( grep { !$seen{$_}++ } @{ $vals || [] } )
-      {
-        my ( $lev, $text ) = _gov_rate( $ag, $kind, $v, $f->{year} );
-        my $key = "$lev\0$text";
-        if ( !exists $at{$key} ) { $at{$key} = @parts; push @parts, [ $lev, [], $text ]; }
-        push @{ $parts[ $at{$key} ][1] }, $v;
-        $r{level} = $lev if $rank{$lev} > $rank{ $r{level} };
-        $r{pq} = 1 if $kind eq 'group' && $lev eq 'pq';
-      }
-      if ( $kind eq 'proto' && ( my $need = $ag->{need} ) )     # required, and the server refused it
-      {
-        if ( grep { $_ eq $need->[0] } @{ $f->{refused} || [] } )
-        { push @parts, [ 'bad', [ $need->[0] ], $need->[1] ]; $r{level} = 'bad'; }
-      }
-      @parts = sort { $rank{ $b->[0] } <=> $rank{ $a->[0] } } @parts;
-      push @{ $r{rows} }, [ $label, \@parts ] if @parts;
-    }
+                [ 'hsig', 'Signature of the handshake', [ grep { length } $f->{hsig} // '' ] ] ) };
     if ( $r{pq} ) { $r{pq_text} = 'yes'; }
     elsif ( !$tls13 ) { $r{pq} = 0; $r{pq_text} = 'no - the server does not offer TLS 1.3'; }
     elsif ( $f->{no_pq} ) { $r{pq_text} = 'not tested - this OpenSSL has no ML-KEM, 3.5 or later is needed'; }
@@ -19938,6 +20125,85 @@ sub gov_rating
     push @out, \%r;
   }
   return @out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: gov_rating_ssh()                                              #
+#                                                                              #
+# Rate an SSH server by the rules of the agencies (@GOV_SSH_AGENCY), from the  #
+# facts of _gov_ssh_facts: protos (SSH-2, SSH-1), kex, keys, enc, mac and      #
+# year. Returns the same model as gov_rating, for the same page section and    #
+# the same part of the report. A server whose quantum-safe key exchange an     #
+# agency does not list reads "offered, but not listed". Advisory only: the     #
+# result of the test does not depend on it.                                    #
+#------------------------------------------------------------------------------#
+sub gov_rating_ssh
+{
+  my $f = shift;
+  my @pq = grep { /^(?:mlkem|sntrup)|kyber/ } @{ $f->{kex} || [] };
+  my @out;
+  for my $ag (@GOV_SSH_AGENCY)
+  {
+    my %r = %{ _gov_rows( $ag, $f, [ 'sproto', 'Protocol versions', $f->{protos} ], [ 'skex', 'Key exchange', $f->{kex} ],
+                [ 'skey', 'Host-key algorithms', $f->{keys} ], [ 'senc', 'Ciphers', $f->{enc} ], [ 'smac', 'MACs', $f->{mac} ] ) };
+    if ( $r{pq} ) { $r{pq_text} = 'yes'; }
+    elsif ( !@{ $f->{kex} || [] } )
+    {
+      if ( grep { $_ eq 'SSH-2' } @{ $f->{protos} || [] } ) { $r{pq_text} = 'not tested'; }
+      else { $r{pq} = 0; $r{pq_text} = 'no - the server offers SSH-1 only'; }
+    }
+    elsif ( grep { ( _gov_rate( $ag, 'skex', $_, $f->{year} ) )[0] eq 'none' } @pq ) { $r{pq_text} = 'offered, but not listed'; }
+    else { $r{pq} = 0; $r{pq_text} = 'no'; }
+    push @out, \%r;
+  }
+  return @out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _gov_ssh_facts()                                              #
+#                                                                              #
+# What the result of _ssh_audit_probe says to the rating: ( \%facts, $remark ) #
+# for gov_rating_ssh. The markers in the key-exchange list that are no         #
+# algorithms and names that are not valid are left out. RSA host keys and the  #
+# group exchange get the size that was read behind the name; the remark says   #
+# what could not be read. AES-GCM and ChaCha20-Poly1305 protect the data       #
+# themselves: a server that offers no other cipher never uses its MACs, so     #
+# they are left out, with a remark.                                            #
+#------------------------------------------------------------------------------#
+sub _gov_ssh_facts
+{
+  my $res = shift;
+  my ( @remark, %f );
+  my $pv = $res->{proto} // '';
+  $f{protos} = [ ( $pv =~ /^(?:2|1\.99)$/ ? 'SSH-2' : () ), ( $pv =~ /^1/ ? 'SSH-1' : () ) ];
+  my %list = ( kex => $res->{kex}, keys => $res->{hostkey}, enc => $res->{enc}, mac => $res->{mac} );
+  for my $k ( sort keys %list )
+  {
+    my @n = grep { _ssh_alg_name_ok($_) } @{ $list{$k} || [] };
+    @n = grep { !/\A(?:ext-info-[cs]|kex-strict-[cs]-v\d+\@openssh\.com)\z/ } @n if $k eq 'kex';
+    if ( @n > $SSH_MAX_LIST_SHOWN )
+    {
+      push @remark, "only the first $SSH_MAX_LIST_SHOWN names of a list are rated";
+      splice @n, $SSH_MAX_LIST_SHOWN;
+    }
+    $f{$k} = \@n;
+  }
+  if ( _ssh_aead_only( $f{enc} ) )
+  {
+    my @used = grep { /^AEAD_/ } @{ $f{mac} };
+    push @remark, 'the MACs are not rated, because every cipher of this server protects the data itself' if @used < @{ $f{mac} };
+    $f{mac} = \@used;
+  }
+  my ( $rsa, $gex ) = @$res{qw(rsa_bits gex_bits)};
+  my $has_rsa = grep { /^rsa-sha2-(?:256|512)$/ } @{ $f{keys} };
+  my $has_gex = grep { /^diffie-hellman-group-exchange-/ } @{ $f{kex} };
+  if ($rsa) { $_ .= " ($rsa bits)" for grep { /^(?:rsa-sha2-(?:256|512)|ssh-rsa)$/ } @{ $f{keys} }; }
+  elsif ($has_rsa) { push @remark, 'the size of the RSA host key could not be read'; }
+  if ($gex) { $_ .= " ($gex bits)" for grep { /^diffie-hellman-group-exchange-/ } @{ $f{kex} }; }
+  elsif ($has_gex) { push @remark, 'the size of the prime of the group exchange could not be read'; }
+  push @remark, 'the algorithms could not be read' if $pv =~ /^(?:2|1\.99)$/ && !@{ $f{kex} };
+  my %seen;
+  return ( \%f, join '; ', grep { !$seen{$_}++ } @remark );
 }
 
 #------------------------------------------------------------------------------#
@@ -19958,6 +20224,9 @@ sub _gov_words
 # The introduction of the section, on the page and in the PDF report.
 $GOV_INTRO = 'What the server offers, compared with the published recommendations of four agencies. Every algorithm the '
   . 'server accepts is rated, not only the best one. Information only: it never changes the assessment of the certificate. '
+  . 'Not listed means that the agency does not name it, not that it is insecure.';
+$GOV_SSH_INTRO = 'What the server offers, compared with the published recommendations of four agencies. Every algorithm the '
+  . 'server offers is rated, not only the best one. Information only: it never changes the result of the test. '
   . 'Not listed means that the agency does not name it, not that it is insecure.';
 
 #------------------------------------------------------------------------------#
@@ -20004,19 +20273,20 @@ sub _gov_matrix
 #------------------------------------------------------------------------------#
 # function name: gov_section()                                                 #
 #                                                                              #
-# The rating (gov_rating) as a section of the result page: the matrix of       #
-# _gov_matrix, then one closed box per agency with every value, the dates and  #
-# the source.                                                                  #
+# The rating (gov_rating or gov_rating_ssh) as a section of the result page:   #
+# the matrix of _gov_matrix, then one closed box per agency with every value,  #
+# the dates and the source. $partial is a remark (what could not be tested),   #
+# $intro the introduction, $GOV_INTRO by default.                              #
 #------------------------------------------------------------------------------#
 sub gov_section
 {
-  my ( $model, $partial ) = @_;
+  my ( $model, $partial, $intro ) = @_;
   return '' unless $model && @$model;
   my %cls = ( pq => 'tier-good', ok => 'tier-good', none => 'tier-none', warn => 'tier-legacy', bad => 'tier-weak' );
   my %bg  = ( pq => 'gov-ok', ok => 'gov-ok', none => 'gov-warn', warn => 'gov-warn', bad => 'gov-bad' );
   my $b   = sub { my ( $l, $part ) = @_; return qq{<span class="$cls{$l}">} . esc( _gov_words( $l, $part ) ) . qq{</span>}; };
   my $out = qq{<div class="tool-section" id="gov-rating">\n<h2 class="tool-section-title">Government ratings</h2>\n}
-        . qq{<p class="rev-detail">} . esc($GOV_INTRO) . ' Rules as of ' . esc($GOV_ASOF) . qq{.</p>\n};
+        . qq{<p class="rev-detail">} . esc( $intro // $GOV_INTRO ) . ' Rules as of ' . esc($GOV_ASOF) . qq{.</p>\n};
   $out .= qq{<p class="online-warn">&#9888; } . esc( ucfirst $partial ) . qq{.</p>\n} if length( $partial // '' );
 
   $out .= qq{<div class="gov-scroll"><table class="gov-matrix">\n<thead><tr><td></td>}
@@ -27810,6 +28080,10 @@ our ( %_SSH_AUDIT_DB, %_SSH_AUDIT_META, $_SSH_AUDIT_LOADED );
 # $db{category}{algname} = { tier, since, reason }, and %meta carries the      #
 # header provenance (generated, source, source-project). Re-read when the      #
 # mtime or size of the file changes.                                           #
+#                                                                              #
+# One rating is our own: ssh-audit calls every ECDSA host key legacy, because  #
+# a bad random number generator reveals the key. With P-384 and P-521 it is    #
+# good here, as in _ssh_key_rating; P-256 stays legacy.                        #
 #------------------------------------------------------------------------------#
 sub _ssh_audit_db {
     my $path = _ssh_audit_db_path();
@@ -27828,6 +28102,9 @@ sub _ssh_audit_db {
         next if $ln =~ /^\s*#/ || $ln !~ /\S/;
         my ( $cat, $alg, $tier, $since, $reason ) = split /\|/, $ln, 5;
         next unless defined $tier;
+        ( $tier, $reason ) = ( 'good', ( $1 eq '384' ? 192 : 256 ) . ' bits of security; needs a good random number generator' )
+            if $tier eq 'legacy' && ( $reason // '' ) =~ /random number generator/ && $cat eq 'key'
+            && $alg =~ /\Aecdsa-sha2-nistp(384|521)(?:-cert-v01\@openssh\.com)?\z/;
         $_SSH_AUDIT_DB{$cat}{$alg} = { tier => $tier, since => $since // '', reason => $reason // '' };
     }
     close $fh;
@@ -27997,7 +28274,10 @@ sub _ssh_audit_v2_packet {
 #------------------------------------------------------------------------------#
 # function name: _ssh_audit_probe()                                            #
 #                                                                              #
-# The probe. Returns a result hashref (see keys below) or { err => ... }.      #
+# The probe. Returns a result hashref (see keys below) or { err => ... }. The  #
+# size of the RSA host key and the smallest prime of the DH group exchange     #
+# (rsa_bits, gex_bits) need one more connection for both, when the server      #
+# offers them and the first connection did not show them.                      #
 #------------------------------------------------------------------------------#
 sub _ssh_audit_probe {
     my ( $packed, $family, $port ) = @_;
@@ -28045,8 +28325,32 @@ sub _ssh_audit_probe {
     %r = ( %r, %$p );
     # Grab the SSHv2 host key (same connection, before close) so its size can be
     # shown. Best-effort: any failure leaves it blank.
-    $r{v2_hostkey} = eval { _ssh_audit_v2_hostkey( $sock, $sel, $deadline, $p->{kex}, $p->{hostkey} ) } // '';
+    my $k = eval { _ssh_audit_v2_kex( $sock, $sel, $deadline, $p->{kex}, $p->{hostkey} ) } || {};
+    $r{v2_hostkey} = $k->{label} // '';
+    @r{qw(rsa_bits gex_bits)} = @$k{qw(rsa_bits gex_bits)};
     close $sock;
+
+    # The sizes the ratings need. A server shows one host key and one key exchange
+    # per connection, so ask once more for what is missing. A server whose key
+    # exchange cannot be started here (ML-KEM or sntrup only) gives no RSA size.
+    {
+        my @rsa = $r{rsa_bits} || !length $r{v2_hostkey} ? () : grep { /^(?:rsa-sha2-(?:256|512)|ssh-rsa)$/ } @{ $p->{hostkey} };
+        my @gex = $r{gex_bits} ? () : grep { /^diffie-hellman-group-exchange-sha(?:256|1)$/ } @{ $p->{kex} };
+        my $s3 = ( @rsa || @gex ) ? IO::Socket::IP->new(
+            PeerHost => $addr, PeerPort => $port, Proto => 'tcp',
+            Timeout  => ( $SSH_AUDIT_CONNECT_TIMEOUT || 7 ) ) : undef;
+        if ( $s3 ) {
+            binmode $s3;
+            my $sel3 = IO::Select->new($s3);
+            my $dl3  = time + ( $SSH_AUDIT_READ_TIMEOUT || 7 );
+            if ( defined _ssh_audit_read_banner( $sel3, $s3, $dl3 ) ) {
+                syswrite $s3, "SSH-2.0-decode_cer_audit\r\n";
+                my $k3 = eval { _ssh_audit_v2_kex( $s3, $sel3, $dl3, @gex ? \@gex : $p->{kex}, @rsa ? \@rsa : $p->{hostkey} ) } || {};
+                $r{$_} ||= $k3->{$_} for qw(rsa_bits gex_bits);
+            }
+            close $s3;
+        }
+    }
 
     # A dual-stack SSH-1.99 host also speaks SSHv1 with a SEPARATE cipher set.
     # Probe that on a fresh connection so the result can show which algorithms
@@ -28198,34 +28502,47 @@ sub _ssh_hostkey_label {
 }
 
 #------------------------------------------------------------------------------#
-# function name: _ssh_audit_v2_hostkey()                                       #
+# function name: _ssh_audit_v2_kex()                                           #
 #                                                                              #
-# The KEXINIT only lists host-key ALGORITHMS, not the key, so the key size     #
-# comes from a minimal key exchange driven far enough for the server to send   #
-# KEXDH_REPLY (msg 31), whose first field is the host key K_S - exactly what   #
-# ssh-keyscan reads. No signature is verified and the exchange is never        #
-# completed; we send a throwaway client public value (a random in-range DH     #
-# 'e', a random curve25519 point, or an ephemeral ECDH point) only so the      #
-# server emits the host key. Returns a label like "2048-bit RSA" / "256-bit    #
-# Ed25519", or '' for a KEX method we do not drive.                            #
+# Start a key exchange far enough to see the host key, on a connection whose   #
+# identification lines are exchanged. $srv_kex and $srv_hostkey are the names  #
+# to choose from, in the order of the server. Returns {} or a hashref: label   #
+# (the host key as text, e.g. "3072-bit RSA"), rsa_bits (its size, RSA only)   #
+# and gex_bits (the prime of a DH group exchange; the smallest one is asked    #
+# for, so this is the weakest the server uses).                                #
+#                                                                              #
+# No key is agreed on: the client value is thrown away and the connection is   #
+# closed after the reply. Key exchanges with ML-KEM or sntrup are not started  #
+# here.                                                                        #
 #------------------------------------------------------------------------------#
-sub _ssh_audit_v2_hostkey {
+sub _ssh_audit_v2_kex {
     my ( $sock, $sel, $deadline, $srv_kex, $srv_hostkey ) = @_;
-    return '' unless $srv_kex && @$srv_kex && $srv_hostkey && @$srv_hostkey;
+    return {} unless $srv_kex && @$srv_kex && $srv_hostkey && @$srv_hostkey;
+    my %dh = (                                  # bytes of the prime
+        'diffie-hellman-group1-sha1'    => 128,
+        'diffie-hellman-group14-sha1'   => 256,
+        'diffie-hellman-group14-sha256' => 256,
+        'diffie-hellman-group15-sha512' => 384,
+        'diffie-hellman-group16-sha512' => 512,
+        'diffie-hellman-group17-sha512' => 768,
+        'diffie-hellman-group18-sha512' => 1024,
+    );
     my @mykex = (
         'curve25519-sha256', 'curve25519-sha256@libssh.org',
         'ecdh-sha2-nistp256', 'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521',
-        'diffie-hellman-group14-sha256', 'diffie-hellman-group14-sha1',
-        'diffie-hellman-group1-sha1',
+        'diffie-hellman-group14-sha256', 'diffie-hellman-group15-sha512', 'diffie-hellman-group16-sha512',
+        'diffie-hellman-group17-sha512', 'diffie-hellman-group18-sha512',
+        'diffie-hellman-group14-sha1', 'diffie-hellman-group1-sha1',
+        'diffie-hellman-group-exchange-sha256', 'diffie-hellman-group-exchange-sha1',
     );
     my %srv = map { $_ => 1 } @$srv_kex;
     my ($kex) = grep { $srv{$_} } @mykex;
-    return '' unless $kex;
+    return {} unless $kex;
     # our KEXINIT (msg 20): advertise the chosen KEX and echo the server's
     # host-key list so we get its preferred key; the ciphers/MACs are only there
     # to let negotiation succeed (we never encrypt).
-    my $enc = 'aes128-ctr,aes256-ctr,aes128-cbc,3des-cbc';
-    my $mac = 'hmac-sha2-256,hmac-sha1';
+    my $enc = 'aes128-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-cbc,3des-cbc';
+    my $mac = 'hmac-sha2-256,hmac-sha2-512,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1';
     my $ki  = chr(20) . ( pack 'C*', map { int rand 256 } 1 .. 16 )
         . _ssh_wstr($kex) . _ssh_wstr( join ',', @$srv_hostkey )
         . _ssh_wstr($enc) . _ssh_wstr($enc)
@@ -28234,46 +28551,59 @@ sub _ssh_audit_v2_hostkey {
         . _ssh_wstr('') . _ssh_wstr('')
         . chr(0) . pack( 'N', 0 );
     syswrite $sock, _ssh_v2_wire($ki);
-    # our KEX init (msg 30) with a throwaway client value.
-    my $init;
+    # the payload of the next message of one type; undef after DISCONNECT or a few others
+    my $await = sub {
+        my $type = shift;
+        for ( 1 .. 6 ) {
+            my $pl = _ssh_audit_v2_packet( $sel, $sock, $deadline );
+            return undef unless defined $pl && length $pl;
+            my $t = ord substr( $pl, 0, 1 );
+            return $pl if $t == $type;
+            return undef if $t == 1;            # DISCONNECT
+        }
+        return undef;
+    };
+    # a random 'e' one byte shorter than the prime of $n bytes, so it is positive,
+    # in range and has many bits set - OpenSSH accepts it
+    my $e_for = sub {
+        my $e = pack 'C*', map { 1 + int rand 255 } 1 .. ( $_[0] - 1 );
+        substr( $e, 0, 1 ) = chr( 0x40 | ( ord( substr( $e, 0, 1 ) ) & 0x3f ) );
+        return _ssh_wstr($e);
+    };
+    my ( %out, $init );
+    my $want = 31;                              # KEXDH_REPLY / KEX_ECDH_REPLY
     if ( $kex =~ /^curve25519/ ) {
         $init = chr(30) . _ssh_wstr( pack 'C*', map { int rand 256 } 1 .. 32 );
     } elsif ( $kex =~ /^ecdh-sha2-(nistp\d+)$/ ) {
         my $curve = $1;
-        return '' unless eval { require Crypt::PK::ECC; 1 };
+        return {} unless eval { require Crypt::PK::ECC; 1 };
         my $pk = Crypt::PK::ECC->new;
-        return '' unless eval { $pk->generate_key($curve); 1 };
-        my $pt = eval { $pk->export_key_raw('public') } or return '';
+        return {} unless eval { $pk->generate_key($curve); 1 };
+        my $pt = eval { $pk->export_key_raw('public') } or return {};
         $init = chr(30) . _ssh_wstr($pt);
+    } elsif ( $dh{$kex} ) {
+        $init = chr(30) . $e_for->( $dh{$kex} );
     } else {
-        # classic DH: a random 'e' one byte shorter than the group prime (so it
-        # is positive, in range and has many bits set - OpenSSH accepts it).
-        my %plen = (
-            'diffie-hellman-group1-sha1'    => 128,
-            'diffie-hellman-group14-sha1'   => 256,
-            'diffie-hellman-group14-sha256' => 256,
-        );
-        my $n = $plen{$kex} or return '';
-        my $e = pack 'C*', map { 1 + int rand 255 } 1 .. ( $n - 1 );
-        substr( $e, 0, 1 ) = chr( 0x40 | ( ord( substr( $e, 0, 1 ) ) & 0x3f ) );
-        $init = chr(30) . _ssh_wstr($e);
+        # RFC 4419: ask for a prime (min, preferred, max), get it, then send 'e'
+        syswrite $sock, _ssh_v2_wire( chr(34) . pack( 'NNN', 1024, 1024, 8192 ) );
+        my $g = $await->(31);
+        return {} unless defined $g && length $g >= 5;
+        my $pl = unpack( 'N', substr( $g, 1, 4 ) );
+        return {} if $pl < 64 || $pl > 2049 || 5 + $pl > length $g;
+        $out{gex_bits} = _ssh_mpbits( substr( $g, 5, $pl ) );
+        return {} if $out{gex_bits} < 512;
+        $init = chr(32) . $e_for->( int( ( $out{gex_bits} + 7 ) / 8 ) );
+        $want = 33;                             # KEX_DH_GEX_REPLY
     }
     syswrite $sock, _ssh_v2_wire($init);
-    # read until KEXDH_REPLY / KEX_ECDH_REPLY (msg 31); first field is K_S.
-    my $reply;
-    for ( 1 .. 6 ) {
-        my $pl = _ssh_audit_v2_packet( $sel, $sock, $deadline );
-        last unless defined $pl && length $pl;
-        my $t = ord substr( $pl, 0, 1 );
-        if ( $t == 31 ) { $reply = $pl; last; }
-        last if $t == 1;    # DISCONNECT
-    }
-    return '' unless defined $reply;
-    my $o = 1;
-    return '' if $o + 4 > length $reply;
-    my $kl = unpack( 'N', substr( $reply, $o, 4 ) ); $o += 4;
-    return '' if $kl <= 0 || $kl > 100000 || $o + $kl > length $reply;
-    return _ssh_hostkey_label( substr( $reply, $o, $kl ) );
+    # the first field of the reply is the host key K_S
+    my $reply = $await->($want);
+    return \%out unless defined $reply && length $reply >= 5;
+    my $kl = unpack( 'N', substr( $reply, 1, 4 ) );
+    return \%out if $kl <= 0 || $kl > 100000 || 5 + $kl > length $reply;
+    $out{label} = _ssh_hostkey_label( substr( $reply, 5, $kl ) );
+    $out{rsa_bits} = $1 if $out{label} =~ /^(\d+)-bit RSA$/;
+    return \%out;
 }
 
 #------------------------------------------------------------------------------#
@@ -28292,6 +28622,53 @@ sub _ssh_alg_name_ok
 }
 
 #------------------------------------------------------------------------------#
+# function name: _ssh_curve256()                                               #
+#                                                                              #
+# True for a host-key algorithm or a key exchange of SSH that rests on a       #
+# 256-bit elliptic curve alone (P-256, Curve25519). Not for the hybrids, which #
+# add a post-quantum algorithm to the curve.                                   #
+#------------------------------------------------------------------------------#
+sub _ssh_curve256 {
+    return ( shift // '' ) =~ /\A(?:
+          ecdh-sha2-(?:nistp256|curve25519)
+        | curve25519-sha256(?:\@libssh\.org)?
+        | (?:kexAlgo)?Curve25519SHA256
+        | gss-(?:nistp256|curve25519)-sha256-.*
+        | (?:sk-)?ssh-ed25519(?:-cert-v01)?(?:\@openssh\.com)?
+        | (?:(?:webauthn-)?sk-)?ecdsa-sha2-nistp256(?:-cert-v01)?(?:\@openssh\.com)?
+        | x509v3-ecdsa-sha2-nistp256
+        )\z/x;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_rating()                                                 #
+#                                                                              #
+# The rating of one entry of the ratings table ({ tier, reason }, name $n) as  #
+# it is shown: ( $tier, $reason ). A 256-bit curve the table calls good stays  #
+# good to the end of 2027, with a remark, and is legacy from 2028 on, when     #
+# NIST disallows it. $year is for the tests.                                   #
+#------------------------------------------------------------------------------#
+sub _ssh_rating {
+    my ( $n, $e, $year ) = @_;
+    my ( $tier, $reason ) = ( $e->{tier}, $e->{reason} // '' );
+    return ( $tier, $reason ) unless $tier eq 'good' && _ssh_curve256($n);
+    return ( 'legacy', '256-bit curve, disallowed by NIST after 2027' ) if ( $year // ( gmtime time )[5] + 1900 ) > 2027;
+    return ( 'good', 'legacy after 2027 (NIST)' . ( length $reason ? "; $reason" : '' ) );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_aead_only()                                              #
+#                                                                              #
+# True when a server offers no cipher but AES-GCM and ChaCha20-Poly1305. These #
+# protect the data themselves, so SSH never uses a MAC with them. OpenSSH      #
+# still sends its list of MACs then, because it cannot send an empty one.      #
+#------------------------------------------------------------------------------#
+sub _ssh_aead_only {
+    my $enc = shift || [];
+    return @$enc && !grep { !/\A(?:(?:aes(?:128|256)-gcm|chacha20-poly1305)(?:\@openssh\.com)?|AEAD_\w+)\z/ } @$enc;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _ssh_audit_rate()                                             #
 #                                                                              #
 # Rate a list of algorithm names in a category -> ( \@rows, $worst_tier,       #
@@ -28301,11 +28678,18 @@ sub _ssh_alg_name_ok
 # cannot vouch for an algorithm it does not know. Negotiation markers that are #
 # not algorithms (ext-info-*, kex-strict-*) are 'info'. Neither changes the    #
 # worst tier.                                                                  #
+#                                                                              #
+# $res is the result of _ssh_audit_probe, or nothing. With it RSA host keys    #
+# and the DH group exchange are rated by their size too: below 3072 bits       #
+# legacy, below 2048 weak, as in _ssh_key_rating. A size never makes a rating  #
+# better. MACs that the server offers but never uses (_ssh_aead_only) are      #
+# 'not used' and change nothing.                                               #
 #------------------------------------------------------------------------------#
 sub _ssh_audit_rate {
-    my ( $cat, $names ) = @_;
+    my ( $cat, $names, $res ) = @_;
     my ( $db ) = _ssh_audit_db();
-    my %rank = ( good => 0, info => 0, unrated => 0, legacy => 1, weak => 2 );
+    my %rank = ( good => 0, info => 0, unrated => 0, 'not used' => 0, legacy => 1, weak => 2 );
+    my $no_mac = $cat eq 'mac' && $res && _ssh_aead_only( $res->{enc} );
     my ( @rows, $worst ) = ();
     my $unrated = 0;
     for my $n ( @$names ) {
@@ -28315,7 +28699,20 @@ sub _ssh_audit_rate {
                 "not a valid algorithm name (RFC 4251: at most $SSH_MAX_ALG_NAME printable characters)" );
             $shown = substr( $n, 0, $SSH_MAX_ALG_NAME ) . '...' if length $n > $SSH_MAX_ALG_NAME;
         }
-        elsif ( my $e = $db->{$cat}{$n} ) { ( $tier, $reason ) = ( $e->{tier}, $e->{reason} ); }
+        elsif ( $no_mac && $n !~ /\AAEAD_/ ) {
+            ( $tier, $reason ) = ( 'not used', 'every cipher offered has its own integrity check' );
+        }
+        elsif ( my $e = $db->{$cat}{$n} ) {
+            ( $tier, $reason ) = _ssh_rating( $n, $e );
+            my ( $bits, $what ) =
+                $cat eq 'key' && $n =~ /\A(?:rsa-sha2-(?:256|512)|ssh-rsa)\z/ ? ( $res->{rsa_bits}, 'host key' )
+              : $cat eq 'kex' && $n =~ /\Adiffie-hellman-group-exchange-/      ? ( $res->{gex_bits}, 'prime accepted' )
+              :                                                                  ();
+            my $by_size = !$bits || $bits >= 3072 ? 'good' : $bits >= 2048 ? 'legacy' : 'weak';
+            ( $tier, $reason ) = ( $by_size, "$bits-bit $what, "
+                . ( $by_size eq 'weak' ? 'below 112 bits of security' : 'only 112 bits of security' ) )
+                if $rank{$by_size} > ( $rank{$tier} // 0 );
+        }
         elsif ( $cat eq 'kex' && $n =~ /\A(?:ext-info-[cs]|kex-strict-[cs]-v\d+\@openssh\.com)\z/ ) {
             ( $tier, $reason ) = ( 'info', 'protocol extension marker, not a key-exchange algorithm' );
         }
@@ -28326,6 +28723,63 @@ sub _ssh_audit_rate {
         $worst = $t if !defined $worst || $rank{$t} > $rank{ $worst };
     }
     return ( \@rows, $worst // 'good', $unrated );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_verdict()                                          #
+#                                                                              #
+# The overall assessment of an SSH server, for the page and the PDF report: {  #
+# tier, text, dims }. $res is the result of _ssh_audit_probe. tier is the      #
+# worst one of all algorithms (good, legacy, weak), or "not rated" when there  #
+# is nothing to judge by: no algorithms read, or none of them in the ratings   #
+# table. dims has one entry [ label, tier, detail ] for each kind, the detail  #
+# names how many algorithms have that tier.                                    #
+#                                                                              #
+# SSHv1 is weak by itself, whatever it offers.                                 #
+#------------------------------------------------------------------------------#
+sub _ssh_audit_verdict {
+    my $res  = shift;
+    my %rank = ( good => 1, legacy => 2, weak => 3 );
+    my ( $worst, $unrated, $seen, @dims ) = ( '', 0, 0 );
+    for my $sec ( [ 'Host keys', 'key', $res->{hostkey} ], [ 'Key exchange', 'kex', $res->{kex} ],
+                  [ 'Ciphers', 'enc', $res->{enc} ], [ 'MACs', 'mac', $res->{mac} ] ) {
+        my ( $label, $cat, $names ) = @$sec;
+        next unless $names && @$names;
+        my ( $rows, undef, $u ) = _ssh_audit_rate( $cat, $names, $res );
+        $unrated += $u || 0;
+        my @alg = grep { $_->{tier} ne 'info' } @$rows or next;
+        $seen += @alg;
+        my ($t) = sort { ( $rank{$b} || 0 ) <=> ( $rank{$a} || 0 ) } map { $_->{tier} } @alg;
+        my $n = grep { $_->{tier} eq $t } @alg;
+        push @dims, [ $label, $t, $n < @alg || $rank{$t} && $rank{$t} > 1 ? "$n of " . @alg : '' ];
+        $worst = $t if ( $rank{$t} || 0 ) > ( $rank{$worst} || 0 );
+    }
+    if ( ( $res->{proto} // '' ) =~ /^1/ ) { push @dims, [ 'SSHv1', 'weak', 'offered' ]; $worst = 'weak'; }
+    my %text = ( good => 'All rated algorithms good', legacy => 'Legacy algorithms present', weak => 'Weak algorithms present' );
+    my $text = $text{$worst} // ( $seen ? 'None of the algorithms is in the ratings table' : 'The algorithms could not be read' );
+    # An algorithm the ratings table does not know is not vouched for: say so
+    # next to the result instead of letting it pass as good.
+    $text .= " ($unrated algorithm" . ( $unrated == 1 ? '' : 's' ) . ' not in the ratings table)' if $worst && $unrated;
+    return { tier => $worst || 'not rated', text => $text, dims => \@dims };
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_audit_verdict_html()                                     #
+#                                                                              #
+# The box "Overall assessment" at the top of the result page, in the form the  #
+# certificate pages use. Takes the result of _ssh_audit_verdict.               #
+#------------------------------------------------------------------------------#
+sub _ssh_audit_verdict_html {
+    my $v   = shift;
+    my $cls = $v->{tier} =~ /^(good|legacy|weak)$/ ? $1 : 'none';
+    my $dims = join ' &middot; ', map {
+        esc( $_->[0] ) . ': ' . _ssh_audit_badge( $_->[1] ) . ( length $_->[2] ? ' (' . esc( $_->[2] ) . ')' : '' )
+    } @{ $v->{dims} };
+    return qq{<table class="kv cv-combined"><tbody>\n<tr><th>Overall assessment</th><td>}
+        . qq{<div class="cv-verdict"><span class="verdict-badge verdict-$cls">} . esc( uc $v->{tier} ) . qq{</span> }
+        . esc( $v->{text} ) . qq{</div>}
+        . ( length $dims ? qq{<div class="cv-dims">$dims</div>} : '' )
+        . qq{</td></tr>\n</tbody></table>\n};
 }
 
 #------------------------------------------------------------------------------#
@@ -28373,6 +28827,15 @@ sub _form_ssh_audit {
         . qq{ <label class="checkbox-label inline-field">Port: }
         . qq{<input type="text" name="p_ssh_port" maxlength="5" value="22" class="pw-input pw-port"></label></div>\n};
     print qq{<p class="rev-detail">Permitted ports: <code>} . esc( $SSH_AUDIT_PORTS // '22' ) . qq{</code>.</p>\n};
+    my $tip = esc( 'Compare the protocol versions, host keys, key exchange, ciphers and MACs with the '
+                 . 'recommendations of the BSI, NIST, NSA (CNSA 2.0) and the Canadian Cyber Centre, including '
+                 . 'quantum-safe key exchange. Display only - never changes the result of the test. Shown on the '
+                 . 'page and in the PDF report.' );
+    my $ck = $query->param('p_govrate') ? ' checked' : '';
+    print qq{<div class="conv-row"><label class="checkbox-label">}
+        . qq{<input type="checkbox" name="p_govrate" value="1"$ck> }
+        . qq{Government ratings <span class="muted">(BSI, NIST, NSA CNSA 2.0, Canada)</span> }
+        . qq{<span class="info-tip" title="$tip" aria-label="$tip">&#9432;</span></label></div>\n};
     print qq{<div class="conv-row">} . pdf_report_checkbox() . qq{</div>\n} if $HAVE_PDF;
     print qq{<div class="action-row">};
     print $query->submit( -name => 'p_sshaudit', -value => 'Run test', -class => 'btn' );
@@ -28383,10 +28846,11 @@ sub _form_ssh_audit {
 #------------------------------------------------------------------------------#
 # function name: _ssh_audit_section()                                          #
 #                                                                              #
-# Render one rated section (host-key / kex / cipher / MAC) as a table.         #
+# Render one rated section (host-key / kex / cipher / MAC) as a table; $res is #
+# the result of the probe, for the sizes.                                      #
 #------------------------------------------------------------------------------#
 sub _ssh_audit_section {
-    my ( $title, $cat, $names ) = @_;
+    my ( $title, $cat, $names, $res ) = @_;
     return '' unless $names && @$names;
     # A KEXINIT can legally carry thousands of names; list a sensible number.
     my $more = 0;
@@ -28395,7 +28859,7 @@ sub _ssh_audit_section {
       $more  = @$names - $SSH_MAX_LIST_SHOWN;
       $names = [ @{$names}[ 0 .. $SSH_MAX_LIST_SHOWN - 1 ] ];
     }
-    my ( $rows ) = _ssh_audit_rate( $cat, $names );
+    my ( $rows ) = _ssh_audit_rate( $cat, $names, $res );
     my $h = qq{<div class="conv-row sub-title">} . esc($title) . qq{</div>\n};
     $h .= qq{<table class="kv"><tbody>\n};
     for my $r (@$rows) {
@@ -28426,9 +28890,7 @@ sub _ssh_audit_issue_defs {
         {   id    => 'ec256', sev => 'warn',
             title => '256-bit elliptic curves in use',
             cats  => [qw(hostkey kex)],
-            # key exchange or host key on P-256 or Curve25519; not the hybrids, which
-            # add a post-quantum algorithm to the curve
-            match => qr/^(?:ecdh-sha2-(?:nistp256|curve25519)|curve25519-sha256(?:\@libssh\.org)?|(?:sk-)?ssh-ed25519(?:-cert-v01)?(?:\@openssh\.com)?|(?:(?:webauthn-)?sk-)?ecdsa-sha2-nistp256(?:-cert-v01)?(?:\@openssh\.com)?|x509v3-ecdsa-sha2-nistp256)$/,
+            match => sub { return _ssh_curve256(shift) },
             desc  => 'NIST deprecated elliptic curves below 384 bits on 2026-12-30 and '
                    . 'disallows them for new signatures and key agreement after 2027. '
                    . 'NSA, CISA and NIST advise to replace P-256 and Ed25519 quickly; '
@@ -28527,10 +28989,12 @@ sub _ssh_audit_issue_defs {
 #                                                                              #
 # Match the offered algorithms in $res against the issue definitions. Returns  #
 # a list of { title, sev, desc, sol, refs, affected => [names] } for the       #
-# issues that actually apply, preserving definition order.                     #
+# issues that actually apply, preserving definition order. MACs that are never #
+# used (_ssh_aead_only) are left out.                                          #
 #------------------------------------------------------------------------------#
 sub _ssh_audit_issues {
     my $res = shift;
+    my $no_mac = _ssh_aead_only( $res->{enc} );
     my @out;
     for my $d ( _ssh_audit_issue_defs() ) {
         my %seen;
@@ -28539,6 +29003,7 @@ sub _ssh_audit_issues {
             for my $n ( @{ $res->{$cat} || [] } ) {
                 next unless defined $n && length $n;
                 next unless _ssh_alg_name_ok($n);               # ignore junk names
+                next if $no_mac && $cat eq 'mac' && $n !~ /\AAEAD_/;
                 my $hit = ref $d->{match} eq 'CODE' ? $d->{match}->($n) : ( $n =~ $d->{match} );
                 next unless $hit;
                 push @aff, $n unless $seen{$n}++;
@@ -28652,8 +29117,12 @@ sub ssh_audit_page {
     my ( $packed, $family, $ip, $err ) = _ssh_audit_resolve($host);
     return $fail->($err) if $err;
 
+    my $want_gov = $query->param('p_govrate') ? 1 : 0;      # page and PDF report
     my $res = _ssh_audit_probe( $packed, $family, $port );
     if ( $res->{err} && !$res->{banner} ) { return $fail->( $res->{err} ); }
+
+    my $verdict = _ssh_audit_verdict($res);
+    print _ssh_audit_verdict_html($verdict);
 
     print qq{<table class="kv"><tbody>\n};
     print qq{<tr><th>Target</th><td><code>} . esc("$host ($ip):$port") . qq{</code></td></tr>\n};
@@ -28695,10 +29164,10 @@ sub ssh_audit_page {
         print $subhdr->('SSHv2') if $both;
         print qq{<p class="rev-detail">SSHv2 host key: } . esc( $res->{v2_hostkey} ) . qq{.</p>\n}
             if length( $res->{v2_hostkey} // '' );
-        print _ssh_audit_section( 'Host-key algorithms', 'key', $res->{hostkey} );
-        print _ssh_audit_section( 'Key exchange',        'kex', $res->{kex} );
+        print _ssh_audit_section( 'Host-key algorithms', 'key', $res->{hostkey}, $res );
+        print _ssh_audit_section( 'Key exchange',        'kex', $res->{kex},     $res );
         print _ssh_audit_section( 'Ciphers',             'enc', $res->{enc} );
-        print _ssh_audit_section( 'MACs',                'mac', $res->{mac} );
+        print _ssh_audit_section( 'MACs',                'mac', $res->{mac},     $res );
         if ( $both ) {
             print $subhdr->('SSHv1');
             if ( $res->{ssh1_ciphers} && @{ $res->{ssh1_ciphers} } ) {
@@ -28715,26 +29184,12 @@ sub ssh_audit_page {
     # ssh-audit-style grouped advisories across everything the server offered.
     print _ssh_audit_issue_section( _ssh_audit_issues($res) );
 
-    # Overall verdict.
-    my %rank = ( good => 0, legacy => 1, weak => 2 );
-    my $worst = 'good';
-    my $unrated = 0;
-    for my $sec ( [ 'key', $res->{hostkey} ], [ 'kex', $res->{kex} ], [ 'enc', $res->{enc} ],
-                  [ 'mac', $res->{mac} ], [ 'ssh1', $res->{ssh1_ciphers} ] ) {
-        next unless $sec->[1] && @{ $sec->[1] };
-        my ( undef, $t, $u ) = _ssh_audit_rate( @$sec );
-        $worst = $t if $rank{$t} > $rank{$worst};
-        $unrated += $u || 0;
+    # Government ratings (opt-in), for the page and the PDF report.
+    my ( $gov, $gov_remark );
+    if ($want_gov) {
+        my ( $facts, $remark ) = _gov_ssh_facts($res);
+        ( $gov, $gov_remark ) = ( [ gov_rating_ssh($facts) ], $remark );
     }
-    $worst = 'weak' if ( $res->{proto} // '' ) =~ /^1/;    # any v1 availability is weak
-    my %label = ( good => 'all rated algorithms good', legacy => 'legacy algorithms present', weak => 'weak algorithms present' );
-    # An algorithm the ratings table does not know is not vouched for: say so
-    # next to the result instead of letting it pass as good.
-    my $unote = $unrated
-        ? " ($unrated algorithm" . ( $unrated == 1 ? '' : 's' ) . ' not in the ratings table - unrated)'
-        : '';
-    print qq{<p class="conv-row ssh-result"><strong>Result:</strong> }
-        . _ssh_audit_badge($worst) . qq{ &ndash; } . esc( $label{$worst} . $unote ) . qq{</p>\n};
 
     # Optional PDF report of this scan (same token/download flow as the cert report).
     if ( $HAVE_PDF && $query->param('p_pdfreport') ) {
@@ -28746,8 +29201,8 @@ sub ssh_audit_page {
                 banner    => $res->{banner},
                 versions  => $vers,
                 hostkey   => ( $res->{v2_hostkey} // '' ) || ( $res->{v1_hostbits} ? "$res->{v1_hostbits}-bit RSA (SSHv1)" : '' ),
-                worst     => $worst,
-                unrated   => $unrated,
+                gov       => $gov,
+                gov_remark => $gov_remark,
                 generated => scalar( gmtime() ) . ' UTC',
             } );
         };
@@ -28766,6 +29221,7 @@ sub ssh_audit_page {
     }
 
     print qq{</div>\n};
+    print gov_section( $gov, $gov_remark, $GOV_SSH_INTRO ) if $gov;
     page_foot( $query, new_query => 1 );
 }
 
@@ -28788,7 +29244,9 @@ sub ssh_audit_ratings_page {
         return page_foot( $query, new_query => 1 );
     }
     print qq{<p class="rev-detail">Derived from } . esc( $meta->{'source-project'} // 'ssh-audit' )
-        . qq{, generated } . esc( $meta->{generated} // '?' ) . qq{.</p>\n};
+        . qq{, generated } . esc( $meta->{generated} // '?' ) . qq{. Rated differently here: ECDSA host keys with }
+        . qq{P-384 and P-521 are good, as in the SSH Key-tools; 256-bit curves are legacy after 2027, when }
+        . qq{NIST disallows them.</p>\n};
     my %title = ( key => 'Host-key algorithms', kex => 'Key exchange', enc => 'Ciphers',
                   mac => 'MACs', ssh1 => 'SSHv1' );
     for my $cat (qw( key kex enc mac ssh1 )) {
@@ -28796,10 +29254,10 @@ sub ssh_audit_ratings_page {
         print qq{<div class="conv-row sub-title">} . esc( $title{$cat} ) . qq{</div>\n};
         print qq{<table class="kv"><tbody>\n};
         for my $alg ( sort keys %{ $db->{$cat} } ) {
-            my $e = $db->{$cat}{$alg};
+            my ( $tier, $reason ) = _ssh_rating( $alg, $db->{$cat}{$alg} );
             print qq{<tr><td><code>} . esc($alg) . qq{</code></td>}
-                . qq{<td class="nowrap">} . _ssh_audit_badge( $e->{tier} ) . qq{</td>}
-                . qq{<td class="muted cell-note">} . esc( $e->{reason} ) . qq{</td></tr>\n};
+                . qq{<td class="nowrap">} . _ssh_audit_badge($tier) . qq{</td>}
+                . qq{<td class="muted cell-note">} . esc($reason) . qq{</td></tr>\n};
         }
         print qq{</tbody></table>\n};
     }
@@ -30173,7 +30631,7 @@ sub _ssh_cert_verify {
 sub _ssh_cert_sigalg_rate {
     my ( $db ) = _ssh_audit_db();
     my $row = $db->{key}{ $_[0] // '' } or return ();
-    return ( $row->{tier}, $row->{reason} );
+    return _ssh_rating( $_[0], $row );
 }
 
 #------------------------------------------------------------------------------#

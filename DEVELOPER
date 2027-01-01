@@ -59,6 +59,7 @@ Design constraints that shape everything below:
                          (read through t/jks-fixtures.pl; no test starts Java)
     test-cert/           sample files to try the tools with (its own README)
     reference-material/  documents behind the government ratings, for reading only
+                         (its own README, rendered by make doc like the others)
     tools/               gen-help-pdf.sh, gen-syntax-diagrams.py (docs);
                          gen_ssh_audit_db.pl (SSH rating table, cron);
                          gen_reference_keystore.pl (a new t/data/jks set)
@@ -703,14 +704,17 @@ silently change existing verdicts).
 	 time budget no longer covered has status skipped
 
   Area: Government ratings
-  Entry point(s): _gov_run, gov_rating, _gov_matrix, gov_section, _gov_rules,
+  Entry point(s): _gov_run, gov_rating, gov_rating_ssh, _gov_ssh_facts,
+		  _gov_rows, _gov_matrix, gov_section, _pdf_gov, _gov_rules,
 		  _gov_rate, _tls_enum_groups, _tls_group_list, _gov_cert_facts
   Notes: the rules are one table ($GOV_RULES, agencies in @GOV_AGENCY, day of
 	 the last comparison in $GOV_ASOF); gov_rating is a pure function over
 	 the facts and _gov_matrix turns its result into the table, both used by
-	 the page and by report_pdf; one option of the form (p_govrate) asks for
-	 both; the groups are found by elimination; no verdict reads the result.
-	 See 15.5
+	 the page and by _pdf_gov for the report; SSH has its own table and
+	 agencies ($GOV_SSH_RULES, @GOV_SSH_AGENCY) and shares everything from
+	 _gov_rows on; one option of the form (p_govrate, the same name in both
+	 tools) asks for page and report; the groups are found by elimination;
+	 no verdict reads the result. See 15.5
 
   Area: Quantum-safe algorithms
   Entry point(s): _pq_table / %PQ_ALG, _pq_alg, _pq_oid, _pq_size_text,
@@ -756,11 +760,20 @@ silently change existing verdicts).
 	 tiles warning box
 
   Area: SSH cipher test
-  Entry point(s): ssh_audit_page, ssh_audit_ratings_page, _ssh_audit_probe,
-		  _ssh_audit_parse_kexinit, _ssh_audit_rate, _ssh_audit_db
-		  (cache keyed on path, mtime and size), ssh_report_pdf
-  Notes: opt-in; reads the cleartext handshake only; own SSRF guard
-	 (_ssh_audit_ip_blocked, _ssh_audit_port_ok); ratings from $SSH_AUDIT_DB
+  Entry point(s): ssh_audit_page, _ssh_audit_verdict (the overall assessment,
+		  for page and report), ssh_audit_ratings_page,
+		  _ssh_audit_probe, _ssh_audit_v2_kex, _ssh_audit_parse_kexinit,
+		  _ssh_audit_rate, _ssh_audit_db (cache keyed on path, mtime and
+		  size), ssh_report_pdf
+  Notes: opt-in; reads the cleartext handshake only; _ssh_audit_v2_kex starts
+	 one key exchange to see the host key, the RSA size and the smallest
+	 prime of the group exchange (at most one more connection for the
+	 sizes); _ssh_audit_rate takes the result of the probe to rate by size
+	 and to leave out MACs that are never used (_ssh_aead_only);
+	 _ssh_audit_db overrules ssh-audit for ECDSA P-384 and P-521,
+	 _ssh_rating for 256-bit curves by the year (used by the test, the
+	 rating list and Cert-tools); own SSRF guard (_ssh_audit_ip_blocked,
+	 _ssh_audit_port_ok); ratings from $SSH_AUDIT_DB
 
   Area: SSH Cert-tools
   Entry point(s): sshcert_decode_page, _ssh_cert_decode, _ssh_cert_verify,
@@ -1436,7 +1449,8 @@ Build, packaging & configuration
   Covers: lint the shipped container config (Apache syntax, kube ConfigMap) and
 	  the container targets of the generated Makefile; Linux only (skipped
 	  on AIX, where Makefile.PL emits no container targets), not gated on
-	  podman so it also runs inside the image
+	  podman so it also runs inside the image; the web server waits longer
+	  for the script than $REQ_BUDGET
 
   File: 54-fonts
   Covers: font_face_html() @font-face from FONTS_BASE; nothing when empty
@@ -1552,7 +1566,8 @@ Trust, chains, hygiene & RFC 5280
 
   File: 57-viewers
   Covers: Trust Store & Cached CA viewers (registration, summary index, fp
-	  abbrev)
+	  abbrev); the filter: name, organization and SHA-256 are searched
+	  apart, colons, hidden matches, the count (with node, if it is there)
 
   File: 67-rfc5280-path
   Covers: rfc5280_validate(): name constraints, path length, CA key usage
@@ -1942,7 +1957,8 @@ UI, page structure & tiles
 	  repeats it with a note
 
   File: 77-glossary
-  Covers: Glossary tile: known, last in the catalogue, grouped render
+  Covers: Glossary tile: known, last in the catalogue, grouped render; the same
+	  terms in the same order as in the glossary of README.md
 
 Security hardening & DoS
 
@@ -2246,8 +2262,19 @@ Security hardening & DoS
   Covers: the NIST rules, year by year, against the catalog of the transition
 	  timelines in reference-material/crypto-status.json: TLS groups and
 	  signature schemes by their IANA names, certificate keys, hashes,
-	  HMAC-SHA-1; the dates of _nist_key_status; X25519 is not in it.
-	  NIST_CATALOG=<file> compares a new edition
+	  HMAC-SHA-1; the algorithms of SSH, each assigned to its record; the
+	  dates of _nist_key_status; X25519 is not in it. NIST_CATALOG=<file>
+	  compares a new edition
+
+  File: 154-ssh-government-ratings
+  Covers: the ratings of the SSH cipher test: the rule table; tables 2 to 5 of
+	  TR-02102-4, the lists of RFC 9212 and of the CNSA 2.0 draft, tables 14
+	  to 17 of ITSP.40.062, typed in a second time; not listed kept apart
+	  from fails; sizes, markers, invalid names, unused MACs; the
+	  quantum-safe key exchange per agency; four model servers; the rating
+	  of the test itself by size, the same as in the SSH Key-tools; the
+	  page, the form and the PDF; the probe with a simulated server (DH
+	  groups 15 to 18, group exchange, the connection for the sizes)
 
 Validity, email & end-to-end
 
@@ -2287,7 +2314,9 @@ Validity, email & end-to-end
 	  parsing, rating tiers (good/legacy/weak, unrated, markers), RFC 4251
 	  algorithm-name limits, and a loopback server that hangs up mid-probe
 	  (no SIGPIPE), and the ratings table being re-read when the file
-	  changes
+	  changes; MACs that are not used; the own ratings of ECDSA P-384 and
+	  P-521 and of 256-bit curves, by year; the overall assessment, which
+	  never reads good when nothing was rated
 
   File: 100-sshcert
   Covers: SSH Cert-tools engine: decode an OpenSSH certificate
@@ -2395,14 +2424,15 @@ decode_cer.cfg.sample, and gate the feature on it.
    differences. For NIST, download the new catalog and run NIST_CATALOG=<file>
    prove t/153-nist-catalog.t: it names every date that changed. The program
    itself downloads nothing for the ratings.
-2. Change the lines of $GOV_RULES. The first rule that matches counts; a value
-   without a rule is "not listed". A level with a year holds to the end of that
-   year, then the next step follows, or bad.
+2. Change the lines of $GOV_RULES (TLS) or $GOV_SSH_RULES (SSH). The first rule
+   that matches counts; a value without a rule is "not listed". A level with a
+   year holds to the end of that year, then the next step follows, or bad.
 3. Set $GOV_ASOF, and doc, url, dates and need (a version the agency requires)
-   of the agency in @GOV_AGENCY. Replace the document in reference-material/,
-   its SHA-256 in the README there, and its entry in COPYING.md.
-4. Type the new values into t/152-government-ratings.t from the document, not
-   from the rules.
+   of the agency in @GOV_AGENCY or @GOV_SSH_AGENCY. Replace the document in
+   reference-material/, its SHA-256 in the README there, and its entry in
+   COPYING.md.
+4. Type the new values into t/152-government-ratings.t (TLS) or
+   t/154-ssh-government-ratings.t (SSH) from the document, not from the rules.
 
 15.6 A new quantum-safe algorithm
 ---------------------------------

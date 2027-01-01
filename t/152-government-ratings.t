@@ -36,7 +36,7 @@ our ( @GOV_AGENCY, $GOV_RULES, %GOV_PARSED, $GOV_ASOF, $GOV_INTRO, %CAP );
     my ($i) = $src =~ /^(\$GOV_INTRO = .*?;\n)/ms;
     eval "$t$i; 1" or die $@;                        ## no critic
 }
-main::load_decls( map { "sub $_" } qw(_gov_rules _gov_rate _gov_group_name _tls_group_list _tls_enum_groups gov_rating
+main::load_decls( map { "sub $_" } qw(_gov_rules _gov_rate _gov_group_name _tls_group_list _tls_enum_groups _gov_rows gov_rating
                                       _gov_words _gov_matrix gov_section row row_text) );
 {
     no warnings qw(redefine once);
@@ -271,13 +271,13 @@ is( $model->('old')->{ncsc}{pq_text}, 'no - the server does not offer TLS 1.3', 
     like( $on, qr/if \(\$want_gov\)\s*\{\s*my \( \$model, \$remark \) = _gov_run\(/, '... only when the option is set' );
     unlike( $on, qr/p_pdfreport/, '... a PDF report alone does not ask for them' );
     like( $on, qr/\$PDF_GOV_REMARK = "the protocol and cipher test could not run \(\$eerr\)" if \$want_gov;/, '... and the report says so when they could not be made' );
-    like( $src, qr/'Not rated: ' \. \$ctx->\{gov_remark\}/, '... in its section' );
+    like( $src, qr/'Not rated: ' \. \$rem/, '... in its section' );
     my ($run) = $src =~ /^(sub _gov_run\b.*?^\})/ms;
     unlike( $run, qr/REQ_LEAF_VERDICTS/, 'the rating does not touch the assessment of the certificate' );
-    like( $src, qr/\$band->\('Government ratings'\)/, 'the PDF report has the section' );
+    like( $src, qr/^sub _pdf_gov\b.*?\$head->\('Government ratings'\)/ms, 'the PDF report has the section' );
     like( $src, qr/gov\s+=> \( \@PDF_GOV_ROWS \? \[ \@PDF_GOV_ROWS \] : undef \)/, '... filled from the same model' );
     my ($rep) = $src =~ /^(sub report_pdf\b.*?^\})/ms;
-    cmp_ok( index( $rep, "\$band->('Government ratings')" ), '>', index( $rep, "\$band->('Key / request match')" ), '... behind the sections on the certificate' );
+    cmp_ok( index( $rep, '_pdf_gov( $K, $band, $ctx, $GOV_INTRO )' ), '>', index( $rep, "\$band->('Key / request match')" ), '... behind the sections on the certificate' );
     my ($reset) = $src =~ /^(sub _pdf_rows_reset\b.*?^\})/ms;
     like( $reset, qr/\@PDF_GOV_ROWS = \(\)/, '... and emptied for every request' );
 }
@@ -296,6 +296,7 @@ is( $model->('old')->{ncsc}{pq_text}, 'no - the server does not offer TLS 1.3', 
     my $md = do { local $/; <$fh> };
     my %want = $md =~ /^\| `([^`]+\.(?:pdf|json|txt))` \|.*?\| `([0-9a-f]{64})` \|$/mg;
     is( join( ' ', sort keys %want ), join( ' ', sort map { s{.*/}{}r } grep { !/README/ } glob("$root/reference-material/*") ), 'reference-material: the README names every file' );
+    ok( -s "$root/reference-material/$_", "... the README as $_" ) for qw(README.html README);
     is( Digest::SHA->new(256)->addfile( "$root/reference-material/$_", 'b' )->hexdigest, $want{$_}, "... $_ is unchanged" ) for sort keys %want;
     open my $c, '<', "$root/COPYING.md" or die "COPYING.md: $!";
     my $cp = do { local $/; <$c> };

@@ -1,8 +1,8 @@
 # Reference material
 
-The documents behind the rules of the government ratings (README.md, *Government ratings*),
-and those for the same ratings of SSH servers, which are planned. They are for reading only:
-the program does not open them.
+The documents behind the rules of the government ratings of TLS and SSH servers (README.md,
+*Government ratings* and *SSH cipher test*). They are for reading only: the program does not
+open them.
 
 ## In this directory
 
@@ -34,10 +34,11 @@ for the RFC, before you rely on it.
 |---|---|---|
 | [BSI TR-02102-2](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR02102/BSI-TR-02102-2.pdf?__blob=publicationFile&v=14), version 2026-01, 27 January 2026 | the [terms of use of the BSI](https://www.bsi.bund.de/DE/Service/Nutzungsbedingungen/Nutzungsbedingungen_node.html) ask for its consent before a publication is republished | `eed80d1a38ec0d7d8908765c3a09ea6f17a7ca729bef95b0d358d5d129af3f1f` |
 | [BSI TR-02102-4](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR02102/BSI-TR-02102-4.pdf?__blob=publicationFile&v=10) (SSH), version 2026-01, 27 January 2026 | as above | `d1ae824d84b8028b3e780c046b29aaaa48a2421be352cf4d3c36c7682eac9750` |
-| [Canadian Centre for Cyber Security, ITSP.40.062](https://www.cyber.gc.ca/en/guidance/guidance-securely-configuring-network-protocols-itsp40062), version 3, January 2025 | the [terms](https://www.cse-cst.gc.ca/en/about-apropos/terms-and-conditions) ask for a written permission for commercial redistribution and for the government symbols | |
+| [Canadian Centre for Cyber Security, ITSP.40.062](https://www.cyber.gc.ca/en/guidance/guidance-securely-configuring-network-protocols-itsp40062), version 3, January 2025 | the [terms](https://www.cse-cst.gc.ca/en/about-apropos/terms-and-conditions) ask for a written permission for commercial redistribution and for the government symbols | `0d7f8a67dfcef1a933a5c1963844550672b915819ed829784716ba60676cd65f` |
 
-Download the BSI documents and compare them with their SHA-256 to have the versions named here:
+Download the documents and compare them with their SHA-256 to have the versions named here.
+The page of the Canadian guidance has a link to the PDF file:
 
 ```
-sha256sum BSI-TR-02102-2.pdf BSI-TR-02102-4.pdf
+sha256sum BSI-TR-02102-2.pdf BSI-TR-02102-4.pdf itsp.40.062*.pdf
 ```

@@ -37,12 +37,12 @@ same color. Only the tools your deployment supports are shown. Each tile is book
 | **CMS / PKCS#7** | Inspect a CMS / PKCS#7 message — type, algorithms, signers, recipients and embedded certificates (structural view only) |
 | **Cisco config** | Extract the certificates embedded as hex DER in a Cisco IOS / IOS-XE / ASA configuration (paste or upload) and decode them like any PEM, with per-certificate PEM/DER download |
 | **JWK / JWKS** | Inspect a JSON Web Key or key set — type, curve/RSA size, exponent, `use`/`alg`/`kid`/`key_ops`, **RFC 7638 thumbprint**, private/secret detection, and any embedded **`x5c`** chain decoded + trust-checked with an **exact-SPKI certificate binding** and `x5t`/`x5t#S256` verification (needs `JSON::PP`) |
-| **JWT / JWS** | Decode a JSON Web Token or JWS (compact or JSON): header with the algorithm rated, claims with their meaning and times against the clock, and **signature verification** (HS / RS / PS / ES / EdDSA) with a JWK / JWKS, a PEM public key, a certificate, the token's own `x5c`, or an HMAC secret (HTTPS only); security notes. Nothing fetched or stored, no PDF; on by default (`ENABLE_JWT`), needs JSON::PP and CryptX |
+| **JWT / JWS** | Decode a JSON Web Token or JWS (compact or JSON): header with the algorithm rated, claims with their meaning and times against the clock, and **signature verification** (HS / RS / PS / ES / EdDSA / ML-DSA) with a JWK / JWKS, a PEM public key, a certificate, the token's own `x5c`, or an HMAC secret (HTTPS only); security notes. Nothing fetched or stored, no PDF; on by default (`ENABLE_JWT`), needs JSON::PP and CryptX |
 | **OpenPGP keys & signatures** | Inspect an OpenPGP (GnuPG / PGP) public key, v4 or v6: algorithm and size, fingerprint and key ID, user IDs, subkeys, expiry, usage and preferences; **verifies every self-signature**, rates the key, hashes and cipher preferences, explains weaknesses in security notes and shows the packet structure. **Verifies detached and cleartext signatures** made with the key. Optional PDF report. Public keys only; on by default (`ENABLE_OPENPGP`), needs CryptX |
 | **SSH Key-tools** | Decode, generate or convert SSH keys (RSA / DSA / ECDSA / Ed25519 / Ed448, incl. FIDO `sk-*`) in OpenSSH and PuTTY `.ppk` (v2/v3) format, with a key-strength rating. CryptX only, HTTPS only; on by default (`ENABLE_SSH_KEY`) |
 | **SSH Cert-tools** | Decode an OpenSSH certificate (`*-cert-v01@openssh.com`, user or host): subject key, signing CA key, principals, validity, options and extensions; verifies the signature and optionally checks the CA against your trusted CA keys. Shares `ENABLE_SSH_KEY`, HTTPS only |
 | **Check a live server** | Open a TLS connection to `host:port` and inspect the chain the server actually serves; optionally **enumerate supported protocols & ciphers** and compare them with the **recommendations of BSI, NIST, NSA and NCSC** (opt-in) |
-| **SSH cipher test** | Connect to an SSH server and rate the host-key, key-exchange, cipher and MAC algorithms it offers as good / legacy / weak, with grouped security notes and an optional PDF report. Reads the cleartext handshake only; **off by default** (`SSH_AUDIT_ENABLE`), HTTPS only |
+| **SSH cipher test** | Connect to an SSH server and rate the host-key, key-exchange, cipher and MAC algorithms it offers as good / legacy / weak, with grouped security notes, optional government ratings and an optional PDF report. Reads the cleartext handshake only; **off by default** (`SSH_AUDIT_ENABLE`), HTTPS only |
 | **Trust Store Viewer** | Browse the public root stores (incl. distrusted) and your enterprise CAs; view any cert, download PEM |
 | **Cached CA Viewer** | Browse the harvested intermediates/roots used to complete chains; view any cert, download PEM |
 | **Reference data** | Health of the reference data the refresh scripts download (CT log list, Mozilla TLS policy, trust and distrust stores, SSH algorithm ratings): what is present, its version, its age and the feature each one feeds |
@@ -674,11 +674,16 @@ Three boxes: **Decode key**, **Generate a new key**, **Convert an existing key**
 
 - Connects to an SSH server and rates the algorithms it offers: **host-key,
   key-exchange, cipher and MAC** for SSHv2, the cipher set for SSHv1, each as
-  **good / legacy / weak** with the reason. An algorithm the table does not know
-  is shown as *unrated*, never as good.
+  **good / legacy / weak** with the reason. RSA host keys and the DH group exchange
+  are rated by size as well (below 3072 bits legacy, below 2048 bits weak),
+  256-bit curves turn legacy after 2027, when NIST disallows them, and MACs
+  that no cipher of the server needs are shown as *not used*. An algorithm the table
+  does not know is shown as *unrated*, never as good.
 - **Handshake only** — reads the banner and `KEXINIT` (or the SSHv1 public-key
   packet). No key exchange is completed, nothing is encrypted and no login is
   attempted.
+- **Overall assessment** at the top of the page and of the PDF report: good, legacy,
+  weak or not rated, and the worst rating for host keys, key exchange, ciphers and MACs.
 - **SSH versions and host keys** — a *Supported SSH versions* line names each
   version with its host-key type and size; a dual-stack `SSH-1.99` host is shown
   as separate SSHv2 and SSHv1 sections. SSHv1 is always rated weak.
@@ -687,6 +692,12 @@ Three boxes: **Decode key**, **Generate a new key**, **Convert an existing key**
   encrypt-and-MAC, the 1024-bit Diffie-Hellman group), each with a description,
   the affected algorithms, a fix and references. Advisory; the result stays
   driven by the per-algorithm ratings.
+- Optional **government ratings** (opt-in checkbox, for the page and the PDF
+  report): key exchange, host keys, ciphers and MACs compared with **BSI
+  TR-02102-4**, **NIST** (transition timelines), **NSA CNSA 2.0** (RFC 9212 and
+  its successor draft) and the Canadian **ITSP.40.062**, side by side in one
+  table. Takes the size of the RSA host key and of the smallest prime of the DH
+  group exchange into account. Information only, it never changes the result.
 - **PDF report** *(with `PDF::API2`)* — target, banner, versions, host key, the
   rated algorithm tables and the security notes.
 - **Rating list** — the complete ratings table, grouped by category, on its own
@@ -744,7 +755,8 @@ nothing is stored.)*
   Microsoft / Apple) and your **enterprise** roots from `customer-trusted-ca.d`.
   Each public root shows which stores carry it (per-store badges), its status
   (Trusted / Expired / a browser distrust such as *Chrome SCTNotAfter*, with
-  distrusted roots behind a toggle), key, expiry and SHA-256. Filter box; click a
+  distrusted roots behind a toggle), key, expiry and SHA-256. The filter searches
+  name, organization and SHA-256 and names matches among the hidden roots; click a
   row for the full decode; per-cert **PEM download**.
 - **Cached CA Viewer** — a read-only browse of the harvested intermediates and roots
   used to complete chains: role (Root / Intermediate), issuer, key, expiry, SHA-256,

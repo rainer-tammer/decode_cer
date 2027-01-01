@@ -24,6 +24,24 @@ main::load_decls('sub _norm_tool');
 is( main::_norm_tool('glossary'), 'glossary', '?tool=glossary is a known tool' );
 is( main::_norm_tool('bogus'),    '',          'an unknown ?tool= is rejected' );
 
+#--- the page and the "Glossary" chapter of README.md have the same terms, in the same order, sorted ----
+{
+    main::load_decls('sub _glossary_entries');
+    my @page = map { $_->[0] =~ s/<[^>]+>//gr } main::_glossary_entries();
+    open my $fh, '<:raw', "$FindBin::Bin/../README.md" or die "README.md: $!";
+    my $md = do { local $/; <$fh> };
+    my ($g) = $md =~ /^## Glossary\n(.*?)^## /ms;
+    my @readme = map { tr/`//dr } $g =~ /^- \*\*(.+?)\*\*/mg;
+    is_deeply( \@readme, \@page, 'README.md has the same terms in the same order' );
+    my ( $cur, @bad ) = ('');
+    for my $l ( split /\n/, $g ) { if ( $l =~ /^### (\w)/ ) { $cur = $1 } elsif ( $l =~ /^- \*\*(\w)/ ) { push @bad, $l if uc $1 ne $cur } }
+    is_deeply( \@bad, [], '... each under its letter' );
+    my @key = map { lc( ( /([A-Za-z])/ )[0] ) } @page;
+    is_deeply( [ grep { $key[$_] lt $key[ $_ - 1 ] } 1 .. $#key ], [], '... and the letters in order' );
+    my %seen;
+    is_deeply( [ grep { $seen{$_}++ } @page ], [], '... no term twice' );
+}
+
 #--- render: grouped by letter, every entry present --------------------------
 main::load_decls( 'sub _glossary_entries', 'sub _form_glossary' );
 my @entries = main::_glossary_entries();

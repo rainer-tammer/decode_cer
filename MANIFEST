@@ -98,6 +98,8 @@ reference-material/CSA_Immediate_Actions_Push_Toward_PQC.pdf
 reference-material/CSI_CNSA_2.0__FAQ_v2.2.pdf
 reference-material/NCSC-PQC-timeline.pdf
 reference-material/NIST.SP.800-52r2.pdf
+reference-material/README
+reference-material/README.html
 reference-material/README.md
 reference-material/Using-TLS-to-protect-data_0.pdf
 reference-material/crypto-status.json
@@ -266,6 +268,7 @@ t/150-walk-limit.t
 t/151-quantum-safe.t
 t/152-government-ratings.t
 t/153-nist-catalog.t
+t/154-ssh-government-ratings.t
 t/jks-fixtures.pl
 t/data/jks/openjdk21.fix
 t/data/decode/ca-trusted.pem

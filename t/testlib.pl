@@ -308,7 +308,7 @@ sub limit_decls
 #   main::load_decls( main::pdf_decls() );
 sub pdf_decls
 {
-    return map { "sub $_" } qw( _pdf_kit _pdf_chars _pdf_text _pdf_state _html_plain );
+    return map { "sub $_" } qw( _pdf_kit _pdf_chars _pdf_text _pdf_state _html_plain _pdf_gov _gov_words _gov_matrix );
 }
 
 # What the routines that start OpenSSL need since they have a time

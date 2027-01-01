@@ -9,6 +9,8 @@
 #     the same status as the catalog,
 #   - certificate keys, the hash of certificate signatures and the suites with
 #     HMAC-SHA-1,
+#   - the algorithms of SSH: the catalog has no SSH names, each name is assigned to
+#     its record here,
 #   - the dates _nist_key_status shows for a key,
 #   - a hybrid with ML-KEM stays possible, and X25519 is still not in the catalog.
 #
@@ -32,9 +34,9 @@ my %rec = map { $_->{id} => $_ } @{ $cat->{records} };
 diag("NIST catalog $cat->{dataset}{version} from $file") if $ENV{NIST_CATALOG};
 
 my $src = main::tool_src();
-our ( @GOV_AGENCY, $GOV_RULES, %GOV_PARSED, $GOV_ASOF );
+our ( @GOV_AGENCY, @GOV_SSH_AGENCY, $GOV_RULES, $GOV_SSH_RULES, %GOV_PARSED, $GOV_ASOF );
 {
-    my ($t) = $src =~ /^(\$GOV_ASOF = .*?^GOV\n)/ms or die 'the rule table was not found';
+    my ($t) = $src =~ /^(\$GOV_ASOF = .*?^GOVSSH\n)/ms or die 'the rule tables were not found';
     $t =~ s/^our //mg;
     eval "$t; 1" or die $@;                          ## no critic
 }
@@ -133,6 +135,43 @@ for my $h ( [ 'SHA-1', 'sha-1' ], [ 'SHA-224', 'sha-224' ], [ 'SHA-256', 'sha-25
 is( $ours->( 'suite', 'ECDHE-RSA-AES128-SHA' ), join( ' ', map { $level{ $status->( 'hmac', 'mac-generate', { hash => 'SHA-1', key_strength => 128 }, $_ ) } // '?' } @years ),
     'a suite with HMAC-SHA-1: as in the catalog' );
 is( $status->( 'tdea', 'encrypt', {}, 2027 ) . ' ' . $ours->( 'suite', 'ECDHE-RSA-DES-CBC3-SHA' ), 'disallowed' . ' bad' x @years, '3DES: disallowed in both' );
+
+#--- 2b. SSH: name => record, use, parameters, hashes used for signing or for the exchange ------------------
+{
+    my ($ssh) = grep { $_->{id} eq 'nist' } @GOV_SSH_AGENCY;
+    my $our = sub { my ( $kind, $v ) = @_; return join ' ', map { ( _gov_rate( $ssh, $kind, $v, $_ ) )[0] } @years };
+    my %dh = map { $_->[0] => { p_bits => $_->[1], domain_parameters => 'safe-prime' } } [ 1, 1024 ], [ 14, 2048 ], [ 15, 3072 ], [ 16, 4096 ], [ 17, 6144 ], [ 18, 8192 ];
+    for my $c (
+        [ 'skex', 'ecdh-sha2-nistp256', 'ecdh', 'ke-initiate', { curve => 'P-256' } ], [ 'skex', 'ecdh-sha2-nistp384', 'ecdh', 'ke-initiate', { curve => 'P-384' } ], [ 'skex', 'ecdh-sha2-nistp521', 'ecdh', 'ke-initiate', { curve => 'P-521' } ],
+        ( map { [ 'skex', "diffie-hellman-group$_->[0]-$_->[1]", 'ffdh', 'ke-initiate', $dh{ $_->[0] } ] } [ 1, 'sha1' ], [ 14, 'sha256' ], [ 15, 'sha512' ], [ 16, 'sha512' ], [ 17, 'sha512' ], [ 18, 'sha512' ] ),
+        ( map { [ 'skex', $_, 'ml-kem', 'key-establish', {} ] } qw(mlkem768x25519-sha256 mlkem768nistp256-sha256 mlkem1024nistp384-sha384 mlkem1024-sha384) ),
+        [ 'skex', 'curve25519-sha256', 'ecc-ka-nonconforming', 'ke-initiate', {} ], [ 'skex', 'curve448-sha512', 'ecc-ka-nonconforming', 'ke-initiate', {} ],
+        [ 'skex', 'diffie-hellman-group-exchange-sha256 (4096 bits)', 'ffc-ka-nonconforming', 'ke-initiate', {} ],
+        [ 'skey', 'ecdsa-sha2-nistp256', 'ecdsa', 'sign', { curve => 'P-256' }, ['sha-256'] ], [ 'skey', 'ecdsa-sha2-nistp384', 'ecdsa', 'sign', { curve => 'P-384' }, ['sha-384'] ], [ 'skey', 'ecdsa-sha2-nistp521', 'ecdsa', 'sign', { curve => 'P-521' }, ['sha-512'] ],
+        [ 'skey', 'ssh-ed25519', 'eddsa', 'sign', { curve => 'edwards25519' } ], [ 'skey', 'ssh-ed448', 'eddsa', 'sign', { curve => 'edwards448' } ],
+        [ 'skey', 'rsa-sha2-256 (2048 bits)', 'rsassa-pkcs1-v1_5', 'sign', { modulus_bits => 2048 }, ['sha-256'] ], [ 'skey', 'rsa-sha2-512 (4096 bits)', 'rsassa-pkcs1-v1_5', 'sign', { modulus_bits => 4096 }, ['sha-512'] ],
+        [ 'skey', 'rsa-sha2-512 (1024 bits)', 'rsassa-pkcs1-v1_5', 'sign', { modulus_bits => 1024 }, ['sha-512'] ], [ 'skey', 'ssh-rsa (4096 bits)', 'rsassa-pkcs1-v1_5', 'sign', { modulus_bits => 4096 }, ['sha-1'] ],
+        [ 'skey', 'ssh-dss', 'dsa', 'sign', {}, ['sha-1'] ], ( map { [ 'skey', "ssh-mldsa-$_", 'ml-dsa', 'sign', { parameter_set => "ML-DSA-$_" } ] } 44, 65, 87 ),
+      )
+    {
+        my ( $kind, $name, @a ) = @$c;
+        is( $our->( $kind, $name ), $nists->( @a, @a < 4 ? [] : () ), "SSH, $name: as in the catalog" );
+    }
+    # encryption and MAC: acceptable is "ok" here, nothing in them is about quantum computers
+    for my $c ( [ 'senc', 'aes256-ctr', 'ctr', 'encrypt', { block_cipher => 'AES' } ], [ 'senc', 'aes128-cbc', 'cbc', 'encrypt', { block_cipher => 'AES' } ], [ 'senc', 'aes256-gcm@openssh.com', 'gcm', 'encrypt', {} ],
+        [ 'senc', '3des-cbc', 'cbc', 'encrypt', { block_cipher => 'TDEA' } ], [ 'senc', '3des-ctr', 'ctr', 'encrypt', { block_cipher => 'TDEA' } ],
+        [ 'smac', 'hmac-sha2-256', 'hmac', 'mac-generate', { hash => 'SHA-256', key_strength => 256 } ], [ 'smac', 'hmac-sha2-512-etm@openssh.com', 'hmac', 'mac-generate', { hash => 'SHA-512', key_strength => 256 } ],
+        [ 'smac', 'hmac-sha1', 'hmac', 'mac-generate', { hash => 'SHA-1', key_strength => 160 } ] )
+    {
+        my ( $kind, $name, $id, $use, $p ) = @$c;
+        is( $our->( $kind, $name ), join( ' ', map { $level{ $status->( $id, $use, $p, $_ ) } // '?' } @years ), "SSH, $name: as in the catalog" );
+    }
+    # SHA-1 in the key exchange is no signature
+    is( $our->( 'skex', 'diffie-hellman-group14-sha1' ), join( ' ', map { $level{ $status->( 'sha-1', 'apply', {}, $_ ) } // '?' } @years ), 'SSH, diffie-hellman-group14-sha1: as SHA-1 in the catalog' );
+    unlike( $json, qr/ChaCha|UMAC|sntrup/i, 'the catalog still names neither ChaCha20 nor UMAC nor sntrup' );
+    is( $our->( $_->[0], $_->[1] ), join( ' ', ('bad') x @years ), "... so $_->[1] is not approved" ) for [ 'senc', 'chacha20-poly1305@openssh.com' ], [ 'smac', 'umac-128-etm@openssh.com' ], [ 'skex', 'sntrup761x25519-sha512@openssh.com' ];
+    unlike( $json, qr/\bSSH\b/, 'the catalog still has no SSH names of its own' );
+}
 
 #--- 3. the dates shown for a key --------------------------------------------------------------------
 for my $k ( [ 'rsa', 2048, '', 'rsassa-pss', { modulus_bits => 2048 } ], [ 'ec', 256, 'P-256', 'ecdsa', { curve => 'P-256' } ], [ 'ec', 384, 'P-384', 'ecdsa', { curve => 'P-384' } ],

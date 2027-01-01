@@ -26,7 +26,7 @@ main::load_decls(
     'sub _ssh_gs', 'sub _ssh_hx', 'sub _ssh_gu32', 'sub _ssh_gu64', 'sub _ssh_str',
     'sub _ssh_fp', 'sub _ssh_keybits', 'sub _ssh_pub_info',
     'sub _nist_key_status', 'sub _ssh_key_rating', 'sub _ssh_rate_from_meta', 'sub _ssh_ssh2cx',
-    'sub _ssh_audit_db', 'sub _ssh_audit_db_path',
+    'sub _ssh_audit_db', 'sub _ssh_audit_db_path', 'sub _ssh_curve256', 'sub _ssh_rating',
     'sub _ssh_cert_base', 'sub _ssh_cert_pairs', 'sub _tier_class',
     'sub _ssh_cert_known_crit', 'sub _ssh_cert_known_ext', 'sub _sshcert_opt_row',
     'sub _ssh_cert_pubparams', 'sub _ssh_cert_decode', 'sub _ssh_cert_verify',

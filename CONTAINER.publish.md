@@ -127,7 +127,7 @@ tag/digest).
 # 1. (Recommended) verify the image signature before pulling it into service.
 #    See §7 for the identity/issuer to pin.
 cosign verify \
-  --certificate-identity-regexp '^https://github.com/rainer-tammer/decode_cer/\.github/workflows/publish\.ya?ml@refs/tags/v.*$' \
+  --certificate-identity-regexp '^https://github.com/rainer-tammer/decode_cer/\.github/workflows/publish\.ya?ml@refs/tags/[0-9.]+$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   ghcr.io/rainer-tammer/decode_cer:1.4.12.1
 
@@ -175,18 +175,18 @@ make container_push REGISTRY=ghcr.io/rainer-tammer   # tag + push :X.Y.Z :X.Y :l
 ```
 
 **CI (the normal path):** push the release tag and let GitHub Actions do it (§6).
-This matches the existing release flow (`prepare_release.md` → tag `vX.Y.Z`).
+This matches the existing release flow (`prepare_release.md` → tag `X.Y.Z` or `X.Y.Z.L`, without a `v`).
 
 ## 6. GitHub Actions workflow (`.github/workflows/publish.yml`)
 
-Triggers on the `v*` release tag. Builds amd64, runs the test suite, pushes the three
+Triggers on the release tag, the bare version number. Builds amd64, runs the test suite, pushes the three
 tags, generates an SBOM, and signs — all keyless via the workflow's OIDC identity.
 
 ```yaml
 name: publish-image
 on:
   push:
-    tags: ['v*']
+    tags: ['[0-9]+.[0-9]+.[0-9]+', '[0-9]+.[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
@@ -203,7 +203,7 @@ jobs:
 
       - name: Derive version
         id: v
-        run: echo "ver=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: echo "ver=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Build image (amd64)
         run: |
@@ -225,7 +225,7 @@ jobs:
       - name: Push tags
         id: push
         run: |
-          V=${{ steps.v.outputs.ver }}; MINOR=${V%.*}
+          V=${{ steps.v.outputs.ver }}; MINOR=$(echo "$V" | cut -d. -f1,2)   # 1.4, also for 1.4.12.1
           podman tag  "$IMAGE:$V" "$IMAGE:$MINOR"
           podman tag  "$IMAGE:$V" "$IMAGE:latest"
           podman push "$IMAGE:$V"
@@ -265,7 +265,7 @@ Notes:
 
 **Signing** happens in CI with no long-lived key: cosign gets a short-lived
 certificate from Sigstore bound to the workflow's OIDC identity
-(`https://github.com/rainer-tammer/decode_cer/.github/workflows/publish.yml@refs/tags/vX.Y.Z`),
+(`https://github.com/rainer-tammer/decode_cer/.github/workflows/publish.yml@refs/tags/X.Y.Z`),
 and the signature + certificate go to the Rekor transparency log and the registry.
 
 **Operators verify** with the identity + issuer (see the command in §4). Publish that

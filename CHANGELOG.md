@@ -11,7 +11,7 @@ is stamped into the rendered documentation.
 ## [1.4.12.1] - 2027-01-01
 
 Quantum-safe algorithms (ML-DSA, SLH-DSA, ML-KEM), government ratings for the
-online check, OpenSSL 4.
+online check and the SSH cipher test, OpenSSL 4.
 
 ### Fixed
 
@@ -32,23 +32,44 @@ online check, OpenSSL 4.
   fast the server was, and "Handshake + fetch" showed this time. The protocol
   and cipher test makes dozens of them: 1 second instead of 8 in a local
   network.
+- **Trust Store Viewer and Cached CA Viewer, filter:** a word like "aaa" no
+  longer matches a SHA-256 value that happens to contain these letters. The
+  organization and a fingerprint with colons are found now, and matches among
+  the hidden distrusted roots are named.
+- **Container:** a page that took longer than 60 seconds ended in the middle,
+  because the web server gave up before the tool did.
+- **SSH cipher test:** no host key was shown for a server that offers only the
+  DH groups 15 to 18 or the DH group exchange. A server that sent no list of
+  algorithms, and every server without the ratings table, read "good"; it is
+  "not rated" now.
 
 ### Added
 
-- **Government ratings** in the online check: BSI TR-02102-2, NIST, NSA CNSA
-  2.0 and NCSC side by side. An option on the form, for the page and the PDF
-  report. Information only. The documents are in `reference-material/`, those of
-  the BSI as links, the terms in `COPYING.md`.
+- **Government ratings** in the online check (BSI TR-02102-2, NIST, NSA CNSA
+  2.0, NCSC) and in the SSH cipher test (BSI TR-02102-4, NIST, NSA CNSA 2.0,
+  Canadian Cyber Centre), side by side. An option on the form, for the page and
+  the PDF report. Information only. The documents are in `reference-material/`,
+  those of the BSI and of Canada as links, the terms in `COPYING.md`.
 - **ML-DSA, SLH-DSA and ML-KEM** (OpenSSL 3.5 or later): names, sizes and NIST
   status; signatures of certificates, OCSP responses, JWTs (RFC 9964) and
   OpenPGP keys (RFC 9980); private keys, their match and conversion; new
   signing requests.
 - Names for composite ML-DSA (RFC 10073), HSS/LMS and XMSS (RFC 9802) and the
   pre-hash variants.
+- **Glossary:** terms of the quantum-safe algorithms and the agencies, on the
+  page and in the README.
 - **OpenSSL 4** is supported, tested with 4.1.1. It has no SSLv3 any more.
 
 ### Changed
 
+- **SSH cipher test:** the overall assessment stands at the top of the page, as
+  in the PDF report, with the worst rating for each kind of algorithm.
+- **SSH cipher test:** RSA host keys and the DH group exchange are rated by size
+  too. 2048 bits are legacy, as for DH group 14 and in the SSH Key-tools, less
+  is weak. The test may make one more connection for it. ECDSA host keys with
+  P-384 and P-521 are good. Ed25519, Curve25519 and P-256 stay good with the
+  remark "legacy after 2027 (NIST)" and turn legacy in 2028. MACs are "not used"
+  and no longer count when every cipher offered protects the data itself.
 - **Start page in three sections:** decode / convert / generate, live testing,
   reference. Each has its own color, and the pages of its tools have it too.
 

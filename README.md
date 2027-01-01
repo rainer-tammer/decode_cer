@@ -264,8 +264,10 @@ feature in short form.
   *unknown CA*). Pure wire-format parse with CryptX; nothing is uploaded or
   stored. See the *SSH Cert-tools* section.
 - **Check a live server**, opt-in: the chain a TLS server really serves, with
-  an optional scan of its protocols and cipher suites. See
-  [Check a live server](#check-a-live-server).
+  an optional scan of its protocols and cipher suites and, as another option, the
+  recommendations of the BSI, NIST, the NSA and the NCSC side by side. See
+  [Check a live server](#check-a-live-server) and
+  [Government ratings](#government-ratings-online-check).
 - **SSH cipher test** (server audit; `SSH_AUDIT_ENABLE`, **off by default**, HTTPS
   only). Connects to an SSH server and rates the algorithms it offers &ndash;
   host-key, key-exchange, cipher and MAC for **SSHv2**, cipher set for **SSHv1**
@@ -291,6 +293,8 @@ feature in short form.
     footnote, and a **View rating list** button shows the whole table. Regenerate
     it with `tools/gen_ssh_audit_db.pl` (downloads ssh-audit's `ssh2_kexdb.py`,
     proxy- and config-aware). Full details in the *SSH cipher test* section below.
+  - **Government ratings**, an option on the form: the recommendations of the BSI, NIST,
+    the NSA and the Canadian Cyber Centre side by side.
 - **Trust Store Viewer** and **Cached CA Viewer**: read-only lists of the trust
   anchors and of the cached CA certificates; **Reference data** shows what the
   refresh scripts have downloaded and how old it is. See
@@ -354,7 +358,8 @@ The tiles, in the order they appear:
   options and extensions, the signing CA, a security rating and signature
   verification (HTTPS only). See *SSH Cert-tools*.
 - **Check a live server** — connect to a `host:port` and inspect the live TLS
-  chain, cipher and key exchange. See *Cipher-suite rating (online check)*.
+  chain, cipher and key exchange. See *Cipher-suite rating (online check)* and
+  *Government ratings (online check)*.
 - **SSH cipher test** — connect to an SSH server and rate the host-key,
   key-exchange, cipher and MAC algorithms it offers, for SSHv2 and SSHv1 (HTTPS
   only). See *SSH cipher test (server audit)*.
@@ -1540,6 +1545,7 @@ more is shown as *not checked* rather than left out.
 **Check a live server** can compare what the server offers with the recommendations of
 four agencies. Tick **Government ratings** on the form: the result page and the PDF report
 then have them. Without the option neither has them, and no connection is made for them.
+The [SSH cipher test](#ssh-cipher-test-server-audit) has the same option.
 
 The ratings need one connection for each protocol version, cipher suite and key-exchange
 group the server accepts, one after the other, because a server tells only the one it chose.
@@ -1591,7 +1597,7 @@ Encrypt-then-MAC, which the BSI and NIST ask for with CBC suites: such a suite g
 
 The rules are one table in `decode_cer.mpl` (`$GOV_RULES`), with the day they were last
 compared with the documents; the page shows that day.
-The documents are in `reference-material/`, with the machine-readable catalog of the NIST
+The documents are in `reference-material/` of the package, with the machine-readable catalog of the NIST
 dates. Those of the BSI are only linked there, because it has to agree first.
 
 ---
@@ -1604,9 +1610,18 @@ only**) connects to an SSH server and rates the algorithms it offers — host-ke
 key-exchange, cipher and MAC for SSHv2, or the cipher set for SSHv1 — as **good /
 legacy / weak**. It is an ssh-audit-style standard audit in pure Perl, with no
 runtime dependency on `ssh-audit` or Python. An algorithm the ratings table does
-not know is shown as **unrated** and counted in the result line — it is never
+not know is shown as **unrated** and counted in the assessment — it is never
 presented as good — and the negotiation markers (`ext-info-*`, `kex-strict-*`)
-are shown as such; neither changes the overall verdict. What the server sends is
+are shown as such; neither changes the overall verdict. An RSA host key and the
+DH group exchange are rated by their size as well, as in the SSH Key-tools: below
+3072 bits *legacy*, below 2048 bits *weak*. For the group exchange it is the
+smallest prime the server accepts. ECDSA host keys with P-384 and P-521 are
+*good*, also as in the SSH Key-tools, where ssh-audit says legacy. Ed25519, Curve25519
+and P-256 alone are *good* with the remark "legacy after 2027" and turn *legacy* in 2028,
+when NIST disallows them; the hybrids with these curves are not concerned. MACs are shown
+as **not used** and change nothing when every cipher offered is AES-GCM or
+ChaCha20-Poly1305: these protect the data themselves, and OpenSSH cannot send an
+empty list of MACs. What the server sends is
 held to the protocol limits: identification string 255 bytes, packet 35000 bytes
 (RFC 4253), algorithm names 64 printable characters (RFC 4251).
 
@@ -1614,10 +1629,20 @@ Only the **cleartext** part of the handshake is read: the identification banner
 (`SSH-2.0-…` / `SSH-1.5-…`), the SSHv2 `KEXINIT` (RFC 4253 §7.1) and — to learn
 the SSHv2 **host-key size** — a minimal key exchange driven just far enough for
 the server to send its host key in `KEXDH_REPLY` (like `ssh-keyscan`; no
-signature is verified and the exchange is never completed). For SSHv1 the
+signature is verified and the exchange is never completed). It works with
+Curve25519, the NIST curves, the DH groups 1 and 14 to 18 and the DH group
+exchange; a server that offers only ML-KEM or sntrup shows no host key. A server shows one
+key per connection: when it offers RSA or the group exchange and the first connection did
+not show the size, the test makes one more. For SSHv1 the
 `SMSG_PUBLIC_KEY` packet gives the cipher bitmask and the host-key size. No
 encryption, authentication or login is performed; the tool never sends
 credentials and never gets past algorithm negotiation.
+
+The result starts with the **Overall assessment**, on the page and in the PDF report: the
+worst rating of all algorithms (*good*, *legacy*, *weak*) and below it the worst one for
+host keys, key exchange, ciphers and MACs, with the number of algorithms that have it. It
+reads *not rated* when the server gave no list, or when none of its algorithms is in the
+ratings table.
 
 The result shows a **Supported SSH versions** line with each version's host key —
 e.g. `SSHv2 (3072-bit RSA) and SSHv1 (1024-bit RSA)`. A host that offers **both**
@@ -1656,7 +1681,9 @@ The ratings come from a pipe-delimited table
 (default `/www/certcache/ssh_rating/ssh_audit_db.txt`, admin-owned `0644`; keep it
 out of the web-user-owned `$CA_CACHE`). Tier mapping: any ssh-audit *failure* →
 **weak**; else any *hard warning* → **legacy**; else **good** (post-quantum-only
-"soft" warnings annotate the reason but do not demote). A ready-made table ships
+"soft" warnings annotate the reason but do not demote). Two ratings are our
+own and a refresh keeps them: ECDSA host keys with P-384 and P-521 are *good*, and 256-bit
+curves are *legacy* after 2027. A ready-made table ships
 in the tarball at `data/ssh_audit_db.txt`; build or refresh it with
 `gen_ssh_audit_db.pl` (see *Refreshing the SSH ratings table*). Ratings derived from **ssh-audit** (MIT, ©
 Joe Testa; see `COPYING`).
@@ -1670,10 +1697,44 @@ affected algorithms, names a fix and links a reference (opened in a new tab).
 The notes are advisory: the overall result is still driven by the per-algorithm
 tiers.
 
+**Government ratings.** Tick **Government ratings** on the form to compare what the
+server offers with the recommendations of four agencies, on the page and in the PDF
+report. Words and layout are those of the
+[online check](#government-ratings-online-check), and so is the option: the browser
+remembers it for both tools.
+
+| Agency | Document | What it asks for |
+|---|---|---|
+| BSI (Germany) | TR-02102-4, version 2026-01, and the application notes of December 2026 | NIST curves, DH groups 15 and 16, group exchange from 3000 bits, all to the end of 2031; ECDSA host keys; AES-GCM and AES-CTR; HMAC-SHA-256 and -512 |
+| NIST (USA) | [transition timelines](https://csrc.nist.gov/projects/crypto-transitions/timelines) of 2026-12-30 | ML-KEM, alone or as a hybrid; P-256 and Ed25519 to the end of 2027, RSA, P-384 and the DH groups 14 to 18 to the end of 2032 (planned); AES only |
+| NSA (USA) | RFC 9212 for CNSA 1.0, draft-becker-cnsa2-ssh-profile-08 for CNSA 2.0 (for national security systems only) | ML-KEM-1024 without a hybrid, ML-DSA-87, AES-256-GCM; CNSA 1.0 as an interim step to the end of 2031 |
+| Cyber Centre (Canada) | [ITSP.40.062](https://www.cyber.gc.ca/en/guidance/guidance-securely-configuring-network-protocols-itsp40062), version 3, section 5 | NIST curves, ECDSA and EdDSA host keys, AES-GCM recommended; DH groups 15 to 18, RSA, AES-CTR and HMAC-SHA-2 sufficient; no CBC |
+
+To read a result:
+
+- **Not listed is common here and no fault.** The BSI names neither RSA nor Ed25519 host
+  keys, nor Curve25519, ChaCha20 or the `-etm` MACs of OpenSSH. It does not reject them either.
+  An RSA key below 3000 bits fails all the same: the guideline sets a security level of 120 bits.
+- **Most servers in their default configuration fail NIST and the NSA**, because OpenSSH
+  offers ChaCha20-Poly1305, UMAC and Curve25519.
+- **The hybrid `mlkem768x25519-sha256`**, the first choice of OpenSSH since version 10, is
+  quantum-safe for NIST, not listed by the BSI and Canada, and not allowed by the NSA.
+  `mlkem768nistp256-sha256` and `mlkem1024nistp384-sha384` are the ones the BSI has announced.
+- **NIST has no list of algorithms for SSH.** The dates of its transition timelines are
+  applied to the algorithm behind each SSH name.
+- **Sizes count.** The size of an RSA host key and the smallest prime of the DH group
+  exchange (`diffie-hellman-group-exchange-sha256`) decide some ratings.
+- **The MACs are left out** when every cipher of the server protects the data itself (AES-GCM,
+  ChaCha20-Poly1305): they are offered, but never used.
+- It is information and never changes the result of the test.
+
+The rules are in `$GOV_SSH_RULES`, the documents in `reference-material/` of the package. Those of the BSI
+and of Canada are only linked there, because their publishers have to agree first.
+
 **PDF report.** With `PDF::API2` installed the form offers *Generate PDF report*.
 The result page then carries an *Export PDF* button for a formatted report of the
-scan: target, banner, SSH versions, host key, the rated algorithm tables and the
-grouped security notes. It uses the same token download as the certificate
+scan: target, banner, SSH versions, host key, the rated algorithm tables, the
+grouped security notes and, if asked for, the government ratings. It uses the same token download as the certificate
 report, so the file is available for `CONV_BUNDLE_TTL` seconds.
 
 ---
@@ -1687,7 +1748,9 @@ report, so the file is available for `CONV_BUNDLE_TTL` seconds.
   it (per-store badges), its status (**Trusted**, **Expired**, or a browser
   **distrust** such as *Chrome SCTNotAfter*, with the distrusted roots behind a
   *Show distrusted* toggle), key, expiry and SHA-256. A client-side filter box
-  narrows the list; clicking a row shows the **full decode** of that certificate
+  searches name, organization and SHA-256 (whole bytes: with colons, or six and more
+  hex digits without them); a match among the hidden roots is named beside the count
+  (*1 distrusted hidden*). Clicking a row shows the **full decode** of that certificate
   (the same renderer as the Decode tool), and every row and the detail offer a
   **PEM download** (`?vpem=<sha256>`).
 - **Cached CA Viewer** (shown when the CA cache is enabled). A read-only browse
@@ -2876,7 +2939,7 @@ and identifiers, and says what it could not check.
 | Area | Supported | Not supported |
 |---|---|---|
 | TLS server check | the negotiated group, hybrids and ML-KEM alone included; the groups the server accepts and their rating (*[Government ratings](#government-ratings-online-check)*); ML-DSA certificates and handshake signatures | |
-| SSH server check | the hybrids `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384` and `sntrup761x25519-sha512`, and ML-DSA host keys, each with a rating | |
+| SSH server check | the hybrids `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384` and `sntrup761x25519-sha512`, and ML-DSA host keys, each with a rating and with the [view of four agencies](#ssh-cipher-test-server-audit) | the host key of a server that offers only ML-KEM or sntrup |
 | Certificates | name, size and security category of the key, the NIST status, the signature check with ML-DSA and SLH-DSA in the chain, the trust stores and the path check | composite signatures (RFC 10073), HSS/LMS and XMSS (RFC 9802), HashML-DSA and HashSLH-DSA: shown by name, not checked |
 | Certificate requests | decoding; new requests with ML-DSA or SLH-DSA | |
 | CRL and OCSP | the signature of a CRL and of an OCSP response | |
@@ -5065,7 +5128,7 @@ as an open relay. If you had automation that POSTed straight to the send step, i
 must now go through the preview to obtain a token.
 
 **Other new optional knobs (safe defaults, no action needed):** a per-request
-outbound wall-clock budget `REQ_BUDGET` (60 s), and AIA caps `AIA_MAX_URLS` (3)
+outbound wall-clock budget `REQ_BUDGET` (60 s, since 1.4.0 90 s), and AIA caps `AIA_MAX_URLS` (3)
 and `AIA_MAX_FETCHES` (10). The CRL, OCSP and AIA fetches now also require a
 same-origin POST, like the online check already did.
 
@@ -5444,6 +5507,9 @@ and web-security terms that help place them in context. Grouped alphabetically.
 
 - **ACME** — Automatic Certificate Management Environment. The protocol (RFC 8555)
   that automates certificate issuance and renewal, popularised by Let's Encrypt.
+- **AEAD** — Authenticated Encryption with Associated Data. A cipher that
+  encrypts the data and protects it against changes in one step (AES-GCM,
+  ChaCha20-Poly1305), so no separate MAC is used.
 - **AES** — Advanced Encryption Standard. The symmetric block cipher behind most
   TLS and SSH record encryption; seen in suite names as `AES-GCM` (AEAD) or the
   older `AES-CBC` / `AES-CTR` modes.
@@ -5474,6 +5540,10 @@ and web-security terms that help place them in context. Grouped alphabetically.
   anyone until it expires.
 - **BER** — Basic Encoding Rules. The looser superset of DER; the CMS decoder
   normalises BER input to DER before it parses the message.
+- **BSI TR-02102** — Technical guideline of the German Federal Office for
+  Information Security (BSI) on cryptographic mechanisms and key lengths. Part 2
+  covers TLS, part 4 SSH; both name, for each mechanism, the year up to which it
+  is recommended.
 
 ### C
 
@@ -5496,6 +5566,13 @@ and web-security terms that help place them in context. Grouped alphabetically.
   and enveloped data.
 - **CN** — Common Name. The subject's primary name field (for TLS historically the
   hostname, now carried in the SAN).
+- **CNSA 2.0** — Commercial National Security Algorithm Suite 2.0. The
+  algorithms the NSA requires for US national security systems: ML-KEM-1024,
+  ML-DSA-87, AES-256 and SHA-384 or SHA-512. CNSA 1.0 is the classical suite
+  before it (P-384, RSA with 3072 bits), accepted as an interim step.
+- **Composite** — A key or signature made of a quantum-safe and a classical
+  algorithm that counts as one, such as ML-DSA-65 with ECDSA (RFC 10073). This
+  tool shows its name and does not check it.
 - **CRL** — Certificate Revocation List. A CA-signed, periodically published list
   of revoked certificate serial numbers. Its location is the *CRL distribution
   point* (CRL DP).
@@ -5503,6 +5580,8 @@ and web-security terms that help place them in context. Grouped alphabetically.
   public key and subject, submitted to a CA to obtain a certificate.
 - **CT** — Certificate Transparency. Public append-only logs of issued
   certificates; see SCT.
+- **Cyber Centre** — Canadian Centre for Cyber Security. Its guidance
+  ITSP.40.062 covers TLS, IPsec, SSH and S/MIME.
 
 ### D
 
@@ -5566,6 +5645,9 @@ and web-security terms that help place them in context. Grouped alphabetically.
 - **HSTS** — HTTP Strict Transport Security. A response header (RFC 6797) that
   tells browsers to reach a site over HTTPS only.
 - **HTTPS** — HTTP over TLS.
+- **Hybrid key exchange** — A key exchange that runs a classical and a
+  quantum-safe algorithm side by side and derives the session key from both, for
+  example `X25519MLKEM768`. It holds as long as one of the two does.
 
 ### I
 
@@ -5595,6 +5677,9 @@ and web-security terms that help place them in context. Grouped alphabetically.
 
 - **KDF** — Key Derivation Function. Stretches a passphrase into an encryption key
   to protect a private key on disk (OpenSSH `bcrypt`-pbkdf, PuTTY-v3 `Argon2`).
+- **KEM** — Key Encapsulation Mechanism. One side derives a secret from the
+  public key of the other and sends a ciphertext from which the other recovers
+  the same secret. ML-KEM works this way.
 - **KEX** — Key Exchange. The SSH negotiation that agrees a shared secret (e.g.
   `curve25519-sha256`, ECDH, Diffie–Hellman); the SSH cipher test rates the
   algorithms a server offers.
@@ -5603,6 +5688,12 @@ and web-security terms that help place them in context. Grouped alphabetically.
   collide; compare the full fingerprint to identify a key.
 - **KU** — Key Usage. The low-level operations a key is permitted (e.g.
   `keyCertSign`, `digitalSignature`, `keyEncipherment`).
+
+### L
+
+- **LMS / XMSS** — Stateful hash-based signatures (NIST SP 800-208), used to
+  sign firmware; HSS is LMS on several levels. Each one-time key inside may sign
+  only once, so the signer has to keep count.
 
 ### M
 
@@ -5614,7 +5705,22 @@ and web-security terms that help place them in context. Grouped alphabetically.
   SEIPD version 2 (RFC 9580) uses AEAD instead.
 - **MITM** — Man-in-the-Middle. An attacker who intercepts a connection; trust
   validation exists to detect exactly this.
+- **ML-DSA** — Module-Lattice-Based Digital Signature Algorithm (FIPS 204). A
+  quantum-safe signature in three sizes: ML-DSA-44, ML-DSA-65 and ML-DSA-87.
+- **ML-KEM** — Module-Lattice-Based Key-Encapsulation Mechanism (FIPS 203). The
+  quantum-safe replacement for the key agreement, in three sizes: ML-KEM-512,
+  ML-KEM-768 and ML-KEM-1024. It cannot sign.
 - **mTLS** — Mutual TLS. TLS in which both client and server present certificates.
+
+### N
+
+- **NCSC** — National Cyber Security Centre (United Kingdom). Publishes *Using
+  TLS to protect data* and the timeline of the migration to quantum-safe
+  algorithms.
+- **NIST** — National Institute of Standards and Technology (USA). Publishes the
+  FIPS standards and the SP 800 series; its transition timelines say until when
+  an algorithm may be used.
+- **NSA** — National Security Agency (USA). Publishes the CNSA suites.
 
 ### O
 
@@ -5655,6 +5761,9 @@ and web-security terms that help place them in context. Grouped alphabetically.
 
 - **PPK / PuTTY** — PuTTY Private Key. PuTTY's own private-key file format (versions
   2 and 3); the SSH Key-tools tile reads and writes it alongside OpenSSH keys.
+- **PQC / quantum-safe** — Post-quantum cryptography. Algorithms that a large
+  quantum computer is not expected to break. RSA, ECDSA, ECDH and EdDSA are not
+  among them.
 
 ### R
 
@@ -5682,6 +5791,9 @@ and web-security terms that help place them in context. Grouped alphabetically.
   fingerprints and signatures.
 - **SKI** — Subject Key Identifier. A hash of this certificate's public key; pairs
   with the AKI.
+- **SLH-DSA** — Stateless Hash-Based Digital Signature Algorithm (FIPS 205). A
+  quantum-safe signature that relies on a hash function only; small keys, large
+  signatures.
 - **SNI** — Server Name Indication. The TLS handshake field naming the host, so a
   server can present the right certificate.
 - **SPKI** — Subject Public Key Info. The public-key structure; its fingerprint

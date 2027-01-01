@@ -677,7 +677,7 @@ exec /usr/sbin/httpd -DFOREGROUND</code></pre>
 <pre><code><span class="c"># 1. (Recommended) verify the image signature before pulling it into service.</span>
 <span class="c">#    See §7 for the identity/issuer to pin.</span>
 cosign verify \
-<span class="c">  --certificate-identity-regexp &#x27;^https://github.com/rainer-tammer/decode_cer/\.github/workflows/publish\.ya?ml@refs/tags/v.*$&#x27; \</span>
+<span class="c">  --certificate-identity-regexp &#x27;^https://github.com/rainer-tammer/decode_cer/\.github/workflows/publish\.ya?ml@refs/tags/[0-9.]+$&#x27; \</span>
 <span class="c">  --certificate-oidc-issuer &#x27;https://token.actions.githubusercontent.com&#x27; \</span>
   ghcr.io/rainer-tammer/decode_cer:1.4.12.1
 
@@ -713,17 +713,17 @@ curl -skI https://&lt;host&gt;/cgi-bin/decode_cer.mpl | head -1</code></pre>
 <pre><code>make container                               # build localhost/decode_cer:$VERSION
 make container_push REGISTRY=ghcr.io/rainer-tammer   # tag + push :X.Y.Z :X.Y :latest
 <span class="c"># then sign + attest by digest (see §7, §8)</span></code></pre>
-<p><strong>CI (the normal path):</strong> push the release tag and let GitHub Actions do it (§6). This matches the existing release flow (<code>prepare_release.md</code> → tag <code>vX.Y.Z</code>).</p>
+<p><strong>CI (the normal path):</strong> push the release tag and let GitHub Actions do it (§6). This matches the existing release flow (<code>prepare_release.md</code> → tag <code>X.Y.Z</code> or <code>X.Y.Z.L</code>, without a <code>v</code>).</p>
 </section>
 <section id="6-github-actions-workflow-githubworkflowspublishyml">
 <div class="section-kicker">07</div>
 <h2>6. GitHub Actions workflow (<code>.github/workflows/publish.yml</code>)</h2>
-<p>Triggers on the <code>v*</code> release tag. Builds amd64, runs the test suite, pushes the three tags, generates an SBOM, and signs — all keyless via the workflow&#x27;s OIDC identity.</p>
+<p>Triggers on the release tag, the bare version number. Builds amd64, runs the test suite, pushes the three tags, generates an SBOM, and signs — all keyless via the workflow&#x27;s OIDC identity.</p>
 <span class="file-label">yaml</span>
 <pre><code>name: publish-image
 on:
   push:
-    tags: [&#x27;v*&#x27;]
+    tags: [&#x27;[0-9]+.[0-9]+.[0-9]+&#x27;, &#x27;[0-9]+.[0-9]+.[0-9]+.[0-9]+&#x27;]
 
 permissions:
   contents: read
@@ -740,7 +740,7 @@ jobs:
 
       - name: Derive version
         id: v
-        run: echo &quot;ver=${GITHUB_REF_NAME#v}&quot; &gt;&gt; &quot;$GITHUB_OUTPUT&quot;
+        run: echo &quot;ver=$GITHUB_REF_NAME&quot; &gt;&gt; &quot;$GITHUB_OUTPUT&quot;
 
       - name: Build image (amd64)
         run: |
@@ -762,7 +762,7 @@ jobs:
       - name: Push tags
         id: push
         run: |
-          V=${{ steps.v.outputs.ver }}; MINOR=${V%.*}
+          V=${{ steps.v.outputs.ver }}; MINOR=$(echo &quot;$V&quot; | cut -d. -f1,2)   # 1.4, also for 1.4.12.1
           podman tag  &quot;$IMAGE:$V&quot; &quot;$IMAGE:$MINOR&quot;
           podman tag  &quot;$IMAGE:$V&quot; &quot;$IMAGE:latest&quot;
           podman push &quot;$IMAGE:$V&quot;
@@ -794,7 +794,7 @@ jobs:
 <section id="7-signing--verification-cosign-keyless">
 <div class="section-kicker">08</div>
 <h2>7. Signing &amp; verification (cosign, keyless)</h2>
-<p><strong>Signing</strong> happens in CI with no long-lived key: cosign gets a short-lived certificate from Sigstore bound to the workflow&#x27;s OIDC identity (<code>https://github.com/rainer-tammer/decode_cer/.github/workflows/publish.yml@refs/tags/vX.Y.Z</code>), and the signature + certificate go to the Rekor transparency log and the registry.</p>
+<p><strong>Signing</strong> happens in CI with no long-lived key: cosign gets a short-lived certificate from Sigstore bound to the workflow&#x27;s OIDC identity (<code>https://github.com/rainer-tammer/decode_cer/.github/workflows/publish.yml@refs/tags/X.Y.Z</code>), and the signature + certificate go to the Rekor transparency log and the registry.</p>
 <p><strong>Operators verify</strong> with the identity + issuer (see the command in §4). Publish that exact <code>cosign verify</code> invocation in <code>CONTAINER.install.md</code> so operators can copy it. Pin production to the <strong>digest</strong> the verify step confirmed.</p>
 <p>There is no private key for you to store or rotate — the trust root is &quot;this image was built by <em>this</em> GitHub workflow in <em>this</em> repo.&quot;</p>
 </section>

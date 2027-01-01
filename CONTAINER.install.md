@@ -17,7 +17,8 @@ httpd with TLS, carrying:
 
 - the OpenSSL **3.5.10** CLI with the **legacy provider** (for old PFX/PKCS12),
   installed at `/usr/local/openssl`, separate from the system OpenSSL that httpd
-  and the Perl modules use, the same two-OpenSSL split you run on AIX;
+  uses, the same two-OpenSSL split you run on AIX. The Perl modules are built
+  against it too. It has the quantum-safe algorithms and the hybrid key exchange;
 - all required Perl modules (including `PDF::API2`, so the optional PDF report
   export works in the container);
 - the trust-store downloader (`prime_trust.pl`) on an optional schedule.
@@ -872,6 +873,7 @@ untouched by a rebuild.
 | "could not chown cache" warning | the cache volume is fine; only matters if downloads fail to write |
 | Internal certs not trusted | root PEM present in `customer-trusted-ca.d`, readable, and (SELinux) relabelled; no red banner *Trust store ... is WEB server writable!* on the page (if there is: `chmod 0755` the directory, `chmod 0644` the files) |
 | "Permission denied" in the cache or on `decode_cer.cfg` after a prime run (SELinux host) | a unit from before 1.4.11 with `:Z` on a shared mount; install the current units and restart |
+| A page of the online check ends in the middle, `timeout specified has expired` in `podman logs` | an image before 1.4.12.1 stops a page after 60 s without output; rebuild it. A reverse proxy in front needs a read timeout above `REQ_BUDGET` (90 s) too |
 | Download never runs | `PRIME_SCHEDULE` set? timezone? check `podman logs` for the schedule line |
 | Legacy PFX won't open | confirm `OPENSSL_VER=3` and the 3.5.10 CLI: `podman exec decode_cer /usr/local/openssl/bin/openssl version` |
 | JKS won't open | the page names the reason (wrong store password, not a JKS/JCEKS file). No JRE is needed; a `.p12` belongs in the PKCS#12 tab |

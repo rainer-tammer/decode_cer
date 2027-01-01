@@ -116,10 +116,10 @@ The fonts shipped here are the unmodified upstream IBM Plex web-font builds.
 
 ## Reference documents of the government ratings
 
-The rules of the government ratings (`$GOV_RULES` in `decode_cer.mpl`) were written from the
-documents below. The files are in `reference-material/` with their complete content. They are
-not part of the program and not under its license. No agency has reviewed or endorsed
-decode_cer.
+The rules of the government ratings (`$GOV_RULES` and `$GOV_SSH_RULES` in `decode_cer.mpl`)
+were written from the documents below. The files are in `reference-material/` with their
+complete content. They are not part of the program and not under its license. No agency has
+reviewed or endorsed decode_cer.
 
 ### NIST SP 800-52 Rev. 2
 
@@ -231,3 +231,18 @@ Republished courtesy of the National Institute of Standards and Technology.
   Schlüssellängen, Teil 4: Verwendung von Secure Shell (SSH), version 2026-01
 - **Source:** https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR02102/BSI-TR-02102-4.pdf?__blob=publicationFile&v=10
 - **Terms:** as for part 2 above.
+
+### ITSP.40.062
+
+- **Publisher:** Canadian Centre for Cyber Security, Communications Security Establishment
+  Canada (CSE)
+- **File:** none, the document is not part of this package
+- **Title:** Guidance on securely configuring network protocols (ITSP.40.062), version 3,
+  January 2025
+- **Source:** https://www.cyber.gc.ca/en/guidance/guidance-securely-configuring-network-protocols-itsp40062
+- **Terms:** copyright His Majesty the King in Right of Canada, as represented by the Minister
+  of National Defence, 2025. The
+  [terms](https://www.cse-cst.gc.ca/en/about-apropos/terms-and-conditions) ask for a written
+  permission before it is redistributed commercially and before the symbols of the Government
+  of Canada on it are used. The GPL allows commercial use of this package, so the document is
+  linked and not included.
