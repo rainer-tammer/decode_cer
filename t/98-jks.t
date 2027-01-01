@@ -39,7 +39,7 @@ $JKS_OID_EC    = pack( 'C*', 0x2A,0x86,0x48,0xCE,0x3D,2,1 );
 $JKS_OID_DSA   = pack( 'C*', 0x2A,0x86,0x48,0xCE,0x38,4,1 );
 $JKS_MAC_SALT  = 'Mighty Aphrodite';
 
-main::load_decls( main::jks_decls(), 'sub load_pk', 'sub extract_blocks', 'sub _jks_alias', 'sub make_jks' );
+main::load_decls( main::jks_decls(), main::pq_decls(), 'sub load_pk', 'sub extract_blocks', 'sub _jks_alias', 'sub make_jks' );
 
 # --- embedded fixtures: a matching RSA-2048 key (PKCS#8) + self-signed cert ---
 my $CERT_DER = MIME::Base64::decode_base64( <<'CERT' );

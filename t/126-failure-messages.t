@@ -82,7 +82,8 @@ sub sig_case { my $dgst = shift; $OPENSSL = script( 'sig-openssl', qq{case "\$1"
 # cert_signed_by keeps the reason, and the three places that state a negative ask for it
 like( $src, qr/my \( \$ok, \$why \) = cert_signed_by_openssl\( \$child_der, \$issuer_der, \$tbs, \$sig, \$hash \);\n  \$CERT_SIG_WHY\{\$mk\} = \$why if defined \$why;/,
       'cert_signed_by keeps why a check did not run' );
-like( $src, qr/\$CERT_SIG_WHY\{\$mk\} = 'the signature algorithm ' \. .*? \. ' is not supported';/, '... an unknown signature algorithm is such a reason' );
+like( $src, qr/^sub _sig_verify_raw\b.*?'the signature algorithm ' \. _alg_name\(\$oid\) \. ' is not supported'.*?^\}/ms, '... an unknown signature algorithm is such a reason' );
+like( $src, qr/_sig_verify_raw\( \$dot, _spki_from_cert_der\(\$issuer_der\), \$tbs, \$sig \);\n    \$CERT_SIG_WHY\{\$mk\} = \$why if defined \$why;/, '... and cert_signed_by keeps it' );
 like( $src, qr/my \$why = cert_sig_unchecked\( \$m->\{der\}, \$byidx\{\$pidx\}\{der\} \);\n\s+\$status = defined \$why \? "signature NOT CHECKED: \#\$cur against \#\$pidx \(\$why\)"\n\s+: "signature does NOT verify: \#\$cur is not signed by \#\$pidx";/,
       'chain view: "does NOT verify" only for a signature that was checked, else "NOT CHECKED" with the reason' );
 like( $src, qr/: defined cert_sig_unchecked\( \$subject->\{der\}, \$issuer->\{der\} \) \? 'unknown' : 'no';/, 'OCSP response: an unchecked tie to the CA is "unknown", not "no"' );

@@ -1,8 +1,9 @@
 #
 # t/61-tls-enum.t - the opt-in TLS protocol/cipher enumeration helpers: the
 # relaxed-policy cipher spec, the permissive-OPENSSL_CONF override, and the
-# inventory HTML. The network probes themselves need a live server and are
-# exercised by hand; the pure logic and the HTML are covered here.
+# inventory HTML, and the wait for openssl s_client (with a script in its
+# place). The network probes themselves need a live server and are exercised
+# by hand; the pure logic and the HTML are covered here.
 #
 use strict;
 use warnings;
@@ -27,7 +28,8 @@ use warnings 'redefine', 'once';
 
 our $TLS_ENUM_OPENSSL_CONF = '';
 our ( $OPENSSL, $_TLS_PROTO_FOR, %_TLS_PROTO_COMPILED );
-main::load_decls( 'sub _tls_enum_cipher_spec', 'sub _tls_enum_env',
+sub openssl_cap { return 0 }                  # no quantum-safe groups to add
+main::load_decls( 'sub _tls_pq_groups', 'sub _tls_enum_cipher_spec', 'sub _tls_enum_env',
                   'sub _tls_proto_compiled', 'sub tls_enum_section',
                   'sub _tls_enum_partial_text' );
 
@@ -108,6 +110,44 @@ is( main::tls_enum_section([]),    '', 'empty rows -> empty string' );
     like( $html, qr/enable-ssl3-method/,                'note names the build remedy' );
     unlike( $html, qr/\b(insecure|vulnerable|deprecated|not recommended|letter grade|security (?:grade|rating))\b/i,
             'inventory carries no security rating/grading language' );
+}
+
+#--- openssl_sclient: a fast answer is returned at once, a silent server ends at the timeout --------------
+{
+    my $dir = File::Temp::tempdir( CLEANUP => 1 );
+    my $fake = sub {
+        my ( $name, $body ) = @_;
+        open my $fh, '>', "$dir/$name" or die "$dir/$name: $!";
+        print $fh "#!/bin/sh\n$body\n";
+        close $fh;
+        chmod 0755, "$dir/$name";
+        return "$dir/$name";
+    };
+    our ( $HAVE_OPENSSL, @REQ_TMP ) = (1);
+    no warnings 'redefine', 'once';
+    local *main::conv_tmp_dir       = sub { return $dir };
+    local *main::_openssl_child_env = sub { return {} };
+    main::load_decls('sub openssl_sclient');
+    require Time::HiRes;
+
+    local $OPENSSL = $fake->( 'fast', 'echo "args: $*"; echo problem >&2; exit 3' );
+    my ( $best, @r ) = (99);
+    for ( 1 .. 8 )                             # the best of some runs: the host may be busy
+    {
+        my $t0 = Time::HiRes::time();
+        @r = main::openssl_sclient( [ 's_client', '-connect', '192.0.2.1:443' ], 5 );
+        my $d = Time::HiRes::time() - $t0;
+        $best = $d if $d < $best;
+    }
+    is_deeply( \@r, [ "args: s_client -connect 192.0.2.1:443\n", "problem\n", 3, 0 ], 'openssl_sclient: output, messages and return code' );
+    cmp_ok( $best, '<', 0.19, '... without a fixed pause after a fast handshake' );
+
+    local $OPENSSL = $fake->( 'silent', 'exec sleep 30' );
+    my $t0 = Time::HiRes::time();
+    @r = main::openssl_sclient( ['s_client'], 1 );
+    is( "$r[2] $r[3]", '-1 1', '... a server that does not answer: timed out' );
+    cmp_ok( Time::HiRes::time() - $t0, '<', 15, '... and the process is ended' );
+    is( scalar( () = glob("$dir/cvsc*") ), 0, '... no temp file is left' );
 }
 
 done_testing();

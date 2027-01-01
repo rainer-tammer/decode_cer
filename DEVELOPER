@@ -1,4 +1,4 @@
-decode_cer version 1.4.12
+decode_cer version 1.4.12.1
 
 decode_cer internals (DEVELOPER.md)
 ===================================
@@ -58,6 +58,7 @@ Design constraints that shape everything below:
     t/data/jks/          reference keystores written by Java's keytool, as data
                          (read through t/jks-fixtures.pl; no test starts Java)
     test-cert/           sample files to try the tools with (its own README)
+    reference-material/  documents behind the government ratings, for reading only
     tools/               gen-help-pdf.sh, gen-syntax-diagrams.py (docs);
                          gen_ssh_audit_db.pl (SSH rating table, cron);
                          gen_reference_keystore.pl (a new t/data/jks set)
@@ -426,8 +427,10 @@ silently change existing verdicts).
   Notes: paste + uploads -> PEM blocks; binary DER / PKCS#7 go through openssl
 
   Area: Tool registry + dispatch
-  Entry point(s): _tool_defs, _norm_tool, early-exit guards
-  Notes: _tool_defs is the single list of tiles/tools
+  Entry point(s): _tool_defs, _tool_groups, _tool_group, _norm_tool, early-exit
+		  guards
+  Notes: _tool_defs is the single list of tiles/tools; _tool_groups has the
+	 sections of the start page with their tools
 
   Area: Certificate decode
   Entry point(s): decode_one, cert_fields
@@ -448,7 +451,8 @@ silently change existing verdicts).
 
   Area: Chain build
   Entry point(s): resolve_chain, ca_cache_, find_issuer_, cert_signed_by,
-		  cert_signed_by_openssl, cert_sig_unchecked; issuer fetch:
+		  cert_signed_by_openssl, _sig_verify_raw (EdDSA, ML-DSA,
+		  SLH-DSA), _sig_verify_pss, cert_sig_unchecked; issuer fetch:
 		  aia_fetch_chain, _aia_fetch_one, _aia_note
   Notes: section 6.2; cert_signed_by_openssl returns ( $ok, $why ),
 	 _aia_fetch_one returns ( $why, @certs )
@@ -698,6 +702,26 @@ silently change existing verdicts).
 	 / budget) when its suite list may be incomplete, and a protocol the
 	 time budget no longer covered has status skipped
 
+  Area: Government ratings
+  Entry point(s): _gov_run, gov_rating, _gov_matrix, gov_section, _gov_rules,
+		  _gov_rate, _tls_enum_groups, _tls_group_list, _gov_cert_facts
+  Notes: the rules are one table ($GOV_RULES, agencies in @GOV_AGENCY, day of
+	 the last comparison in $GOV_ASOF); gov_rating is a pure function over
+	 the facts and _gov_matrix turns its result into the table, both used by
+	 the page and by report_pdf; one option of the form (p_govrate) asks for
+	 both; the groups are found by elimination; no verdict reads the result.
+	 See 15.5
+
+  Area: Quantum-safe algorithms
+  Entry point(s): _pq_table / %PQ_ALG, _pq_alg, _pq_oid, _pq_size_text,
+		  _pq_spki, _sig_verify_raw, _pq_key_load, _pkcs8_pq_alg,
+		  _tls_pq_groups, _csr_pq_algs
+  Notes: %PQ_ALG is the one place for names, sizes and OIDs and feeds %ALG_OID,
+	 %SIG_ALG_PARTS and %SPKI_ALG; signatures and keys go through the
+	 openssl binary (openssl_cap('pq'), 3.5 or later), at most
+	 _sig_run_limit() signature checks per request; a key is a
+	 DecodeCer::PqKey, which answers the calls of a CryptX key object
+
   Area: Grouped security notes
   Entry point(s): _issue_notes_section, _tls_issue_defs, _tls_issues,
 		  _tls_leaf_sig_info, _tls_issue_section, _ssh_audit_issue_defs,
@@ -770,9 +794,9 @@ silently change existing verdicts).
 		  _jws_key_fits, _jws_verify, _jwt_render
   Notes: %JWS_ALG maps each alg to family, hash and description; keys become
 	 SPKI DER (_jwk_spki, _pubkey_block_spki, _spki_from_cert_der) and are
-	 checked with CryptX; the HMAC secret is read only over HTTPS; an x5c
-	 chain re-enters decode_one + chain_controls like the JWK tool; no PDF
-	 by design
+	 checked with CryptX, ML-DSA with _sig_verify_raw; the HMAC secret is
+	 read only over HTTPS; an x5c chain re-enters decode_one +
+	 chain_controls like the JWK tool; no PDF by design
 
   Area: OpenPGP keys & signatures
   Entry point(s): pgp_decode_page, pgp_parse_input, pgp_parse_sigs,
@@ -780,11 +804,11 @@ silently change existing verdicts).
 		  _pgp_packets, _pgp_group, _pgp_verify / _pgp_pk_verify,
 		  _pgp_evaluate, _pgp_assessment, _pgp_issues, _pgp_render_key,
 		  pgp_report_pdf
-  Notes: pure Perl + CryptX, no gpg; public keys only (_pgp_group refuses tag 5
-	 / 7); _pgp_evaluate decides which user IDs, subkeys and revocations
-	 count from the verified self-signatures; the security notes reuse
-	 _issue_notes_section; the PDF is served through the shared ?pdf= token
-	 with its own pdf_name
+  Notes: pure Perl + CryptX (ML-DSA and SLH-DSA of RFC 9980, %PGP_PQ: openssl),
+	 no gpg; public keys only (_pgp_group refuses tag 5 / 7); _pgp_evaluate
+	 decides which user IDs, subkeys and revocations count from the verified
+	 self-signatures; the security notes reuse _issue_notes_section; the PDF
+	 is served through the shared ?pdf= token with its own pdf_name
 
   Area: Download
   Entry point(s): handle_download, stream_download, conv_bundle_*, _bundle_pack,
@@ -920,10 +944,10 @@ Output is assembled as HTML strings, not through a template engine.
   string that esc will later process, keep it plain text.
 - _render_tiles, _tool_topnav, _result_topnav, _result_header: the tile picker
   and the per-tool navigation. The page-header rule is fixed: an entry form or
-  viewer prints _tool_topnav (the ← Tools link) and its green section, with no
-  <h1>; every result or error page prints _result_header($query, $title), which
-  is the <h1> followed by _result_topnav (New query + ← Tools). The launcher is
-  the only other page with an <h1>.
+  viewer prints _tool_topnav (the ← Tools link) and its .tool-section box, with
+  no <h1>; every result or error page prints _result_header($query, $title),
+  which is the <h1> followed by _result_topnav (New query + ← Tools). The
+  launcher is the only other page with an <h1>.
 - _tool_form_again, _tool_unavailable: the two answers that are not a result. A
   submission that cannot be run (empty, or input that was refused) gets
   _tool_form_again($query, $tool, $level, $html): _tool_topnav, a warn or error
@@ -933,6 +957,13 @@ Output is assembled as HTML strings, not through a template engine.
   query (_result_topnav, page_foot, chain_controls); t/43-tiles.t checks that no
   page adds its own. The order of _tool_defs is the tile order (files, other
   formats, live checks, reference) and is fixed by the same test.
+- Colors of boxes and tiles: page_head sets the class grp-work, grp-live or
+  grp-ref on <body>, from the tool of the page (_current_tool, _tool_group).
+  decode_cer.css has one set of --box- and --tile- variables per class, and
+  .tool-section and .tool-tile use only these. So forms, results and error pages
+  need nothing of their own. The red box for key material (.conv-section) keeps
+  its colors. A new tool is green until its id is in the tools list of another
+  section in _tool_groups.
 - _form_action: every start_form / start_multipart_form passes -action =>
   _form_action(). Without it CGI.pm falls back to self_url when REQUEST_URI is
   unset and writes all posted fields into the form's action URL.
@@ -1318,6 +1349,8 @@ needs into the test's own package:
   error output to /dev/null; a test that sets $SIG{__WARN__} for the whole file
   hands what it does not want to main::pass_warning($m). A test that expects a
   warning catches it with local $SIG{__WARN__}.
+- pq_decls() names the functions behind the quantum-safe algorithms, for a test
+  that loads a function using them; %PQ_ALG = main::_pq_table() fills the table.
 - quiet_run( @command ) runs a helper program like system() in list form and
   keeps its error output off the screen: openssl prints the dots of a key
   generation and lines such as "Certificate request self-signature ok" there.
@@ -1620,7 +1653,9 @@ Online check, TLS & network
 	  rows of server_report_rows
 
   File: 61-tls-enum
-  Covers: opt-in TLS protocol/cipher enumeration (spec, OPENSSL_CONF, HTML)
+  Covers: opt-in TLS protocol/cipher enumeration (spec, OPENSSL_CONF, HTML);
+	  openssl_sclient returns at once after a fast handshake and ends at the
+	  timeout
 
   File: 62-aia
   Covers: AIA parsing (OCSP / caIssuers URLs; a cert or a .p7c bundle); K13:
@@ -1890,8 +1925,10 @@ UI, page structure & tiles
 
   File: 43-tiles
   Covers: landing tiles: id normalisation, ?tool= URL, availability, grid; the
-	  reference-data status incl. the SSH ratings row (age from the #
-	  generated: header, 31-day window, mtime fallback, no tiles alert)
+	  three sections of the start page, the class that colors the pages of a
+	  tool and the stylesheet behind it; the reference-data status incl. the
+	  SSH ratings row (age from the # generated: header, 31-day window,
+	  mtime fallback, no tiles alert)
 
   File: 44-ui
   Covers: 1.0.1 UI refinements (reveal-eye, info-icon, autofill) (source); no
@@ -2186,6 +2223,32 @@ Security hardening & DoS
 	  it, the page comes back promptly; a store that has a root finds its
 	  path in the same input; a plain chain shows nothing of this
 
+  File: 151-quantum-safe
+  Covers: ML-DSA, SLH-DSA, ML-KEM: the table against the list of OpenSSL; good,
+	  changed and foreign signatures, the limit, an OpenSSL without them;
+	  RSASSA-PSS and EdDSA chains; private keys, conversions offered, a new
+	  request; the thumbprints of RFC 9964; CMS recipients that are not RSA;
+	  the OpenPGP keys and signatures published with RFC 9980; the stapling
+	  output of OpenSSL 4. Skips what needs OpenSSL 3.5 with an older one
+
+  File: 152-government-ratings
+  Covers: the rule table: every line read, every agency and kind covered; the
+	  BSI rules against tables 2 to 14 of TR-02102-2, typed in a second time
+	  with their years; the suites of SP 800-52 Rev. 2 and tables I and II
+	  of the NSA advisory with the end of CNSA 1.0; a server that refuses
+	  TLS 1.3; the steps with the years; group names and the search by
+	  elimination (simulated server); four model servers; the matrix, the
+	  section and the PDF; nothing without the option;
+	  check-government-ratings.md is not in the package; the files in
+	  reference-material/ have the SHA-256 their README names
+
+  File: 153-nist-catalog
+  Covers: the NIST rules, year by year, against the catalog of the transition
+	  timelines in reference-material/crypto-status.json: TLS groups and
+	  signature schemes by their IANA names, certificate keys, hashes,
+	  HMAC-SHA-1; the dates of _nist_key_status; X25519 is not in it.
+	  NIST_CATALOG=<file> compares a new edition
+
 Validity, email & end-to-end
 
   File: 22-validity-period
@@ -2323,6 +2386,33 @@ Validity, email & end-to-end
 Declare the global with a default, add the KEY to %CFG_TYPE (type s/i/b), add a
 %CFG_VARMAP entry if the config key and variable name differ, document it in
 decode_cer.cfg.sample, and gate the feature on it.
+
+15.5 A change in a government rating
+------------------------------------
+
+1. Run the prompts of check-government-ratings.md (source repository only: it is
+   not listed in MANIFEST, so make dist leaves it out) and accept the list of
+   differences. For NIST, download the new catalog and run NIST_CATALOG=<file>
+   prove t/153-nist-catalog.t: it names every date that changed. The program
+   itself downloads nothing for the ratings.
+2. Change the lines of $GOV_RULES. The first rule that matches counts; a value
+   without a rule is "not listed". A level with a year holds to the end of that
+   year, then the next step follows, or bad.
+3. Set $GOV_ASOF, and doc, url, dates and need (a version the agency requires)
+   of the agency in @GOV_AGENCY. Replace the document in reference-material/,
+   its SHA-256 in the README there, and its entry in COPYING.md.
+4. Type the new values into t/152-government-ratings.t from the document, not
+   from the rules.
+
+15.6 A new quantum-safe algorithm
+---------------------------------
+
+Add it to _pq_table: name, kind, category, bytes of key and signature, OID. With
+kind sig its signatures are verified by _sig_verify_raw and its private keys
+read by _pq_key_load, if openssl knows it. A composite or a pre-hash variant has
+a name only.
+
+--------------------------------------------------------------------------------
 
 16. Conventions checklist
 =========================

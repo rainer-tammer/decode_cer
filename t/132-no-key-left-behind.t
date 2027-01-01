@@ -189,6 +189,22 @@ SKIP: {
         remember_key( 'the key of the CSR', der_of($k) );
         clean_after('download of the new CSR key');
     }
+    # RSA: genrsa of OpenSSL 3 writes PKCS#8, the page offers the traditional form
+    $p = run( 'POST', [ @f, [ p_csr_keymode => 'new' ], [ p_csr_alg => 'RSA' ], [ p_csr_bits => 2048 ] ] );
+    $t = token($p);
+    SKIP: {
+        skip 'no CSR key panel', 4 unless defined $t;
+        like( $p, qr/value="key_trad"/, 'CSR with a new RSA key: the traditional form is offered' );
+        my $k = run( 'POST', [ [ dl => 'key_trad' ], [ cv_token => $t ], $ALLOW ] );
+        like( $k, qr/\A-----BEGIN RSA PRIVATE KEY-----/, '... and is delivered in this form' );
+        my $k8 = run( 'POST', [ [ dl => 'key_pkcs8' ], [ cv_token => $t ], $ALLOW ] );
+        like( $k8, qr/\A-----BEGIN PRIVATE KEY-----/, '... the PKCS#8 form too' );
+        is( eval { Crypt::PK::RSA->new( \$k )->export_key_der('public') } // 'a', eval { Crypt::PK::RSA->new( \$k8 )->export_key_der('public') } // 'b',
+            '... both are the same key' );
+        remember_key( 'the RSA key of the CSR', der_of($k) );
+        remember_key( 'the RSA key of the CSR, PKCS#8', der_of($k8) );
+        clean_after('download of the new RSA key');
+    }
     $p = run( 'POST', [ @f, [ p_csr_keymode => 'existing' ], [ p_csr_key => slurp('enc.pem') ], [ p_csr_keypass => 'secret12' ] ] );
     like( $p, qr/BEGIN CERTIFICATE REQUEST/, 'CSR with an existing encrypted key, right password: request' );
     clean_after('CSR with an existing key, right password');
@@ -249,7 +265,7 @@ SKIP: {
     like( state_of_disk(), qr/cache\/x\.pem holds bytes of the test key/, 'key bytes in the CA cache are found too' );
     unlink "$d/cache/x.pem";
     is( state_of_disk(), '', 'and without them the directories are in order again' );
-    is( scalar @NEEDLE, 3, 'the two keys the tool made itself (CSR, SSH) were checked for as well as the test key' );
+    is( scalar @NEEDLE, 5, 'the keys the tool made itself (CSR, SSH) were checked for as well as the test key' );
     opendir my $h, "$d/tmp" or die $!;
     my $n = grep { /^cvb_/ } readdir $h;
     cmp_ok( $n, '>=', 5, "the bundles of the pages above are still there ($n), so the check looked at real ones" );

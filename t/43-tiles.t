@@ -1,7 +1,8 @@
 #
 # t/43-tiles.t - the landing-tiles helpers: tool-id normalisation, the ?tool=
 # URL builder, inferring which tool a results page belongs to, the availability
-# gating of _tool_defs, and the tile grid rendered by _render_tiles.
+# gating of _tool_defs, the tile grid rendered by _render_tiles in its three
+# sections, and the class that gives the pages of a tool the color of its section.
 #
 use strict;
 use warnings;
@@ -51,7 +52,7 @@ use warnings 'redefine', 'once';
 
 main::load_decls(
     'sub _norm_tool', 'sub _tool_url', 'sub _current_tool',
-    'sub _tool_defs', 'sub _tile_icon', 'sub _render_tiles', 'sub _conv_ttl_human',
+    'sub _tool_defs', 'sub _tool_groups', 'sub _tool_group', 'sub _tile_icon', 'sub _render_tiles', 'sub _conv_ttl_human',
     'sub _ssh_have', 'sub _pgp_have', 'sub _jwt_have',
     'sub _deploy_env',   # _render_tiles' probe gate uses this for the mode
     'sub _rwprobe_enabled',   # _render_tiles' ?rwprobe=1 gate calls this
@@ -159,6 +160,75 @@ SKIP: {
     is( scalar( () = $out =~ /class="tool-tile"/g ), 8,
         'one tile per available tool (decode + csr + online + cms + cisco + truststore + refdata + glossary here)' );
     unlike( $out, qr/tiles-seznote/, 'no key-cache security notice over plain HTTP' );
+    # the sections, each with its heading, its class and its own tools
+    my %in;
+    while ( $out =~ m{<section class="tile-sec grp-(\w+)" aria-labelledby="sec-\1">\n<h2 id="sec-\1">(.*?)</section>}gs )
+    {
+        my ( $id, $html ) = ( $1, $2 );
+        $in{$id} = join ' ', $html =~ /\?tool=(\w+)/g;
+    }
+    is_deeply( \%in, { work => 'decode csr cms cisco', live => 'online', ref => 'truststore refdata glossary' }, 'three sections with their tools' );
+    is( scalar( () = $out =~ m{</section>}g ), 3, '... each closed' );
+    # a section without an available tool is left out
+    my $o2 = '';
+    open $fh, '>', \$o2 or die; $old = select $fh;
+    _render_tiles( MockQ->new({}), [ grep { $_->{id} ne 'online' } @a ] );
+    select $old; close $fh;
+    unlike( $o2, qr/grp-live|Live testing/, 'no section "Live testing" when no live test is available' );
+}
+
+#--- the color of a page: one class per section, one set of colors per class -----------
+{
+    my $src = main::tool_src();
+    my @ids = $src =~ /^    \{ id => '(\w+)', title => /mg;
+    cmp_ok( scalar @ids, '>=', 17, scalar(@ids) . ' tools in _tool_defs' );
+    my %g; push @{ $g{ _tool_group($_) } }, $_ for @ids;
+    is( join( ' ', @{ $g{live} } ), 'online sshaudit', 'blue: the two live tests, nothing else' );
+    is( join( ' ', @{ $g{ref} } ), 'truststore cachedca refdata glossary', 'gray: the reference tools, nothing else' );
+    is( scalar @{ $g{work} }, @ids - 6, 'green: all the others' );
+    is( _tool_group($_), 'work', 'green for ' . ( defined $_ ? "'$_'" : 'undef' ) ) for '', undef, 'bogus';
+    my %known = map { $_ => 1 } @ids;
+    is_deeply( [ grep { !$known{$_} } map { @{ $_->{tools} } } _tool_groups() ], [], '_tool_groups names no unknown tool' );
+    my ($head) = $src =~ /^(sub page_head\b.*?^\})/ms;
+    like( $head, qr/-class\s*=> 'grp-' \. _tool_group\( _current_tool\(\$query\) \)/, 'page_head sets the class on every page' );
+    is( _tool_group( _current_tool( MockQ->new( $_->[0] ) ) ), $_->[1], "result page: $_->[2] is $_->[1]" )
+        for [ { p_host => 'x' }, 'live', 'online check' ], [ { p_sshaudit => 1 }, 'live', 'SSH cipher test' ], [ { ssh_ratings => 1 }, 'live', 'SSH rating list' ],
+            [ { p_query => 'x' }, 'work', 'decoder' ], [ { p_pfxbtn => 1 }, 'work', 'PKCS#12' ], [ { tool => 'glossary' }, 'ref', 'glossary' ];
+    open my $cf, '<', "$FindBin::Bin/../decode_cer.css" or die $!;
+    my $css = do { local $/; <$cf> };
+    my %set;
+    for my $id ( map { $_->{id} } _tool_groups() )
+    {
+        my ($b) = $css =~ /\.grp-$id\{([^}]*)\}/ or next;
+        $set{$id} = { $b =~ /(--[\w-]+):(#[0-9a-f]{6});/g };
+    }
+    is_deeply( [ map { join ' ', sort keys %{ $set{$_} || {} } } qw(live ref) ], [ ( join ' ', sort keys %{ $set{work} } ) x 2 ], 'decode_cer.css: every section has the same variables' );
+    for my $v (qw(--box-bg --box-head --tile-bar))
+    {
+        my %c = map { $set{$_}{$v} => 1 } keys %set;
+        is( scalar keys %c, 3, "... and three different values of $v" );
+    }
+    my ($box) = $css =~ /^\.tool-section\{([^}]*)\}/m;
+    like( $box, qr/background:var\(--box-bg\)/, '... the box takes its color from there' );
+    unlike( $css, qr/^\.tool-(?:section|tile)[^{]*\{[^}]*#(?:e8faf1|b7e6cd)/m, '... no fixed green is left' );
+    like( $css, qr/^\.tool-section\.conv-section\{background:#fbeeee/m, '... the box for key material stays red' );
+    # relative luminance contrast of the headings (WCAG: 4.5 for text)
+    my $lum = sub { my @c = map { my $x = hex($_) / 255; $x <= 0.03928 ? $x / 12.92 : ( ( $x + 0.055 ) / 1.055 )**2.4 } $_[0] =~ /([0-9a-f]{2})/g; return 0.2126 * $c[0] + 0.7152 * $c[1] + 0.0722 * $c[2] };
+    for my $id ( sort keys %set )
+    {
+        for my $p ( [ '--box-head-ink', '--box-head' ], [ '--tile-head-ink', '--box-head' ], [ '--tile-ink', '--box-bg' ] )
+        {
+            my ( $x, $y ) = sort { $b <=> $a } map { $lum->( $set{$id}{$_} ) } @$p;
+            cmp_ok( ( $x + 0.05 ) / ( $y + 0.05 ), '>=', 4.5, "$id: $p->[0] can be read on $p->[1]" );
+        }
+    }
+}
+
+#--- the Reference data page has a box like the others --------------------------------
+{
+    my ($f) = main::tool_src() =~ /^(sub _form_refdata\b.*?^\})/ms;
+    like( $f, qr/<div class="tool-section">\\n<h2 class="tool-section-title">Reference data/, 'Reference data: the title is in a box' );
+    is( scalar( () = $f =~ /<div class="(?!refdata-file)/g ), scalar( () = $f =~ m{qq\{</div>\\n\}}g ), '... which is closed' );
 }
 
 #--- key-cache security notice (HTTPS only) -----------------------------------

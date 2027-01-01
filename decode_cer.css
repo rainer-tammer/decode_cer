@@ -33,6 +33,21 @@
   --color-warn:#8a6d00; --color-warn-bg:#fff3cd; --color-warn-border:#e0a800;
   --color-ink:#222; --color-heading:#16232e; --color-label:#444; --color-muted:#555; --color-faint:#888; --color-border:#ccc;--color-code-bg:#f4f6f8;
 }
+/* Colors of the boxes and tiles, one set per section of the start page. The set
+   is chosen by a class on <body> (the tool of the page) or on the section:
+   grp-work (green, also the default), grp-live (blue), grp-ref (gray). */
+:root,.grp-work{
+  --box-bg:#e8faf1; --box-line:#cdeede; --box-head:#b7e6cd; --box-head-line:#a9dcc2; --box-head-ink:#16232e;
+  --tile-head-ink:#0f5c33; --tile-ink:#3a4a42; --tile-bar:#3aa56f;
+}
+.grp-live{
+  --box-bg:#ebf5fd; --box-line:#c9e0f3; --box-head:#b9dbf5; --box-head-line:#a3cbea; --box-head-ink:#0f4470;
+  --tile-head-ink:#0f4470; --tile-ink:#36444f; --tile-bar:#2f7fc4;
+}
+.grp-ref{
+  --box-bg:#fafbfc; --box-line:#d3d9df; --box-head:#d5dbe2; --box-head-line:#c5ccd4; --box-head-ink:#333e4a;
+  --tile-head-ink:#333e4a; --tile-ink:#41484f; --tile-bar:#7b8794;
+}
 html{min-height:100%;}
 body{font-family:var(--font-ui);margin:0;background:#f4f5f7;color:var(--color-ink);
      display:flex;flex-direction:column;min-height:100vh;box-sizing:border-box;}
@@ -64,11 +79,11 @@ p.lead{color:var(--color-muted);margin:0 0 1.4em;max-width:52em;}
 .tool-section .form-intro{color:var(--color-muted);margin:0 0 1em;}
 code,.mono{font-family:var(--font-mono);}
 .muted{color:var(--color-faint);font-style:italic;}
-/* section box (green) */
-.tool-section{background:#e8faf1;border:1px solid #cdeede;border-radius:6px;
+/* section box, in the colors of the tool's section */
+.tool-section{background:var(--box-bg);border:1px solid var(--box-line);border-radius:6px;
      padding:0 1.1em 1em;margin:1.2em 0;box-sizing:border-box;}
-.tool-section-title{margin:0 -1.1em 0.8em;font-size:1.15em;background:#b7e6cd;
-     border-bottom:1px solid #a9dcc2;padding:0.45em 1.1em;border-radius:5px 5px 0 0;color:var(--color-heading);}
+.tool-section-title{margin:0 -1.1em 0.8em;font-size:1.15em;background:var(--box-head);
+     border-bottom:1px solid var(--box-head-line);padding:0.45em 1.1em;border-radius:5px 5px 0 0;color:var(--box-head-ink);}
 .tool-section-title .cn{font-family:var(--font-mono);color:var(--color-accent-dark);}
 /* Light-blue sub-section panels, inset inside a green .tool-section (CSR form).
    Slightly smaller than the surrounding green box; keep their own headings. */
@@ -357,7 +372,7 @@ footer.app-footer a:focus-visible,
 /* the conversion panel mirrors the green section treatment, but in a soft red
    to flag that it handles the private key (a slightly "dangerous" function) */
 .tool-section.conv-section{background:#fbeeee;border-color:#e2b6b6;}
-.tool-section.conv-section>.tool-section-title{background:#edc4c4;border-bottom-color:#e0aeae;}
+.tool-section.conv-section>.tool-section-title{background:#edc4c4;border-bottom-color:#e0aeae;color:var(--color-heading);}
 .conv-caution{color:#8a2525;background:#fbe3e3;border:1px solid #eeb9b9;
      border-radius:4px;padding:0.5em 0.75em;font-size:0.9em;margin:0.2em 0 0.8em;}
 /* the same box for a caution that changes no verdict (e.g. a path in the input that no trust store uses) */
@@ -413,13 +428,18 @@ footer.app-footer a:focus-visible,
 
 /* Landing tiles + tool navigation (1.0.1) */
 .tiles-intro{color:var(--color-muted);margin:0 0 1.1rem;}
-.tool-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;}
-.tool-tile{display:flex;flex-direction:column;background:#e8faf1;border:1px solid #cdeede;
+/* one section per kind of tool: a heading with a colored bar, one line, the grid */
+.tile-sec{margin:0 0 1.5rem;}
+.tile-sec>h2{display:flex;align-items:center;gap:0.5em;font-size:1.15em;margin:0 0 0.1em;color:var(--color-heading);}
+.tile-sec>h2::before{content:"";width:0.32em;height:1.15em;border-radius:2px;background:var(--tile-bar);}
+.tile-sec-desc{margin:0 0 0.65em;color:var(--color-muted);font-size:0.92em;}
+.tool-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;}
+.tool-tile{display:flex;flex-direction:column;background:var(--box-bg);border:1px solid var(--box-line);
      border-radius:6px;overflow:hidden;}
-.tool-tile-head{background:#b7e6cd;color:#0f5c33;font-weight:600;font-size:1.05em;
+.tool-tile-head{background:var(--box-head);color:var(--tile-head-ink);font-weight:600;font-size:1.05em;
      padding:0.5em 0.7em;display:flex;align-items:center;gap:8px;}
 .tool-tile-head .tile-ic{width:20px;height:20px;flex:0 0 auto;}
-.tool-tile-body{padding:0.7em 0.75em;color:#3a4a42;font-size:0.9em;line-height:1.5;flex:1;}
+.tool-tile-body{padding:0.7em 0.75em;color:var(--tile-ink);font-size:0.9em;line-height:1.5;flex:1;}
 .tool-tile-foot{padding:0 0.75em 0.8em;}
 /* Security notice below the tile grid: key material is cached encrypted (HTTPS). */
 .tiles-seznote{display:flex;align-items:flex-start;gap:0.8em;margin:1.1em 0 0;
@@ -454,7 +474,7 @@ table.list .fp{font-family:var(--font-mono);font-size:0.82em;color:var(--color-m
 table.list td.dt{white-space:nowrap;}
 table.list .exp-soon{color:var(--color-danger);font-weight:600;}
 .ts-stats{display:flex;flex-wrap:wrap;gap:0.5em;margin:0 0 1em;}
-.ts-stat{background:#fff;border:1px solid #cdeede;border-radius:6px;padding:0.45em 0.75em;font-size:0.86em;}
+.ts-stat{background:#fff;border:1px solid var(--box-line);border-radius:6px;padding:0.45em 0.75em;font-size:0.86em;}
 .ts-stat b{color:var(--color-heading);font-size:1.15em;display:block;line-height:1.1;}
 .ts-stat span{color:var(--color-muted);}
 .ts-stat .sub{color:var(--color-danger);font-weight:600;}
@@ -538,7 +558,7 @@ table.list .exp-soon{color:var(--color-danger);font-weight:600;}
 .struct-sub{margin:0 0 0.9em;color:var(--color-muted);font-size:0.9em;}
 .struct-sub .cn{font-family:var(--font-mono);color:var(--color-accent-dark);}
 .struct-mtc-tag{color:#0f6e66;font-weight:600;}
-.struct-tree{flex:1 1 auto;overflow:auto;background:#fbfdfc;border:1px solid #cdeede;
+.struct-tree{flex:1 1 auto;overflow:auto;background:#fbfdfc;border:1px solid var(--box-line);
      border-radius:6px;padding:0.9em 1.1em;font-family:var(--font-mono);
      font-size:0.84em;line-height:1.55;white-space:pre;}
 .struct-tree .tw{color:#99a0a6;}
@@ -592,6 +612,21 @@ table.list .exp-soon{color:var(--color-danger);font-weight:600;}
 /* cipher-rating summary card */
 .cr-val--bad{color:var(--color-danger);}
 .cr-val--ok{color:var(--color-success);}
+/* government ratings (Check a live server) */
+.gov-scroll{overflow-x:auto;}
+.gov-matrix{border-collapse:collapse;width:100%;min-width:640px;background:#fff;table-layout:fixed;}
+.gov-matrix th,.gov-matrix td{border:1px solid var(--color-border);padding:.45em .6em;text-align:left;vertical-align:top;}
+.gov-matrix th,.gov-matrix thead td{background:#eaecef;color:var(--color-label);font-weight:600;}
+.gov-matrix thead td{width:18%;}
+.gov-matrix thead th span{display:block;font-weight:400;font-size:.85em;}
+.gov-matrix .v-mono{font-family:var(--font-mono);font-size:.82em;overflow-wrap:anywhere;}
+.gov-matrix .gov-plus{font-size:.86em;}
+.gov-overall td{background:#f8fafb;}
+.gov-matrix td.gov-ok{background:#f1faf3;}
+.gov-matrix td.gov-warn{background:#fff8e6;}
+.gov-matrix td.gov-bad{background:#fdf1f0;}
+.gov-detail{margin:.55em 0;background:#fff;border:1px solid var(--color-border);border-radius:5px;}
+.gov-detail>summary{cursor:pointer;padding:.5em .7em;font-weight:600;}
 /* admin file-system probe (?rwprobe=1) */
 .rwprobe{margin-top:2em;padding:1em;border:1px dashed var(--color-danger);border-radius:6px;}
 .rwprobe h2{margin-top:0;color:var(--color-danger);}

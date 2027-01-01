@@ -31,7 +31,7 @@
 # (named after the input with the .md suffix stripped). A LICENSE-style input
 # is rendered verbatim inside a <pre>.
 #
-#   Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [--served-in=DIR]
+#   Usage:  perl render-doc.pl [--version=V.R.M[.L]] [--brand=NAME] [--served-in=DIR]
 #                              [input.md] [output.html]
 #     e.g.  perl render-doc.pl --version=1.0.1 README.md
 #
@@ -120,7 +120,7 @@ sub usage {
     my $msg = shift;
     print STDERR
       "render-doc.pl: $msg\n",
-      "Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [--served-in=DIR]\n",
+      "Usage:  perl render-doc.pl [--version=V.R.M[.L]] [--brand=NAME] [--served-in=DIR]\n",
       "                           [input.md] [output.html]\n",
       "  e.g.  perl render-doc.pl README.md   README.html\n";
     exit 2;
@@ -134,9 +134,9 @@ sub usage {
 sub help {
     print
       "render-doc.pl -- render a Markdown document to HTML and plain text (ASCII).\n\n",
-      "Usage:  perl render-doc.pl [--version=V.R.M] [--brand=NAME] [--served-in=DIR]\n",
+      "Usage:  perl render-doc.pl [--version=V.R.M[.L]] [--brand=NAME] [--served-in=DIR]\n",
       "                           [input.md] [output.html]\n\n",
-      "  --version=V.R.M  version shown in the sidebar pill / hero\n",
+      "  --version=V.R.M[.L]  version shown in the sidebar pill / hero\n",
       "  --brand=NAME     brand in the sidebar, mobile bar and footer (default perlmods)\n",
       "  --served-in=DIR  directory, relative to the Markdown file, in which the HTML\n",
       "                   page is served; a link into it loses that prefix in the page\n",

@@ -22,6 +22,9 @@ use anywhere; the secret halves were discarded when the keys were made.
   v6-curve25519.asc      v6 Ed25519 + X25519 (RFC 9580), no expiry
   v6-curve448.asc        v6 Ed448 + X448, 2-year expiry
   v6-rsa3072.asc         v6 RSA 3072
+  rfc9980-mldsa65.asc    v6 ML-DSA-65+Ed25519 with ML-KEM-768+X25519, and a
+                         detached signature of the text "Testing" (RFC 9980)
+  rfc9980-slhdsa128s.asc the same with SLH-DSA-SHAKE-128s
 
 How they were made: the v4 keys with GnuPG 2.4.4 in batch mode
 (--quick-gen-key / --quick-add-key / --quick-revoke-uid, ivan's key revoked by
@@ -31,3 +34,6 @@ OpenPGP.js 6.4.0 (generateKey, format 'armored'); legacy.asc packet by packet
 with CryptX (the ElGamal subkey's public part from a GnuPG-made key) and then
 checked with "gpg --check-sigs". The expected fingerprints in the test come from
 GnuPG (v4) and OpenPGP.js (v6), not from decode_cer.
+
+The two rfc9980 files are the sample keys and signatures the authors of RFC 9980
+publish with its source (github.com/openpgp-pqc/draft-openpgp-pqc, test-vectors).

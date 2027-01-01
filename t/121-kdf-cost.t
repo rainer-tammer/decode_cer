@@ -193,7 +193,7 @@ SKIP: {
 my $OVER = pem( 'ENCRYPTED PRIVATE KEY', epki( pbkdf2( INT(2_400_000) ) ) );
 SKIP: {
     skip 'CryptX (Crypt::PK::RSA) not installed', 6 unless eval { require Crypt::PK::RSA; require Crypt::PK::ECC; require Crypt::PK::DSA; 1 };
-    main::load_decls( 'sub load_pk' );
+    main::load_decls( 'sub load_pk', main::pq_decls() );
     our $HAVE_PK = 1;
     my $t = Time::HiRes::time();
     my ( $pk, $cls ) = load_pk( $OVER, 'secret' );

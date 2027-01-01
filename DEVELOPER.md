@@ -55,6 +55,7 @@ t/                   test suite (prove); testlib.pl is the harness
 t/data/jks/          reference keystores written by Java's keytool, as data
                      (read through t/jks-fixtures.pl; no test starts Java)
 test-cert/           sample files to try the tools with (its own README)
+reference-material/  documents behind the government ratings, for reading only
 tools/               gen-help-pdf.sh, gen-syntax-diagrams.py (docs);
                      gen_ssh_audit_db.pl (SSH rating table, cron);
                      gen_reference_keystore.pl (a new t/data/jks set)
@@ -443,12 +444,12 @@ cannot silently change existing verdicts).
 | Area | Entry point(s) | Notes |
 |------|----------------|-------|
 | Input normalization | `normalize_blob`, `extract_blocks`, `split_pem` | paste + uploads -> PEM blocks; binary DER / PKCS#7 go through `openssl` |
-| Tool registry + dispatch | `_tool_defs`, `_norm_tool`, early-exit guards | `_tool_defs` is the single list of tiles/tools |
+| Tool registry + dispatch | `_tool_defs`, `_tool_groups`, `_tool_group`, `_norm_tool`, early-exit guards | `_tool_defs` is the single list of tiles/tools; `_tool_groups` has the sections of the start page with their tools |
 | Certificate decode | `decode_one`, `cert_fields` | `decode_one` renders; `cert_fields` is the shared per-certificate model that both the HTML page and the PDF report read; also the x5c target for JWK |
 | CSR decode | `decode_csr` | PKCS#10 |
 | Key decode | `decode_key` | HTTPS only |
 | CRL decode | `decode_crl` | |
-| Chain build | `resolve_chain`, `ca_cache_*`, `find_issuer_*`, `cert_signed_by`, `cert_signed_by_openssl`, `cert_sig_unchecked`; issuer fetch: `aia_fetch_chain`, `_aia_fetch_one`, `_aia_note` | section 6.2; `cert_signed_by_openssl` returns `( $ok, $why )`, `_aia_fetch_one` returns `( $why, @certs )` |
+| Chain build | `resolve_chain`, `ca_cache_*`, `find_issuer_*`, `cert_signed_by`, `cert_signed_by_openssl`, `_sig_verify_raw` (EdDSA, ML-DSA, SLH-DSA), `_sig_verify_pss`, `cert_sig_unchecked`; issuer fetch: `aia_fetch_chain`, `_aia_fetch_one`, `_aia_note` | section 6.2; `cert_signed_by_openssl` returns `( $ok, $why )`, `_aia_fetch_one` returns `( $why, @certs )` |
 | Path validation | `rfc5280_validate` | section 6.3 |
 | Trust stores | `trust_stores`, `trust_store_ders`, `customer_trust_ders`, `_trust_climb`, `verify_trust_store`, `trust_section` | per-store TRUSTED/UNTRUSTED/DISTRUSTED/REJECTED |
 | Validity dates per store | `_cert_date_state`, `chain_validity`, `verify_trust_store` (two walks), `_trust_climb` (`$dated`), `trust_section` (`{validity}`, `{vcert}` per result; `$validity` chain-wide) | the dates are judged on the path of each store, never over the certificates of all paths; a path within its dates is looked for first, and an issuer outside its dates is used only when no other path reaches an anchor; the stores that reached an anchor decide while there is one; a CA certificate of the input outside its dates on no deciding path sets `$REQ_LEAF_VERDICTS{fp}{stale_cert}` (dimension *Supplied chain*). `_cert_date_state` fails closed: a readable date is judged, anything else, a value that is no certificate included, is `dates unreadable` |
@@ -483,6 +484,8 @@ cannot silently change existing verdicts).
 | Key conversion | `conversion_panel`, `key_convert_file`, `key_to_pkcs8`, `chain_to_p7b_der` | downloads gated; conv temp dir |
 | Online check | `online_fetch_chain`, `openssl_sclient`, `_parse_sclient_*`, `server_report_rows`, `_cipher_hs2_state`, `_cipher_name_by_code` | opt-in `$ENABLE_ONLINE_CHECK`; two handshakes: the session facts come from the first, staple and trace from the second, and the second's cipher code is joined to the Cipher row only when `_cipher_hs2_state` says both negotiated the same suite |
 | Cipher rating | `tls_enumerate`, `tls_enum_section`, `_rate_suite`, `_cipher_rating_summary`, `_tls_enum_partial_text` | Mozilla policy JSON (parsed once, memoised); the `_cipher_attrs` suite classifier is memoised by name; each protocol row carries `partial` (`cap` / `budget`) when its suite list may be incomplete, and a protocol the time budget no longer covered has status `skipped` |
+| Government ratings | `_gov_run`, `gov_rating`, `_gov_matrix`, `gov_section`, `_gov_rules`, `_gov_rate`, `_tls_enum_groups`, `_tls_group_list`, `_gov_cert_facts` | the rules are one table (`$GOV_RULES`, agencies in `@GOV_AGENCY`, day of the last comparison in `$GOV_ASOF`); `gov_rating` is a pure function over the facts and `_gov_matrix` turns its result into the table, both used by the page and by `report_pdf`; one option of the form (`p_govrate`) asks for both; the groups are found by elimination; no verdict reads the result. See 15.5 |
+| Quantum-safe algorithms | `_pq_table` / `%PQ_ALG`, `_pq_alg`, `_pq_oid`, `_pq_size_text`, `_pq_spki`, `_sig_verify_raw`, `_pq_key_load`, `_pkcs8_pq_alg`, `_tls_pq_groups`, `_csr_pq_algs` | `%PQ_ALG` is the one place for names, sizes and OIDs and feeds `%ALG_OID`, `%SIG_ALG_PARTS` and `%SPKI_ALG`; signatures and keys go through the `openssl` binary (`openssl_cap('pq')`, 3.5 or later), at most `_sig_run_limit()` signature checks per request; a key is a `DecodeCer::PqKey`, which answers the calls of a CryptX key object |
 | Grouped security notes | `_issue_notes_section`, `_tls_issue_defs`, `_tls_issues`, `_tls_leaf_sig_info`, `_tls_issue_section`, `_ssh_audit_issue_defs`, `_ssh_audit_issues`, `_ssh_audit_issue_section` | one renderer for both tools; the `*_issue_defs` tables hold the reviewed descriptions, the detection is driven by `_cipher_attrs` (TLS) and the rating table (SSH); advisory only |
 | SSH Key-tools | `sshkey_result_page`, `sshkey_decode_page`, `_ssh_load_any`, `_ssh_emit`, `_ssh_decode_meta`, `_ssh_key_rating`; `_ssh_openssh_priv`, `_ssh_openssh_v1_pub`, `_ssh_openssh_v1_decrypt`, `_ssh_openssh_v1_plain`, `_ssh_have_bcrypt` | CryptX only, no `ssh-keygen`; OpenSSH + PuTTY `.ppk` v2/v3; HTTPS only for private keys. `openssh-key-v1` is read and written here, encrypted too (bcrypt + AES-CTR/CBC): `_ssh_openssh_v1_decrypt` returns the private section or the reason, `_ssh_openssh_v1_plain` rebuilds an unencrypted file from it for CryptX, `_ssh_openssh_priv` writes aes256-ctr with `$SSH_BCRYPT_ROUNDS`. `_ssh_have_bcrypt` is true from CryptX 0.088 (`bcrypt_pbkdf`); without it `_ssh_load_any` hands an encrypted file to the key classes as before (the round limit is checked first, the comment stays unread) and `_ssh_emit` falls back to the PEM form with `priv_note = 'old_pem'` |
 | Reference data | `_form_refdata`, `_primed_data_status`, `_primed_data_alerts`, `_ssh_audit_generated` | one row per dataset (`off` / `missing` / `stale` / `ok`); a row with a `stamp` code ref takes its age from the data's own timestamp (SSH ratings: the `# generated:` header) instead of the mtime; only `alert` rows feed the tiles warning box |
@@ -491,8 +494,8 @@ cannot silently change existing verdicts).
 | Identity / purpose | `identity_match`, `_ip_eq`, `_ip_ntop`, `_purpose_verdict` | section 8 |
 | JWK / JWKS | `jwk_decode_page`, `_render_jwk_key`, `_jwk_spki`, `_jwk_matches_cert` | x5c re-enters `decode_one` |
 | Decode box: public keys, parameters, OCSP | `extract_pubkey_blocks` / `decode_pubkey` (`_spki_info`, `_pkcs1_pub_to_spki`), `extract_param_blocks` / `decode_dhparams` / `decode_ecparams` (`%DH_KNOWN_GROUP` keyed on SHA-256 of p), `extract_ocsp_blocks` / `decode_ocsp_resp` (`_ocsp_resp_parse`, `_ocsp_match_cert`, `_ocsp_signer_check`), `_cert_aux_parse` / `_cert_aux_rows`, `_der_kind` | `extract_blocks` turns a TRUSTED CERTIFICATE into a plain CERTIFICATE and keeps its trust settings in the request-scoped `%REQ_CERT_AUX` for `decode_one`; `_der_kind` recognises uploaded binary OCSP / SPKI / PKCS#1 / DH / EC files in Perl before `normalize_blob`'s openssl tries; OCSP signatures reuse `%SIGALG` and `cert_pubkey` |
-| JWT / JWS decoder | `jwt_decode_page`, `_jwt_tokens`, `_jwt_keys`, `_jwt_evaluate`, `_jws_key_fits`, `_jws_verify`, `_jwt_render` | `%JWS_ALG` maps each `alg` to family, hash and description; keys become SPKI DER (`_jwk_spki`, `_pubkey_block_spki`, `_spki_from_cert_der`) and are checked with CryptX; the HMAC secret is read only over HTTPS; an `x5c` chain re-enters `decode_one` + `chain_controls` like the JWK tool; no PDF by design |
-| OpenPGP keys & signatures | `pgp_decode_page`, `pgp_parse_input`, `pgp_parse_sigs`, `_pgp_sig_evaluate`, `_pgp_render_sig`, `_pgp_dearmor`, `_pgp_packets`, `_pgp_group`, `_pgp_verify` / `_pgp_pk_verify`, `_pgp_evaluate`, `_pgp_assessment`, `_pgp_issues`, `_pgp_render_key`, `pgp_report_pdf` | pure Perl + CryptX, no `gpg`; public keys only (`_pgp_group` refuses tag 5 / 7); `_pgp_evaluate` decides which user IDs, subkeys and revocations count from the verified self-signatures; the security notes reuse `_issue_notes_section`; the PDF is served through the shared `?pdf=` token with its own `pdf_name` |
+| JWT / JWS decoder | `jwt_decode_page`, `_jwt_tokens`, `_jwt_keys`, `_jwt_evaluate`, `_jws_key_fits`, `_jws_verify`, `_jwt_render` | `%JWS_ALG` maps each `alg` to family, hash and description; keys become SPKI DER (`_jwk_spki`, `_pubkey_block_spki`, `_spki_from_cert_der`) and are checked with CryptX, ML-DSA with `_sig_verify_raw`; the HMAC secret is read only over HTTPS; an `x5c` chain re-enters `decode_one` + `chain_controls` like the JWK tool; no PDF by design |
+| OpenPGP keys & signatures | `pgp_decode_page`, `pgp_parse_input`, `pgp_parse_sigs`, `_pgp_sig_evaluate`, `_pgp_render_sig`, `_pgp_dearmor`, `_pgp_packets`, `_pgp_group`, `_pgp_verify` / `_pgp_pk_verify`, `_pgp_evaluate`, `_pgp_assessment`, `_pgp_issues`, `_pgp_render_key`, `pgp_report_pdf` | pure Perl + CryptX (ML-DSA and SLH-DSA of RFC 9980, `%PGP_PQ`: `openssl`), no `gpg`; public keys only (`_pgp_group` refuses tag 5 / 7); `_pgp_evaluate` decides which user IDs, subkeys and revocations count from the verified self-signatures; the security notes reuse `_issue_notes_section`; the PDF is served through the shared `?pdf=` token with its own `pdf_name` |
 | Download | `handle_download`, `stream_download`, `conv_bundle_*`, `_bundle_pack`, `_bundle_unpack`, `_bundle_crypt`, `_key_tokens_post_only` | token-bundled file downloads; a bundle is encrypted JSON text (strings marked `b:` / `u:` and Base64-coded), a token for key material is read from a POST only |
 | Discard now | `handle_discard`, `conv_bundle_discard`, `_discard_item`, `_discard_form` | deletes the bundle of a token before its time is up; a row in the download form (`cv_discard`), or a one-button form where the page has a token but no download form; answers with a short page, no script |
 | OpenSSL text for a page | `_openssl_reason` | what OpenSSL wrote to stderr as a short text: the reasons of the error queue, no source file, no path of a temp file, no prompt; used by `openssl_run`, `make_pfx`, `csr_build`, `_csr_newkey`, the PKCS#12 reader and the signature check. `_clean_err` is for Perl module errors |
@@ -577,8 +580,8 @@ Output is assembled as HTML strings, not through a template engine.
   text.
 - **`_render_tiles`, `_tool_topnav`, `_result_topnav`, `_result_header`**: the
   tile picker and the per-tool navigation. The page-header rule is fixed: an
-  entry form or viewer prints `_tool_topnav` (the *← Tools* link) and its green
-  section, with no `<h1>`; every result or error page prints
+  entry form or viewer prints `_tool_topnav` (the *← Tools* link) and its
+  `.tool-section` box, with no `<h1>`; every result or error page prints
   `_result_header($query, $title)`, which is the `<h1>` followed by
   `_result_topnav` (*New query* + *← Tools*). The launcher is the only other
   page with an `<h1>`.
@@ -592,6 +595,13 @@ Output is assembled as HTML strings, not through a template engine.
   `chain_controls`); `t/43-tiles.t` checks that no page adds its own. The
   order of `_tool_defs` is the tile order (files, other formats, live checks,
   reference) and is fixed by the same test.
+- **Colors of boxes and tiles**: `page_head` sets the class `grp-work`, `grp-live`
+  or `grp-ref` on `<body>`, from the tool of the page (`_current_tool`,
+  `_tool_group`). `decode_cer.css` has one set of `--box-*` and `--tile-*`
+  variables per class, and `.tool-section` and `.tool-tile` use only these. So
+  forms, results and error pages need nothing of their own. The red box for key
+  material (`.conv-section`) keeps its colors. A new tool is green until its id
+  is in the `tools` list of another section in `_tool_groups`.
 - **`_form_action`**: every `start_form` / `start_multipart_form` passes
   `-action => _form_action()`. Without it CGI.pm falls back to `self_url` when
   `REQUEST_URI` is unset and writes all posted fields into the form's action URL.
@@ -987,6 +997,8 @@ declarations a test needs into the test's own package:
   tool's error output to `/dev/null`; a test that sets `$SIG{__WARN__}` for
   the whole file hands what it does not want to `main::pass_warning($m)`.
   A test that expects a warning catches it with `local $SIG{__WARN__}`.
+- **`pq_decls()`** names the functions behind the quantum-safe algorithms, for a test
+  that loads a function using them; `%PQ_ALG = main::_pq_table()` fills the table.
 - **`quiet_run( @command )`** runs a helper program like `system()` in list
   form and keeps its error output off the screen: `openssl` prints the dots of
   a key generation and lines such as "Certificate request self-signature ok"
@@ -1131,7 +1143,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `35-sclient-session` | `_sclient_summary()` / `_parse_sclient_session()` (line-anchored, hostile-output cases), `_parse_sclient_staple()`, fail-closed `_staple_verify()` |
 | `36-ssrf-pin` | `_pin_request()` DNS-rebinding SSRF pin for `http`; `_pin_sock_opts()` / `_pinned()` for `https` (address, SNI and certificate name; IPv6 in brackets; nothing left in the socket options afterwards); token RNG fails closed |
 | `40-sclient-trace` | `_parse_sclient_trace()` ClientHello groups + sig algs (first hello); the two handshakes of the live check: cipher code table (`_cipher_table_parse`, `_cipher_name_by_code`), same / differs / unknown (`_cipher_hs2_state`) and the Cipher, Second handshake and Key exchange rows of `server_report_rows` |
-| `61-tls-enum` | opt-in TLS protocol/cipher enumeration (spec, OPENSSL_CONF, HTML) |
+| `61-tls-enum` | opt-in TLS protocol/cipher enumeration (spec, OPENSSL_CONF, HTML); `openssl_sclient` returns at once after a fast handshake and ends at the timeout |
 | `62-aia` | AIA parsing (OCSP / caIssuers URLs; a cert or a `.p7c` bundle); K13: with a stand-in for the fetch, a fetched issuer is stored, completes the chain of the same request and keeps its "fetched via AIA" mark through `order_cert_pairs` to `decode_one`; the request list mirrors the cache directory (not same-origin, cache full, expired: not added) |
 | `65-timing` | revocation / online timing line emitted once |
 | `76-proxy-fallback` | proxy override + CRL/AIA proxy<->direct connection fallback; `_conn_failed` on LWP before and after 6.45 (the overwritten `Client-Warning`), and against the installed LWP with a refused port and a server that answers 500, 302 and 200 |
@@ -1184,7 +1196,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `32-menu` | configurable top-right menu parsing (`@self`, max 5) |
 | `39-dup-banner` | `page_banner` levels + duplicate-certificate detection |
 | `42-about` | About dialog + server run-mode detection |
-| `43-tiles` | landing tiles: id normalisation, `?tool=` URL, availability, grid; the reference-data status incl. the SSH ratings row (age from the `# generated:` header, 31-day window, mtime fallback, no tiles alert) |
+| `43-tiles` | landing tiles: id normalisation, `?tool=` URL, availability, grid; the three sections of the start page, the class that colors the pages of a tool and the stylesheet behind it; the reference-data status incl. the SSH ratings row (age from the `# generated:` header, 31-day window, mtime fallback, no tiles alert) |
 | `44-ui` | 1.0.1 UI refinements (reveal-eye, info-icon, autofill) (source); no `conv-row` (a flex row) carries running text, the two notes of the conversion panel are `conv-note` paragraphs |
 | `63-upload-limit` | upload-size label/hint + client-guard plumbing; every upload form has the hint (with the one error container) after its first file input, and a second group of file inputs (OpenPGP signature, SSH CA key) repeats it with a note |
 | `77-glossary` | Glossary tile: known, last in the catalogue, grouped render |
@@ -1228,6 +1240,9 @@ this index is the map. Grouped by area, numeric order within a group.
 | `148-store-validity` | validity dates per trust store, with a generated PKI through the CGI: an expired cross-certificate that only another store's path holds leaves a store with a path in date TRUSTED; the store whose only path runs over it is EXPIRED; an expired or not yet valid certificate on every path is in every row; two certificates of one CA (one expired, either order) give the path in date; no store reaching a root; the note for a certificate no store uses, under the chain it belongs to; the Overall assessment follows the rows; `_cert_date_state`, `chain_validity` and `_der_validity` on their own, with the validity field of a certificate overwritten and with values that are no certificate |
 | `149-uri-email-constraints` | URI and rfc822 name constraints: `_nc_uri_host` (userinfo, port, trailing dot, no authority, IP addresses, percent-encoding, two `@`, backslash), `_nc_base_host_match` (domain with a period, one host without), the two matchers, and 20 paths through `rfc5280_validate` with certificates made by openssl; `rfc5280_validate` with no chain |
 | `150-walk-limit` | eight CA certificates that sign each other, through the CGI: the search stops at its limit, every row says that its result is incomplete, the note names the stores, the Overall assessment counts it, the page comes back promptly; a store that has a root finds its path in the same input; a plain chain shows nothing of this |
+| `151-quantum-safe` | ML-DSA, SLH-DSA, ML-KEM: the table against the list of OpenSSL; good, changed and foreign signatures, the limit, an OpenSSL without them; RSASSA-PSS and EdDSA chains; private keys, conversions offered, a new request; the thumbprints of RFC 9964; CMS recipients that are not RSA; the OpenPGP keys and signatures published with RFC 9980; the stapling output of OpenSSL 4. Skips what needs OpenSSL 3.5 with an older one |
+| `152-government-ratings` | the rule table: every line read, every agency and kind covered; the BSI rules against tables 2 to 14 of TR-02102-2, typed in a second time with their years; the suites of SP 800-52 Rev. 2 and tables I and II of the NSA advisory with the end of CNSA 1.0; a server that refuses TLS 1.3; the steps with the years; group names and the search by elimination (simulated server); four model servers; the matrix, the section and the PDF; nothing without the option; `check-government-ratings.md` is not in the package; the files in `reference-material/` have the SHA-256 their README names |
+| `153-nist-catalog` | the NIST rules, year by year, against the catalog of the transition timelines in `reference-material/crypto-status.json`: TLS groups and signature schemes by their IANA names, certificate keys, hashes, HMAC-SHA-1; the dates of `_nist_key_status`; X25519 is not in it. `NIST_CATALOG=<file>` compares a new edition |
 
 **Validity, email & end-to-end**
 
@@ -1285,6 +1300,30 @@ this index is the map. Grouped by area, numeric order within a group.
 Declare the global with a default, add the KEY to `%CFG_TYPE` (type `s`/`i`/`b`),
 add a `%CFG_VARMAP` entry if the config key and variable name differ, document it
 in `decode_cer.cfg.sample`, and gate the feature on it.
+
+### 15.5 A change in a government rating
+
+1. Run the prompts of `check-government-ratings.md` (source repository only: it is not
+   listed in `MANIFEST`, so `make dist` leaves it out) and accept the list of differences.
+   For NIST, download the new catalog and run
+   `NIST_CATALOG=<file> prove t/153-nist-catalog.t`: it names every date that changed.
+   The program itself downloads nothing for the ratings.
+2. Change the lines of `$GOV_RULES`. The first rule that matches counts; a value without a
+   rule is "not listed". A level with a year holds to the end of that year, then the next
+   step follows, or `bad`.
+3. Set `$GOV_ASOF`, and `doc`, `url`, `dates` and `need` (a version the agency requires) of
+   the agency in `@GOV_AGENCY`. Replace the document in `reference-material/`, its SHA-256 in
+   the README there, and its entry in `COPYING.md`.
+4. Type the new values into `t/152-government-ratings.t` from the document, not from the
+   rules.
+
+### 15.6 A new quantum-safe algorithm
+
+Add it to `_pq_table`: name, `kind`, category, bytes of key and signature, OID. With kind
+`sig` its signatures are verified by `_sig_verify_raw` and its private keys read by
+`_pq_key_load`, if `openssl` knows it. A composite or a pre-hash variant has a name only.
+
+---
 
 ## 16. Conventions checklist
 

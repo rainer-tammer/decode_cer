@@ -347,6 +347,15 @@ sub jks_decls
              'sub _jks_pem', 'sub _jks_pem_cert', 'sub _jks_pem_key', 'sub jks_list', 'sub jks_extract_key' );
 }
 
+# The declarations behind the quantum-safe algorithms: their table, its look-ups and
+# the reader of their private keys. grab() reads no table that a function fills, so a
+# test that needs the names fills it: our %PQ_ALG = main::_pq_table();
+sub pq_decls
+{
+    return ( 'sub _pq_table', 'sub _pq_alg', 'sub _pq_oid', 'sub _pq_size_text', 'sub _pq_spki',
+             'sub _pkcs8_pq_alg', 'sub _pq_key_load', 'sub _der_items' );
+}
+
 sub load_decls
 {
     my @names = @_;

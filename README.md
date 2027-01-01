@@ -51,7 +51,7 @@ Separately from the verdict it also surfaces a **service-identity match**
 lookup that cannot complete is a **warning**, never a silent `good`), and the full
 extension set.
 
-**What it deliberately does *not* do — so a pass is _not_ a browser's verdict:**
+**What it deliberately does *not* do — so a pass is *not* a browser's verdict:**
 
 - **Browser-specific acceptance policy** — it reports store *membership*, not any
   single browser's full accept/reject decision.
@@ -227,7 +227,7 @@ feature in short form.
 - **JWT / JWS decoder** — paste one or more JSON Web Tokens (compact or JSON
   serialization). Shows the header with the algorithm rated, the claims with
   their meaning and times read against the clock, and **verifies the
-  signature** (HS / RS / PS / ES / EdDSA) with a JWK / JWKS, a PEM public key, a
+  signature** (HS / RS / PS / ES / EdDSA / ML-DSA) with a JWK / JWKS, a PEM public key, a
   certificate, the token's own `x5c`, or — over HTTPS only — an HMAC secret.
   Security notes for `alg: none`, a missing or far-off `exp`, short HMAC
   secrets, small RSA keys, `jku` / `x5u` and unknown `crit`. Nothing is fetched
@@ -310,9 +310,16 @@ current tool's blank form and **Tools** returns to the tile picker. A tool whose
 prerequisites are missing — or, for the HTTPS-only tools, a request made over
 plain HTTP — is hidden from the grid rather than shown disabled.
 
-The tiles, in the order they appear (X.509 files first, then the other key and
-token formats, the live checks that connect to a server, and the reference
-pages):
+The grid has three sections, each with its own color. The boxes on the pages of a
+tool have the color of its section:
+
+| Section | Color | Tools |
+|---|---|---|
+| Decode / Convert / Generate | green | work on what you paste, upload or enter |
+| Live testing | blue | connect from this server to the host you enter |
+| Reference | gray | trust stores, cached CAs, downloaded lists and terms |
+
+The tiles, in the order they appear:
 
 - **Decode PEM / DER** — paste or upload one or more PEM/DER **certificates,
   PKCS#10 CSRs, CRLs, private or public keys, DH / EC parameters or OCSP
@@ -419,7 +426,7 @@ certificates among them are judged is the subject of *Checks on a certificate*,
   …) and a self-signature check.
 - **Private keys** (`PRIVATE KEY`, `RSA/EC/DSA PRIVATE KEY`,
   `ENCRYPTED PRIVATE KEY`): RSA, EC, DSA, and in PKCS#8 also **Ed25519, Ed448,
-  X25519 and X448**.
+  X25519 and X448**, and with OpenSSL 3.5 or later **ML-DSA, SLH-DSA and ML-KEM**.
   - **Reports** — type, key size / curve, and **public parameters only** (RSA
     modulus + exponent, EC public point, DSA p/q/g/y, the Ed / X public key)
     plus a public-key SHA-256 and the **NIST status** of the key type
@@ -433,7 +440,7 @@ certificates among them are judged is the subject of *Checks on a certificate*,
     the field still submits and masks — only the browser's save prompt reappears.
 - **Public keys** (`PUBLIC KEY` = SubjectPublicKeyInfo, `RSA PUBLIC KEY` =
   PKCS#1, or a binary DER file): RSA, RSA-PSS, EC (named curve, explicit
-  parameters), DSA, Ed25519, Ed448, X25519, X448. A **Public key #n** box in the
+  parameters), DSA, Ed25519, Ed448, X25519, X448, ML-DSA, SLH-DSA, ML-KEM. A **Public key #n** box in the
   layout of the private-key box shows the type, format, size and public values,
   the NIST status, the SPKI SHA-256 and the SPKI pin (copy button), with security warnings for
   RSA / DSA below 2048 bits, an invalid RSA exponent, DSA as such, explicit EC
@@ -535,7 +542,8 @@ renewal starts from the values already in use:
   with the reason and no request is built; an empty row is ignored.
 - **Key & signature**, either *generate a new private key* (algorithm RSA or
   EC, size/curve and signature digest chosen from select boxes whose defaults
-  come from the `CSR_DEFAULT_*` config keys), or *use an existing private key*
+  come from the `CSR_DEFAULT_*` config keys; with OpenSSL 3.5 or later also
+  ML-DSA and SLH-DSA, which have a size and a hash of their own), or *use an existing private key*
   by pasting it (with an optional password if it is encrypted) for a same-key
   renewal.
 
@@ -846,7 +854,7 @@ is used, with a note that a key inside the token proves nothing by itself.
 - **Assessment:** *VALID*, *EXPIRED*, *NOT YET VALID*, *FAILED*, *NOT CHECKED*
   or *UNSECURED*, with the signature, algorithm, time and lifetime behind it.
 - **Header:** the algorithm (described and rated: `none` is weak, the registered
-  HS / RS / PS / ES / EdDSA algorithms are good), `typ`, `cty`, `kid` (found or
+  HS / RS / PS / ES / EdDSA / ML-DSA algorithms are good), `typ`, `cty`, `kid` (found or
   not found in the keys given), `jku` / `x5u` (not fetched), `x5c`, `crit`, and
   the header JSON.
 - **Claims:** every claim with its value and meaning (`iss`, `sub`, `aud`,
@@ -857,7 +865,8 @@ is used, with a note that a key inside the token proves nothing by itself.
   marked and does not count.
 - **Signature:** algorithm, size, the key used (with its RFC 7638 thumbprint)
   and the verification result. Supported: HS256 / 384 / 512, RS256 / 384 / 512,
-  PS256 / 384 / 512, ES256 / 384 / 512, ES256K and EdDSA (Ed25519, Ed448).
+  PS256 / 384 / 512, ES256 / 384 / 512, ES256K, EdDSA (Ed25519, Ed448) and, with
+  OpenSSL 3.5 or later, ML-DSA-44 / 65 / 87 (RFC 9964).
 - **Security notes:** `alg: none`, also in another spelling (`None`, `NONE`: a
   known way past a verifier that blocks only the exact word), no `exp`, a time
   claim that is not a NumericDate, a lifetime over 24 hours, an expired or
@@ -881,7 +890,7 @@ flowchart TD
   ALG -->|"HS256/384/512"| SEC{"HMAC secret given<br/>(HTTPS only)?"}
   SEC -->|"no"| NC["NOT CHECKED"]
   SEC -->|"yes"| HM["HMAC compare"]
-  ALG -->|"RS / PS / ES / EdDSA"| KEY{"key given?<br/>(JWKS by kid, PEM, certificate)"}
+  ALG -->|"RS / PS / ES / EdDSA / ML-DSA"| KEY{"key given?<br/>(JWKS by kid, PEM, certificate)"}
   KEY -->|"no"| OWN{"x5c / jwk<br/>in the header?"}
   OWN -->|"no"| NC
   OWN -->|"yes"| VER
@@ -938,7 +947,7 @@ part is still shown.
   revoked red).
 - **Primary key:** format, key version, algorithm and size (RSA, DSA, ElGamal,
   ECDSA / ECDH on the NIST and brainpool curves, EdDSA, Ed25519 / Ed448,
-  X25519 / X448), security rating, **fingerprint** (v4: SHA-1, v6: SHA-256) and
+  X25519 / X448, and ML-DSA, SLH-DSA and ML-KEM of RFC 9980), security rating, **fingerprint** (v4: SHA-1, v6: SHA-256) and
   **long key ID**, creation and expiry time, status and usage (from the key-flags
   subpacket, or inferred from the algorithm when an old key has none).
 - **User IDs** with their self-signature (verified, algorithm and hash, type),
@@ -968,7 +977,8 @@ part is still shown.
 certification, subkey binding, back-signature and revocations) is verified with
 the primary key: the hash is computed as RFC 4880 / RFC 9580 define it, compared
 with the signature's two-octet hash prefix, and the public-key signature is then
-checked with CryptX (RSA, DSA, ECDSA, EdDSA, Ed25519, Ed448). A user ID or subkey
+checked with CryptX (RSA, DSA, ECDSA, EdDSA, Ed25519, Ed448), for ML-DSA and
+SLH-DSA with OpenSSL 3.5 or later. A user ID or subkey
 whose binding does not verify is not counted as part of the key, and a
 revocation counts only when it verifies. An unknown subpacket marked critical
 makes a signature invalid, as RFC 9580 requires. The effective expiry, usage and
@@ -1521,6 +1531,68 @@ time budget is used up (a guard of 128 suites per protocol exists too, above
 what an OpenSSL build can offer). A protocol whose list may therefore be
 incomplete carries a note saying so, and a protocol that could not be probed any
 more is shown as *not checked* rather than left out.
+
+---
+
+## Government ratings (online check)
+
+
+**Check a live server** can compare what the server offers with the recommendations of
+four agencies. Tick **Government ratings** on the form: the result page and the PDF report
+then have them. Without the option neither has them, and no connection is made for them.
+
+The ratings need one connection for each protocol version, cipher suite and key-exchange
+group the server accepts, one after the other, because a server tells only the one it chose.
+For a server with many suites that is about 40 connections: about one second in a local
+network, 5 to 10 seconds over the Internet. What could not be tested is named.
+
+| Agency | Document | What it asks for |
+|---|---|---|
+| BSI (Germany) | TR-02102-2, version 2026-01, and the application notes of December 2026 | TLS 1.2 to the end of 2031; suites and groups each with a year; RSA from 3000 bits; no PKCS #1 v1.5 signatures since 2026 |
+| NIST (USA) | [transition timelines](https://csrc.nist.gov/projects/crypto-transitions/timelines) of 2026-12-30, SP 800-52 Rev. 2 | TLS 1.3 since 2024; only the AES suites it lists; P-256 and Ed25519 to the end of 2027, RSA and P-384 to the end of 2032 (planned) |
+| NSA (USA) | CNSA 2.0 FAQ, version 2.2, and advisory PP-26-4956 (for national security systems only), RFC 9151 for the suites of CNSA 1.0 | TLS 1.3, ML-KEM-1024, ML-DSA-87, AES-256, SHA-384; CNSA 1.0 as an interim step to the end of 2031, for RSA and DH with 3072 or 4096 bits |
+| NCSC (United Kingdom) | [Using TLS to protect data](https://www.ncsc.gov.uk/guidance/using-tls-to-protect-data), version 1.2 | a hybrid or ML-KEM-768, beside it P-256 and P-384; P-256 or RSA from 2048 bits; AES-128-GCM |
+
+Rated are the protocol versions, the TLS 1.3 key-exchange groups, the cipher suites, the
+keys and signatures of the certificates the server sends, and the signature of the
+handshake. The table on top has a column for each agency: whether the server meets the
+recommendation, whether a **quantum-safe key exchange** is offered, and for each kind how many
+values fail or have a remark. The folded boxes below it list every value with its reason:
+
+| Word | Meaning |
+|---|---|
+| quantum-safe | recommended or accepted, and safe against quantum computers |
+| OK | recommended, with the year it ends where the agency names one |
+| remark | accepted under a condition, or to be replaced |
+| not listed | the agency does not name it; that does not make it insecure |
+| fails | not recommended, disallowed, too short, or its year is over |
+
+To read a result:
+
+- **Every value the server accepts counts**, not only the best one. A server that meets an
+  agency in every connection of a current client still fails when it accepts one old suite.
+- **Many public web servers fail the BSI.** Most public CAs sign with RSA and PKCS #1 v1.5,
+  which the operator of the server cannot change, and many certificates still have an RSA key
+  of 2048 bits.
+- **Many servers fail NIST because of ChaCha20 and X25519.** SP 800-52 allows only the suites
+  it lists, and the default list of OpenSSL contains ChaCha20-Poly1305. X25519 is accepted in a
+  hybrid with ML-KEM only: NIST disallows key agreement outside SP 800-56A, which does not name
+  it.
+- **CNSA 2.0** is written for US national security systems. Browsers accept no ML-DSA
+  certificate yet, so a public web server fails it.
+- **The year counts.** A rule with a year changes its result when the year is over, without
+  an update of the tool.
+- **It is information.** The ratings never change the Overall assessment.
+
+The groups are found by elimination, with one connection for each group the server accepts
+and one more. This needs OpenSSL 3.5 or later for the hybrids; with an older one the
+quantum-safe key exchange reads *not tested*. Not rated are the groups of TLS 1.2, and
+Encrypt-then-MAC, which the BSI and NIST ask for with CBC suites: such a suite gets a remark.
+
+The rules are one table in `decode_cer.mpl` (`$GOV_RULES`), with the day they were last
+compared with the documents; the page shows that day.
+The documents are in `reference-material/`, with the machine-readable catalog of the NIST
+dates. Those of the BSI are only linked there, because it has to agree first.
 
 ---
 
@@ -2176,7 +2248,7 @@ flowchart TD
   SP --> TY{"block type?"}
   TY -->|"CERTIFICATE /<br/>TRUSTED CERTIFICATE"| DC["decode_one()<br/>(+ OpenSSL trust settings)"]
   TY -->|"CERTIFICATE REQUEST"| CSR["decode_csr()"]
-  TY -->|"PRIVATE KEY"| PK["decode_key() - HTTPS only<br/>(RSA, EC, DSA, Ed25519 / Ed448, X25519 / X448)"]
+  TY -->|"PRIVATE KEY"| PK["decode_key() - HTTPS only<br/>(RSA, EC, DSA, Ed25519 / Ed448, X25519 / X448,<br/>ML-DSA, SLH-DSA, ML-KEM)"]
   TY -->|"PUBLIC KEY /<br/>RSA PUBLIC KEY"| PUB["decode_pubkey()"]
   TY -->|"DH / X9.42 DH /<br/>EC PARAMETERS"| PAR["decode_dhparams() /<br/>decode_ecparams()"]
   TY -->|"X509 CRL"| CRLB["decode_crl()"]
@@ -2591,7 +2663,7 @@ proof is landmark-relative).
 This is **display only** and never changes the trust verdict. The MTCProof is
 **not** cryptographically verified: that would require the cosigner/landmark
 trust state and, for the ML-DSA-44 cosignatures the format targets, an OpenSSL
-4.x binary for the signature check. Because the draft is still moving, the
+binary with ML-DSA (3.5 or later) for the signature check. Because the draft is still moving, the
 detection OIDs are defined once at the top of `decode_cer.mpl`
 (`$MTC_PROOF_OID`, `$MTC_CA_EXT_OID`) and the MTCProof field widths live in a
 single parser, so a draft reassignment is a one-spot change.
@@ -2776,7 +2848,7 @@ NIST moved its dates for classical public-key algorithms on 2026-12-30
 | Elliptic curves below 384 bits: P-256, Ed25519 | **deprecated** since 2026-12-30, **disallowed** after 2027-12-31 |
 | RSA from 2048 bits, P-384, P-521, Ed448 | acceptable through 2028, **deprecated** from 2029, **disallowed** from 2033 (planned) |
 | RSA below 2048 bits, DSA | **disallowed** |
-| ML-KEM, ML-DSA, SLH-DSA (post-quantum) | acceptable, no end date |
+| ML-KEM, ML-DSA, SLH-DSA (post-quantum) | acceptable, no end date; see *[Quantum-safe algorithms](#quantum-safe-algorithms)* |
 
 *Disallowed* is meant for new signatures and new key agreement; existing signatures may
 still be verified. For curves without a NIST date (X25519, secp256k1, brainpool below 384
@@ -2793,6 +2865,48 @@ Where the tool uses the dates:
 - the **ratings** of SSH and OpenPGP keys: a curve below 384 bits is *legacy*;
 - the **security notes** of the SSH cipher test and of the OpenPGP tool, and the key-type
   advisory of the SSH key generator.
+
+### Quantum-safe algorithms
+
+The quantum-safe (post-quantum) algorithms of FIPS 203, 204 and 205 are ML-KEM (key
+agreement), ML-DSA and SLH-DSA (signatures). Everything that computes with them uses the
+configured `openssl`, which must be **3.5 or later**. An older one still shows names, sizes
+and identifiers, and says what it could not check.
+
+| Area | Supported | Not supported |
+|---|---|---|
+| TLS server check | the negotiated group, hybrids and ML-KEM alone included; the groups the server accepts and their rating (*[Government ratings](#government-ratings-online-check)*); ML-DSA certificates and handshake signatures | |
+| SSH server check | the hybrids `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384` and `sntrup761x25519-sha512`, and ML-DSA host keys, each with a rating | |
+| Certificates | name, size and security category of the key, the NIST status, the signature check with ML-DSA and SLH-DSA in the chain, the trust stores and the path check | composite signatures (RFC 10073), HSS/LMS and XMSS (RFC 9802), HashML-DSA and HashSLH-DSA: shown by name, not checked |
+| Certificate requests | decoding; new requests with ML-DSA or SLH-DSA | |
+| CRL and OCSP | the signature of a CRL and of an OCSP response | |
+| Public and private keys | reading, also encrypted; the match with a certificate; PKCS #8, PFX and JKS | a traditional key format does not exist |
+| CMS | signers and recipients, ML-KEM recipients included (RFC 9629) | opening an encrypted message (for no algorithm) |
+| JWK and JWT | the key type `AKP` with thumbprint; the signature check with ML-DSA (RFC 9964) | SLH-DSA (no RFC yet) |
+| OpenPGP | the keys of RFC 9980 with rating; the check of their signatures | |
+| SSH keys and certificates | | keys with ML-DSA (`ssh-mldsa44-ed25519`, a draft) |
+
+Points to know when reading a result:
+
+- **"Not checked" is not "invalid".** When the signature of a certificate cannot be checked
+  (an older OpenSSL, a composite), the assessment reads VALID WITH CAUTIONS and names the
+  reason. Nothing is proven by that in either direction.
+- **With an OpenSSL before 3.5 the TLS check offers no hybrid**, so the page shows a classical
+  group even if the server supports a hybrid.
+- **Java** reads ML-DSA keys from a keystore from version 24 on.
+
+What the agencies recommend (as of 2027-01-01):
+
+| Agency | Key agreement | Signatures | Dates |
+|---|---|---|---|
+| [NIST](https://csrc.nist.gov/projects/crypto-transitions/timelines) (US) | ML-KEM, by default ML-KEM-768 | ML-DSA, by default ML-DSA-65; SLH-DSA | the dates of the classical algorithms are in *[Key types and the NIST dates](#key-types-and-the-nist-dates)* |
+| NSA, CNSA 2.0 (US, national security systems) | ML-KEM-1024 | ML-DSA-87; LMS or XMSS for firmware | new acquisitions from 2027-01-01 |
+| [BSI TR-02102](https://www.bsi.bund.de/EN/Themen/Unternehmen-und-Organisationen/Standards-und-Zertifizierung/Technische-Richtlinien/TR-nach-Thema-sortiert/tr02102/tr-02102.html) (Germany) | ML-KEM-768, ML-KEM-1024 or FrodoKEM, as a hybrid with a classical algorithm | ML-DSA-65 or ML-DSA-87 as a hybrid; SLH-DSA | classical key agreement alone until the end of 2031, classical signatures alone until the end of 2035 |
+| [NCSC](https://www.ncsc.gov.uk/whitepaper/next-steps-preparing-for-post-quantum-cryptography) (UK, part of GCHQ) | ML-KEM-768 | ML-DSA-65 | plan by 2028, highest priorities by 2031, complete by 2035 |
+
+For TLS 1.3, the BSI accepts `SecP256r1MLKEM768`, `SecP384r1MLKEM1024` and `X25519MLKEM768`;
+the [NCSC](https://www.ncsc.gov.uk/guidance/using-tls-to-protect-data) recommends
+`X25519MLKEM768` or `SecP256r1MLKEM768`.
 
 ---
 
@@ -3143,7 +3257,7 @@ server must not deliver the `.git` directory.
 **Get a release.** Each release has a tag, its version number:
 
 ```sh
-TAG=1.4.12
+TAG=1.4.12.1
 cd /usr/local/src
 git clone --branch $TAG --depth 1 https://github.com/rainer-tammer/decode_cer.git
 cd decode_cer
@@ -3590,6 +3704,10 @@ How the tool uses the version:
 - Reading a PFX tries the binary first with the configured providers, then
   retries once with `-legacy` (force-loads the legacy provider even if the cnf
   did not), then falls back to the in-process XS module.
+- **OpenSSL 4.x** works too, tested with 4.1.1. It has no SSLv3 any more and no option to
+  build it in, so the protocol scan cannot test SSLv3; the build recipe below fails with it
+  (`enable-ssl3`). OpenSSL 3.5 stays the recommended version: it has every algorithm the
+  tool uses and is supported to April 2030, 4.1 to November 2027. One binary is enough.
 - On a 1.0.2-only host nothing changes: it reads legacy containers natively and
   builds maximally-compatible RC2/3DES PFX. A modern container it cannot read
   produces a note pointing at a 3.x `OPENSSL_BIN`.
@@ -5203,6 +5321,14 @@ These constraints are now applied as RFC 5280 defines them (and as OpenSSL
 does): a base without a leading period names one host and no longer the hosts
 below it, and a URI without a host name is rejected where a URI constraint
 applies. dNSName constraints, the common case, are unchanged.
+
+### From 1.4.12 to 1.4.12.1
+
+Replace the scripts and `decode_cer.css` (or pull the new container image). No
+config key has to be set and no primer run is needed.
+
+**For ML-DSA, SLH-DSA and ML-KEM** `OPENSSL_BIN` must be OpenSSL 3.5 or later. The
+container has it.
 
 ---
 

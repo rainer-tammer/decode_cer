@@ -2,10 +2,60 @@
 
 All notable changes to **decode_cer** (the Certificate Toolbox) are recorded
 here. The format follows [Keep a Changelog](https://keepachangelog.com/), and
-the project aims to follow [Semantic Versioning](https://semver.org/).
+the version is V.R.M, with a fourth number (V.R.M.L) for a level between two
+releases.
 
 The `$VERSION` string in `decode_cer.mpl` is the authoritative build number and
 is stamped into the rendered documentation.
+
+## [1.4.12.1] - 2027-01-01
+
+Quantum-safe algorithms (ML-DSA, SLH-DSA, ML-KEM), government ratings for the
+online check, OpenSSL 4.
+
+### Fixed
+
+- **A chain signed with RSASSA-PSS, Ed25519, Ed448, ML-DSA or SLH-DSA no longer
+  reads NOT VALID.** The signature was not checked, but the assessment said
+  that it does not verify. It is checked now. What cannot be checked (an older
+  OpenSSL, a composite algorithm) reads VALID WITH CAUTIONS with the reason.
+- **CMS: recipients that are not RSA.** An ML-KEM recipient was shown with a
+  wrong serial number and algorithm, an EC recipient without its issuer. Key
+  agreement, key encapsulation, password and shared key are read now.
+- **OCSP stapling with OpenSSL 4.** Its output reads differently, so a stapled
+  response was not seen.
+- **JWK: a private ML-DSA key** (`priv`) was called a public key.
+- **New signing request with OpenSSL 3 or later:** the RSA key offered as
+  "traditional" was delivered as PKCS#8.
+- A TLS server that accepts only ML-KEM-1024 could not be reached.
+- **Online check faster.** Each connection took at least 0.2 seconds, however
+  fast the server was, and "Handshake + fetch" showed this time. The protocol
+  and cipher test makes dozens of them: 1 second instead of 8 in a local
+  network.
+
+### Added
+
+- **Government ratings** in the online check: BSI TR-02102-2, NIST, NSA CNSA
+  2.0 and NCSC side by side. An option on the form, for the page and the PDF
+  report. Information only. The documents are in `reference-material/`, those of
+  the BSI as links, the terms in `COPYING.md`.
+- **ML-DSA, SLH-DSA and ML-KEM** (OpenSSL 3.5 or later): names, sizes and NIST
+  status; signatures of certificates, OCSP responses, JWTs (RFC 9964) and
+  OpenPGP keys (RFC 9980); private keys, their match and conversion; new
+  signing requests.
+- Names for composite ML-DSA (RFC 10073), HSS/LMS and XMSS (RFC 9802) and the
+  pre-hash variants.
+- **OpenSSL 4** is supported, tested with 4.1.1. It has no SSLv3 any more.
+
+### Changed
+
+- **Start page in three sections:** decode / convert / generate, live testing,
+  reference. Each has its own color, and the pages of its tools have it too.
+
+### Upgrade note
+
+- Replace the scripts and `decode_cer.css`. The quantum-safe algorithms need
+  OpenSSL 3.5 or later as `OPENSSL_BIN`; the container has it.
 
 ## [1.4.12] - 2026-12-31
 

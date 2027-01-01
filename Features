@@ -1,4 +1,4 @@
-decode_cer version 1.4.12
+decode_cer version 1.4.12.1
 
 decode_cer — Feature Overview
 =============================
@@ -21,15 +21,17 @@ and Linux, or as a Podman container.
 
     This page lists what the tool can do. For installation, configuration keys
     and security internals, see the README and CONTAINER.install docs that ship
-    with the package. Reflects v1.4.12.
+    with the package. Reflects v1.4.12.1.
 
 --------------------------------------------------------------------------------
 
 The tools
 =========
 
-The home page is a grid of tool tiles; only the tools your deployment supports
-are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
+The home page is a grid of tool tiles in three sections with a color each: tools
+that work on your input (green), live tests (blue) and reference (gray). The
+pages of a tool have the same color. Only the tools your deployment supports are
+shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 
   Tile: Decode PEM / DER
   What it does: Decode one or many certificates, keys, CSRs, CRLs and PKCS#7
@@ -99,7 +101,8 @@ are shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
   Tile: Check a live server
   What it does: Open a TLS connection to host:port and inspect the chain the
 		server actually serves; optionally enumerate supported protocols
-		& ciphers (opt-in)
+		& ciphers and compare them with the recommendations of BSI,
+		NIST, NSA and NCSC (opt-in)
 
   Tile: SSH cipher test
   What it does: Connect to an SSH server and rate the host-key, key-exchange,
@@ -179,6 +182,12 @@ What it decodes
   (signatureAlgorithm id-alg-mtcProof) are detected and marked with an MTC pill,
   the serial split into log number / leaf index, and the TLS-encoded MTCProof
   expanded in the tree. Display-only; never a trust verdict.
+- Quantum-safe algorithms (ML-DSA, SLH-DSA, ML-KEM; OpenSSL 3.5 or later):
+  certificates, requests, public and private keys by name, size and NIST
+  security category; signatures of certificates, CRLs, OCSP responses, JWTs and
+  OpenPGP keys verified; conversion to PKCS#8, PFX and JKS; new signing requests
+  with such a key; ML-KEM recipients of a CMS message. Composite, HSS/LMS and
+  XMSS algorithms are named.
 - More v3 extensions (decoded straight from the DER, no external parsing): Name
   Constraints (permitted/excluded DNS, email, URI, IP-as-CIDR and directoryName
   subtrees), Policy Constraints, inhibit-anyPolicy, Policy Mappings, and
@@ -500,11 +509,11 @@ is fetched or stored; no PDF report, since a valid token is a credential.)
   against the clock with 60 s of skew; a time claim that is not a NumericDate is
   marked.
 - Signature verification — HS256/384/512, RS256/384/512, PS256/384/512,
-  ES256/384/512, ES256K, EdDSA (Ed25519, Ed448) with a JWK / JWKS (picked by
-  kid), a PEM public key, a certificate, or the token's own x5c / jwk (flagged:
-  it proves nothing by itself). HMAC tokens with a secret entered over HTTPS
-  only, never shown or stored. Private and symmetric JWKs are refused in the key
-  field.
+  ES256/384/512, ES256K, EdDSA (Ed25519, Ed448), ML-DSA-44/65/87 with a JWK /
+  JWKS (picked by kid), a PEM public key, a certificate, or the token's own x5c
+  / jwk (flagged: it proves nothing by itself). HMAC tokens with a secret
+  entered over HTTPS only, never shown or stored. Private and symmetric JWKs are
+  refused in the key field.
 - Assessment — VALID, EXPIRED, NOT YET VALID, FAILED, NOT CHECKED, UNSECURED,
   with the signature, algorithm, time and lifetime.
 - Security notes — alg: none (also as None / NONE), no exp, a time claim that is
@@ -528,9 +537,9 @@ per request — PGP_MAX_KEY_COUNT, 1 to 250.)
   (.asc, .gpg, .pgp, .key), as exported by GnuPG, Sequoia, OpenPGP.js or PGP.
   Key versions 4 (RFC 4880) and 6 (RFC 9580); v3 and v5 keys are shown too.
 - Primary key — algorithm and size (RSA, DSA, ElGamal, ECDSA / ECDH on NIST and
-  brainpool curves, EdDSA, Ed25519 / Ed448, X25519 / X448), fingerprint (v4
-  SHA-1, v6 SHA-256) with copy button, long key ID, creation, expiry, status and
-  usage.
+  brainpool curves, EdDSA, Ed25519 / Ed448, X25519 / X448, and the quantum-safe
+  ones of RFC 9980), fingerprint (v4 SHA-1, v6 SHA-256) with copy button, long
+  key ID, creation, expiry, status and usage.
 - User IDs, subkeys and preferences — each user ID with its self-signature and
   status (valid / revoked / invalid); each subkey with fingerprint, usage,
   expiry, binding signature and, for signing subkeys, the back-signature;
@@ -615,6 +624,13 @@ Live server check (TLS inspector)
   such, and a protocol the budget no longer covered is shown as not checked.
   SSLv3 needs a binary built with enable-ssl3 enable-ssl3-method (the container
   image is).
+- Optional government ratings (opt-in checkbox, for the page and the PDF
+  report): protocol versions, key-exchange groups, cipher suites, certificate
+  keys and signatures compared with BSI TR-02102-2, NIST (transition timelines,
+  SP 800-52), NSA CNSA 2.0 and the NCSC TLS guidance, side by side in one table,
+  each value with its reason and the year a recommendation ends. Names whether a
+  quantum-safe key exchange is offered (hybrids and ML-KEM alone, found group by
+  group). Information only, it never changes the verdict.
 - Optional cipher-suite rating (opt-in checkbox, RATE_CIPHERS) — rates the
   enumerated suites against the Mozilla Server-Side TLS profiles (modern /
   intermediate / old): a per-suite verdict (recommended / acceptable /

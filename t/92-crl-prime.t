@@ -302,6 +302,9 @@ SKIP: {
     }
     $main::PT92_O = $o;
     ( $PT92V::dir, $PT92V::trust_dir ) = ( "$d/cache", "$d/trust" );
+    # a temp directory of its own: another run on the host does not count
+    mkdir "$d/tmp" or die "$d/tmp: $!";
+    local $ENV{TMPDIR} = "$d/tmp";
     # stores: what lies where; returns, per CRL, whether it verifies
     my $case = sub
     {
@@ -346,8 +349,9 @@ SKIP: {
         PT92V::_crl_verify_der( $get->('other.crl'), $b );
         is( $PT92V::calls, 1, 'a CRL of an unknown name: one try, no search' );
         unlink $b if defined $b;
-        my @left = glob( File::Spec->tmpdir . "/ptcrl*-*" ); @left = grep { -M $_ < 0.001 && -o $_ } @left;
-        is( scalar( grep { -e $_ && ( stat _ )[9] >= $^T } @left ), 0, 'no temp file is left' ) or diag("@left");
+        is( File::Spec->tmpdir, "$d/tmp", 'the temp files are written to the directory of this test' );
+        my @left = glob("$d/tmp/*");
+        is( scalar @left, 0, 'no temp file is left' ) or diag("@left");
     }
     # the issuer name, read from the DER
     my $old = $get->('old.crl');

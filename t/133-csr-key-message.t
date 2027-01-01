@@ -24,7 +24,7 @@ require "$FindBin::Bin/testlib.pl";
 plan skip_all => 'no /bin/sh to stand in for openssl' unless -x '/bin/sh';
 my $src = main::tool_src();
 our ( $EXEC_TIMEOUT, $HAVE_OPENSSL, $OPENSSL, $CONV_TMP, $CONV_TMP_RANDOM, @REQ_TMP, $REQ_TMP_PID );
-main::load_decls( main::limit_decls(), main::exec_decls(), 'sub _csr_san_ok', 'sub openssl_exec', 'sub openssl_capture', 'sub conv_tmp_dir', 'sub req_tmp_cleanup',
+main::load_decls( main::pq_decls(), main::limit_decls(), main::exec_decls(), 'sub _csr_san_ok', 'sub openssl_exec', 'sub openssl_capture', 'sub conv_tmp_dir', 'sub req_tmp_cleanup',
                   'sub _openssl_reason', 'sub _looks_like_ip', 'sub _csr_san_with_cn', 'sub _csr_write_cnf', 'sub csr_build', 'sub _csr_newkey' );
 { no warnings 'redefine'; sub _openssl_child_env { return {} } }
 

@@ -23,8 +23,10 @@ our ( $HAVE_OPENSSL, $ONLINE_TIMEOUT ) = ( 1, 5 );
 main::load_decls( map { "sub $_" } qw(
     _ip_is_blocked _internal_rule _not_listed _all_internal _looks_like_ip _host_ips
     _ln_pack _ln_parse _net_match _ip_in_local _ip_in_private_net _host_glob_match host_is_local
-    proxy_active _proxy_parts route_for_host url_is_safe online_fetch_chain _tls_enum_vet
+    proxy_active _proxy_parts route_for_host url_is_safe online_fetch_chain _tls_enum_vet _tls_pq_groups
     _conn_failed safe_lwp_get_routed apply_proxy_to_ua ) );
+
+sub openssl_cap { return 0 }                  # no quantum-safe groups to add
 
 our %DNS;
 { no warnings 'redefine'; *main::_resolve_ips = sub { @{ $DNS{ $_[0] } || [] } }; }

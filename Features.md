@@ -18,14 +18,15 @@ mod_perl) and runs natively on AIX and Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.12**.
+> the package. Reflects **v1.4.12.1**.
 
 ---
 
 ## The tools
 
-The home page is a grid of tool tiles; only the tools your deployment supports are
-shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
+The home page is a grid of tool tiles in three sections with a color each: tools that work
+on your input (green), live tests (blue) and reference (gray). The pages of a tool have the
+same color. Only the tools your deployment supports are shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 
 | Tile | What it does |
 |---|---|
@@ -40,7 +41,7 @@ shown. Each tile is bookmarkable (`?tool=<id>`) and opens its own form.
 | **OpenPGP keys & signatures** | Inspect an OpenPGP (GnuPG / PGP) public key, v4 or v6: algorithm and size, fingerprint and key ID, user IDs, subkeys, expiry, usage and preferences; **verifies every self-signature**, rates the key, hashes and cipher preferences, explains weaknesses in security notes and shows the packet structure. **Verifies detached and cleartext signatures** made with the key. Optional PDF report. Public keys only; on by default (`ENABLE_OPENPGP`), needs CryptX |
 | **SSH Key-tools** | Decode, generate or convert SSH keys (RSA / DSA / ECDSA / Ed25519 / Ed448, incl. FIDO `sk-*`) in OpenSSH and PuTTY `.ppk` (v2/v3) format, with a key-strength rating. CryptX only, HTTPS only; on by default (`ENABLE_SSH_KEY`) |
 | **SSH Cert-tools** | Decode an OpenSSH certificate (`*-cert-v01@openssh.com`, user or host): subject key, signing CA key, principals, validity, options and extensions; verifies the signature and optionally checks the CA against your trusted CA keys. Shares `ENABLE_SSH_KEY`, HTTPS only |
-| **Check a live server** | Open a TLS connection to `host:port` and inspect the chain the server actually serves; optionally **enumerate supported protocols & ciphers** (opt-in) |
+| **Check a live server** | Open a TLS connection to `host:port` and inspect the chain the server actually serves; optionally **enumerate supported protocols & ciphers** and compare them with the **recommendations of BSI, NIST, NSA and NCSC** (opt-in) |
 | **SSH cipher test** | Connect to an SSH server and rate the host-key, key-exchange, cipher and MAC algorithms it offers as good / legacy / weak, with grouped security notes and an optional PDF report. Reads the cleartext handshake only; **off by default** (`SSH_AUDIT_ENABLE`), HTTPS only |
 | **Trust Store Viewer** | Browse the public root stores (incl. distrusted) and your enterprise CAs; view any cert, download PEM |
 | **Cached CA Viewer** | Browse the harvested intermediates/roots used to complete chains; view any cert, download PEM |
@@ -98,6 +99,11 @@ container), plus licence.
   (signatureAlgorithm `id-alg-mtcProof`) are detected and marked with an **MTC**
   pill, the serial split into log number / leaf index, and the TLS-encoded
   MTCProof expanded in the tree. Display-only; never a trust verdict.
+- **Quantum-safe algorithms** (ML-DSA, SLH-DSA, ML-KEM; OpenSSL 3.5 or later):
+  certificates, requests, public and private keys by name, size and NIST security
+  category; signatures of certificates, CRLs, OCSP responses, JWTs and OpenPGP keys
+  verified; conversion to PKCS#8, PFX and JKS; new signing requests with such a key;
+  ML-KEM recipients of a CMS message. Composite, HSS/LMS and XMSS algorithms are named.
 - **More v3 extensions** (decoded straight from the DER, no external parsing):
   **Name Constraints** (permitted/excluded DNS, email, URI, IP-as-CIDR and
   directoryName subtrees), **Policy Constraints**, **inhibit-anyPolicy**,
@@ -421,7 +427,7 @@ credential.)*
   checked against the clock with 60 s of skew; a time claim that is not a
   NumericDate is marked.
 - **Signature verification** — HS256/384/512, RS256/384/512, PS256/384/512,
-  ES256/384/512, ES256K, EdDSA (Ed25519, Ed448) with a JWK / JWKS (picked by
+  ES256/384/512, ES256K, EdDSA (Ed25519, Ed448), ML-DSA-44/65/87 with a JWK / JWKS (picked by
   `kid`), a PEM public key, a certificate, or the token's own `x5c` / `jwk`
   (flagged: it proves nothing by itself). HMAC tokens with a secret entered
   **over HTTPS only**, never shown or stored. Private and symmetric JWKs are
@@ -450,7 +456,8 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   OpenPGP.js or PGP. Key versions **4** (RFC 4880) and **6** (RFC 9580); v3 and
   v5 keys are shown too.
 - **Primary key** — algorithm and size (RSA, DSA, ElGamal, ECDSA / ECDH on NIST
-  and brainpool curves, EdDSA, Ed25519 / Ed448, X25519 / X448), **fingerprint**
+  and brainpool curves, EdDSA, Ed25519 / Ed448, X25519 / X448, and the quantum-safe
+  ones of RFC 9980), **fingerprint**
   (v4 SHA-1, v6 SHA-256) with copy button, long key ID, creation, expiry, status
   and usage.
 - **User IDs, subkeys and preferences** — each user ID with its self-signature
@@ -535,6 +542,14 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   within the request time budget; a list that may be incomplete is marked as such,
   and a protocol the budget no longer covered is shown as *not checked*. SSLv3 needs
   a binary built with `enable-ssl3 enable-ssl3-method` (the container image is).
+- Optional **government ratings** (opt-in checkbox, for the page and the PDF
+  report): protocol versions, key-exchange groups, cipher suites, certificate
+  keys and signatures compared with **BSI TR-02102-2**, **NIST** (transition
+  timelines, SP 800-52), **NSA CNSA 2.0** and the **NCSC** TLS guidance, side by
+  side in one table, each value with its reason and the year a recommendation
+  ends. Names whether a **quantum-safe key exchange** is offered (hybrids and
+  ML-KEM alone, found group by group). Information only, it never changes the
+  verdict.
 - Optional **cipher-suite rating** (opt-in checkbox, `RATE_CIPHERS`) — rates the
   enumerated suites against the **Mozilla Server-Side TLS** profiles
   (modern / intermediate / old): a per-suite verdict (recommended / acceptable /
