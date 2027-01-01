@@ -262,7 +262,7 @@ converting SSH keys is done entirely with CryptX. SLES 15 SP7 already ships
 ...) not installed"* and the SSH tiles stay hidden. **CryptX 0.093** (RPM
 `perl-CryptX-0.93.0`) or newer fixes it.
 
-The **OpenPGP keys & signatures** tile (`ENABLE_OPENPGP`, on by default) uses
+The **OpenPGP Key-tools** tile (`ENABLE_OPENPGP`, on by default) uses
 CryptX too. It needs only `Crypt::Digest` to appear, so it also runs on an older
 build; a signature whose algorithm that build lacks (Ed448, for example) is then
 shown as *not checked*. The **JWT / JWS** tile (`ENABLE_JWT`, on by default)

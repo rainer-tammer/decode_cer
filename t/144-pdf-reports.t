@@ -214,6 +214,6 @@ SKIP: {
         like( $src, qr/^our %ALG_OID = \([^;]*'\Q$oid->[0]\E' => '$oid->[1]'/m, "the page names the algorithm of an $oid->[1] key" );
     }
     unlike( $src, qr/map \{ eku_label\(\$_\) \} \@\{ \$decoded->ExtKeyUsage \}/, 'the page does not list "critical" as a key usage' );
-    like( $src, qr/'Extended Key Usage:', \$v->\( join\( ', ', \@\{ \$F->\{eku\} \} \) \) \. \( \$F->\{eku_crit\}/, '... nor does the Structure view' );
+    like( $src, qr/'2\.5\.29\.37' => sub \{ \$list->\( \$F->\{eku\} \) \}/, '... nor does the Structure view, which takes the list of the model' );
 }
 done_testing();

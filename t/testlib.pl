@@ -86,6 +86,7 @@ sub tool_src
 # Return the source text of one top-level declaration from decode_cer.mpl.
 #   grab('sub foo')   -> the whole "sub foo { ... }" (closing brace in col 1)
 #   grab('%BAR')      -> "our %BAR = ( ... );" or a one-line "our %BAR = ...;"
+#   grab('@BAZ')      -> "our @BAZ = ( ... );"
 sub grab
 {
     my $name = shift;
@@ -118,6 +119,12 @@ sub grab
         # scalar: a one-line "our $NAME = ...;" (limits, compiled patterns)
         return "$&\n" if $src =~ /^our \$\Q$v\E\s*=.*?;[^\n]*$/m;
         die "testlib: scalar \$$v not found in decode_cer.mpl";
+    }
+    if ( $name =~ /^\@(\S+)$/ )
+    {
+        my $a = $1;
+        return "$&\n" if $src =~ /^our \@\Q$a\E\s*=.*?\);[ \t]*$/sm;
+        die "testlib: array \@$a not found in decode_cer.mpl";
     }
     die "testlib: don't know how to grab '$name'";
 }
@@ -308,7 +315,7 @@ sub limit_decls
 #   main::load_decls( main::pdf_decls() );
 sub pdf_decls
 {
-    return map { "sub $_" } qw( _pdf_kit _pdf_chars _pdf_text _pdf_state _html_plain _pdf_gov _gov_words _gov_matrix );
+    return map { "sub $_" } qw( _pdf_kit _pdf_chars _pdf_text _pdf_state _html_plain _pdf_gov _gov_where _gov_words _gov_matrix );
 }
 
 # What the routines that start OpenSSL need since they have a time

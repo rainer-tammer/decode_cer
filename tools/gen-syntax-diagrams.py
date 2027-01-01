@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 #
 # gen-syntax-diagrams.py - part of decode_cer
-# Copyright (C) 2021-2026 by Rainer Tammer
+# Copyright (C) 2021-2027 by Rainer Tammer
 #
 # decode_cer is free software; you can redistribute it and/or modify it under
 # the terms of the GNU General Public License, version 3 or (at your option) any

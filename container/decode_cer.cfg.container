@@ -60,7 +60,7 @@ RATE_CIPHERS = 1
 # On by default (CryptX modules are loaded only when enabled); set 0 to hide the tab.
 ENABLE_SSH_KEY = 1
 
-# OpenPGP keys & signatures: read an OpenPGP / GnuPG public key (algorithm,
+# OpenPGP Key-tools: read an OpenPGP / GnuPG public key (algorithm,
 # fingerprint, user IDs, subkeys, expiry, preferences), verify its
 # self-signatures with CryptX and rate it, and verify detached or cleartext
 # signatures made with it. Public keys only - a secret-key block is refused.

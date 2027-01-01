@@ -1,9 +1,9 @@
 #
-# t/98-sshcert.t - unit tests for the SSH Cert-tools engine (decode an OpenSSH
+# t/100-sshcert.t - unit tests for the SSH Cert-tools engine (decode an OpenSSH
 # certificate: *-cert-v01@openssh.com). Builds real, CA-signed certificates
 # in-test with CryptX, decodes them through the engine, and checks every field,
 # the signature verification (valid / tampered / cross-key), the per-key
-# parameter extraction and the validity window.
+# parameter extraction, the validity window and the overall assessment.
 #
 use strict;
 use warnings;
@@ -32,6 +32,7 @@ main::load_decls(
     'sub _ssh_cert_pubparams', 'sub _ssh_cert_decode', 'sub _ssh_cert_verify',
     'sub _ssh_cert_sigalg_rate', 'sub _ssh_cert_validity',
     'sub _ssh_cert_add_ca', 'sub _ssh_cert_parse_ca_keys',
+    'sub _ssh_cert_verdict', 'sub _ssh_audit_verdict_html', 'sub _ssh_audit_badge',
 );
 
 sub esc { my $s = shift; $s = '' unless defined $s; $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s }
@@ -380,6 +381,44 @@ sub to_line { my ( $t, $b ) = @_; "$t " . MIME::Base64::encode_base64( $b, '' ) 
 
     my $r2 = eval { _ssh_cert_decode('ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB bob'); 1 };
     ok( !$r2, 'a plain public key is rejected (not a certificate)' );
+}
+
+# ============================================================================
+# the overall assessment: what makes OpenSSH refuse the certificate comes first,
+# the strength of the algorithms second
+# ============================================================================
+{
+    my %c = ( crit => [ [ 'force-command', 'x', '' ] ], trailing => 0, sig_alg => 'rsa-sha2-512' );
+    my %r = ( subject => { rate => ['good'], label => 'Ed25519' }, cakey => { rate => ['good'], label => 'RSA (4096-bit)' }, sig => 'good',
+              verify => 'valid', ca_alg => 'ssh-rsa', validity => 'valid', trust => undef );
+    my $v = sub {
+        my ( $c, $r ) = @_;
+        my $m = _ssh_cert_verdict( { %c, %$c }, { %r, %$r } );
+        return join ' | ', $m->{tier}, $m->{word} // uc $m->{tier}, $m->{text};
+    };
+    is( $v->( {}, {} ), 'good | GOOD | all checks pass', 'assessment: good' );
+    is( $v->( {}, { trust => 'trusted' } ), 'good | GOOD | all checks pass', '... signed by a CA of the trusted set' );
+    is( $v->( {}, { verify => 'failed' } ), 'weak | NOT VALID | the signature does NOT verify against the embedded CA key', '... a wrong signature' );
+    is( $v->( { trailing => 3 }, {} ), 'weak | NOT VALID | 3 bytes follow the signature; OpenSSH refuses such a certificate', '... bytes after the end' );
+    is( $v->( { crit => [ [ 'x-vendor', '', '' ] ] }, {} ), 'weak | NOT VALID | unknown critical option x-vendor; OpenSSH rejects the certificate', '... an unknown critical option' );
+    is( $v->( {}, { validity => 'expired' } ), 'weak | EXPIRED | the certificate has expired', '... expired' );
+    is( $v->( {}, { validity => 'notyet' } ), 'legacy | NOT YET VALID | the certificate is not yet valid', '... not yet valid' );
+    is( $v->( {}, { trust => 'unknown' } ), 'legacy | UNTRUSTED | the signing CA is not in the trusted set you provided', '... a CA that is not in the trusted set is never GOOD' );
+    is( $v->( {}, { verify => 'unsupported', ca_alg => 'ssh-dss' } ), 'none | NOT CHECKED | the signature was not checked (CA key type ssh-dss)', '... a signature that was not checked is never GOOD' );
+    is( $v->( {}, { sig => 'weak' } ), 'weak | WEAK | signature algorithm weak', '... SHA-1' );
+    is( $v->( {}, { subject => { rate => ['legacy'], label => 'x' }, validity => 'expired', trust => 'unknown' } ),
+        'weak | EXPIRED | the certificate has expired; the signing CA is not in the trusted set you provided; subject key legacy', '... several reasons: the first word, the worst color, all reasons' );
+    my $h = _ssh_audit_verdict_html( _ssh_cert_verdict( { %c, sig_alg => '<x>' }, { %r, validity => 'expired', trust => 'trusted' } ) );
+    like( $h, qr{<table class="kv cv-combined">.*Overall assessment.*<span class="verdict-badge verdict-weak">EXPIRED</span> the certificate has expired}s, 'box: the badge and the reason' );
+    like( $h, qr{Signature: <span class="tier-good">valid</span> &middot; Validity: <span class="tier-weak">expired</span> &middot; Signing CA: <span class="tier-good">in your trusted set</span>}, '... the checks' );
+    like( $h, qr{Subject key: <span class="tier-good">good</span> \(Ed25519\) &middot; CA key: .*?\(RSA, 4096-bit\) &middot; Signature algorithm: .*?\(&lt;x&gt;\)}, '... the algorithms, escaped' );
+    my ($page) = main::tool_src() =~ /^(sub _sshcert_result_section\b.*?^\})/ms;
+    like( $page, qr/print _ssh_audit_verdict_html\( _ssh_cert_verdict\( \$c,/, '... at the top of the result page' );
+    # valid until the second before "valid before", as in OpenSSH
+    my $now = time;
+    my $at = sub { return _ssh_cert_validity( { valid_after => Math::BigInt->new( $now - 100 ), valid_before => Math::BigInt->new( $now + $_[0] ) } ) };
+    is( $at->(0), 'expired', 'validity: the second "valid before" is outside' );
+    is( $at->(60), 'valid', '... the time before it inside' );
 }
 
 done_testing();

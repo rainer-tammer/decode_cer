@@ -7,7 +7,7 @@
 #          - decode a certificate request                                      #
 # See CHANGELOG.md for the release history.                                    #
 #                                                                              #
-# Copyright (C) 2021-2026 by Rainer Tammer.                                    #
+# Copyright (C) 2021-2027 by Rainer Tammer.                                    #
 #                                                                              #
 # This program is free software: you can redistribute it and/or modify it      #
 # under the terms of the GNU General Public License as published by the Free   #
@@ -296,7 +296,7 @@ our $ONLINE_TIMEOUT      = 15;         # seconds for the handshake/fetch
 # feature degrades to v2-encrypted .ppk without it). HTTPS-gated, like the other
 # tools that handle private-key material.
 our $ENABLE_SSH_KEY = 1;
-# OpenPGP keys & signatures (read OpenPGP / GnuPG public keys, verify their
+# OpenPGP Key-tools (read OpenPGP / GnuPG public keys, verify their
 # self-signatures, rate algorithms, hashes and preferences, and verify detached
 # or cleartext signatures made with them). On by default: it reads public keys
 # only, offline, and refuses secret-key blocks, so it is not HTTPS-gated. Needs
@@ -2824,8 +2824,9 @@ sub _ext_by_oid
 #------------------------------------------------------------------------------#
 # function name: _ext_list()                                                   #
 #                                                                              #
-# Every extension in a cert as { oid => dotted, crit => 0|1 }, in DER order.   #
-# Built on the same extensions walk as _ext_by_oid.                            #
+# Every extension in a cert as { oid => dotted, crit => 0|1, val => content of #
+# the extnValue OCTET STRING, or undef }, in DER order. Built on the same      #
+# extensions walk as _ext_by_oid.                                              #
 #------------------------------------------------------------------------------#
 sub _ext_list
 {
@@ -2846,8 +2847,13 @@ sub _ext_list
       my $q   = $ec + $otot;
       my $crit = 0;
       my ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q );
-      $crit = ord( substr( $exts, $q + $ch, 1 ) ) ? 1 : 0 if $ct == 0x01;
-      push @out, { oid => $oid, crit => $crit };
+      if ( $ct == 0x01 )
+      {
+        $crit = ord( substr( $exts, $q + $ch, 1 ) ) ? 1 : 0;
+        $q += $ctot;
+        ( $ct, $ch, $cl, $ctot ) = _tlv( $exts, $q );
+      }
+      push @out, { oid => $oid, crit => $crit, val => ( $ct == 0x04 ? substr( $exts, $q + $ch, $cl ) : undef ) };
     }
     $p += $tot;
   }
@@ -5740,11 +5746,12 @@ sub _rwprobe_enabled
 #                                                                              #
 # The About dialog: reached by clicking the title-bar logo (or pressing        #
 # Enter/Space on it). Shows the tool version, the OpenSSL version, the server  #
-# run mode and the copyright, plus the GPLv3 licence note. Styled like the     #
-# page's other cards; closes on OK, the x, Esc, or a backdrop click (Enter     #
-# activates the focused control, so the optional config link stays             #
-# keyboard-followable). The inline script carries the per-request CSP nonce so #
-# it passes the strict policy.                                                 #
+# run mode, a link to the source code (no referrer, so GitHub does not learn   #
+# the address of this server) and the copyright, plus the GPLv3 licence note.  #
+# Styled like the page's other cards; closes on OK, the x, Esc, or a backdrop  #
+# click (Enter activates the focused control, so the links stay keyboard-      #
+# followable). The inline script carries the per-request CSP nonce so it       #
+# passes the strict policy.                                                    #
 #------------------------------------------------------------------------------#
 sub about_modal_html
 {
@@ -5753,7 +5760,7 @@ sub about_modal_html
   my $osdisp = length $osver ? 'OpenSSL ' . esc($osver) : 'not available';
   my $mode   = esc( _run_mode() );
   my $env    = esc( _deploy_env() );
-  my $cr     = esc('Copyright (C) 2021-2026 by Rainer Tammer');
+  my $cr     = esc('Copyright (C) 2021-2027 by Rainer Tammer');
   # Link to the read-only config viewer, but only when it is enabled in the
   # config (ALLOW_CONFIG_DISPLAY). Hidden otherwise, so the dialog never hints at
   # a viewer that would just return the "disabled" notice.
@@ -5777,13 +5784,15 @@ sub about_modal_html
   <div class="app-modal-box">
     <button type="button" id="app-about-x" class="app-about-close" aria-label="Close">&#215;</button>
     <h2 id="app-about-title" class="app-about-title">About Certificate Toolbox</h2>
-    <p class="app-about-lead">A web front-end to decode and check X.509 certificates, CSRs, keys and live TLS servers.</p>
+    <p class="app-about-lead">A self-hosted toolbox to decode, check and convert certificates and chains, CSRs, keystores,
+       CMS, JWK / JWT, OpenPGP and SSH keys, and to test live TLS and SSH servers.</p>
     <table class="app-about-table">
       <tr><th>Version</th><td>decode_cer v$ver</td></tr>
       <tr><th>OpenSSL</th><td>$osdisp</td></tr>
       <tr><th>Run mode</th><td>$mode</td></tr>
       <tr><th>Environment</th><td>$env</td></tr>
-$cfgrow$rwrow      <tr><th>Copyright</th><td>$cr</td></tr>
+$cfgrow$rwrow      <tr><th>Source code</th><td><a href="https://github.com/rainer-tammer/decode_cer" target="_blank" rel="noopener noreferrer">github.com/rainer-tammer/decode_cer</a></td></tr>
+      <tr><th>Copyright</th><td>$cr</td></tr>
     </table>
     <p class="app-about-license">Licensed under the GNU General Public License,
        version 3 or (at your option) any later version (GPLv3+).</p>
@@ -6075,7 +6084,7 @@ FPJS
       }
     }
 
-    /* OpenPGP keys & signatures: a keyring with many keys takes a few seconds,
+    /* OpenPGP Key-tools: a keyring with many keys takes a few seconds,
        so show the spinner at once. */
     if (form.querySelector('[name="p_pgp"]')){
       var ovp = document.getElementById('decode-spinner');
@@ -7569,7 +7578,7 @@ sub _tool_defs
     { id => 'jwt', title => 'JWT / JWS', icon => 'jwt',
       desc  => 'Decode a JSON Web Token or JWS: header, claims and their times, the algorithm rating, and signature verification with a JWK / JWKS, a public key, a certificate or an HMAC secret.',
       avail => _jwt_have(), render => \&_form_jwt },
-    { id => 'pgp', title => 'OpenPGP keys & signatures', icon => 'pgp',
+    { id => 'pgp', title => 'OpenPGP Key-tools', icon => 'pgp',
       desc  => 'Inspect an OpenPGP (GnuPG / PGP) public key - algorithm and size, fingerprint, user IDs, subkeys, expiry and preferences, with verified self-signatures and a security rating - and verify detached or cleartext signatures made with it.',
       avail => _pgp_have(), render => \&_form_pgp },
     { id => 'sshkey', title => 'SSH Key-tools', icon => 'sshkey',
@@ -8190,6 +8199,21 @@ sub _tool_unavailable
   print page_banner( 'error', '&#9888; ' . esc($msg) );
   page_foot( $query, new_query => 1 );
   return;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _live_assessment_html()                                       #
+#                                                                              #
+# The overall assessment of the server certificate for the top of the live     #
+# check, above the server box: the verdict and its dimensions. The box in the  #
+# trust section has the same model ( $m, _combined_verdict_model ) with the    #
+# outlook and the notes. Nothing when the chain was not validated.             #
+#------------------------------------------------------------------------------#
+sub _live_assessment_html
+{
+  my $m = shift;
+  return '' unless $m;
+  return _combined_verdict_html( { %$m, outlook => undef, brief => 1 } );
 }
 
 #------------------------------------------------------------------------------#
@@ -10755,7 +10779,7 @@ sub jwt_decode_page
 }
 
 #------------------------------------------------------------------------------#
-# OpenPGP keys & signatures (?tool=pgp). Reads OpenPGP public keys - ASCII     #
+# OpenPGP Key-tools (?tool=pgp). Reads OpenPGP public keys - ASCII             #
 # armour or binary, versions 4 (RFC 4880) and 6 (RFC 9580), v3 and v5          #
 # recognised - with a bounded pure-Perl packet parser, verifies the            #
 # self-signatures with CryptX, and rates the key, its subkeys, the signature   #
@@ -10887,7 +10911,7 @@ sub _pgp_max_verify
 #------------------------------------------------------------------------------#
 # function name: _pgp_have()                                                   #
 #                                                                              #
-# True when the OpenPGP keys & signatures tool is enabled ($ENABLE_OPENPGP)    #
+# True when the OpenPGP Key-tools are enabled ($ENABLE_OPENPGP)                #
 # and the CryptX digest modules it needs load. Memoised per process; the       #
 # per-algorithm key classes are loaded only when a signature of that type is   #
 # checked.                                                                     #
@@ -12719,7 +12743,7 @@ sub _pgp_rev_reason
 #------------------------------------------------------------------------------#
 # function name: _form_pgp()                                                   #
 #                                                                              #
-# Entry form of the OpenPGP keys & signatures tool: key upload and paste box,  #
+# Entry form of the OpenPGP Key-tools: key upload and paste box,               #
 # the optional signature part (signature file or paste, signed file) and the   #
 # PDF-report option.                                                           #
 #------------------------------------------------------------------------------#
@@ -12727,7 +12751,7 @@ sub _form_pgp
 {
   my $query = shift;
   print qq{<div class="tool-section">\n};
-  print qq{<h2 class="tool-section-title">OpenPGP keys &amp; signatures</h2>\n};
+  print qq{<h2 class="tool-section-title">OpenPGP Key-tools</h2>\n};
   print qq{<p class="rev-detail">Inspect an OpenPGP public key (GnuPG / PGP; RFC 4880 and RFC 9580, key versions 4 }
       . qq{and 6) and, optionally, verify a signature made with it. The key&rsquo;s algorithm and size, fingerprint, }
       . qq{user IDs, subkeys, expiry, usage and preferences are shown, the self-signatures are verified, and weak }
@@ -13205,7 +13229,7 @@ sub _pgp_render_sig
 #------------------------------------------------------------------------------#
 # function name: pgp_decode_page()                                             #
 #                                                                              #
-# Full page of the OpenPGP keys & signatures tool: the form on its own, an     #
+# Full page of the OpenPGP Key-tools: the form on its own, an                  #
 # error with the form, or the verified signatures and the decoded keys with    #
 # the optional PDF export.                                                     #
 #------------------------------------------------------------------------------#
@@ -13254,7 +13278,7 @@ sub pgp_decode_page
     return;
   }
 
-  print _result_header( $query, 'OpenPGP keys &amp; signatures' );
+  print _result_header( $query, 'OpenPGP Key-tools' );
   print qq{<div class="cert-error">} . esc($_) . qq{</div>\n} for @$notes, @{ $sigin ? $sigin->{notes} : [] };
   print qq{<div class="cert-error">The signed file was ignored: no signature was given.</div>\n}
       if !$sigin && defined $data;
@@ -13291,7 +13315,7 @@ sub pgp_decode_page
 #                                                                              #
 # True when the input holds an OpenPGP key block (armoured, or binary starting #
 # with a public-key packet). Only a hint trigger for the certificate decoder,  #
-# which points to the OpenPGP keys & signatures tile.                          #
+# which points to the OpenPGP Key-tools tile.                                  #
 #------------------------------------------------------------------------------#
 sub _looks_like_pgp
 {
@@ -13565,7 +13589,7 @@ sub cert_fields
   $F{is_intermediate} = ( $F{is_ca} && !$F{selfsigned} ) ? 1 : 0;
 
   #--- version / serial / validity -----------------------------------------
-  $F{version}    = $decoded->version_string;
+  $F{version}    = _version_text($decoded);
   $F{serial_dec} = $decoded->serial;
   $F{serial_hex} = eval { $x509 ? $x509->serial() : undef };
   # L3: dates read from the DER (correct RFC 5280 UTCTime pivot / GeneralizedTime
@@ -13852,6 +13876,119 @@ sub _mtc_proof_parse
   return \%P;
 }
 
+# Names of the extensions for the structure view; any other one is shown by its OID.
+our %EXT_NAME = (
+  '2.5.29.9'  => 'Subject Directory Attributes', '2.5.29.14' => 'Subject Key Identifier',
+  '2.5.29.15' => 'Key Usage',                    '2.5.29.16' => 'Private Key Usage Period',
+  '2.5.29.17' => 'Subject Alternative Name',     '2.5.29.18' => 'Issuer Alternative Name',
+  '2.5.29.19' => 'Basic Constraints',            '2.5.29.30' => 'Name Constraints',
+  '2.5.29.31' => 'CRL Distribution Points',      '2.5.29.32' => 'Certificate Policies',
+  '2.5.29.33' => 'Policy Mappings',              '2.5.29.35' => 'Authority Key Identifier',
+  '2.5.29.36' => 'Policy Constraints',           '2.5.29.37' => 'Extended Key Usage',
+  '2.5.29.46' => 'Freshest CRL',                 '2.5.29.54' => 'Inhibit anyPolicy',
+  '1.3.6.1.5.5.7.1.1'       => 'Authority Information Access',
+  '1.3.6.1.5.5.7.1.3'       => 'Qualified Certificate Statements',
+  '1.3.6.1.5.5.7.1.11'      => 'Subject Information Access',
+  '1.3.6.1.5.5.7.1.24'      => 'TLS Feature',
+  '1.3.6.1.5.5.7.48.1.5'    => 'OCSP No Check',
+  '1.3.6.1.4.1.11129.2.4.2' => 'Signed Certificate Timestamps',
+  '1.3.6.1.4.1.11129.2.4.3' => 'Precertificate Poison',
+  '1.3.6.1.4.1.311.20.2'    => 'Microsoft Certificate Template Name',
+  '1.3.6.1.4.1.311.21.1'    => 'Microsoft CA Version',
+  '1.3.6.1.4.1.311.21.2'    => 'Microsoft Previous CA Certificate Hash',
+  '1.3.6.1.4.1.311.21.7'    => 'Microsoft Certificate Template',
+  '1.3.6.1.4.1.311.21.10'   => 'Microsoft Application Policies',
+  '1.3.6.1.4.1.311.25.2'    => 'Microsoft NTDS Security Extension',
+  '2.16.840.1.113730.1.1'   => 'Netscape Certificate Type',
+  '2.16.840.1.113730.1.13'  => 'Netscape Comment',
+  $MTC_CA_EXT_OID           => 'MTC Certification Authority',
+);
+
+#------------------------------------------------------------------------------#
+# function name: _ext_rows()                                                   #
+#                                                                              #
+# The extensions of a certificate for the structure view, in the order they    #
+# have in the certificate: [ name, value, critical ] each, as plain text. The  #
+# list comes from the certificate itself, so nothing is left out: an extension #
+# without a decoder is shown with its OID and its size. $F is the              #
+# cert_fields() model; it provides the values that the table on the page shows #
+# too.                                                                         #
+#------------------------------------------------------------------------------#
+sub _ext_rows
+{
+  my ( $F, $der ) = @_;
+  my $list = sub { my $l = shift; return ref $l eq 'ARRAY' && @$l ? join( ', ', @$l ) : undef; };
+  my %text = (
+    '2.5.29.14' => sub { $F->{ski} },
+    '2.5.29.35' => sub { $F->{aki} },
+    '2.5.29.17' => sub { $list->( $F->{san} ) },
+    '2.5.29.15' => sub { $list->( $F->{ku} ) },
+    '2.5.29.37' => sub { $list->( $F->{eku} ) },
+    '2.5.29.19' => sub { my $pl = _bc_pathlen($der); ( _bc_is_ca($der) ? 'CA:TRUE' : 'CA:FALSE' ) . ( defined $pl ? ", pathlen:$pl" : '' ) },
+    '2.5.29.31' => sub {
+      my $c = $F->{cdp} || {};
+      my @u = map { @{ $c->{$_} } } sort keys %$c;
+      s/^URL: // for @u;
+      $list->( \@u );
+    },
+    '2.5.29.32' => sub { $list->( [ map { /^Policy: (.*)/ ? $1 : () } _decode_cert_policies( $_[0] ) ] ) },
+    '2.5.29.30' => sub {
+      my ( $perm, $excl ) = _decode_name_constraints( $_[0] );
+      my @l = ( ( map { "permitted $_" } @{ $perm || [] } ), ( map { "excluded $_" } @{ $excl || [] } ) );
+      $list->( \@l );
+    },
+    '2.5.29.36' => sub {
+      my ( $req, $inh ) = _decode_policy_constraints( $_[0] );
+      $list->( [ ( defined $req ? "require explicit policy after $req certificate(s)" : () ),
+                 ( defined $inh ? "inhibit policy mapping after $inh certificate(s)" : () ) ] );
+    },
+    '2.5.29.54' => sub { my $n = _decode_inhibit_anypolicy( $_[0] ); defined $n ? "after $n certificate(s)" : undef },
+    '2.5.29.33' => sub { $list->( [ map { _policy_name( $_->[0] ) . ' -> ' . _policy_name( $_->[1] ) } _decode_policy_mappings( $_[0] ) ] ) },
+    '1.3.6.1.5.5.7.1.3' => sub { $list->( [ map { _qc_name($_) } _decode_qc_statements( $_[0] ) ] ) },
+    '1.3.6.1.5.5.7.1.1' => sub {
+      my ( $ocsp, $ca ) = _decode_aia( $_[0] );
+      $list->( [ ( map { "OCSP $_" } @$ocsp ), ( map { "CA Issuers $_" } @$ca ) ] );
+    },
+    '1.3.6.1.5.5.7.1.24' => sub { _must_staple($der) ? 'status_request (OCSP must-staple)' : undef },
+    '1.3.6.1.4.1.11129.2.4.2' => sub { my $n = () = _sct_timestamps($der); $n ? "$n timestamp" . ( $n == 1 ? '' : 's' ) : undef },
+    '1.3.6.1.5.5.7.48.1.5'    => sub { 'present' },
+    '1.3.6.1.4.1.11129.2.4.3' => sub { 'present' },
+  );
+  my @out;
+  for my $e ( _ext_list($der) )
+  {
+    my $name = $EXT_NAME{ $e->{oid} } // $e->{oid};
+    my $size = defined $e->{val} ? length( $e->{val} ) . ' bytes' : 'no value';
+    my $val  = defined $e->{val} && $text{ $e->{oid} } ? eval { $text{ $e->{oid} }->( $e->{val} ) } : undef;
+    push @out, [ $name, ( defined $val && length $val ? $val : $size ), $e->{crit} ];
+  }
+  return @out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _sigalg_oids()                                                #
+#                                                                              #
+# The OIDs of the two signature algorithms of a certificate: ( the one in the  #
+# signed part, the one in front of the signature ). Empty when the DER cannot  #
+# be read.                                                                     #
+#------------------------------------------------------------------------------#
+sub _sigalg_oids
+{
+  my $der = shift;
+  my ( $t, $hl ) = _tlv( $der, 0 );                          return () unless $t == 0x30;
+  my ( $tt, $th, $tl, $ttot ) = _tlv( $der, $hl );           return () unless $tt == 0x30;
+  my $oid = sub {
+    my $at = shift;
+    my ( $st, $sh ) = _tlv( $der, $at );                     return '' unless $st == 0x30;
+    my ( $ot, $oh, $ol ) = _tlv( $der, $at + $sh );          return '' unless $ot == 0x06;
+    return _der_oid( substr( $der, $at + $sh + $oh, $ol ) );
+  };
+  my $p = $hl + $th;
+  my ( $x, undef, undef, $xtot ) = _tlv( $der, $p );
+  if ( $x == 0xA0 ) { $p += $xtot; ( undef, undef, undef, $xtot ) = _tlv( $der, $p ); }      # version
+  return ( $oid->( $p + $xtot ), $oid->( $hl + $ttot ) );                                    # behind the serial number
+}
+
 #------------------------------------------------------------------------------#
 # function name: cert_structure_html()                                         #
 #                                                                              #
@@ -13890,7 +14027,7 @@ sub cert_structure_html
   elsif ( $F->{spki_bits} ) { $spki .= " ($F->{spki_bits} bit)"; }
 
   # --- tree -----------------------------------------------------------------
-  $t .= $k->('Certificate') . ' ' . $mu->('(X.509 v3 wrapper)') . "\n";
+  $t .= $k->('Certificate') . ' ' . $mu->('(X.509 wrapper)') . "\n";
   $line->( $T, $k->('TBSCertificate') . ' ' . $mu->('(to-be-signed content, signed by the Signature Value below)') );
   $line->( "$C$T", $k->('Version:') . ' ' . $v->( $F->{version} ) );
 
@@ -13902,40 +14039,30 @@ sub cert_structure_html
   }
   $line->( "$C$T", $serial_html );
 
+  # both algorithms as the certificate has them; they must be the same
+  my ( $alg_in, $alg_out ) = map {
+    my $p = $SIG_ALG_PARTS{$_};
+    my $name = $p ? join( ' with ', grep { length } @$p ) : $_ eq ( $F->{sig_oid} // '' ) ? $F->{sig_enc} // '' : '';
+    length $name && $name ne $_ ? "$name ($_)" : $_;
+  } _sigalg_oids($der);
   my $sigalg = $mtc
       ? ( $mc->('id-alg-mtcProof') . ' ' . qq{<span class="badge">MTC</span>} )
-      : $v->( ( defined $F->{sig_enc} && length $F->{sig_enc} ? $F->{sig_enc} . ' ' : '' )
-              . '(' . ( $F->{sig_oid} // '' ) . ')' );
+      : $v->($alg_in);
   $line->( "$C$T", $k->('Signature Algorithm:') . ' ' . $sigalg );
   $line->( "$C$T", $k->('Issuer:')  . ' ' . $v->( $F->{issuer_dn}  || $F->{issuer_cn}  || '' ) );
   $line->( "$C$T", $k->('Validity:') . ' ' . $v->( $nb ) . ' ' . $mu->('to') . ' ' . $v->( $na ) );
   $line->( "$C$T", $k->('Subject:') . ' ' . $v->( $F->{subject_dn} || $F->{subject_cn} || '(no common name)' ) );
   $line->( "$C$T", $k->('Subject Public Key Info:') . ' ' . $v->( $spki ) );
 
-  # extensions (collected so the last gets the corner twig)
-  my @ext;
-  if ( $F->{san} && @{ $F->{san} } ) {
-    push @ext, [ 'Subject Alternative Name:', $v->( join( ', ', @{ $F->{san} } ) ) ];
-  }
-  if ( $F->{ku} && @{ $F->{ku} } ) {
-    push @ext, [ 'Key Usage:', $v->( join( ', ', @{ $F->{ku} } ) ) . ( $F->{ku_crit} ? ' ' . $mu->('(critical)') : '' ) ];
-  }
-  if ( $F->{eku} && @{ $F->{eku} } ) {
-    push @ext, [ 'Extended Key Usage:', $v->( join( ', ', @{ $F->{eku} } ) ) . ( $F->{eku_crit} ? ' ' . $mu->('(critical)') : '' ) ];
-  }
-  push @ext, [ 'Basic Constraints:', $v->( $F->{is_ca} ? 'CA:TRUE' : 'CA:FALSE' ) ];
-  push @ext, [ 'Subject Key Identifier:',  $v->( $F->{ski} ) ] if defined $F->{ski};
-  push @ext, [ 'Authority Key Identifier:', $v->( $F->{aki} ) ] if defined $F->{aki};
-  push @ext, [ 'MTC Certification Authority', $mu->('(critical)') ] if $mtc && $F->{mtc_ca};
-
-  $line->( "$C$L", $k->('Extensions:') );
+  # extensions, as they are in the certificate; the last one gets the corner twig
+  my @ext = _ext_rows( $F, $der );
+  $line->( "$C$L", $k->('Extensions:') . ( @ext ? '' : ' ' . $mu->('none') ) );
   for my $i ( 0 .. $#ext ) {
     my $tw = ( $i == $#ext ) ? "$C$S$L" : "$C$S$T";
-    $line->( $tw, $k->( $ext[$i][0] ) . ' ' . $ext[$i][1] );
+    $line->( $tw, $k->( esc( $ext[$i][0] ) . ':' ) . ' ' . $v->( $ext[$i][1] ) . ( $ext[$i][2] ? ' ' . $mu->('(critical)') : '' ) );
   }
 
-  $line->( $T, $k->('Signature Algorithm:') . ' ' .
-      ( $mtc ? $mc->('id-alg-mtcProof') : $v->( '(' . ( $F->{sig_oid} // '' ) . ')' ) ) );
+  $line->( $T, $k->('Signature Algorithm:') . ' ' . ( $mtc ? $mc->('id-alg-mtcProof') : $v->($alg_out) ) );
 
   if ( !$mtc )
   {
@@ -14067,6 +14194,21 @@ sub _asn1_time_epoch
   require Time::Local;
   my $e = eval { Time::Local::timegm( $se, $mi, $h, $d, $mo - 1, $y ) };
   return ( defined $e ? $e : undef );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _version_text()                                               #
+#                                                                              #
+# The version of a certificate as text: v1, v2, v3 or the number it has        #
+# instead. Crypt::X509 has a method for it, which writes a warning to the      #
+# error log for every v1 certificate (the field is absent there) and returns   #
+# nothing for an unknown number.                                               #
+#------------------------------------------------------------------------------#
+sub _version_text
+{
+  my $v = $_[0]->version;
+  $v = 0 unless defined $v && length $v;
+  return $v =~ /^[012]$/ ? 'v' . ( $v + 1 ) : "unknown (the field is $v)";
 }
 
 #------------------------------------------------------------------------------#
@@ -14432,7 +14574,7 @@ sub decode_one
   }
 
   #--- Version / serial / validity -----------------------------------------
-  $out .= row_text( 'Version', $decoded->version_string );
+  $out .= row_text( 'Version', $F->{version} );
 
   my $serial_hex = eval { $x509 ? $x509->serial() : undef };
   if ( defined $serial_hex )
@@ -15851,9 +15993,7 @@ sub report_pdf
         $y-=3;
       }
       else {
-        my $msg = $r->{status} eq 'refused' ? 'not offered by the server'
-                : $r->{status} eq 'skipped' ? 'not checked (request time budget reached)'
-                : 'not compiled into this OpenSSL build';
+        my $msg = _tls_enum_status_text( $r->{status} );
         $need->(13); $txt->font($FB,9.5); $txt->fillcolor($C{soft});
         $txt->translate($ML,$y); $txt->text("$label - $msg"); $y-=13;
       }
@@ -16008,6 +16148,8 @@ sub _pdf_gov
                map { [ $_->{pq_text}, defined $_->{pq} ? ( $_->{pq} ? $C{ok} : $C{bad} ) : $C{soft} ] } @$gov ],
              map { [ $_->[0], map { [ join( ', ', map { $_->[1] } @{ $_->{parts} } ), $col{ $_->{level} } ] } @{ $_->[1] } ] }
                  _gov_matrix($gov) ] );
+  my $where = _gov_where($gov);
+  $para->( $where, color => $C{soft}, size => 8.5 ) if length $where;
   for my $r (@$gov)
   {
     $K->{sub}->( $r->{agency}{name} );
@@ -16587,6 +16729,35 @@ sub _dnkey
 }
 
 #------------------------------------------------------------------------------#
+# function name: _store_roots_for()                                            #
+#                                                                              #
+# The self-signed roots of the trust stores that have one of these keys: what  #
+# a browser uses in place of a cross-certificate. $want maps the SHA-256 of a  #
+# public key (_spki_fp) to the number of its certificate, $have holds the      #
+# fingerprints of certificates that are in the input already; a root among     #
+# them is left out. Returns number => { cn, stores => [ names ] }.             #
+#------------------------------------------------------------------------------#
+sub _store_roots_for
+{
+  my ( $want, $have ) = @_;
+  my %twin;
+  return () unless %$want;
+  for my $st ( trust_stores() )
+  {
+    for my $rd ( @{ trust_store_ders( $st->{path} ) } )
+    {
+      my $k = _spki_fp($rd);
+      next unless length $k && exists $want->{$k};
+      next if $have->{ lc _fp($rd) };
+      my $t = $twin{ $want->{$k} } //= { cn => _cn_of_der($rd), stores => [], seen => {} };
+      ( my $short = $st->{label} ) =~ s/\s*(?:\(.*\)|Root Store)\s*$//;
+      push @{ $t->{stores} }, $short unless $t->{seen}{$short}++;
+    }
+  }
+  return %twin;
+}
+
+#------------------------------------------------------------------------------#
 # function name: render_chain()                                                #
 #                                                                              #
 # build the chain section (hidden until "Analyze chain" is pressed). Links are #
@@ -16676,22 +16847,7 @@ sub render_chain
     my @ca = grep { $_->{der} && !$_->{selfsigned} && $_->{is_ca} && $linked{ $_->{idx} } } @c;
     my %want;
     for my $m (@ca) { my $k = _spki_fp( $m->{der} ); $want{$k} //= $m->{idx} if length $k; }
-    if (%want)
-    {
-      my %have = map { lc _fp( $_->{der} ) => 1 } grep { $_->{der} } @c;
-      for my $st ( trust_stores() )
-      {
-        for my $rd ( @{ trust_store_ders( $st->{path} ) } )
-        {
-          my $k = _spki_fp($rd);
-          next unless length $k && exists $want{$k};
-          next if $have{ lc _fp($rd) };
-          my $t = $twin{ $want{$k} } //= { cn => _cn_of_der($rd), stores => [], seen => {} };
-          ( my $short = $st->{label} ) =~ s/\s*(?:\(.*\)|Root Store)\s*$//;
-          push @{ $t->{stores} }, $short unless $t->{seen}{$short}++;
-        }
-      }
-    }
+    %twin = _store_roots_for( \%want, { map { lc _fp( $_->{der} ) => 1 } grep { $_->{der} } @c } );
   }
 
   my ( @nodes, @edges, @roots, @leaves_id, @miss, @cache_id, @dis_id, @twin_id );
@@ -16902,7 +17058,11 @@ sub render_chain
           if $m->{der} && defined $AIA_WHY{ _fp( $m->{der} ) };
       last;
     }
-    push @lines, join( ' -> ', @path ) . "  [$status" . ( defined $alt ? '; the chain as supplied' : '' ) . ']';
+    # what was not in the input is said as such
+    my $add = join ', ', map { my $m = $byidx{$_}; $m->{from_cache} ? "#$_ from the CA cache" : $m->{from_aia} ? "#$_ fetched via AIA" : () }
+                         sort { $a <=> $b } grep { $seen{$_} } keys %byidx;
+    push @lines, join( ' -> ', @path ) . "  [$status"
+               . ( defined $alt ? '; the chain as supplied' . ( length $add ? ", completed with $add" : '' ) : length $add ? "; $add" : '' ) . ']';
     push @lines, $alt if defined $alt;
   }
 
@@ -16925,9 +17085,9 @@ sub render_chain
   my $html = qq{<div id="cert-chain-section" class="is-hidden">\n}
            . qq{<div class="tool-section">\n}
            . qq{<h2 class="tool-section-title">Certificate chain</h2>\n}
-           . qq{<p class="summary-line">Links matched by Issuer DN = Subject DN }
-           . qq{(no revocation check). Each certificate points to its issuer; }
-           . qq{the root / last certificate is at the bottom.</p>\n}
+           . qq{<p class="summary-line">Each certificate points to its issuer; the root / last certificate is at }
+           . qq{the bottom. Links are matched by Issuer DN = Subject DN; one whose signature does not verify is named in }
+           . qq{the text below. Revocation is shown at each certificate, not here.</p>\n}
            . ( $diagram_ok
                ? join( '', map { qq{<pre class="mermaid">\n$_\n</pre>\n} } @mermaid_blocks )
                : qq{<p class="rev-detail">These $diagram_n certificates are independent }
@@ -18795,8 +18955,9 @@ sub _tls_proto_compiled
 # function name: _tls_enum_probe()                                             #
 #                                                                              #
 # Run one s_client handshake probe with the given extra args. Returns          #
-# ( \%session, $stderr, $rc ) where %session is _parse_sclient_session output  #
-# ( tls_version / tls_cipher present only on a successful handshake ).         #
+# ( \%session, $stderr, $rc, $timed_out ) where %session is the output of      #
+# _parse_sclient_session ( tls_version / tls_cipher present only on a          #
+# successful handshake ).                                                      #
 #------------------------------------------------------------------------------#
 sub _tls_enum_probe
 {
@@ -18821,7 +18982,62 @@ sub _tls_enum_probe
   push @args, @$extra;
   my ( $out, $e, $rc, $to ) = openssl_sclient( \@args, $timeout, _tls_enum_env() );
   waitpid( $fpid, 0 ) if $fpid;
-  return ( _parse_sclient_session($out), ( defined $e ? $e : '' ), $rc );
+  return ( _parse_sclient_session($out), ( defined $e ? $e : '' ), $rc, $to );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_ask()                                               #
+#                                                                              #
+# One question of the scan: does the server accept a handshake with these      #
+# s_client arguments? Returns ( $answer, \%session ), $answer being ok,        #
+# refused, blocked (this OpenSSL does not send the offer, its configuration    #
+# rules the version out), failed (nothing can be said about the server) or     #
+# budget.                                                                      #
+#                                                                              #
+# An alert is a refusal. A connection that is closed, reset or not answered    #
+# can be one too: some servers answer a version they do not know that way. Or  #
+# it is a fault of the network, a proxy or a limit on connections. To tell     #
+# them apart, a handshake with the default offer follows, which is known to    #
+# work. If it works, the question is asked once more; when that fails as well, #
+# the server does not take this offer. If it does not work twice, the          #
+# connection is the problem: $ctx->{down} is set and no further connection is  #
+# made.                                                                        #
+#------------------------------------------------------------------------------#
+sub _tls_enum_ask
+{
+  my ( $ctx, $starttls, $extra, $timeout ) = @_;
+  return ( 'failed', {} ) if $ctx->{down};
+  my $ask = sub {
+    my $args = shift;
+    my ( $s, $e, undef, $to ) = _tls_enum_probe( $ctx, $starttls, $args, $timeout );
+    return ( 'ok', $s ) if length( $s->{tls_cipher} // '' );
+    return ( 'blocked', $s ) if !$to && $e =~ /no protocols available/;
+    # the alert internal_error is no answer to the offer; overloaded servers send it
+    return ( 'refused', $s ) if !$to && $e =~ /\balert\b|unsupported protocol|no ciphers? (?:available|match)/
+                             && $e !~ /alert internal error/;
+    return ( $to ? 'timeout' : 'closed', $s );
+  };
+  my ( $is, $s ) = $ask->($extra);
+  return ( $is, $s ) if $is =~ /^(?:ok|refused|blocked)$/;
+  for my $try ( 1, 2 )
+  {
+    return ( 'budget', {} ) if _req_over_budget();
+    my ($works) = $ask->( [ _tls_pq_groups() ] );
+    if ( $works eq 'ok' || $works eq 'refused' )      # an answer is an answer
+    {
+      # a server that has shown this behavior once is not asked twice any more,
+      # nor one that lets the time run out
+      return ( 'refused', $s ) if $is eq 'timeout' || $ctx->{closes};
+      return ( 'budget', {} ) if _req_over_budget();
+      my ( $again, $s2 ) = $ask->($extra);
+      return ( 'ok', $s2 ) if $again eq 'ok';
+      $ctx->{closes} = 1;
+      return ( 'refused', $s );
+    }
+    select( undef, undef, undef, $ctx->{pause} // 1 ) if $try == 1;
+  }
+  $ctx->{down} = 1;
+  return ( 'failed', {} );
 }
 
 #------------------------------------------------------------------------------#
@@ -18832,24 +19048,27 @@ sub _tls_enum_probe
 sub _tls_enum_ciphers_legacy
 {
   my ( $ctx, $starttls, $flag, $timeout ) = @_;
-  my ( @found, %seen, $exclude );
+  my ( @found, %seen, $exclude, $is );
   $exclude = '';
   for ( 1 .. $TLS_ENUM_MAX_CIPHERS )
   {
     last if _req_over_budget();                 # S4: request wall-clock budget
-    my ( $s, $e, $rc ) = _tls_enum_probe(
+    ( $is, my $s ) = _tls_enum_ask(
         $ctx, $starttls, [ $flag, '-cipher', _tls_enum_cipher_spec($exclude) ], $timeout );
+    last unless $is eq 'ok';
     my $c = $s->{tls_cipher};
-    last unless defined $c && length $c;
     last if $seen{$c}++;                       # defensive: no progress
     push @found, $c;
     $exclude .= ':!' . $c;                      # openssl short name excludes the suite
   }
   # Say so when the list may be incomplete: the loop ran into the request time
-  # budget, or it found a suite on every one of its $TLS_ENUM_MAX_CIPHERS probes
-  # (the server may accept more). List context returns ( \@found, $partial ) with
-  # $partial '' | 'cap' | 'budget'; scalar context keeps returning the list ref.
-  my $partial = _req_over_budget()                 ? 'budget'
+  # budget, connections failed, or it found a suite on every one of its
+  # $TLS_ENUM_MAX_CIPHERS probes (the server may accept more). List context returns
+  # ( \@found, $partial ) with $partial '' | 'cap' | 'budget' | 'failed', or
+  # 'blocked' (see _tls_enum_ask) with an empty list; scalar context keeps
+  # returning the list ref.
+  my $partial = ( $is // '' ) =~ /^(?:failed|blocked)$/ ? $is
+              : _req_over_budget()                 ? 'budget'
               : ( @found >= $TLS_ENUM_MAX_CIPHERS ) ? 'cap'
               :                                       '';
   return wantarray ? ( \@found, $partial ) : \@found;
@@ -18877,15 +19096,15 @@ sub _tls_pq_groups
 sub _tls_enum_ciphers_13
 {
   my ( $ctx, $starttls, $timeout ) = @_;
-  my @found;
+  my ( @found, $failed );
   for my $suite (@TLS13_SUITES)
   {
     last if _req_over_budget();                 # S4: request wall-clock budget
-    my ( $s, $e, $rc ) =
-        _tls_enum_probe( $ctx, $starttls, [ '-tls1_3', '-ciphersuites', $suite, _tls_pq_groups() ], $timeout );
-    push @found, $suite if defined $s->{tls_cipher} && length $s->{tls_cipher};
+    my ($is) = _tls_enum_ask( $ctx, $starttls, [ '-tls1_3', '-ciphersuites', $suite, _tls_pq_groups() ], $timeout );
+    push @found, $suite if $is eq 'ok';
+    $failed = 1, last if $is eq 'failed';
   }
-  my $partial = _req_over_budget() ? 'budget' : '';
+  my $partial = $failed ? 'failed' : _req_over_budget() ? 'budget' : '';
   return wantarray ? ( \@found, $partial ) : \@found;
 }
 
@@ -19110,9 +19329,11 @@ sub server_box_html
 # the relaxed enumeration policy so a compiled-in legacy version is actually   #
 # reachable.                                                                   #
 #                                                                              #
-# A row carries partial => 'cap' | 'budget' when its cipher list may be        #
-# incomplete; a protocol the request time budget no longer covered has the     #
-# status 'skipped'.                                                            #
+# A row carries partial => 'cap' | 'budget' | 'failed' when its cipher list    #
+# may be incomplete; a protocol the request time budget no longer covered has  #
+# the status 'skipped', one whose connections failed the status 'failed' and   #
+# one that the configuration of OpenSSL rules out the status 'blocked' (see    #
+# _tls_enum_ask).                                                              #
 #------------------------------------------------------------------------------#
 sub tls_enumerate
 {
@@ -19124,6 +19345,7 @@ sub tls_enumerate
   my ( $ctx, $verr ) = _tls_enum_vet( $host, $port, $no_proxy, $force_proxy );
   return ( undef, $verr ) unless $ctx;
 
+  my %state = ( budget => 'skipped', failed => 'failed', blocked => 'blocked' );
   my @rows;
   for my $p (@TLS_ENUM_PROTOS)
   {
@@ -19146,10 +19368,10 @@ sub tls_enumerate
 
     if ( $id eq 'tls1_3' )
     {
-      my ( $s ) = _tls_enum_probe( $ctx, $starttls, [ '-tls1_3', _tls_pq_groups() ], $timeout );
-      if ( !( defined $s->{tls_cipher} && length $s->{tls_cipher} ) )
+      my ($is) = _tls_enum_ask( $ctx, $starttls, [ '-tls1_3', _tls_pq_groups() ], $timeout );
+      if ( $is ne 'ok' )
       {
-        push @rows, { id => $id, label => $label, status => 'refused', ciphers => [] };
+        push @rows, { id => $id, label => $label, status => $state{$is} // 'refused', ciphers => [] };
         next;
       }
       my ( $cs, $part ) = _tls_enum_ciphers_13( $ctx, $starttls, $timeout );
@@ -19163,7 +19385,7 @@ sub tls_enumerate
     if ( !@$cs )
     {
       push @rows, { id => $id, label => $label,
-                    status => ( $part eq 'budget' ? 'skipped' : 'refused' ), ciphers => [] };
+                    status => $state{$part} // 'refused', ciphers => [] };
       next;
     }
     push @rows, { id => $id, label => $label, status => 'accepted', ciphers => $cs,
@@ -19186,7 +19408,25 @@ sub _tls_enum_partial_text
       if $part eq 'cap';
   return 'list may be incomplete: the request time budget was reached before the enumeration finished'
       if $part eq 'budget';
+  return 'list may be incomplete: connections to the server failed before the enumeration finished'
+      if $part eq 'failed';
   return '';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_status_text()                                       #
+#                                                                              #
+# What the scan says about a version that was not accepted (row {status}), as  #
+# plain text shared by the HTML page and the PDF report.                       #
+#------------------------------------------------------------------------------#
+sub _tls_enum_status_text
+{
+  my $status = shift // '';
+  return 'not offered by the server'                              if $status eq 'refused';
+  return 'not checked - the request time budget was reached'      if $status eq 'skipped';
+  return 'not checked - connections to the server failed during the scan' if $status eq 'failed';
+  return 'not checked - ruled out by the OpenSSL configuration of this host' if $status eq 'blocked';
+  return 'not compiled into this OpenSSL build';
 }
 
 #------------------------------------------------------------------------------#
@@ -19249,17 +19489,12 @@ sub tls_enum_section
           if length $pt;
       $out .= "<tr><th>$label</th><td>$v</td></tr>\n";
     }
-    elsif ( $r->{status} eq 'refused' )
+    else
     {
-      $out .= "<tr><th>$label</th><td><span class=\"rev-unknown\">not offered by the server</span></td></tr>\n";
-    }
-    elsif ( $r->{status} eq 'skipped' )
-    {
-      $out .= "<tr><th>$label</th><td><span class=\"rev-unknown\">not checked &ndash; the request time budget was reached</span></td></tr>\n";
-    }
-    else   # unavailable: the method is not compiled into this OpenSSL build
-    {
-      $out .= "<tr><th>$label</th><td><span class=\"rev-unknown\">not compiled into this OpenSSL build</span></td></tr>\n";
+      # a refusal is a plain fact; what could not be checked stands out
+      my $cls = $r->{status} eq 'refused' ? 'tier-none' : 'rev-unknown';
+      ( my $txt = esc( _tls_enum_status_text( $r->{status} ) ) ) =~ s/ - / &ndash; /;
+      $out .= "<tr><th>$label</th><td><span class=\"$cls\">$txt</span></td></tr>\n";
     }
   }
   $out .= "</table>\n";
@@ -19674,6 +19909,7 @@ bsi  | csig  | /^(?:RSA-PSS|ECDSA)-SHA-(?:256|384|512)$/ | ok | until 2032 or la
 bsi  | csig  | ML-DSA-65 ML-DSA-87 | pq | recommended in TR-02102-1 as a hybrid, not yet in the TLS part
 bsi  | csig  | /^SLH-DSA-.*-(?:192|256)[sf]$/ | pq | recommended in TR-02102-1, not yet in the TLS part
 bsi  | csig  | /SHA-1$|MD5$/ | bad | not recommended
+bsi  | hsig  | /^ecdsa_(?:secp|brainpoolp)256r1/ | warn | listed, but the BSI advises to replace 256-bit curves by 384 bits or more soon
 bsi  | hsig  | /^rsa_pss_(?:rsae|pss)_sha(?:256|384|512)$|^ecdsa_(?:secp|brainpoolp)\d+r1/ | ok | until 2032 or later
 bsi  | hsig  | /^rsa_pkcs1_sha(?:256|384|512)$/ | ok:2025 | PKCS #1 v1.5 padding
 bsi  | hsig  | mldsa65 mldsa87 | pq | recommended in TR-02102-1 as a hybrid, not yet in the TLS part
@@ -20007,8 +20243,9 @@ sub _tls_enum_groups
   while (@left)
   {
     return ( \@found, 'budget' ) if _req_over_budget();
-    my ($s) = _tls_enum_probe( $ctx, $starttls, [ '-tls1_3', '-groups', join( ':', @left ) ], $timeout );
-    last unless length( $s->{tls_cipher} // '' ) && length( $s->{tls_group} // '' );
+    my ( $is, $s ) = _tls_enum_ask( $ctx, $starttls, [ '-tls1_3', '-groups', join( ':', @left ) ], $timeout );
+    return ( \@found, $is ) if $is eq 'failed' || $is eq 'budget';
+    last unless $is eq 'ok' && length( $s->{tls_group} // '' );
     my $g = _gov_group_name( $s->{tls_group} );
     my $n = @left;
     @left = grep { _gov_group_name($_) ne $g } @left;
@@ -20022,16 +20259,29 @@ sub _tls_enum_groups
 # function name: _gov_cert_facts()                                             #
 #                                                                              #
 # What the certificates a server sent say to the rating: ( \@keys,             #
-# \@signatures ) in the names of $GOV_RULES, the server certificate first. The #
-# signature of a self-signed certificate is left out, since nobody relies on   #
+# \@signatures, \%of ) in the names of $GOV_RULES, the server certificate      #
+# first. The signature of a self-signed certificate is left out, since nobody  #
+# relies on it. %of names the certificates behind a value for _gov_rows, by    #
+# their number on the page: key => { "EC-secp256r1" => "#1" }, csig => ...; a  #
+# cross-certificate is called that, because browsers that have the root ignore #
 # it.                                                                          #
 #------------------------------------------------------------------------------#
 sub _gov_cert_facts
 {
   my $ders = shift;
-  my ( @keys, @sigs );
+  my ( @keys, @sigs, %nr, $n );
+  my %ca;                                        # key of a CA certificate that is not self-signed -> its number
+  for my $i ( 0 .. $#$ders )
+  {
+    my $d = eval { Crypt::X509->new( cert => $ders->[$i] ) };
+    next if !$d || $d->error || _self_signed($d) || !cert_is_ca( $ders->[$i] );
+    my $k = _spki_fp( $ders->[$i] );
+    $ca{$k} //= $i + 1 if length $k;
+  }
+  my %cross = _store_roots_for( \%ca, { map { lc _fp($_) => 1 } @$ders } );
   for my $der (@$ders)
   {
+    $n++;
     my $d = eval { Crypt::X509->new( cert => $der ) };
     next if !$d || $d->error;
     my $k = _spki_info( _spki_from_cert_der($der) ) || {};
@@ -20042,6 +20292,8 @@ sub _gov_cert_facts
               : $t eq 'EC'   ? 'EC-' . ( $c{ $k->{curve} // '' } // $k->{curve} // 'unknown curve' )
               : length $t    ? $t
               :                'unknown';
+    my $nr = "#$n" . ( $cross{$n} ? ' cross-certificate' : '' );
+    push @{ $nr{key}{ $keys[-1] } }, $nr;
     next if _self_signed($d);
     my $oid = $d->sig_algorithm // '';
     my ( $enc, $hash ) = @{ $SIG_ALG_PARTS{$oid} || [ $oid, '' ] };
@@ -20050,8 +20302,10 @@ sub _gov_cert_facts
               : $enc eq 'RSASSA-PSS' ? "RSA-PSS-$hash"
               : $enc eq 'ECDSA'      ? "ECDSA-$hash"
               :                        $enc;
+    push @{ $nr{csig}{ $sigs[-1] } }, $nr;
   }
-  return ( \@keys, \@sigs );
+  for my $kind ( values %nr ) { $_ = join ', ', @$_ for values %$kind; }
+  return ( \@keys, \@sigs, \%nr );
 }
 
 #------------------------------------------------------------------------------#
@@ -20061,11 +20315,13 @@ sub _gov_cert_facts
 # and SSH share. $f has the year and refused (gov_rating), @kinds the kinds of #
 # values, each [ kind, label, \@values ]. Returns { agency, level, rows } as   #
 # gov_rating describes it, with pq => 1 when a key exchange is quantum-safe.   #
+# $f->{of}{kind}{value}, when it is there, is added behind the value: the      #
+# certificates it comes from.                                                  #
 #------------------------------------------------------------------------------#
 sub _gov_rows
 {
   my ( $ag, $f, @kinds ) = @_;
-  my %rank  = ( pq => 0, ok => 0, none => 1, warn => 1, bad => 2 );       # for the result
+  my %rank  = ( pq => 0, ok => 0, none => 1, warn => 2, bad => 3 );       # for the result
   my %order = ( bad => 0, warn => 1, none => 2, pq => 3, ok => 4 );       # of the entries, as in the table
   my %r = ( agency => $ag, level => 'ok', rows => [] );
   for my $k (@kinds)
@@ -20077,7 +20333,8 @@ sub _gov_rows
       my ( $lev, $text ) = _gov_rate( $ag, $kind, $v, $f->{year} );
       my $key = "$lev\0$text";
       if ( !exists $at{$key} ) { $at{$key} = @parts; push @parts, [ $lev, [], $text ]; }
-      push @{ $parts[ $at{$key} ][1] }, $v;
+      my $of = $f->{of}{$kind}{$v};
+      push @{ $parts[ $at{$key} ][1] }, defined $of ? "$v ($of)" : $v;
       $r{level} = $lev if $rank{$lev} > $rank{ $r{level} };
       $r{pq} = 1 if $kind =~ /^(?:group|skex)$/ && $lev eq 'pq';
     }
@@ -20099,7 +20356,9 @@ sub _gov_rows
 # facts: protos (accepted versions), suites, groups (TLS 1.3, undef when not   #
 # tested), keys and csigs (_gov_cert_facts), hsig (handshake signature), no_pq #
 # (this OpenSSL has no ML-KEM), refused (versions that were tested and not     #
-# accepted) and year.                                                          #
+# accepted), untested (versions that could not be tested), of (where a value   #
+# comes from, see _gov_rows), groups_partial (the search for the groups was    #
+# cut short) and year.                                                         #
 #                                                                              #
 # Returns a list of hashrefs, one per agency: agency, level (the worst of all  #
 # rows), pq (1, 0 or undef when it cannot be told), pq_text and rows, each [   #
@@ -20118,9 +20377,11 @@ sub gov_rating
                 [ 'csig', 'Signatures of the certificates', $f->{csigs} ],
                 [ 'hsig', 'Signature of the handshake', [ grep { length } $f->{hsig} // '' ] ] ) };
     if ( $r{pq} ) { $r{pq_text} = 'yes'; }
+    elsif ( !$tls13 && grep { $_ eq 'TLSv1.3' } @{ $f->{untested} || [] } ) { $r{pq_text} = 'not tested'; }
     elsif ( !$tls13 ) { $r{pq} = 0; $r{pq_text} = 'no - the server does not offer TLS 1.3'; }
     elsif ( $f->{no_pq} ) { $r{pq_text} = 'not tested - this OpenSSL has no ML-KEM, 3.5 or later is needed'; }
     elsif ( !$f->{groups} ) { $r{pq_text} = 'not tested'; }
+    elsif ( $f->{groups_partial} ) { $r{pq_text} = 'not found, but the list of the groups is incomplete'; }
     else { $r{pq} = 0; $r{pq_text} = 'no'; }
     push @out, \%r;
   }
@@ -20217,8 +20478,8 @@ sub _gov_words
   my ( $level, $part ) = @_;
   return { pq => 'quantum-safe', ok => 'OK', none => 'not listed', warn => 'remark', bad => 'fails' }->{$level}
       if $part;
-  return { bad => 'does not meet the recommendation' }->{$level}
-      // ( $level =~ /^(?:none|warn)$/ ? 'meets the recommendation with remarks' : 'meets the recommendation' );
+  return { bad  => 'does not meet the recommendation', warn => 'meets the recommendation with remarks',
+           none => 'meets the recommendation, but not every value is listed' }->{$level} // 'meets the recommendation';
 }
 
 # The introduction of the section, on the page and in the PDF report.
@@ -20312,7 +20573,9 @@ sub gov_section
     }
     $out .= qq{</tr>\n};
   }
-  $out .= qq{</tbody></table></div>\n<p class="rev-detail">Every value with its reason, the dates and the source:</p>\n};
+  my $where = _gov_where($model);
+  $out .= qq{</tbody></table></div>\n<p class="rev-detail">Every value with its reason, the dates and the source}
+        . ( length $where ? '. ' . esc($where) : ':' ) . qq{</p>\n};
 
   for my $r (@$model)
   {
@@ -20334,6 +20597,21 @@ sub gov_section
 }
 
 #------------------------------------------------------------------------------#
+# function name: _gov_where()                                                  #
+#                                                                              #
+# The sentence that explains the numbers of certificates in a rating, for the  #
+# page and the PDF report; '' when the model has none.                         #
+#------------------------------------------------------------------------------#
+sub _gov_where
+{
+  my $model = shift;
+  my $all = join "\n", map { map { map { @{ $_->[1] } } @{ $_->[1] } } @{ $_->{rows} } } @$model;
+  return '' unless $all =~ /\(#\d/;
+  return '#1, #2, ... are the certificates of the server with these numbers.'
+       . ( $all =~ /cross-certificate/ ? ' A browser that has the root itself ignores a cross-certificate.' : '' );
+}
+
+#------------------------------------------------------------------------------#
 # function name: _gov_run()                                                    #
 #                                                                              #
 # Collect the facts for a server and rate it: the accepted versions and suites #
@@ -20347,10 +20625,11 @@ sub _gov_run
   my ( $erows, $ders, $info, @target ) = @_;
   my %l = ( tls1_3 => 'TLSv1.3', tls1_2 => 'TLSv1.2', tls1_1 => 'TLSv1.1', tls1 => 'TLSv1.0', ssl3 => 'SSLv3' );
   my @ok = grep { $_->{status} eq 'accepted' } @$erows;
-  my ( $keys, $sigs ) = _gov_cert_facts($ders);
+  my ( $keys, $sigs, $of ) = _gov_cert_facts($ders);
   my %f = ( protos => [ map { $l{ $_->{id} } // $_->{label} } @ok ], suites => [ map { @{ $_->{ciphers} || [] } } @ok ],
-            keys => $keys, csigs => $sigs, hsig => lc( $info->{peer_sig} // '' ), no_pq => openssl_cap('pq') ? 0 : 1,
-            refused => [ map { $l{ $_->{id} } // $_->{label} } grep { $_->{status} eq 'refused' } @$erows ] );
+            keys => $keys, csigs => $sigs, of => $of, hsig => lc( $info->{peer_sig} // '' ), no_pq => openssl_cap('pq') ? 0 : 1,
+            refused => [ map { $l{ $_->{id} } // $_->{label} } grep { $_->{status} eq 'refused' } @$erows ],
+            untested => [ map { $l{ $_->{id} } // $_->{label} } grep { $_->{status} !~ /^(?:accepted|refused)$/ } @$erows ] );
   # before 3.5 OpenSSL gives the kind of the key, not the name of the scheme
   $f{hsig} = '' unless $f{hsig} =~ /^(?:rsa_|ecdsa_|ed|mldsa|slhdsa)/;
   my @remark;
@@ -20358,11 +20637,13 @@ sub _gov_run
   {
     my ( $g, $part ) = _tls_enum_groups(@target);
     $f{groups} = $g if $g && @$g;
-    push @remark, 'the groups of TLS 1.3 could not be tested: ' . $part if !$g;
-    push @remark, 'the list of the groups may be incomplete: the request time budget was reached' if $g && $part eq 'budget';
+    my %why = ( budget => 'the request time budget was reached', failed => 'connections to the server failed during the scan' );
+    push @remark, ( $g && @$g ? 'the list of the groups may be incomplete: ' : 'the groups of TLS 1.3 could not be tested: ' ) . ( $why{$part} // $part )
+        if length $part;
+    $f{groups_partial} = 1 if $g && @$g && length $part;
   }
   push @remark, 'the list of the cipher suites may be incomplete' if grep { length( $_->{partial} // '' ) } @ok;
-  my @miss = map { $_->{label} } grep { $_->{status} eq 'unavailable' || $_->{status} eq 'skipped' } @$erows;
+  my @miss = map { $_->{label} } grep { $_->{status} =~ /^(?:unavailable|skipped|failed|blocked)$/ } @$erows;
   push @remark, 'not tested: ' . join( ', ', @miss ) if @miss;
   return ( [ gov_rating( \%f ) ], join '; ', @remark );
 }
@@ -20626,7 +20907,12 @@ sub _cipher_rating_summary
               . ( $n{forbidden} == 1 ? '' : 's' )
               . qq{ offered</strong> (RC4 / 3DES / NULL / export / anon) - remove these first. };
     }
-    if ($match)
+    my $cut = grep { $_->{status} =~ /^(?:skipped|failed)$/ || length( $_->{partial} // '' ) } @$rows;
+    if ( $match && $cut )
+    {
+        $out .= qq{The suites found fit Mozilla $plabel{$match}, but the scan is incomplete. };
+    }
+    elsif ($match)
     {
         $out .= qq{Clean Mozilla $plabel{$match} configuration. };
     }
@@ -28767,16 +29053,19 @@ sub _ssh_audit_verdict {
 # function name: _ssh_audit_verdict_html()                                     #
 #                                                                              #
 # The box "Overall assessment" at the top of the result page, in the form the  #
-# certificate pages use. Takes the result of _ssh_audit_verdict.               #
+# certificate pages use. Takes the result of _ssh_audit_verdict or of          #
+# _ssh_cert_verdict: { tier, text, dims }, and { word } when the badge is to   #
+# say something else than the tier. A dimension is [ label, tier, detail, word #
+# ], the word again only when it is not the tier.                              #
 #------------------------------------------------------------------------------#
 sub _ssh_audit_verdict_html {
     my $v   = shift;
     my $cls = $v->{tier} =~ /^(good|legacy|weak)$/ ? $1 : 'none';
     my $dims = join ' &middot; ', map {
-        esc( $_->[0] ) . ': ' . _ssh_audit_badge( $_->[1] ) . ( length $_->[2] ? ' (' . esc( $_->[2] ) . ')' : '' )
+        esc( $_->[0] ) . ': ' . _ssh_audit_badge( $_->[1], $_->[3] ) . ( length $_->[2] ? ' (' . esc( $_->[2] ) . ')' : '' )
     } @{ $v->{dims} };
     return qq{<table class="kv cv-combined"><tbody>\n<tr><th>Overall assessment</th><td>}
-        . qq{<div class="cv-verdict"><span class="verdict-badge verdict-$cls">} . esc( uc $v->{tier} ) . qq{</span> }
+        . qq{<div class="cv-verdict"><span class="verdict-badge verdict-$cls">} . esc( $v->{word} // uc $v->{tier} ) . qq{</span> }
         . esc( $v->{text} ) . qq{</div>}
         . ( length $dims ? qq{<div class="cv-dims">$dims</div>} : '' )
         . qq{</td></tr>\n</tbody></table>\n};
@@ -28798,11 +29087,11 @@ sub _tier_class {
 # function name: _ssh_audit_badge()                                            #
 #                                                                              #
 # A coloured tier badge (good / legacy / weak), shared by the result page and  #
-# the ratings list.                                                            #
+# the ratings list. $word replaces the name of the tier.                       #
 #------------------------------------------------------------------------------#
 sub _ssh_audit_badge {
-    my $tier = shift;
-    return qq{<span class="} . _tier_class($tier) . qq{">} . esc($tier) . qq{</span>};
+    my ( $tier, $word ) = @_;
+    return qq{<span class="} . _tier_class($tier) . qq{">} . esc( $word // $tier ) . qq{</span>};
 }
 
 #------------------------------------------------------------------------------#
@@ -30644,7 +30933,7 @@ sub _ssh_cert_validity {
     my $va = $c->{va_max} ? undef : ( $c->{valid_after}  ? $c->{valid_after}->numify  : 0 );
     my $vb = $c->{vb_max} ? undef : ( $c->{valid_before} ? $c->{valid_before}->numify : undef );
     return 'notyet'  if defined $va && $now < $va;
-    return 'expired' if defined $vb && $now > $vb;
+    return 'expired' if defined $vb && $now >= $vb;          # valid until the second before
     return 'valid';
 }
 
@@ -30673,6 +30962,53 @@ sub _ssh_cert_tier_html {
 }
 
 #------------------------------------------------------------------------------#
+# function name: _ssh_cert_verdict()                                           #
+#                                                                              #
+# The overall assessment of a decoded SSH certificate for                      #
+# _ssh_audit_verdict_html: { tier, word, text, dims }. $r holds what the page  #
+# has worked out: subject and cakey (_ssh_cert_pubparams), sig (tier of the    #
+# signature algorithm), verify, ca_alg, validity and trust ( undef | trusted | #
+# unknown ). Something that makes OpenSSH refuse the certificate gives the     #
+# word, before the strength of the algorithms; the tier is the worst of all.   #
+#------------------------------------------------------------------------------#
+sub _ssh_cert_verdict {
+    my ( $c, $r ) = @_;
+    my $known = _ssh_cert_known_crit();
+    my @crit  = grep { !$known->{$_} } map { $_->[0] } @{ $c->{crit} || [] };
+    my ( $subj, $ca ) = map { $_->{rate}[0] } @{$r}{qw(subject cakey)};
+
+    my @say;                              # [ tier, word or undef, reason ], the first word wins
+    push @say, [ 'weak', 'NOT VALID', 'the signature does NOT verify against the embedded CA key' ] if $r->{verify} eq 'failed';
+    push @say, [ 'weak', 'NOT VALID', $c->{trailing} . ' bytes follow the signature; OpenSSH refuses such a certificate' ] if $c->{trailing};
+    push @say, [ 'weak', 'NOT VALID', 'unknown critical option ' . join( ', ', @crit ) . '; OpenSSH rejects the certificate' ] if @crit;
+    push @say, [ 'weak',   'EXPIRED',       'the certificate has expired' ]      if $r->{validity} eq 'expired';
+    push @say, [ 'legacy', 'NOT YET VALID', 'the certificate is not yet valid' ] if $r->{validity} eq 'notyet';
+    push @say, [ 'legacy', 'UNTRUSTED', 'the signing CA is not in the trusted set you provided' ] if ( $r->{trust} // '' ) eq 'unknown';
+    push @say, [ 'none',   'NOT CHECKED', "the signature was not checked (CA key type $r->{ca_alg})" ] if $r->{verify} eq 'unsupported';
+    for ( [ 'subject key', $subj ], [ 'CA key', $ca ], [ 'signature algorithm', $r->{sig} ] )
+    {
+        my ( $what, $tier ) = @$_;
+        push @say, [ $tier, undef, "$what $tier" ] if defined $tier && $tier =~ /^(?:legacy|weak)$/;
+    }
+    my %rank = ( good => 0, none => 1, legacy => 2, weak => 3 );
+    my $worst = 'good';
+    for (@say) { $worst = $_->[0] if $rank{ $_->[0] } > $rank{$worst}; }
+    my ($word) = grep { defined } map { $_->[1] } @say;
+
+    my %vf = ( valid => [ 'good', 'valid' ], failed => [ 'weak', 'FAILED' ], unsupported => [ 'none', 'not checked' ] );
+    my %vd = ( valid => [ 'good', 'currently valid' ], expired => [ 'weak', 'expired' ], notyet => [ 'legacy', 'not yet valid' ] );
+    my @dims = ( [ 'Signature', $vf{ $r->{verify} }[0], '', $vf{ $r->{verify} }[1] ], [ 'Validity', $vd{ $r->{validity} }[0], '', $vd{ $r->{validity} }[1] ] );
+    push @dims, [ 'Signing CA', ( $r->{trust} eq 'trusted' ? ( 'good', '', 'in your trusted set' ) : ( 'legacy', '', 'not in your trusted set' ) ) ]
+        if defined $r->{trust};
+    my ( $sl, $cl ) = map { ( $_->{label} // '' ) =~ s/ \(([^()]*)\)\z/, $1/r } @{$r}{qw(subject cakey)};     # "RSA, 3072-bit"
+    push @dims, [ 'Subject key', $subj // 'none', $sl, ( defined $subj ? () : 'not rated' ) ],
+                [ 'CA key', $ca // 'none', $cl, ( defined $ca ? () : 'not rated' ) ],
+                [ 'Signature algorithm', $r->{sig} // 'none', $c->{sig_alg} // '', ( defined $r->{sig} ? () : 'not rated' ) ];
+    return { tier => $worst, ( defined $word ? ( word => $word ) : () ), dims => \@dims,
+             text => @say ? join( '; ', map { $_->[2] } @say ) : 'all checks pass' };
+}
+
+#------------------------------------------------------------------------------#
 # function name: _sshcert_result_section()                                     #
 #                                                                              #
 # Render one decoded certificate.                                              #
@@ -30681,7 +31017,6 @@ sub _sshcert_result_section {
     my ( $query, $c, $title, $idx, $trusted ) = @_;
     $idx = 1 unless defined $idx && $idx;
 
-    my %rank = ( weak => 0, legacy => 1, good => 2 );
     my $sp = _ssh_cert_pubparams( $c->{subject} );
     my $cp = _ssh_cert_pubparams( $c->{cakey} );
     my ( $sig_tier, $sig_reason ) = _ssh_cert_sigalg_rate( $c->{sig_alg} );
@@ -30696,28 +31031,10 @@ sub _sshcert_result_section {
         $trust = $trust_match ? 'trusted' : 'unknown';
     }
 
-    # Overall assessment: worst crypto tier, then folded with validity + verify.
-    my @tiers = grep { defined } ( $sp->{rate}[0], $cp->{rate}[0], $sig_tier );
-    my $overall = 'good';
-    for my $t (@tiers) { $overall = $t if ( $rank{$t} // 2 ) < ( $rank{$overall} // 2 ); }
-    my @why;
-    push @why, 'subject key ' . $sp->{rate}[0] if defined $sp->{rate}[0] && $sp->{rate}[0] ne 'good';
-    push @why, 'CA key ' . $cp->{rate}[0]      if defined $cp->{rate}[0] && $cp->{rate}[0] ne 'good';
-    push @why, 'signature algorithm ' . $sig_tier if defined $sig_tier && $sig_tier ne 'good';
-    if ( $verify eq 'failed' ) { $overall = 'weak'; unshift @why, 'signature does NOT verify against the embedded CA key'; }
-    if ( $validity eq 'expired' ) { $overall = 'weak' if $rank{weak} < $rank{$overall}; push @why, 'certificate has expired'; }
-    if ( $validity eq 'notyet' )  { $overall = 'legacy' if $rank{legacy} < $rank{$overall}; push @why, 'certificate is not yet valid'; }
-    if ( defined $trust && $trust eq 'unknown' ) { push @why, 'signing CA is not in the trusted set you provided'; }
-    unshift @why, 'all checks pass' unless @why;
-
     print qq{<div class="tool-section">\n};
     print qq{<h2 class="tool-section-title">} . esc($title) . qq{</h2>\n};
-    print qq{<p class="rev-detail">Trailing bytes after the signature: } . $c->{trailing}
-        . qq{ &ndash; the certificate may be malformed.</p>\n} if $c->{trailing};
-
-    # Assessment banner.
-    print qq{<p class="rev-detail"><strong>Assessment:</strong> }
-        . _ssh_cert_tier_html( $overall ) . ' &ndash; ' . esc( join( '; ', @why ) ) . qq{</p>\n};
+    print _ssh_audit_verdict_html( _ssh_cert_verdict( $c,
+        { subject => $sp, cakey => $cp, sig => $sig_tier, verify => $verify, ca_alg => $ca_alg, validity => $validity, trust => $trust } ) );
 
     # --- Certificate fields ---
     my $role = $c->{role} == 1 ? 'user certificate'
@@ -34497,10 +34814,8 @@ sub revocation_timing_html
   push @parts, sprintf( 'OCSP: %s for %d certificate%s',
       _fmt_secs($OCSP_TIME), $OCSP_COUNT, ( $OCSP_COUNT == 1 ? '' : 's' ) )
       if $OCSP_COUNT;
-  my $total = _fmt_secs( $CRL_TIME + $OCSP_TIME );
-  return qq{<p class="rev-timing">Revocation checks: }
-       . join( ' &middot; ', map { esc($_) } @parts )
-       . qq{ &middot; total } . esc($total) . qq{</p>\n};
+  push @parts, 'total ' . _fmt_secs( $CRL_TIME + $OCSP_TIME ) if @parts > 1;
+  return qq{<p class="rev-timing">Revocation checks: } . join( ' &middot; ', map { esc($_) } @parts ) . qq{</p>\n};
 }
 
 #------------------------------------------------------------------------------#
@@ -36701,9 +37016,11 @@ sub _combined_verdict_html
        . qq{<span class="$vcls{$m->{worst}} cv-verdict">$vlabel</span>}
        . qq{<div class="rev-detail cv-dims">$chips</div>}
        . $outlook
-       . qq{<div class="rev-detail cv-note">Aggregate of the checks run for this }
-       . qq{certificate; it summarises the panels below and is not itself a }
-       . qq{browser's decision.</div>}
+       . ( $m->{brief}
+           ? qq{<div class="rev-detail cv-note">For the certificate of this server; the details follow below.</div>}
+           : qq{<div class="rev-detail cv-note">Aggregate of the checks run for this }
+             . qq{certificate; it summarises the panels below and is not itself a }
+             . qq{browser's decision.</div>} )
        . qq{</td></tr>\n</table>\n};
 }
 
@@ -37337,7 +37654,7 @@ sub trust_section
       }
     }
     my $cmodel = _combined_verdict_model( $leaf->{der}, \@results, $validity );
-    push @PDF_LEAVES, { cn => $leaf->{cn} // '(no common name)', combined => $cmodel, trust => [@PDF_TRUST_ROWS],
+    push @PDF_LEAVES, { cn => $leaf->{cn} // '(no common name)', fp => _fp( $leaf->{der} ), combined => $cmodel, trust => [@PDF_TRUST_ROWS],
                         trust_notes => [@PDF_TRUST_NOTES], path => [@PDF_PATH_ROWS] };
     my $combined = _combined_verdict_html( $cmodel );
     $blocks .= $head . $combined . qq{<table class="kv">\n$rows</table>\n} . $notes;
@@ -37471,7 +37788,7 @@ if ( defined $query->param('p_jwt')
      || _norm_tool( scalar $query->param('tool') ) eq 'jwt' )
 { jwt_decode_page($query); %CRL_MEM = (); exit 0; }
 
-# OpenPGP keys & signatures tile (?tool=pgp or a p_pgp submission). Own page,
+# OpenPGP Key-tools tile (?tool=pgp or a p_pgp submission). Own page,
 # own exit.
 if ( defined $query->param('p_pgp')
      || _norm_tool( scalar $query->param('tool') ) eq 'pgp' )
@@ -37864,7 +38181,8 @@ elsif ( length( $query->param('p_host') // '' ) )
         my @srv = server_report_rows( $info,
             host => $host, port => $port, starttls => $starttls,
             ders => $ders, fetch_time => $ONLINE_FETCH_TIME );
-        print server_box_html( \@srv );
+        # the assessment goes above all of this, but is known last: collect, then print
+        my $page = server_box_html( \@srv );
         @PDF_SERVER_ROWS = @srv;                 # captured for the optional PDF report
 
         # Opt-in protocol/cipher inventory. Reuses the same target/routing that
@@ -37886,7 +38204,7 @@ elsif ( length( $query->param('p_host') // '' ) )
           $TLS_ENUM_TIME = _now() - $t_enum;
           if ( defined $eerr )
           {
-            print page_banner( 'warn', '&#9888; Protocol/cipher enumeration could '
+            $page .= page_banner( 'warn', '&#9888; Protocol/cipher enumeration could '
                 . 'not run: ' . esc($eerr) );
             $PDF_GOV_REMARK = "the protocol and cipher test could not run ($eerr)" if $want_gov;
           }
@@ -37897,7 +38215,7 @@ elsif ( length( $query->param('p_host') // '' ) )
             if ($want_enum)
             {
               my @tls_issues = _tls_issues( $erows, _tls_leaf_sig_info( $ders->[0] ) );
-              print tls_enum_section( $erows, $TLS_ENUM_TIME, $want_rate ? 1 : 0, \@tls_issues );
+              $page .= tls_enum_section( $erows, $TLS_ENUM_TIME, $want_rate ? 1 : 0, \@tls_issues );
               @PDF_CIPHER_ROWS  = @$erows;          # captured for the optional PDF report
               @PDF_TLS_ISSUES   = @tls_issues;      #   "   (same notes in the PDF)
               $PDF_CIPHER_RATED = $want_rate ? 1 : 0;
@@ -37911,7 +38229,7 @@ elsif ( length( $query->param('p_host') // '' ) )
             }
           }
         }
-        print $gov_html;
+        $page .= $gov_html;
 
         my ( $h, $meta, $missing ) = decode_chain_section( $ders, $do_crl );
 
@@ -37921,29 +38239,29 @@ elsif ( length( $query->param('p_host') // '' ) )
         # quietly presenting a chain the server did not actually serve.
         if ( $missing && @$missing )
         {
-          print qq{<div class="chain-warn" role="alert">\n};
-          print qq{<strong>&#9888; Incomplete chain &ndash; the server is misconfigured.</strong> }
+          $page .= qq{<div class="chain-warn" role="alert">\n};
+          $page .= qq{<strong>&#9888; Incomplete chain &ndash; the server is misconfigured.</strong> }
               . qq{It did not send }
               . ( @$missing == 1 ? qq{this intermediate certificate}
                                  : qq{these intermediate certificates} )
               . qq{, which a TLS client needs to build a path to a trusted root:\n};
-          print qq{<ul>\n};
+          $page .= qq{<ul>\n};
           for my $m (@$missing)
           {
             my $li = qq{<span class="v-mono">} . esc( $m->{cn} ) . qq{</span>};
             $li .= qq{ &mdash; issuer of } . esc( $m->{needed_by} ) if length $m->{needed_by};
-            print qq{<li>$li</li>\n};
+            $page .= qq{<li>$li</li>\n};
           }
-          print qq{</ul>\n};
-          print qq{Clients that do not already cache the missing intermediate(s) may fail to }
+          $page .= qq{</ul>\n};
+          $page .= qq{Clients that do not already cache the missing intermediate(s) may fail to }
               . qq{validate this server (the common &ldquo;works in one browser, fails in another&rdquo; }
               . qq{symptom). The certificates below marked <em>Cached</em> were filled in from this }
               . qq{tool&#39;s local CA cache for analysis &ndash; they are <strong>not</strong> what the }
               . qq{server sent. Fix the server to present the full chain (leaf + all intermediates).\n};
-          print qq{</div>\n};
+          $page .= qq{</div>\n};
         }
 
-        print $h;
+        $page .= $h;
 
         # A handshake-stapled OCSP response is unauthenticated (s_client does not
         # verify it), so it may only LOWER the Overall assessment: a stapled
@@ -37972,11 +38290,15 @@ elsif ( length( $query->param('p_host') // '' ) )
           }
         }
 
-        print chain_controls( $meta );
+        my $controls = chain_controls($meta);               # judges the chain
+        my ($served) = grep { $_->{fp} eq _fp( $ders->[0] ) } @PDF_LEAVES;
+        print _live_assessment_html( $served ? $served->{combined} : undef ), $page, $controls;
         emit_pdf_report_button( $query, $meta,
             host   => "$host:$port",
             source => "Source: live TLS connection to $host:$port.",
-            detail => 'Full report of this check (server, protocols & ciphers, certificates, trust).' );
+            detail => 'Full report of this check (server, '
+                    . ( @PDF_CIPHER_ROWS ? 'protocols & ciphers, ' : '' ) . ( @PDF_GOV_ROWS ? 'government ratings, ' : '' )
+                    . 'certificates, trust).' );
         print ocsp_section($meta) if _net_ocsp_wanted($query);
         print revocation_timing_html();
       }
@@ -38060,7 +38382,7 @@ elsif ( defined $cert_in && length $cert_in )
       print qq{<div class="login-notice">This looks like an }
           . qq{<strong>OpenPGP</strong> (GnuPG / PGP) key. }
           . ( _pgp_have()
-              ? qq{Use the <a href="} . _tool_url('pgp') . qq{">OpenPGP keys &amp; signatures</a> tile to inspect it }
+              ? qq{Use the <a href="} . _tool_url('pgp') . qq{">OpenPGP Key-tools</a> tile to inspect it }
               : qq{The OpenPGP tool is not enabled on this server }
             )
           . qq{&ndash; this box decodes PEM/DER X.509 objects.</div>\n};

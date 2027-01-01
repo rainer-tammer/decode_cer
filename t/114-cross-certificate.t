@@ -127,8 +127,8 @@ like( $mm, qr{^  c2 -->\|issued by\| c3$}m, 'diagram: and to the cross-certifica
 like( $mm, qr{^  c3 -\.->\|issued by - only for clients without the root\| c4$}m, 'diagram: the way up from the cross-certificate is dashed' );
 like( $mm, qr{^  class t3 storeroot;$}m, 'diagram: the store root has its own style' );
 like( $h, qr{A <strong>cross-certificate</strong> has the name and the key of a root, but is issued by another CA\.}, 'diagram: the legend explains it' );
-like( $h, qr{#1 www\.acme\.com -&gt; #2 Acme Issuing CA -&gt; #3 Acme New Root R1 -&gt; #4 \Q$OLD\E  \[complete -&gt; self-signed root; the chain as supplied\]},
-      'text chain: the chain as supplied' );
+like( $h, qr{#1 www\.acme\.com -&gt; #2 Acme Issuing CA -&gt; #3 Acme New Root R1 -&gt; #4 \Q$OLD\E  \[complete -&gt; self-signed root; the chain as supplied, completed with #4 from the CA cache\]},
+      'text chain: the chain as supplied, and what was added to it' );
 like( $h, qr{#1 www\.acme\.com -&gt; #2 Acme Issuing CA -&gt; Acme New Root R1 \(self-signed root in the trust stores\)  \[the path browsers use: they have this root and ignore the cross-certificate #3 and what is above it\]},
       'text chain: the path browsers use' );
 
@@ -172,6 +172,26 @@ like( $h, qr{#1 www\.acme\.com -&gt; #2 Acme Issuing CA -&gt; Acme New Root R1 \
     unlike( $o, qr{The input contains a cross-certificate}, '... not that the input contains it' );
     like( $o, qr{What to do:</strong> Certificate #3 is not part of the input: the tool added it \(from the CA cache\)\. Nothing to do\.},
           '... and there is nothing to remove from a bundle' );
+}
+
+#--- the government ratings name the certificates, and a cross-certificate as such ---------
+SKIP: {
+    skip 'Crypt::X509 not installed', 3 unless eval { require Crypt::X509; require MIME::Base64; 1 };
+    our ( %SIG_ALG_PARTS, %STORE );
+    main::load_decls( '%SIG_ALG_PARTS', map { "sub $_" } qw(_gov_cert_facts _store_roots_for _spki_fp _spki_from_cert_der _self_signed
+        cert_is_ca _bc_is_ca _extensions_der _tlv _fp _cn_of_der) );
+    my $der = sub { my ($b) = get( $_[0] ) =~ /-----BEGIN CERTIFICATE-----(.*?)-----END/s; return MIME::Base64::decode_base64($b) };
+    no warnings qw(redefine once);
+    local *main::_spki_info       = sub { return { type => 'RSA', bits => 2048 } };
+    local *main::trust_stores     = sub { return map { { label => "$_ Root Store (test)", path => $_ } } sort keys %STORE };
+    local *main::trust_store_ders = sub { return $STORE{ $_[0] } };
+    my @chain = map { $der->("$_.pem") } qw(leaf sub cross old);
+    %STORE = ( Mozilla => [ $der->('new.pem') ] );
+    my ( $keys, $sigs, $of ) = _gov_cert_facts( \@chain );
+    is_deeply( $of->{key}, { 'RSA-2048' => '#1, #2, #3 cross-certificate, #4' }, 'ratings: the keys with the numbers of their certificates' );
+    is_deeply( $of->{csig}, { 'RSA-PKCS1-SHA-256' => '#1, #2, #3 cross-certificate' }, '... the signatures without the one of the root itself' );
+    %STORE = ( Mozilla => [ $der->('other.pem') ] );
+    is_deeply( ( _gov_cert_facts( \@chain ) )[2]{csig}, { 'RSA-PKCS1-SHA-256' => '#1, #2, #3' }, '... no cross-certificate when no store has that root' );
 }
 
 done_testing();

@@ -81,7 +81,9 @@ $_OPENSSL_CAP_FOR = $OPENSSL;
     like( $h, qr/mod_perl 2\.0\.12/,           'run mode shown' );
     like( $h, qr{<th>Environment</th><td>(?:Container[^<]*|Native)</td>},
           'Environment row shows Container or Native' );
-    like( $h, qr/Copyright \(C\) 2021-2026 by Rainer Tammer/, 'copyright shown' );
+    like( $h, qr/Copyright \(C\) 2021-2027 by Rainer Tammer/, 'copyright shown' );
+    like( $h, qr{<a href="https://github\.com/rainer-tammer/decode_cer" target="_blank" rel="noopener noreferrer">}, 'link to the source code, without a referrer' );
+    like( $h, qr/to decode, check and convert certificates.*keystores.*OpenPGP and SSH keys.*test live TLS and SSH servers/s, 'the text covers all tools, not only X.509' );
     like( $h, qr/GPLv3\+/,                     'GPLv3 licence note shown' );
     like( $h, qr/<script nonce="TESTNONCE">/,  'inline script carries the CSP nonce' );
     like( $h, qr/app-about-open/,              'script wires the title-bar opener' );

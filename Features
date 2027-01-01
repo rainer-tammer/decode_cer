@@ -76,7 +76,7 @@ shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 		notes. Nothing fetched or stored, no PDF; on by default
 		(ENABLE_JWT), needs JSON::PP and CryptX
 
-  Tile: OpenPGP keys & signatures
+  Tile: OpenPGP Key-tools
   What it does: Inspect an OpenPGP (GnuPG / PGP) public key, v4 or v6: algorithm
 		and size, fingerprint and key ID, user IDs, subkeys, expiry,
 		usage and preferences; verifies every self-signature, rates the
@@ -131,7 +131,7 @@ shown. Each tile is bookmarkable (?tool=<id>) and opens its own form.
 
 An About dialog (click the title-bar logo) shows the tool version, OpenSSL
 version, run mode (CGI or mod_perl) and deployment environment (native vs.
-container), plus licence.
+container), a link to the source code on GitHub, plus licence.
 
 --------------------------------------------------------------------------------
 
@@ -154,8 +154,8 @@ Input & formats
 - Wrong-ecosystem hints — pasting an OpenSSH key (an OPENSSH PRIVATE KEY block
   or an authorized_keys public line), a JWK/JWKS, a JWT or an OpenPGP key into
   the main decoder returns a tailored pointer ("this is an SSH key, not X.509" /
-  "use the JWK tile" / "use the JWT / JWS decoder" / "use OpenPGP keys &
-  signatures") instead of a bare "no PEM block" message.
+  "use the JWK tile" / "use the JWT / JWS decoder" / "use OpenPGP Key-tools")
+  instead of a bare "no PEM block" message.
 - Sample files — the package's test-cert/ directory holds throwaway public keys,
   parameters, OCSP responses, tokens and OpenPGP keys and signatures to try the
   tools with; test-cert/README.md (also as HTML and plain text) lists the
@@ -177,8 +177,9 @@ What it decodes
   subject/authority key identifiers, and MD5/SHA-1/SHA-256 fingerprints.
   Non-ASCII DN fields (UTF-8) render correctly.
 - Structure view — a per-certificate Structure button opens a read-only field
-  tree of the whole ASN.1 structure (TBSCertificate fields, extensions, the
-  outer signatureAlgorithm and signatureValue). Merkle Tree Certificates
+  tree of the whole ASN.1 structure (TBSCertificate fields, every extension in
+  its order with its critical mark, unknown ones with OID and size, the outer
+  signatureAlgorithm and signatureValue). Merkle Tree Certificates
   (signatureAlgorithm id-alg-mtcProof) are detected and marked with an MTC pill,
   the serial split into log number / leaf index, and the TLS-encoded MTCProof
   expanded in the tree. Display-only; never a trust verdict.
@@ -526,8 +527,8 @@ is fetched or stored; no PDF report, since a valid token is a credential.)
 
 --------------------------------------------------------------------------------
 
-OpenPGP keys & signatures
-=========================
+OpenPGP Key-tools
+=================
 
 (On by default — ENABLE_OPENPGP, set 0 to hide. Needs CryptX; no gpg on the
 server. Not HTTPS-gated: public keys only, no key-server lookups. Up to 50 keys
@@ -621,16 +622,19 @@ Live server check (TLS inspector)
   vetting and proxy routing for each probe, and reports its own scan time (and
   how many protocols/suites it found). The probe lists every accepted suite
   within the request time budget; a list that may be incomplete is marked as
-  such, and a protocol the budget no longer covered is shown as not checked.
-  SSLv3 needs a binary built with enable-ssl3 enable-ssl3-method (the container
-  image is).
+  such, and a protocol the budget no longer covered is shown as not checked. A
+  failed connection is told apart from a refusal by a control handshake: when
+  that fails too, the version reads not checked, never not offered by the
+  server. SSLv3 needs a binary built with enable-ssl3 enable-ssl3-method (the
+  container image is).
 - Optional government ratings (opt-in checkbox, for the page and the PDF
   report): protocol versions, key-exchange groups, cipher suites, certificate
   keys and signatures compared with BSI TR-02102-2, NIST (transition timelines,
   SP 800-52), NSA CNSA 2.0 and the NCSC TLS guidance, side by side in one table,
-  each value with its reason and the year a recommendation ends. Names whether a
-  quantum-safe key exchange is offered (hybrids and ML-KEM alone, found group by
-  group). Information only, it never changes the verdict.
+  each value with its reason and the year a recommendation ends, for keys and
+  signatures with the number of the certificate (a cross-certificate is marked).
+  Names whether a quantum-safe key exchange is offered (hybrids and ML-KEM
+  alone, found group by group). Information only, it never changes the verdict.
 - Optional cipher-suite rating (opt-in checkbox, RATE_CIPHERS) — rates the
   enumerated suites against the Mozilla Server-Side TLS profiles (modern /
   intermediate / old): a per-suite verdict (recommended / acceptable /
@@ -819,8 +823,9 @@ is stored.)
   fingerprints and the authorized_keys form (one click to copy, incl. the CA's
   @cert-authority line).
 - Rating — the subject key, the CA key and the certificate's signature algorithm
-  are rated good / legacy / weak; a SHA-1 ssh-rsa CA signature is flagged. An
-  overall assessment combines the ratings with the validity state.
+  are rated good / legacy / weak; a SHA-1 ssh-rsa CA signature is flagged.
+- Overall assessment at the top: not valid, expired, not yet valid, untrusted,
+  not checked, or the worst rating, with all reasons and every check.
 - Signature verification against the embedded CA key (Ed25519, Ed448, RSA with
   ssh-rsa / rsa-sha2-256 / rsa-sha2-512, ECDSA). The result states that this
   proves only that the CA key signed the certificate, not that the CA is

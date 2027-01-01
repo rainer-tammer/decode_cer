@@ -1,5 +1,5 @@
 #
-# t/108-openpgp.t - OpenPGP keys & signatures: ASCII armour and binary input, the
+# t/108-openpgp.t - OpenPGP Key-tools: ASCII armour and binary input, the
 # packet parser, v4 and v6 fingerprints and key IDs (checked against GnuPG 2.4
 # and OpenPGP.js 6), self-signature verification for every algorithm family
 # (RSA, DSA, ECDSA on NIST and brainpool curves, EdDSA legacy, Ed25519 / Ed448

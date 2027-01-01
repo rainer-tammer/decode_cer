@@ -37,7 +37,7 @@ our ( @GOV_AGENCY, @GOV_SSH_AGENCY, $GOV_RULES, $GOV_SSH_RULES, %GOV_PARSED, $GO
 }
 main::load_decls( main::limit_decls() );
 main::load_decls( main::pdf_decls() );
-main::load_decls( map { "sub $_" } qw(_gov_rules _gov_rate _gov_rows gov_rating_ssh _gov_ssh_facts gov_section row row_text
+main::load_decls( map { "sub $_" } qw(_gov_rules _gov_rate _gov_rows gov_rating_ssh _gov_ssh_facts _gov_where gov_section row row_text
     _ssh_alg_name_ok _ssh_audit_parse_kexinit _ssh_audit_uniq _ssh_audit_probe _ssh_audit_read _ssh_audit_read_banner _ssh_audit_v2_packet
     _ssh_audit_v2_kex _ssh_wstr _ssh_v2_wire _ssh_hostkey_label _ssh_mpbits
     _ssh_aead_only _ssh_curve256 _ssh_rating _ssh_audit_verdict _ssh_key_rating _nist_key_status _ssh_audit_section _ssh_audit_badge _tier_class _ssh_audit_db _ssh_audit_db_path _ssh_audit_rate _ssh_audit_issue_defs _ssh_audit_issues ssh_report_pdf) );

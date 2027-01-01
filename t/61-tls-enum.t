@@ -31,7 +31,7 @@ our ( $OPENSSL, $_TLS_PROTO_FOR, %_TLS_PROTO_COMPILED );
 sub openssl_cap { return 0 }                  # no quantum-safe groups to add
 main::load_decls( 'sub _tls_pq_groups', 'sub _tls_enum_cipher_spec', 'sub _tls_enum_env',
                   'sub _tls_proto_compiled', 'sub tls_enum_section',
-                  'sub _tls_enum_partial_text' );
+                  'sub _tls_enum_partial_text', 'sub _tls_enum_status_text' );
 
 #--- _tls_proto_compiled caches per binary: at most one shell-out per id --------
 {
@@ -102,7 +102,7 @@ is( main::tls_enum_section([]),    '', 'empty rows -> empty string' );
     like( $html, qr/TLS 1\.3.*accepted/s,               'accepted protocol shown' );
     like( $html, qr/TLS_AES_256_GCM_SHA384/,            'a TLS 1.3 suite listed' );
     like( $html, qr/ECDHE-RSA-AES256-GCM-SHA384/,       'a TLS 1.2 suite listed' );
-    like( $html, qr/TLS 1\.1.*not offered by the server/s, 'refused protocol labelled' );
+    like( $html, qr/TLS 1\.1.*<span class="tier-none">not offered by the server/s, 'refused protocol labelled, without the color of a caution' );
     like( $html, qr/SSLv3.*not compiled into this OpenSSL build/s, 'not-compiled protocol labelled' );
     like( $html, qr/class="tls-enum-ciphers"/,          'cipher chips wrapper present' );
     like( $html, qr/tls-enum-note/,                     'not-compiled info note emitted' );

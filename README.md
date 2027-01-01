@@ -164,7 +164,7 @@ feature in short form.
 
 - **Tile-based landing screen.** The home page opens on a responsive grid of
   tool tiles, Decode PEM / DER, Generate CSR, PKCS#12/PFX, Java KeyStore,
-  CMS/PKCS#7, Cisco config, JWK/JWKS, JWT / JWS, OpenPGP keys & signatures,
+  CMS/PKCS#7, Cisco config, JWK/JWKS, JWT / JWS, OpenPGP Key-tools,
   SSH Key-tools, SSH Cert-tools, Check a live server, SSH cipher test,
   Trust Store Viewer, Cached CA Viewer, Reference data and Glossary (only
   the ones the deployment supports are shown), each
@@ -175,7 +175,8 @@ feature in short form.
   current tool's blank form.
 - **About dialog** (click the title-bar logo): shows the tool version, the
   OpenSSL version, the server **run mode** (plain CGI or mod_perl, the two
-  supported modes, auto-detected), the copyright and the GPLv3+ licence.
+  supported modes, auto-detected), a link to the source code on GitHub, the
+  copyright and the GPLv3+ licence.
 - **Decode PEM / DER**: one or many certificates, CSRs, CRLs, private and public
   keys, DH / EC parameters and OCSP responses, pasted or uploaded, as PEM or
   DER. Chains are built, and a key or a request is matched to its certificate.
@@ -233,7 +234,7 @@ feature in short form.
   secrets, small RSA keys, `jku` / `x5u` and unknown `crit`. Nothing is fetched
   or stored, and there is no PDF report. *On by default (`ENABLE_JWT`); see
   [JWT / JWS decoder](#jwt--jws-decoder).*
-- **OpenPGP keys & signatures** — paste or upload an OpenPGP / GnuPG public key
+- **OpenPGP Key-tools** — paste or upload an OpenPGP / GnuPG public key
   (v4 or v6, armoured or binary). Shows the algorithm and size, fingerprint and
   key ID, user IDs, subkeys, expiry, usage and preferences; **verifies every
   self-signature** with CryptX (no `gpg` needed), rates the key, hashes and
@@ -241,7 +242,7 @@ feature in short form.
   packet structure. Optionally **verifies a detached or cleartext signature**
   made with the key (v4 and v6). Optional PDF report. Secret keys are refused.
   *On by default (`ENABLE_OPENPGP`); see
-  [OpenPGP keys & signatures](#openpgp-keys--signatures).*
+  [OpenPGP Key-tools](#openpgp-key-tools).*
 - **SSH Key-tools** (`ENABLE_SSH_KEY`, on by default; HTTPS only). Decode, generate
   or convert SSH keys in **OpenSSH** and **PuTTY (`.ppk`)** format, entirely with
   CryptX (no `ssh-keygen`/`puttygen`), with a colour-coded **key-strength rating**
@@ -347,10 +348,10 @@ The tiles, in the order they appear:
 - **JWT / JWS** — decode a JSON Web Token: header, claims and their times, the
   algorithm rating, and signature verification with a JWK / JWKS, a public key,
   a certificate or an HMAC secret. See *JWT / JWS decoder*.
-- **OpenPGP keys & signatures** — inspect an OpenPGP / GnuPG public key
+- **OpenPGP Key-tools** — inspect an OpenPGP / GnuPG public key
   (algorithm, fingerprint, user IDs, subkeys, expiry, preferences, verified
   self-signatures, a security rating) and verify detached or cleartext
-  signatures made with it; optional PDF report. See *OpenPGP keys & signatures*.
+  signatures made with it; optional PDF report. See *OpenPGP Key-tools*.
 - **SSH Key-tools** — decode, generate or convert SSH keys (RSA / ECDSA /
   Ed25519) in OpenSSH and PuTTY (`.ppk`) format (HTTPS only). See *SSH Key-tools*.
 - **SSH Cert-tools** — decode an OpenSSH certificate (`*-cert-v01@openssh.com`):
@@ -508,9 +509,10 @@ certificates among them are judged is the subject of *Checks on a certificate*,
 - **Expiry countdown** ("valid (expires in N days)", amber within 30 days, red
   with "N days ago" once expired).
 - **Chain analysis**: links are matched by *Issuer DN = Subject DN* and drawn
-  as a Mermaid diagram (leaf → … → root), with a plain-text fallback. The
-  "Analyze chain" button is active only when more than one certificate is
-  decoded.
+  as a Mermaid diagram (leaf → … → root), with a plain-text fallback. A link
+  whose signature does not verify is named, and so is a certificate that the
+  tool added from the CA cache or via AIA. The "Analyze chain" button is active
+  only when more than one certificate is decoded.
 - **Incomplete-chain detection.** Sending the full chain (leaf + every
   intermediate) is the server's job; only the root may be omitted. If an
   **intermediate** had to be backfilled from the local CA cache, the result
@@ -917,10 +919,10 @@ tile.
 
 ---
 
-## OpenPGP keys & signatures
+## OpenPGP Key-tools
 
 
-The **OpenPGP keys & signatures** tile (`ENABLE_OPENPGP`, on by default; needs CryptX)
+The **OpenPGP Key-tools** tile (`ENABLE_OPENPGP`, on by default; needs CryptX)
 reads an **OpenPGP public key**, as exported by GnuPG (`gpg --armor --export
 <key-id>`), Sequoia, OpenPGP.js or PGP, and shows what is in it: the primary key,
 the user IDs, the subkeys and the signatures that bind them. It is written in
@@ -1287,8 +1289,20 @@ and **host** certificates.
 type and size (the same model as SSH Key-tools), and the certificate's
 **signature algorithm** is rated against the ssh-audit table: a certificate whose
 CA signed it with the legacy SHA-1 `ssh-rsa` algorithm is flagged **weak** with a
-hint to reissue it using an `rsa-sha2-512` CA signature. An **overall assessment**
-combines the three ratings with the validity status.
+hint to reissue it using an `rsa-sha2-512` CA signature.
+
+**Overall assessment.** It stands at the top of each certificate, in the same box as in
+the SSH cipher test. What makes OpenSSH refuse the certificate comes first:
+
+| Result | Reason |
+|---|---|
+| NOT VALID | the signature does not verify, there are bytes after the signature, or a critical option is unknown |
+| EXPIRED, NOT YET VALID | the validity window |
+| UNTRUSTED | the signing CA is not in the trusted set you provided |
+| NOT CHECKED | the tool cannot verify a signature of this CA key type |
+| WEAK, LEGACY, GOOD | otherwise the worst rating of subject key, CA key and signature algorithm |
+
+All reasons are named beside the result, and the line below it lists every check.
 
 **Signature verification.** The certificate's signature is verified against the
 **embedded CA key** &ndash; Ed25519, Ed448, RSA (`ssh-rsa` / `rsa-sha2-256` /
@@ -1306,9 +1320,9 @@ keys &ndash; an `authorized_keys` / `TrustedUserCAKeys` line, a known_hosts
 `@cert-authority` line (the marker, host pattern and options are ignored), or an
 RFC 4716 block. When supplied, the certificate's signing CA is matched against
 that set and a **CA trust** line appears beside the verification result:
-*in your trusted set* (with the matching CA's fingerprint) or *unknown CA*. An
-unknown CA is also called out in the overall assessment, so a certificate that
-verifies but comes from a CA you did not list reads clearly as untrusted. Public
+*in your trusted set* (with the matching CA's fingerprint) or *unknown CA*. With
+an unknown CA the overall assessment is *UNTRUSTED*, even when the signature
+verifies. Public
 keys only &ndash; a private key is refused without being parsed or echoed, and
 nothing is stored. Leave the box empty to skip the check. Matching the CA is
 necessary but not the whole of OpenSSH's decision: acceptance also depends on the
@@ -1421,7 +1435,8 @@ does not apply.
   **inventory, not a security assessment** — no suite is graded, flagged weak or
   vulnerability-tested — and each probe reuses the same SSRF vetting and proxy
   routing as the chain fetch. Opt-in because it opens one connection per protocol
-  plus one per cipher found.
+  plus one per cipher found. What a failed connection means is described under
+  *Incomplete lists are marked* in the next chapter.
 - **Cipher rating (Mozilla SST)** (optional **"Rate cipher suites (Mozilla SST)"**
   box, only when `RATE_CIPHERS` is on) — rates that inventory against the
   **Mozilla Server-Side TLS** profiles (*modern* / *intermediate*; *old* was
@@ -1537,6 +1552,16 @@ what an OpenSSL build can offer). A protocol whose list may therefore be
 incomplete carries a note saying so, and a protocol that could not be probed any
 more is shown as *not checked* rather than left out.
 
+**A failed connection is not a refusal.** *Not offered by the server* means that
+the server has answered: with a TLS alert, or by closing the connection (some old
+servers do that) while it still accepts other handshakes. When a connection ends
+without an alert or runs into the time-out, the scan makes a handshake that is
+known to work. If that fails as well, the network, a proxy or a limit on
+connections is the cause: the scan stops, the list it was working on is marked as
+incomplete, and the other versions read *not checked &ndash; connections to the server
+failed during the scan*. A version that the OpenSSL configuration of the host rules
+out is *not checked* either.
+
 ---
 
 ## Government ratings (online check)
@@ -1570,8 +1595,13 @@ values fail or have a remark. The folded boxes below it list every value with it
 | quantum-safe | recommended or accepted, and safe against quantum computers |
 | OK | recommended, with the year it ends where the agency names one |
 | remark | accepted under a condition, or to be replaced |
-| not listed | the agency does not name it; that does not make it insecure |
+| not listed | the agency does not name it; that does not make it insecure. If that is all there is, the result is *meets the recommendation, but not every value is listed* |
 | fails | not recommended, disallowed, too short, or its year is over |
+
+Behind a key or a signature of a certificate stands the number of the certificate, as in
+`RSA-PKCS1-SHA-256 (#4 cross-certificate)`. Every certificate the server sends is rated. A
+browser that has the root itself ignores a **cross-certificate**, so a weak signature on one
+does not weaken the connection of a browser; the server can stop sending it.
 
 To read a result:
 
@@ -1592,7 +1622,8 @@ To read a result:
 
 The groups are found by elimination, with one connection for each group the server accepts
 and one more. This needs OpenSSL 3.5 or later for the hybrids; with an older one the
-quantum-safe key exchange reads *not tested*. Not rated are the groups of TLS 1.2, and
+quantum-safe key exchange reads *not tested*. When connections fail during this search, it
+reads *not found, but the list of the groups is incomplete* instead of *no*. Not rated are the groups of TLS 1.2, and
 Encrypt-then-MAC, which the BSI and NIST ask for with CBC suites: such a suite gets a remark.
 
 The rules are one table in `decode_cer.mpl` (`$GOV_RULES`), with the day they were last
@@ -2637,7 +2668,9 @@ while another store has one within them, *Trust* is a caution (*trusted (path
 outside its dates in some stores)*); only when no store has a path within its
 dates is it a failure (*chain expired*). It is a
 reading aid that summarises the panels below, not itself a browser's decision,
-and it is shown identically in the PDF report (whose cover badge mirrors it). Its
+and it is shown identically in the PDF report (whose cover badge mirrors it). *Check a
+live server* shows the result for the certificate of the server at the top of the page
+as well. Its
 **revocation** input folds the CRL *and* OCSP results in a fixed order:
 
 1. A verified *revoked* from either source always wins, and so does a stapled
@@ -2703,9 +2736,12 @@ alike. It opens a dialog, in the same style as the **About** box, holding the
 certificate's field tree as a read-only visual aid: the `TBSCertificate` fields
 (version, serial, signature algorithm, issuer, validity, subject, public-key
 info) and its extensions, then the outer `signatureAlgorithm` and
-`signatureValue`. The tree is rendered server-side from the same model the page
-table uses, so the two never disagree. It is **browser only**: it is not part of
-the PDF report.
+`signatureValue`. The extensions are read from the certificate itself: all of
+them, in the order they have there, each with the mark *critical* if it has it. An
+extension the tool does not decode is listed with its OID and its size, and one
+that the certificate does not have is not listed. The values are those of the
+table on the page. The view is **browser only**: it is not part of the PDF
+report.
 
 ### Merkle Tree Certificates (MTC)
 
@@ -3034,7 +3070,7 @@ Perl 5 with the following modules.
   for EdDSA tokens). Without them the tile is hidden; an EdDSA token whose class
   is missing is shown as *not checked*.
 
-**Optional – OpenPGP keys & signatures (`ENABLE_OPENPGP`, on by default):**
+**Optional – OpenPGP Key-tools (`ENABLE_OPENPGP`, on by default):**
 - `CryptX` (`Crypt::Digest` with SHA-1 / SHA-2 / SHA-3 / MD5 / RIPEMD-160 for
   fingerprints and signature hashes, and `Crypt::PK::RSA`, `Crypt::PK::DSA`,
   `Crypt::PK::ECC`, `Crypt::PK::Ed25519`, `Crypt::PK::Ed448` for the signature
@@ -3994,7 +4030,7 @@ not):
 | `$ENABLE_ONLINE_CHECK` | `0`                       | `1` shows the **Check a live server** form (online certificate check). **Off by default.** Needs `openssl`; non-local targets use `$PROXY` when set (via a built-in Perl `CONNECT` tunnel, so OpenSSL < 1.1.0 works). Read-only, no private keys |
 | `$ENABLE_SSH_KEY` | `1`                            | The **SSH Key-tools** form (decode / generate / convert SSH keys in OpenSSH and PuTTY `.ppk` format). **On by default**, **HTTPS-only**; set `0` to hide it. Entirely CryptX — no `ssh-keygen`/`puttygen`; the CryptX modules load only on first use. Default generated type is **RSA 4096**. PPK **v3** encryption additionally needs `Crypt::Argon2` (without it an encrypted v3 request degrades to v2). Private key material is held server-side only as ciphertext and streamed with `no-store` |
 | `$ENABLE_JWT`    | `1`                             | The **JWT / JWS** decoder tile (header, claims and their times, algorithm rating, signature verification with a JWK / JWKS, a PEM public key, a certificate, the token's own `x5c`, or an HMAC secret). **On by default**; set `0` to hide it and refuse the handler. The HMAC secret field is offered and used **over HTTPS only** and never shown; `jku` / `x5u` are never fetched; nothing is stored and there is no PDF report (a valid token is a credential). Needs **JSON::PP** and **CryptX** |
-| `$ENABLE_OPENPGP` | `1`                            | The **OpenPGP keys & signatures** tile (read an OpenPGP / GnuPG public key, verify its self-signatures, rate algorithms, hashes and preferences, verify detached and cleartext signatures, optional PDF report). **On by default**; set `0` to hide it and refuse the handler. Public keys only — a secret-key block is refused; entirely local, no key-server lookups, not HTTPS-gated. Needs **CryptX** |
+| `$ENABLE_OPENPGP` | `1`                            | The **OpenPGP Key-tools** tile (read an OpenPGP / GnuPG public key, verify its self-signatures, rate algorithms, hashes and preferences, verify detached and cleartext signatures, optional PDF report). **On by default**; set `0` to hide it and refuse the handler. Public keys only — a secret-key block is refused; entirely local, no key-server lookups, not HTTPS-gated. Needs **CryptX** |
 | `$ENABLE_PROXY`  | `1`                             | Master switch. The proxy is used iff this is true **and** `$PROXY` is non-empty; set `0` to disable a configured proxy quickly |
 | `$ENFORCE_EKU`   | `1`                             | `1` = an EKU-nested path whose leaf is left with **no** usable standard (PKIX `id-kp`) purpose is **REJECTED**; `0` = caution only. A leaf that keeps a usable purpose while carrying an extra standard one its issuer omits is a caution, never a reject; vendor EKUs (Microsoft, Intel AMT, …) are out of nesting scope |
 | `$EXEC_TIMEOUT`   | `30`                            | Longest run of **one** `openssl` process, in seconds. Allowed values are `5` to `300`; anything else gives `30`. A process that is still running then is stopped and the page reports `timed out after N s`. Ordinary files need a fraction of a second; the limit is for input built to keep a process busy. Steps that are slow by nature get more time on their own: reading and verifying a CRL 180 s, generating a key and checking DH parameters 60 s. The live server check has its own limit, `$ONLINE_TIMEOUT`. |
@@ -4018,7 +4054,7 @@ not):
 | `$OPENSSL_VER`   | `''` (auto-detect)              | Normally the version is auto-detected from `openssl version` and drives the capability model (provider env, `-legacy`, export encryption). Set this (`1`, `3`, `3.5.9`) **only** to override a misreporting/patched build; a value disagreeing with the detected major version is honoured but logged |
 | `$PERSIST_FORM_STATE` | `1`                        | Remember form option toggles (checkboxes, selects) in the browser between queries via **localStorage** — never a cookie, never sent to the server. A value is stored only once the user toggles a control, so server-side form defaults are untouched until then. `0` = never remember |
 | `$PFX_EXPORT_LEGACY` | `0`                         | `1` builds the **download** PFX with the old RC2-40/3DES + SHA-1-MAC scheme (adds `-legacy`; 3.x only, ignored on 1.0.2) for ancient consumers (legacy Windows import, old keytool). 3.x otherwise emits AES-256/PBKDF2/SHA-256-MAC. *Reading* old PFX is unaffected, that is handled by the legacy provider |
-| `$PGP_MAX_KEY_COUNT` | `50`                         | Largest number of OpenPGP keys the **OpenPGP keys & signatures** tool shows from one request. Allowed values are `1` to `250`. A value below `1` is treated as `1` and a value above `250` as `250` (so `0` gives one key and `500` gives 250 keys); a value that is not a whole number is ignored and the default `50` applies. When the input holds more keys than the limit, the first ones are shown and a note says how many the input holds. Two other limits are calculated from this value, so that it alone decides how much of a keyring is shown. **Packets read from one input:** 400 times the value, but at least 2000 and at most 100000 (`50` gives 20000, `250` gives 100000). **Self-signatures checked in one request:** 20 times the value, but at least 1000 (`50` gives 1000, `250` gives 5000); the self-signatures beyond that are listed as *not checked*, with a note. Measured with ECDSA P-256 self-signatures only, the slowest input takes about 1.5 s at `50` and about 5 s at `250` |
+| `$PGP_MAX_KEY_COUNT` | `50`                         | Largest number of OpenPGP keys the **OpenPGP Key-tools** show from one request. Allowed values are `1` to `250`. A value below `1` is treated as `1` and a value above `250` as `250` (so `0` gives one key and `500` gives 250 keys); a value that is not a whole number is ignored and the default `50` applies. When the input holds more keys than the limit, the first ones are shown and a note says how many the input holds. Two other limits are calculated from this value, so that it alone decides how much of a keyring is shown. **Packets read from one input:** 400 times the value, but at least 2000 and at most 100000 (`50` gives 20000, `250` gives 100000). **Self-signatures checked in one request:** 20 times the value, but at least 1000 (`50` gives 1000, `250` gives 5000); the self-signatures beyond that are listed as *not checked*, with a note. Measured with ECDSA P-256 self-signatures only, the slowest input takes about 1.5 s at `50` and about 5 s at `250` |
 | `$PRIMER_EMAIL_TO` | `''`                          | Default summary recipient (`to=`) for the CLI mailers `prime_trust.pl` **and** `gen_ssh_audit_db.pl`, so a scheduled run can be a bare `--run --email` (with `from=`/`smtp=` from `SMTP_ENVELOPE_FROM`/`SMTP_SERVER`). Not used by the web app |
 | `$PRIMER_EMAIL_FROM` | `''`                        | `From:` **header** for those CLI summaries, independent of the envelope sender. `''` = use `SMTP_ENVELOPE_FROM` for both header and envelope. The envelope `MAIL FROM` is always `SMTP_ENVELOPE_FROM`; a `header_from=` on `--email` overrides this per run. Not used by the web app |
 | `$PROXY`         | `''`                            | Forward proxy URL (`''` = direct). Used by CRL, OCSP and the online check |
@@ -5243,7 +5279,7 @@ the host name only in the Common Name (no SAN) now reads *does NOT match*.
 
 Replace the scripts and `decode_cer.css` (or pull the new container image). Two
 config keys for new tiles were added, both on by default: **`ENABLE_OPENPGP`** shows the new
-**OpenPGP keys & signatures** tile and **`ENABLE_JWT`** the new **JWT / JWS**
+**OpenPGP Key-tools** tile and **`ENABLE_JWT`** the new **JWT / JWS**
 tile. They need CryptX (and JSON::PP for JWT), which the SSH and JWK tools
 already use; nothing has to be set to get them. Add `ENABLE_OPENPGP = 0` or
 `ENABLE_JWT = 0` to your config only if you want a tile hidden. A third new key,

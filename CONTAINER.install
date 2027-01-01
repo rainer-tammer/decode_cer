@@ -236,10 +236,10 @@ set here.
 
   Key: ENABLE_OPENPGP
   Edit?: optional
-  Notes: The "OpenPGP keys & signatures" tab (inspect an OpenPGP / GnuPG public
-	 key, verify its self-signatures, rate algorithms and preferences,
-	 verify detached and cleartext signatures). On by default; set 0 to hide
-	 it. Public keys only, entirely local (no key-server lookups)
+  Notes: The "OpenPGP Key-tools" tab (inspect an OpenPGP / GnuPG public key,
+	 verify its self-signatures, rate algorithms and preferences, verify
+	 detached and cleartext signatures). On by default; set 0 to hide it.
+	 Public keys only, entirely local (no key-server lookups)
 
   Key: PGP_MAX_KEY_COUNT
   Edit?: optional

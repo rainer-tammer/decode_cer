@@ -588,7 +588,7 @@
     <nav>
 <div class="nav-group"><a class="nav-chapter" href="#decode--decode-pem--der">decode/ – Decode PEM / DER</a></div>
 <div class="nav-group"><a class="nav-chapter" href="#jwt--jwt--jws">jwt/ – JWT / JWS</a></div>
-<div class="nav-group"><a class="nav-chapter" href="#openpgp--openpgp-keys--signatures">openpgp/ – OpenPGP keys &amp; signatures</a></div>
+<div class="nav-group"><a class="nav-chapter" href="#openpgp--openpgp-key-tools">openpgp/ – OpenPGP Key-tools</a></div>
 <div class="nav-group"><a class="nav-chapter" href="#how-the-files-were-made">How the files were made</a></div>
     </nav>
   </aside>
@@ -597,7 +597,7 @@
 
     <div class="hero">
       <h1 class="hero-title">test-cert – sample files for trying the tools &mdash; Documentation</h1>
-      <p class="lede">Throwaway test material for the Decode box, the <strong>JWT / JWS</strong> decoder and the <strong>OpenPGP keys &amp; signatures</strong> tile. Every identity is a placeholder (<code>acme.com</code>); nothing here is used anywhere. The few private keys and the HMAC key are published test values: never use them for anything else.</p>
+      <p class="lede">Throwaway test material for the Decode box, the <strong>JWT / JWS</strong> decoder and the <strong>OpenPGP Key-tools</strong> tile. Every identity is a placeholder (<code>acme.com</code>); nothing here is used anywhere. The few private keys and the HMAC key are published test values: never use them for anything else.</p>
       
       
     </div>
@@ -617,9 +617,9 @@
 <h2>jwt/ – JWT / JWS</h2>
 <div class="table-wrap"><table><thead><tr><th>File</th><th>Paste into <strong>Token</strong></th><th>Key field</th><th>Result</th></tr></thead><tbody><tr><td><code>valid-es256.jwt</code>, <code>valid-rs256.jwt</code>, <code>valid-eddsa.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td><strong>VALID</strong> (key picked by <code>kid</code>), expires 2036-12-28; a &quot;Long-lived token&quot; note as well (the tokens are valid for ten years, so that the samples stay usable)</td></tr><tr><td><code>several.txt</code></td><td>four tokens at once</td><td><code>jwks.json</code></td><td>three VALID, one EXPIRED</td></tr><tr><td><code>expired-es256.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td><strong>EXPIRED</strong> – the signature verifies, the token expired on 2026-12-28</td></tr><tr><td><code>long-lived-es256.jwt</code></td><td>the token</td><td><code>jwks.json</code></td><td>VALID with a &quot;Long-lived token&quot; note (90 days)</td></tr><tr><td><code>hs256-no-exp.jwt</code></td><td>the token</td><td>–</td><td>NOT CHECKED without a secret; <strong>VALID</strong> with the secret from <code>hmac-test-key.txt</code> in the HMAC secret field (HTTPS only); &quot;No expiry&quot; note either way</td></tr><tr><td><code>x5c-rs256.jwt</code></td><td>the token</td><td>–</td><td>VALID with the leaf certificate carried in <code>x5c</code>, noted as &quot;Key taken from the token itself&quot;; the chain (leaf + test CA) is decoded and trust-checked below</td></tr><tr><td><code>jwe.jwt</code></td><td>the token</td><td>–</td><td>Encrypted token: header only</td></tr><tr><td><code>unsecured.jwt</code></td><td>the token</td><td>–</td><td><strong>UNSECURED</strong> (<code>alg: none</code>)</td></tr><tr><td><code>none-variant.jwt</code></td><td>the token</td><td>–</td><td><strong>UNSECURED</strong> – <code>alg: None</code>, with a note on the non-standard spelling</td></tr><tr><td><code>bad-times.jwt</code></td><td>the token</td><td>–</td><td>NOT CHECKED (HS256, no secret; the signature is a dummy), with the note &quot;Time claim is not a NumericDate (exp, iat)&quot;</td></tr></tbody></table></div>
 </section>
-<section id="openpgp--openpgp-keys--signatures">
+<section id="openpgp--openpgp-key-tools">
 <div class="section-kicker">03</div>
-<h2>openpgp/ – OpenPGP keys &amp; signatures</h2>
+<h2>openpgp/ – OpenPGP Key-tools</h2>
 <p><strong>Keys</strong> (<code>keys/</code>, paste or upload into the key field):</p>
 <div class="table-wrap"><table><thead><tr><th>File</th><th>Shows</th></tr></thead><tbody><tr><td><code>alice.asc</code></td><td>Ed25519 + Cv25519 + signing subkey with back-signature, certified by Bob – LEGACY (elliptic curves below 384 bits, deprecated by NIST)</td></tr><tr><td><code>bob.asc</code></td><td>RSA 3072, no expiry</td></tr><tr><td><code>carol.asc</code></td><td>ECDSA / ECDH NIST P-256, expires 2027-12-28 – LEGACY for the same reason; signer of the signature samples</td></tr><tr><td><code>legacy.asc</code></td><td>A key as GnuPG 1.x made them around 2000: DSA 1024, SHA-1, CAST5 / 3DES / IDEA – WEAK, five security notes</td></tr><tr><td><code>heidi.asc</code></td><td>Expired (2020)</td></tr><tr><td><code>ivan.asc</code></td><td>Revoked key, plus a revoked second user ID</td></tr><tr><td><code>v6-curve25519.asc</code>, <code>v6-curve448.asc</code></td><td>Version 6 keys (RFC 9580)</td></tr><tr><td><code>small-rsa1024.asc</code></td><td>RSA 1024 – WEAK; signer of <code>small.txt.asc</code></td></tr></tbody></table></div>
 <p><strong>Signatures</strong> (<code>signatures/</code>): key in the key field, signature in the signature field, the signed file in &quot;Signed file&quot;:</p>

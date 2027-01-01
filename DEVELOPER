@@ -159,7 +159,7 @@ function lives and what it returns.
     _cms_recipient, _cms_signing_time).
   - _csr_* are CSR build/validate/mail (_csr_write_cnf, _csr_newkey,
     _csr_san_ok, _csr_san_problem, _csr_mail_issue_token).
-  - _pgp_* are the OpenPGP keys & signatures tool (_pgp_packets, _pgp_parse_key,
+  - _pgp_* are the OpenPGP Key-tools (_pgp_packets, _pgp_parse_key,
     _pgp_parse_sig, _pgp_verify, _pgp_evaluate, _pgp_issues, and for signatures
     pgp_parse_sigs, _pgp_sig_evaluate). _pgp_verify is the one place that
     decides whether a signature is acceptable (version pairing, creation time,
@@ -251,9 +251,9 @@ complete licence text.
     Crypt::Mode::CBC/Crypt::Mac::HMAC/Crypt::PRNG) and _ssh_have_argon2()
     (Crypt::Argon2, required for PuTTY PPK v3 encryption; without it an
     encrypted v3 request degrades to v2). Both are memoised ($_SSH_HAVE,
-    $_SSH_ARGON2). The OpenPGP keys & signatures tool has its own lazy probe,
-    _pgp_have() (needs $ENABLE_OPENPGP and the Crypt::Digest hashes), memoised
-    in $_PGP_HAVE; the JWT / JWS decoder's _jwt_have() needs $ENABLE_JWT,
+    $_SSH_ARGON2). The OpenPGP Key-tools have their own lazy probe, _pgp_have()
+    (needs $ENABLE_OPENPGP and the Crypt::Digest hashes), memoised in
+    $_PGP_HAVE; the JWT / JWS decoder's _jwt_have() needs $ENABLE_JWT,
     $HAVE_JSON and $HAVE_PK.
   - Request-scoped globals, marked with a comment "request-scoped" at their
     declaration: $CHECK_HOST, $IDENTITY_STRICT, $CHECK_PURPOSE, $VALIDATE_TRUST,
@@ -331,7 +331,9 @@ There is a tiny hand-written ASN.1 reader rather than a dependency:
   dotted string), and an INTEGER as hex.
 - _ext_by_oid($der, $oid_hex): find one extension in a certificate by its OID
   (passed as the hex of the encoded OID) and return (critical, value_der).
-- _ext_list($der): enumerate all extensions.
+- _ext_list($der): enumerate all extensions (OID, critical, value) in their
+  order; _ext_rows turns them into the lines of the structure view, %EXT_NAME
+  has the names.
 - _extensions_der, _spki_from_cert_der, _tbs_without_sct: extract the extensions
   block, the SubjectPublicKeyInfo, and a precert TBSCertificate with the
   SCT-list extension stripped (needed to verify embedded SCTs).
@@ -697,16 +699,23 @@ silently change existing verdicts).
 
   Area: Cipher rating
   Entry point(s): tls_enumerate, tls_enum_section, _rate_suite,
-		  _cipher_rating_summary, _tls_enum_partial_text
+		  _cipher_rating_summary, _tls_enum_ask, _tls_enum_status_text,
+		  _tls_enum_partial_text
   Notes: Mozilla policy JSON (parsed once, memoised); the _cipher_attrs suite
 	 classifier is memoised by name; each protocol row carries partial (cap
 	 / budget) when its suite list may be incomplete, and a protocol the
-	 time budget no longer covered has status skipped
+	 time budget no longer covered has status skipped. Every question of the
+	 scan goes through _tls_enum_ask, which tells a refusal from a failed
+	 connection (control handshake; $ctx->{down} ends the scan: status and
+	 partial failed) and from a version the local OpenSSL rules out
+	 (blocked); the texts are in _tls_enum_status_text and
+	 _tls_enum_partial_text, for page and report
 
   Area: Government ratings
   Entry point(s): _gov_run, gov_rating, gov_rating_ssh, _gov_ssh_facts,
 		  _gov_rows, _gov_matrix, gov_section, _pdf_gov, _gov_rules,
-		  _gov_rate, _tls_enum_groups, _tls_group_list, _gov_cert_facts
+		  _gov_rate, _tls_enum_groups, _tls_group_list, _gov_cert_facts,
+		  _gov_where
   Notes: the rules are one table ($GOV_RULES, agencies in @GOV_AGENCY, day of
 	 the last comparison in $GOV_ASOF); gov_rating is a pure function over
 	 the facts and _gov_matrix turns its result into the table, both used by
@@ -714,6 +723,8 @@ silently change existing verdicts).
 	 agencies ($GOV_SSH_RULES, @GOV_SSH_AGENCY) and shares everything from
 	 _gov_rows on; one option of the form (p_govrate, the same name in both
 	 tools) asks for page and report; the groups are found by elimination;
+	 {of} of the facts names the certificates behind a value, a
+	 cross-certificate by _store_roots_for (shared with the chain diagram);
 	 no verdict reads the result. See 15.5
 
   Area: Quantum-safe algorithms
@@ -777,9 +788,10 @@ silently change existing verdicts).
 
   Area: SSH Cert-tools
   Entry point(s): sshcert_decode_page, _ssh_cert_decode, _ssh_cert_verify,
-		  _ssh_cert_validity
+		  _ssh_cert_validity, _ssh_cert_verdict
   Notes: OpenSSH certificates of every key family; optional signature check
-	 against pasted CA keys
+	 against pasted CA keys; the overall assessment is a pure function,
+	 drawn by _ssh_audit_verdict_html like that of the cipher test
 
   Area: Identity / purpose
   Entry point(s): identity_match, _ip_eq, _ip_ntop, _purpose_verdict
@@ -811,7 +823,7 @@ silently change existing verdicts).
 	 read only over HTTPS; an x5c chain re-enters decode_one +
 	 chain_controls like the JWK tool; no PDF by design
 
-  Area: OpenPGP keys & signatures
+  Area: OpenPGP Key-tools
   Entry point(s): pgp_decode_page, pgp_parse_input, pgp_parse_sigs,
 		  _pgp_sig_evaluate, _pgp_render_sig, _pgp_dearmor,
 		  _pgp_packets, _pgp_group, _pgp_verify / _pgp_pk_verify,
@@ -1899,21 +1911,20 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 	  fetch and the PKCS#12 reader hand their reason on
 
   File: 108-openpgp
-  Covers: OpenPGP keys & signatures against the public-key fixtures in
-	  t/data/openpgp/ (signature samples from GnuPG and OpenPGP.js in
-	  t/data/openpgp/sig/: detached, binary, text mode, cleartext, v6,
-	  SHA-1, a weak signing key; and the RFC 9580 verifier rules: cleartext
-	  headers, version pairing, creation time, hash size, signature cap): v4
-	  and v6 fingerprints and key IDs (expected values from GnuPG and
-	  OpenPGP.js), self-signature verification for RSA, DSA, ECDSA (NIST and
-	  brainpool), EdDSA, Ed25519 and Ed448, back-signatures, expiry, key and
-	  user-ID revocation, ratings and security notes, a tampered user ID, a
-	  bad armour checksum, a truncated file, secret-key refusal, the key /
-	  packet / self-signature-check limits that follow from
-	  PGP_MAX_KEY_COUNT, the decoder hint, the HTML renderer and the PDF
-	  report; the assessment lists one verdict per line on the page and in
-	  the PDF report, where the verdict word is coloured by its state
-	  (_pgp_dim_parts)
+  Covers: OpenPGP Key-tools against the public-key fixtures in t/data/openpgp/
+	  (signature samples from GnuPG and OpenPGP.js in t/data/openpgp/sig/:
+	  detached, binary, text mode, cleartext, v6, SHA-1, a weak signing key;
+	  and the RFC 9580 verifier rules: cleartext headers, version pairing,
+	  creation time, hash size, signature cap): v4 and v6 fingerprints and
+	  key IDs (expected values from GnuPG and OpenPGP.js), self-signature
+	  verification for RSA, DSA, ECDSA (NIST and brainpool), EdDSA, Ed25519
+	  and Ed448, back-signatures, expiry, key and user-ID revocation,
+	  ratings and security notes, a tampered user ID, a bad armour checksum,
+	  a truncated file, secret-key refusal, the key / packet /
+	  self-signature-check limits that follow from PGP_MAX_KEY_COUNT, the
+	  decoder hint, the HTML renderer and the PDF report; the assessment
+	  lists one verdict per line on the page and in the PDF report, where
+	  the verdict word is coloured by its state (_pgp_dim_parts)
 
 UI, page structure & tiles
 
@@ -2276,6 +2287,20 @@ Security hardening & DoS
 	  page, the form and the PDF; the probe with a simulated server (DH
 	  groups 15 to 18, group exchange, the connection for the sizes)
 
+  File: 155-tls-scan-failures
+  Covers: the protocol and cipher scan when connections fail: each kind of
+	  answer (alert, closed, reset, time-out, proxy, overloaded, ruled out
+	  locally, budget) with the number of connections it costs; whole scans
+	  with a program in place of openssl that plays a server; the texts on
+	  the page, in the report and in the ratings; the overall assessment
+	  above the scan
+
+  File: 156-structure-view
+  Covers: the field tree of the structure view against the output of openssl
+	  x509 -text: every extension, its order and its critical mark; the
+	  values; unknown, empty and unreadable extensions; a v1 certificate
+	  without extensions; two different signature algorithms
+
 Validity, email & end-to-end
 
   File: 22-validity-period
@@ -2325,8 +2350,8 @@ Validity, email & end-to-end
 	  parameters, validity window, unknown critical-option/extension
 	  flagging, signature-algorithm rating, signature verification
 	  valid/tampered/cross-key, the optional trusted-CA parse + exact-blob
-	  match, and the standalone CA-key section render (_ssh_cert_,
-	  _sshcert_)
+	  match, the overall assessment, and the standalone CA-key section
+	  render (_ssh_cert_, _sshcert_)
 
   File: 101-review-1_4_8
   Covers: 1.4.8 security/conformity review: inner/outer sigAlg,

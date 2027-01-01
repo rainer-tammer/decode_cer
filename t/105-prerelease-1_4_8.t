@@ -60,8 +60,9 @@ is(   main::_tls_enum_partial_text(undef), '', 'undef: no note' );
 like( $src, qr/return wantarray \? \( \\\@found, \$partial \) : \\\@found;/,
       'the enumerators report why a list may be incomplete' );
 like( $src, qr/status => 'skipped'/, 'a protocol that could not be probed is listed as skipped, not dropped' );
-like( $src, qr/elsif \( \$r->\{status\} eq 'skipped' \)/, 'the HTML table renders the skipped state' );
-like( $src, qr/\$r->\{status\} eq 'skipped' \? 'not checked/, 'the PDF report renders the skipped state' );
+main::load_decls('sub _tls_enum_status_text');
+like( main::_tls_enum_status_text('skipped'), qr/^not checked - the request time budget/, 'the skipped state has a text of its own' );
+is( scalar( () = $src =~ /_tls_enum_status_text\( \$r->\{status\} \)/g ), 2, '... used by the HTML table and by the PDF report' );
 
 #--- L4: the strict-identity label matches the SAN-only behaviour ---------------
 unlike( $src, qr/no Common-Name fallback/, 'the form no longer promises a CN fallback when unticked' );

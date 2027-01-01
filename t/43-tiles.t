@@ -22,7 +22,7 @@ our ( $ProgName, $HAVE_OPENSSL, $HAVE_PKCS12, $HAVE_JKS, $ENABLE_ONLINE_CHECK, $
 # SSH Key-tools tile is gated by _ssh_have(), which returns 0 unless
 # $ENABLE_SSH_KEY is set - so the tile stays hidden in these tile tests.
 our ( $ENABLE_SSH_KEY, $_SSH_HAVE );
-# The OpenPGP keys & signatures tile is gated by _pgp_have(), which returns 0
+# The OpenPGP Key-tools tile is gated by _pgp_have(), which returns 0
 # unless $ENABLE_OPENPGP is set - off here so the lists below stay as they are;
 # the block after them turns it on and checks the tile's position.
 our ( $ENABLE_OPENPGP, $_PGP_HAVE );
@@ -70,7 +70,7 @@ main::load_decls(
 #--- _norm_tool ---------------------------------------------------------------
 is( _norm_tool('online'),  'online', 'known tool id passes' );
 is( _norm_tool('cms'),     'cms',    'cms tool id passes' );
-is( _norm_tool('pgp'),     'pgp',    'pgp (OpenPGP keys & signatures) tool id passes' );
+is( _norm_tool('pgp'),     'pgp',    'pgp (OpenPGP Key-tools) tool id passes' );
 is( _norm_tool('jwt'),     'jwt',    'jwt (JWT / JWS decoder) tool id passes' );
 is( _norm_tool(' decode '),'decode', 'surrounding space trimmed' );
 is( _norm_tool('bogus'),   '',       'unknown id -> empty' );
@@ -96,6 +96,12 @@ is( _current_tool( MockQ->new({ p_pgp => 1 }) ),        'pgp',   'OpenPGP tool i
 is( _current_tool( MockQ->new({ p_jwt => 1 }) ),        'jwt',   'JWT / JWS decoder inferred from its hidden form flag' );
 is( _current_tool( MockQ->new({ tool => 'online' }) ), 'online', 'tool param used on a form page' );
 is( _current_tool( MockQ->new({}) ),                   '',       'nothing selected -> empty' );
+
+#--- titles ---------------------------------------------------------------------
+{
+    my @long = grep { length > 19 } map { $_->{title} } _tool_defs( MockQ->new({}) );
+    is_deeply( \@long, [], 'every title fits on one line of a tile (up to 19 characters)' );
+}
 
 #--- _tool_defs availability gating -------------------------------------------
 {

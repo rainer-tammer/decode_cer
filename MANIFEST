@@ -269,6 +269,8 @@ t/151-quantum-safe.t
 t/152-government-ratings.t
 t/153-nist-catalog.t
 t/154-ssh-government-ratings.t
+t/155-tls-scan-failures.t
+t/156-structure-view.t
 t/jks-fixtures.pl
 t/data/jks/openjdk21.fix
 t/data/decode/ca-trusted.pem

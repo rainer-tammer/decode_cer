@@ -208,11 +208,11 @@
 # additionally needs the Crypt::Argon2 module (without it, an encrypted v3
 # request degrades to a v2-encrypted .ppk).
 #ENABLE_SSH_KEY      = 1       # on by default; 0 = hide the "SSH Key-tools" form
-# OpenPGP keys & signatures: reads an OpenPGP / GnuPG public key, verifies its
+# OpenPGP Key-tools: reads an OpenPGP / GnuPG public key, verifies its
 # self-signatures, rates its algorithms, hashes and preferences, and verifies
 # detached or cleartext signatures made with it. Public keys only (a secret-key
 # block is refused), entirely local, not HTTPS-gated. Needs CryptX.
-#ENABLE_OPENPGP      = 1       # on by default; 0 = hide the "OpenPGP keys & signatures" tile
+#ENABLE_OPENPGP      = 1       # on by default; 0 = hide the "OpenPGP Key-tools" tile
 #PGP_MAX_KEY_COUNT   = 50      # OpenPGP keys read from one request (1 - 250); the
                               # keys beyond it are counted in a note, not shown.
                               # The packets read from one input (400 per key) and

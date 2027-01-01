@@ -38,7 +38,7 @@ same color. Only the tools your deployment supports are shown. Each tile is book
 | **Cisco config** | Extract the certificates embedded as hex DER in a Cisco IOS / IOS-XE / ASA configuration (paste or upload) and decode them like any PEM, with per-certificate PEM/DER download |
 | **JWK / JWKS** | Inspect a JSON Web Key or key set — type, curve/RSA size, exponent, `use`/`alg`/`kid`/`key_ops`, **RFC 7638 thumbprint**, private/secret detection, and any embedded **`x5c`** chain decoded + trust-checked with an **exact-SPKI certificate binding** and `x5t`/`x5t#S256` verification (needs `JSON::PP`) |
 | **JWT / JWS** | Decode a JSON Web Token or JWS (compact or JSON): header with the algorithm rated, claims with their meaning and times against the clock, and **signature verification** (HS / RS / PS / ES / EdDSA / ML-DSA) with a JWK / JWKS, a PEM public key, a certificate, the token's own `x5c`, or an HMAC secret (HTTPS only); security notes. Nothing fetched or stored, no PDF; on by default (`ENABLE_JWT`), needs JSON::PP and CryptX |
-| **OpenPGP keys & signatures** | Inspect an OpenPGP (GnuPG / PGP) public key, v4 or v6: algorithm and size, fingerprint and key ID, user IDs, subkeys, expiry, usage and preferences; **verifies every self-signature**, rates the key, hashes and cipher preferences, explains weaknesses in security notes and shows the packet structure. **Verifies detached and cleartext signatures** made with the key. Optional PDF report. Public keys only; on by default (`ENABLE_OPENPGP`), needs CryptX |
+| **OpenPGP Key-tools** | Inspect an OpenPGP (GnuPG / PGP) public key, v4 or v6: algorithm and size, fingerprint and key ID, user IDs, subkeys, expiry, usage and preferences; **verifies every self-signature**, rates the key, hashes and cipher preferences, explains weaknesses in security notes and shows the packet structure. **Verifies detached and cleartext signatures** made with the key. Optional PDF report. Public keys only; on by default (`ENABLE_OPENPGP`), needs CryptX |
 | **SSH Key-tools** | Decode, generate or convert SSH keys (RSA / DSA / ECDSA / Ed25519 / Ed448, incl. FIDO `sk-*`) in OpenSSH and PuTTY `.ppk` (v2/v3) format, with a key-strength rating. CryptX only, HTTPS only; on by default (`ENABLE_SSH_KEY`) |
 | **SSH Cert-tools** | Decode an OpenSSH certificate (`*-cert-v01@openssh.com`, user or host): subject key, signing CA key, principals, validity, options and extensions; verifies the signature and optionally checks the CA against your trusted CA keys. Shares `ENABLE_SSH_KEY`, HTTPS only |
 | **Check a live server** | Open a TLS connection to `host:port` and inspect the chain the server actually serves; optionally **enumerate supported protocols & ciphers** and compare them with the **recommendations of BSI, NIST, NSA and NCSC** (opt-in) |
@@ -50,7 +50,7 @@ same color. Only the tools your deployment supports are shown. Each tile is book
 
 An **About** dialog (click the title-bar logo) shows the tool version, OpenSSL
 version, run mode (CGI or mod_perl) and deployment environment (native vs.
-container), plus licence.
+container), a link to the source code on GitHub, plus licence.
 
 ---
 
@@ -74,7 +74,7 @@ container), plus licence.
   block or an `authorized_keys` public line), a **JWK/JWKS**, a **JWT** or an
   **OpenPGP** key into the main decoder returns a tailored pointer ("this is an
   SSH key, not X.509" / "use the JWK tile" / "use the JWT / JWS decoder" / "use
-  OpenPGP keys & signatures") instead of a bare "no PEM block" message.
+  OpenPGP Key-tools") instead of a bare "no PEM block" message.
 - **Sample files** — the package's `test-cert/` directory holds throwaway public
   keys, parameters, OCSP responses, tokens and OpenPGP keys and signatures to try
   the tools with; `test-cert/README.md` (also as HTML and plain text) lists the expected results.
@@ -94,8 +94,9 @@ container), plus licence.
   subject/authority key identifiers, and MD5/SHA-1/SHA-256 fingerprints. Non-ASCII
   DN fields (UTF-8) render correctly.
 - **Structure view** — a per-certificate **Structure** button opens a read-only
-  field tree of the whole ASN.1 structure (TBSCertificate fields, extensions,
-  the outer signatureAlgorithm and signatureValue). **Merkle Tree Certificates**
+  field tree of the whole ASN.1 structure (TBSCertificate fields, every extension
+  in its order with its critical mark, unknown ones with OID and size, the outer
+  signatureAlgorithm and signatureValue). **Merkle Tree Certificates**
   (signatureAlgorithm `id-alg-mtcProof`) are detected and marked with an **MTC**
   pill, the serial split into log number / leaf index, and the TLS-encoded
   MTCProof expanded in the tree. Display-only; never a trust verdict.
@@ -445,7 +446,7 @@ credential.)*
 
 ---
 
-## OpenPGP keys & signatures
+## OpenPGP Key-tools
 
 *(On by default — `ENABLE_OPENPGP`, set `0` to hide. Needs CryptX; no `gpg` on
 the server. Not HTTPS-gated: public keys only, no key-server lookups. Up to 50
@@ -540,15 +541,18 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   vetting and proxy routing for each probe, and reports its own **scan time** (and
   how many protocols/suites it found). The probe lists every accepted suite
   within the request time budget; a list that may be incomplete is marked as such,
-  and a protocol the budget no longer covered is shown as *not checked*. SSLv3 needs
+  and a protocol the budget no longer covered is shown as *not checked*. A failed
+  connection is told apart from a refusal by a control handshake: when that fails
+  too, the version reads *not checked*, never *not offered by the server*. SSLv3 needs
   a binary built with `enable-ssl3 enable-ssl3-method` (the container image is).
 - Optional **government ratings** (opt-in checkbox, for the page and the PDF
   report): protocol versions, key-exchange groups, cipher suites, certificate
   keys and signatures compared with **BSI TR-02102-2**, **NIST** (transition
   timelines, SP 800-52), **NSA CNSA 2.0** and the **NCSC** TLS guidance, side by
   side in one table, each value with its reason and the year a recommendation
-  ends. Names whether a **quantum-safe key exchange** is offered (hybrids and
-  ML-KEM alone, found group by group). Information only, it never changes the
+  ends, for keys and signatures with the number of the certificate (a
+  cross-certificate is marked). Names whether a **quantum-safe key exchange** is
+  offered (hybrids and ML-KEM alone, found group by group). Information only, it never changes the
   verdict.
 - Optional **cipher-suite rating** (opt-in checkbox, `RATE_CIPHERS`) — rates the
   enumerated suites against the **Mozilla Server-Side TLS** profiles
@@ -734,7 +738,9 @@ nothing is stored.)*
   `@cert-authority` line).
 - **Rating** — the subject key, the CA key and the certificate's **signature
   algorithm** are rated good / legacy / weak; a SHA-1 `ssh-rsa` CA signature is
-  flagged. An overall assessment combines the ratings with the validity state.
+  flagged.
+- **Overall assessment** at the top: not valid, expired, not yet valid,
+  untrusted, not checked, or the worst rating, with all reasons and every check.
 - **Signature verification** against the embedded CA key (Ed25519, Ed448, RSA
   with `ssh-rsa` / `rsa-sha2-256` / `rsa-sha2-512`, ECDSA). The result states
   that this proves only that the CA key signed the certificate, not that the CA

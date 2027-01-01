@@ -1,7 +1,7 @@
 # test-cert – sample files for trying the tools
 
 Throwaway test material for the Decode box, the **JWT / JWS** decoder and the
-**OpenPGP keys & signatures** tile. Every identity is a placeholder
+**OpenPGP Key-tools** tile. Every identity is a placeholder
 (`acme.com`); nothing here is used anywhere. The few private keys and the HMAC
 key are published test values: never use them for anything else.
 
@@ -46,7 +46,7 @@ The `.der` files are binary: upload them as files rather than pasting them.
 | `none-variant.jwt` | the token | – | **UNSECURED** – `alg: None`, with a note on the non-standard spelling |
 | `bad-times.jwt` | the token | – | NOT CHECKED (HS256, no secret; the signature is a dummy), with the note "Time claim is not a NumericDate (exp, iat)" |
 
-## openpgp/ – OpenPGP keys & signatures
+## openpgp/ – OpenPGP Key-tools
 
 **Keys** (`keys/`, paste or upload into the key field):
 

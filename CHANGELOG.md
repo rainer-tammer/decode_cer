@@ -42,6 +42,22 @@ online check and the SSH cipher test, OpenSSL 4.
   DH groups 15 to 18 or the DH group exchange. A server that sent no list of
   algorithms, and every server without the ratings table, read "good"; it is
   "not rated" now.
+- **Online check, protocol and cipher test:** "not offered by the server" was
+  also said when the connection failed (time-out, proxy, a limit on
+  connections). A control handshake tells the two apart. What could not be asked
+  reads "not checked", also a version that the local OpenSSL configuration rules
+  out.
+- **Structure view:** it left out extensions (CRL distribution points, AIA,
+  policies, SCTs, unknown ones) and most critical marks, and showed Basic
+  Constraints that the certificate does not have. It lists what is in the
+  certificate now.
+- **SSH Cert-tools:** a certificate from a CA outside the trusted set, one whose
+  signature could not be checked and one with an unknown critical option could
+  read "good". They are untrusted, not checked and not valid now.
+- **Chain analysis:** a certificate added from the CA cache or via AIA is named,
+  the chain no longer reads "as supplied" alone. The revocation time shows a
+  total only for the parts it lists.
+- A v1 certificate wrote warnings to the error log.
 
 ### Added
 
@@ -70,6 +86,12 @@ online check and the SSH cipher test, OpenSSL 4.
   P-384 and P-521 are good. Ed25519, Curve25519 and P-256 stay good with the
   remark "legacy after 2027 (NIST)" and turn legacy in 2028. MACs are "not used"
   and no longer count when every cipher offered protects the data itself.
+- **Online check:** the overall assessment stands at the top of the page.
+- **SSH Cert-tools:** the overall assessment is the same box as in the SSH
+  cipher test, with every check.
+- **OpenPGP Key-tools** is the new name of "OpenPGP keys & signatures", which
+  did not fit on one line of the tile. The address (`?tool=pgp`) is the same.
+- **About box:** link to the source code on GitHub, text for all tools.
 - **Start page in three sections:** decode / convert / generate, live testing,
   reference. Each has its own color, and the pages of its tools have it too.
 

@@ -14,7 +14,9 @@
 #   - the names of the key-exchange groups from the output of s_client,
 #   - the search for the accepted groups, with a server that is only simulated,
 #   - four model servers: each agency accepts the one built to its rules,
-#   - an agency's result is the worst of all values the server offers,
+#   - an agency's result is the worst of all values the server offers, a remark
+#     weighs more than a value that is not listed,
+#   - a value names the certificates it comes from,
 #   - the section of the page and of the PDF report: escaped, complete, and never
 #     part of the assessment,
 #   - the prompts for the routine check are not part of the package,
@@ -36,7 +38,7 @@ our ( @GOV_AGENCY, $GOV_RULES, %GOV_PARSED, $GOV_ASOF, $GOV_INTRO, %CAP );
     my ($i) = $src =~ /^(\$GOV_INTRO = .*?;\n)/ms;
     eval "$t$i; 1" or die $@;                        ## no critic
 }
-main::load_decls( map { "sub $_" } qw(_gov_rules _gov_rate _gov_group_name _tls_group_list _tls_enum_groups _gov_rows gov_rating
+main::load_decls( map { "sub $_" } qw(_gov_rules _gov_rate _gov_group_name _tls_group_list _tls_pq_groups _tls_enum_ask _tls_enum_groups _gov_rows gov_rating _gov_where
                                       _gov_words _gov_matrix gov_section row row_text) );
 {
     no warnings qw(redefine once);
@@ -201,7 +203,7 @@ is( _gov_group_name( $_->[0] ), $_->[1], "s_client: $_->[0]" )
         my ( undef, undef, $args ) = @_;
         push @asked, $args->[2];
         for my $g (qw(secp384r1 X25519MLKEM768 X25519)) { return ( { tls_cipher => 'TLS_AES_256_GCM_SHA384', tls_group => $prints{$g} } ) if ":$args->[2]:" =~ /:\Q$g\E:/; }
-        return ( {} );
+        return ( {}, 'error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure', 1, 0 );
     };
     my ( $g, $part ) = _tls_enum_groups( 'x', 443, '', 0, 5, 0 );
     is_deeply( [ $g, $part ], [ [qw(secp384r1 X25519MLKEM768 X25519)], '' ], 'the three groups of a server are found' );
@@ -239,6 +241,42 @@ is( $model->('old')->{ncsc}{pq_text}, 'no - the server does not offer TLS 1.3', 
     like( $m->{pq_text}, qr/^not tested - this OpenSSL has no ML-KEM/, '... and the page says so instead of "no"' );
 }
 
+{
+    # the kinds of a key agree in the handshake, too: 256-bit curves get the remark of the BSI
+    is( $rate->( 'bsi', 'hsig', $_ ), 'warn', "BSI, $_ in the handshake: the advice on 256-bit curves" ) for qw(ecdsa_secp256r1_sha256 ecdsa_brainpoolp256r1tls13_sha256);
+    is( $rate->( 'bsi', 'hsig', $_ ), 'ok', "... $_: no remark" ) for qw(ecdsa_secp384r1_sha384 ecdsa_secp521r1_sha512 ecdsa_brainpoolp384r1tls13_sha384);
+    is( $text->( 'bsi', 'hsig', 'ecdsa_secp256r1_sha256' ), $text->( 'bsi', 'key', 'EC-secp256r1' ), '... in the words used for the key' );
+}
+{
+    # the level and the words of the whole: a remark weighs more than a value that is not listed, in any order
+    my @v = ( 'TLS_CHACHA20_POLY1305_SHA256', 'TLS_AES_128_GCM_SHA256' );           # BSI: not listed, fine
+    my %b = ( %{ $s{bsi} }, suites => \@v );
+    my $of = sub { return ( grep { $_->{agency}{id} eq 'bsi' } gov_rating( { %b, @_ } ) )[0]{level} };
+    is( $of->(), 'none', 'a value that is not listed and no remark' );
+    is( $of->( groups => $_ ), 'warn', "... with a remark (@$_)" ) for [qw(secp256r1 X25519)], [qw(X25519 secp256r1)];
+    is( $of->( keys => ['RSA-1024'] ), 'bad', '... with a failure' );
+    is( _gov_words('warn'), 'meets the recommendation with remarks', 'the words for a remark' );
+    is( _gov_words('none'), 'meets the recommendation, but not every value is listed', '... and for a value that is not listed' );
+}
+{
+    # where a value comes from
+    my %f = ( %{ $s{bsi} }, csigs => [ 'RSA-PSS-SHA-384', 'RSA-PKCS1-SHA-256' ], of => { csig => { 'RSA-PKCS1-SHA-256' => '#4 cross-certificate', 'RSA-PSS-SHA-384' => '#1, #2' } } );
+    my @m = gov_rating( \%f );
+    my ($row) = map { @{ $_->[1] } } grep { $_->[0] eq 'Signatures of the certificates' } @{ $m[0]{rows} };
+    is_deeply( $row->[1], ['RSA-PKCS1-SHA-256 (#4 cross-certificate)'], 'a value names the certificate behind it' );
+    is( _gov_where( \@m ), '#1, #2, ... are the certificates of the server with these numbers. A browser that has the root itself ignores a cross-certificate.', '... and the page explains the number' );
+    like( gov_section( \@m, '' ), qr/Every value with its reason, the dates and the source\. #1, #2, \.\.\. are the certificates/, '... in the section' );
+    is( _gov_where( [ gov_rating( $s{bsi} ) ] ), '', '... no sentence without numbers (SSH)' );
+}
+{
+    # a search for the groups that was cut short proves no "no"
+    my $pq = sub { my ($r) = gov_rating( { %{ $s{ncsc} }, @_ } ); return ( defined $r->{pq} ? $r->{pq} : '-' ) . " $r->{pq_text}" };
+    is( $pq->( groups => ['secp256r1'] ), '0 no', 'quantum-safe key exchange: the whole list without a hybrid' );
+    is( $pq->( groups => ['secp256r1'], groups_partial => 1 ), '- not found, but the list of the groups is incomplete', '... a list that ends early' );
+    is( $pq->( groups => [ 'secp256r1', 'SecP256r1MLKEM768' ], groups_partial => 1 ), '1 yes', '... which has one' );
+    is( $pq->( groups => undef, protos => ['TLSv1.2'], untested => ['TLSv1.3'] ), '- not tested', '... and TLS 1.3 without an answer' );
+}
+
 #--- 6. page and PDF -------------------------------------------------------------------------------------------
 {
     my $h = gov_section( [ gov_rating( { %{ $s{ncsc} }, suites => ['<b>"x"'] } ) ], 'not tested: <i>SSLv3</i>' );
@@ -265,7 +303,7 @@ is( $model->('old')->{ncsc}{pq_text}, 'no - the server does not offer TLS 1.3', 
     unlike( $h, qr/<details[^>]*\bopen\b/, '... all of them closed' );
     is( scalar( () = $h =~ /<$_\b/g ), scalar( () = $h =~ m{</$_>}g ), "... every <$_> is closed" ) for qw(details div table tr td th span);
     # one option of the form decides, for the page and for the PDF report
-    my ($on) = $src =~ /(my \$want_enum = .*?print \$gov_html;\n)/s;
+    my ($on) = $src =~ /(my \$want_enum = .*?\$page \.= \$gov_html;\n)/s;
     like( $on, qr/\$want_gov\s+= \$query->param\('p_govrate'\) \? 1 : 0;/, 'online check: the option of the form asks for the ratings' );
     is( scalar( () = $on =~ /_gov_run\(/g ), 1, '... they are made at one place' );
     like( $on, qr/if \(\$want_gov\)\s*\{\s*my \( \$model, \$remark \) = _gov_run\(/, '... only when the option is set' );

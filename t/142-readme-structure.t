@@ -77,7 +77,7 @@ sub body { my $c = $chap[ $pos{ $_[0] } ]; return join "\n", @L[ $c->[1] + 1 .. 
     my %chapter_of = (
         decode => 'Decode PEM / DER',       csr      => 'Generating a CSR',  pfx     => 'PKCS#12 / PFX',
         jks    => 'Java KeyStore',          cms      => 'CMS / PKCS#7',      cisco   => 'Cisco configuration extraction',
-        jwk    => 'JWK / JWKS viewer',      jwt      => 'JWT / JWS decoder', pgp     => 'OpenPGP keys & signatures',
+        jwk    => 'JWK / JWKS viewer',      jwt      => 'JWT / JWS decoder', pgp     => 'OpenPGP Key-tools',
         sshkey => 'SSH Key-tools',          sshcert  => 'SSH Cert-tools',    online  => 'Check a live server',
         sshaudit   => 'SSH cipher test (server audit)',
         truststore => 'Trust Store Viewer and Cached CA Viewer',
