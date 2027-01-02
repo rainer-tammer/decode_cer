@@ -32,7 +32,17 @@ Fixed
 - JWK: a private ML-DSA key (priv) was called a public key.
 - New signing request with OpenSSL 3 or later: the RSA key offered as
   "traditional" was delivered as PKCS#8.
-- A TLS server that accepts only ML-KEM-1024 could not be reached.
+- A TLS server that accepts only ML-KEM-1024, or only brainpool curves, could
+  not be reached.
+- Online check: a server that OpenSSL refuses by default (TLS 1.0 or 1.1 only, a
+  Diffie-Hellman prime below 2048 bits) could not be checked. The page said that
+  the port may not speak TLS, or showed a Server box without cipher and without
+  a word on it. One more handshake accepts weak parameters now, and the Server
+  box says so.
+- NIST dates: the NIST status of a key and the ratings of SSH keys, SSH servers
+  and OpenPGP keys follow the year. RSA, P-384, P-521 and Ed448 read "deprecated
+  since 2029" from 2029 and are legacy from 2033 on; P-256 and Ed25519 read
+  "disallowed since 2028". Before, the texts of 2027 stayed.
 - Online check faster. Each connection took at least 0.2 seconds, however fast
   the server was, and "Handshake + fetch" showed this time. The protocol and
   cipher test makes dozens of them: 1 second instead of 8 in a local network.
@@ -72,6 +82,80 @@ Fixed
   always so. A cipher that a key prefers several times is listed once.
 - OpenPGP Key-tools, PDF report: it has the notes on the input now, such as a
   limit that was reached, and the foot of a page names the key on that page.
+- Revocation by CRL: a delta CRL, a CRL that an Issuing Distribution Point
+  limits (CA certificates only, some reasons only), an indirect CRL and one with
+  an unknown critical extension were used for certificates they do not cover and
+  answered "good". Such a CRL is passed over now, with the reason.
+  prime_trust.pl writes the scope of a CRL beside its index too.
+- A certificate block that cannot be read left the rest of the input "VALID".
+  The assessment is NOT VALID now.
+- Names in BMPString, UniversalString or TeletexString were shown as raw bytes,
+  and NUL, CR, LF or ESC in a name reached the page. Names are text now; control
+  and direction characters are written as \xNN and \u{NNNN} and get a warning.
+- Object identifiers such as 2.999.1 and those with very large numbers were
+  shown wrong.
+- Certificates that OpenSSL refuses read "VALID": a key that cannot work (RSA
+  exponent 1 or even, even or negative modulus, EC point off its curve) and
+  validity dates in another form than RFC 5280 requires are NOT VALID now. A
+  serial number that is not DER, a KeyUsage without bits, a path length without
+  cA, keyCertSign without cA and a broken extension get a warning.
+- Signing requests: basicConstraints read HASH(0x...); an Ed25519 or ML-DSA
+  request had no self-signature row and no key size.
+- Key match: an encrypted private key was compared without its passphrase and
+  read "unknown".
+- PKCS#12: a file without a MAC read "verified", and a MAC that does not match
+  was not named.
+- JWT: a token that expired within the 60 s of clock skew read "expires in". A
+  token with "b64": false read FAILED; it is not checked.
+- SSH Cert-tools: a certificate that is cut short wrote warnings to the error
+  log and showed a negative byte count; a line whose type differs from the type
+  inside read "good". Both are NOT VALID now.
+- SSH Key-tools: an encrypted PuTTY v3 file with Argon2i or Argon2d read "wrong
+  passphrase".
+- CMS: a certificate bundle was called a detached signature.
+- CSR generator: a key size, curve, digest, key type or SAN type outside the
+  choices of the form was replaced by the default without a word. It is refused
+  now.
+- PDF report: DH, DSA and EC parameters, CRLs and saved OCSP responses of the
+  input were on the page only; they are in the report now, and the key boxes
+  with all their rows. The report of a PKCS#12 or keystore said nothing about
+  the file itself: it starts with the summary of the page now (MAC, encryption,
+  weak points, entries). Also new in the report: the note under the Overall
+  assessment and the row "Format" of an OpenPGP key. The hash reads "SHA-256" as
+  on the page, one day reads "1 day".
+- PKCS#12 with a PBMAC1 integrity check, OpenSSL before 3.4: "not verified" now
+  says why.
+- Upload: more files than MAX_BLOCKS in one request are refused unread; every
+  binary file could start several openssl runs, with no limit on their number. A
+  file that gives nothing next to input that was read is named on the page and
+  no longer counted as read.
+- Online check with OpenSSL before 3.2: a TLS 1.3 connection was shown with the
+  warning "Secure renegotiation: not supported". TLS 1.3 has no renegotiation;
+  the row is left out.
+- SSH Key-tools: an RSA key of 1024 to 2047 bits shows its strength (~80-bit
+  security), as the OpenPGP tool does.
+- SSH certificate: a Valid after that holds the largest value was read as
+  "always" and the certificate as valid. OpenSSH never accepts it; it is never
+  and not yet valid now. A start of 0 is shown as always.
+- JWT: a token is expired from the second exp names (RFC 7519), not one second
+  later.
+- OCSP: a response whose nextUpdate passed less than 5 minutes ago was "valid
+  for another less than a minute". The text says that it has passed.
+- Messages in place of silence: an Export PDF button, a download of all
+  certificates or a CRL list whose data is no longer on the server showed the
+  start page without a word; so did a tool name that does not exist. Each has
+  its message now.
+- Binary upload that cannot be read: the page said "No PEM block found". It
+  names the reason now: no openssl program, OpenSSL ran into its time limit (and
+  is no longer started five times), or a file of no known kind.
+- Revocation by CRL: an entry whose date could not be read was shown as revoked
+  "on 1 January 1970". It has no date now.
+- Online check: when the openssl program itself failed, the page said "no
+  certificate was served", or "proxy refused the CONNECT tunnel" for output that
+  only held the word CONNECTED.
+- Texts that said the wrong thing: "no SubjectAltName" for a SAN without a DNS
+  name, "decode error 871 878", "the key is RSA (fine)" under a weak key, and
+  others.
 
 Added
 -----
@@ -81,6 +165,10 @@ Added
   Cyber Centre), side by side. An option on the form, for the page and the PDF
   report. Information only. The documents are in reference-material/, those of
   the BSI and of Canada as links, the terms in COPYING.md.
+- Online check, protocol and cipher test: the key exchange of TLS 1.2 and older
+  is listed for each version: the curves and the size of the Diffie-Hellman
+  prime. The government ratings rate it, and a prime below 2048 bits has a
+  security note.
 - ML-DSA, SLH-DSA and ML-KEM (OpenSSL 3.5 or later): names, sizes and NIST
   status; signatures of certificates, OCSP responses, JWTs (RFC 9964) and
   OpenPGP keys (RFC 9980); private keys, their match and conversion; new signing
@@ -90,6 +178,23 @@ Added
 - Glossary: terms of the quantum-safe algorithms and the agencies, on the page
   and in the README.
 - OpenSSL 4 is supported, tested with 4.1.1. It has no SSLv3 any more.
+- Decode: row "Other extensions" for every extension without a row of its own
+  (issuer alternative name, freshest CRL, precertificate poison, unknown ones),
+  names for the attributes of EV certificates, the notice reference of a policy,
+  warnings for DSA and MD2.
+- CRL view: version, signature algorithm, authority key identifier, critical
+  extensions, scope, invalidity date.
+- PKCS#12: the MAC with hash and iterations, the encryption of each bag, the
+  key-derivation iterations and the friendly names. RC2-40, 3DES, a SHA-1 MAC
+  and few iterations are flagged.
+- CMS: the content is compared with the messageDigest of each signer.
+  AuthEnvelopedData, DigestedData, CompressedData and a message in its S/MIME
+  wrapper are read; CRLs are counted; SHA-1 and 3DES get a note.
+- Keys: RSA-PSS private keys, DSA parameters, a row for explicit EC parameters;
+  in the JWK viewer NIST status, SPKI pin and security warnings. SSH Key-tools
+  read public keys in PEM form.
+- Signing requests: the attributes (a challenge password is named, not shown)
+  and the name of the curve.
 
 Changed
 -------
@@ -105,6 +210,9 @@ Changed
   "legacy after 2027 (NIST)", and legacy from 2028 on, by the clock. ECDSA host
   keys are no longer legacy by themselves in the cipher test.
 - Online check: the overall assessment stands at the top of the page.
+- CA key on P-256: from 2027-03-15 on, a chain that Chrome trusts reads VALID
+  WITH CAUTIONS, as Chrome announced to stop trusting such keys. Until then the
+  Outlook names the day.
 - SSH Cert-tools: the overall assessment is the same box as in the SSH cipher
   test, with every check.
 - OpenPGP Key-tools is the new name of "OpenPGP keys & signatures", which did
@@ -118,6 +226,8 @@ Upgrade note
 
 - Replace the scripts and decode_cer.css. The quantum-safe algorithms need
   OpenSSL 3.5 or later as OPENSSL_BIN; the container has it.
+- With CRL priming: one run of prime_trust.pl --crl --force-crl writes the new
+  scope files at once; without it they follow within seven days.
 
 [1.4.12] - 2026-12-31
 =====================

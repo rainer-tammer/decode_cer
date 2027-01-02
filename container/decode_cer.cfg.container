@@ -54,9 +54,11 @@ RATE_CIPHERS = 1
 # SSH Key-tools - the "SSH Key-tools" tab: generate or convert SSH keys (RSA /
 # ECDSA / Ed25519) in OpenSSH and PuTTY (.ppk) format, with an optional
 # passphrase. Entirely local (CryptX; no ssh-keygen/puttygen), HTTPS-gated like
-# the other tools that handle private-key material. OFF by default. PPK v3
-# ENCRYPTION additionally needs the Crypt::Argon2 Perl module; without it the
-# tool still runs and degrades an encrypted v3 request to a v2-encrypted .ppk.
+# the other tools that handle private-key material. ENCRYPTED PPK v3 files
+# additionally need the Crypt::Argon2 Perl module, to write and to read them
+# (the image has it); without it the tool still runs, degrades an encrypted v3
+# request to a v2-encrypted .ppk and shows an encrypted v3 file with its public
+# half only.
 # On by default (CryptX modules are loaded only when enabled); set 0 to hide the tab.
 ENABLE_SSH_KEY = 1
 
@@ -193,7 +195,7 @@ HSTS = max-age=63072000; includeSubDomains
 #CONV_TMP_TTL    = 300          # seconds a conversion temp file lives
 #CONV_BUNDLE_TTL = 600          # seconds a server-side download token lives
 #MAX_POST        = 4194304      # bytes; max request body (4 MiB; keep <= Apache LimitRequestBody)
-#MAX_BLOCKS      = 64           # max PEM blocks parsed from one submission
+#MAX_BLOCKS      = 64           # max PEM blocks, and uploaded files, of one submission
 
 # --- e-mail: "Email this request" for generated CSRs (OFF by default) -------
 # When on, the generated-CSR page offers a compose -> preview -> confirm flow

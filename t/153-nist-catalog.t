@@ -178,8 +178,11 @@ for my $k ( [ 'rsa', 2048, '', 'rsassa-pss', { modulus_bits => 2048 } ], [ 'ec',
             [ 'ed25519', 256, '', 'eddsa', { curve => 'edwards25519' } ], [ 'ed448', 448, '', 'eddsa', { curve => 'edwards448' } ] )
 {
     my ( $type, $bits, $curve, $id, $p ) = @$k;
-    my ( $state, undef, $long ) = _nist_key_status( $type, $bits, $curve );
+    my ( $state, undef, $long ) = _nist_key_status( $type, $bits, $curve, 2027 );
     is( $state, $status->( $id, 'sign', $p, 2027 ), "_nist_key_status, $type $bits: the state of 2027" );
+    # the state follows the year: every year of the catalog, and the one after its last date
+    is( join( ' ', map { ( _nist_key_status( $type, $bits, $curve, $_ ) )[0] } 2027 .. 2034 ), join( ' ', map { $status->( $id, 'sign', $p, $_ ) } 2027 .. 2034 ),
+        "... and of every year to 2034, as in the catalog" );
     my ($s) = grep { ( grep { $_ eq 'sign' } @{ $_->{uses} } ) && $covers->( $_, $p ) } @{ $rec{$id}{status} };
     my @to = map { substr $_->{until}, 0, 4 } grep { $_->{until} } @{ $s->{timeline} };
     my $last = pop @to;

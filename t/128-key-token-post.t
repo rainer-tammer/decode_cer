@@ -143,7 +143,7 @@ SKIP: {
 
     # CSR generator: the key of a new request
     my $csr = $run->( 'POST', [ [ p_csr_go => 1 ], [ p_csr_new => 1 ], [ p_csr_cn => 'www.acme.com' ], [ p_csr_o => 'Acme Test' ], [ p_csr_c => 'DE' ],
-                                [ p_csr_keymode => 'new' ], [ p_csr_alg => 'EC' ], [ p_csr_curve => 'prime256v1' ], [ p_allowconv => 1 ] ] );
+                                [ p_csr_keymode => 'new' ], [ p_csr_alg => 'EC' ], [ p_csr_curve => 'P-256' ], [ p_allowconv => 1 ] ] );
     my ($ct) = $csr =~ /name="cv_token" value="([0-9a-f]{32})"/;
     ok( defined $ct, 'CSR with a new key: the page carries a key token' ) or skip 'no CSR key panel', 3;
     my @cget = ( [ dl => 'key_pkcs8' ], [ cv_token => $ct ], [ p_allowconv => 1 ] );

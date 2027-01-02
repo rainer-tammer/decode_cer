@@ -402,7 +402,12 @@ certificates among them are judged is the subject of *Checks on a certificate*,
   accepted too: it is wrapped as an `ENCRYPTED PRIVATE KEY` block and decoded
   with the passphrase field, over HTTPS. A binary OCSP response, public key
   (SPKI or PKCS#1) or DH / EC parameter file is recognised in Perl and wrapped
-  as its PEM block.
+  as its PEM block. A binary file that gives nothing says why, above the
+  *No PEM block found* notice: it is none of the kinds the page reads, OpenSSL
+  ran into its time limit, or there is no `openssl` program. Next to input that
+  was read the line is *Not read, and not part of the result below: ...*, and
+  the file is not counted in *Found N objects*. More than `MAX_BLOCKS` files
+  in one request are refused unread.
 - The whole request (pasted text + uploaded files) is posted in one body,
   capped by `$MAX_POST` (default **4 MiB**) and decoded server-side in a single
   response: there is no client-side batching, so a very large certificate list
@@ -412,8 +417,23 @@ certificates among them are judged is the subject of *Checks on a certificate*,
   size, signature algorithm, SAN, key usage / extended key usage, basic
   constraints, CRL distribution points, certificate policies, subject/
   authority key identifiers (hex), fingerprints (MD5/SHA1/SHA256), and more.
-  DN fields containing non-ASCII characters (UTF8String, e.g. umlauts) are
-  rendered correctly as UTF-8.
+  A name is shown as text whatever its string type is: UTF8String,
+  PrintableString, BMPString (UTF-16), UniversalString (UTF-32) and
+  TeletexString (read as Latin-1). A **control character** in a name (NUL, CR,
+  LF, ESC, ...) is written as `\xNN`, a **zero-width or direction character**
+  as `\u{NNNN}`, and the certificate gets a security warning: other software
+  may cut the name at such a character or show it in another order. The
+  attributes of EV certificates carry their names (`jurisdictionC`,
+  `businessCategory`, `organizationIdentifier`, ...). With more than one common
+  name the *Subject CN* row says that it shows the first of them. An extension
+  without a row of its own stands under **Other extensions** with its name or
+  OID, on the page and in the PDF report, and one that the tool does not know
+  and that is marked critical is flagged there.
+- **A block that cannot be read** (cut off, an extension that is there twice, a
+  date that does not exist) gets a message in its place that says what is wrong.
+  The Overall assessment of that input is then *NOT VALID* with the line
+  *Input: a certificate block of the input could not be read*, because the
+  chain that was judged is not the chain that was given.
 - **Role markers**: a cert is tagged with a *Root-CA* pill (CA and
   self-signed) or an *Intermediate-CA* pill (CA but not self-signed) next to
   its title; end-entity (leaf) certificates carry no pill. The CA property is
@@ -428,8 +448,14 @@ certificates among them are judged is the subject of *Checks on a certificate*,
   hover tooltip. Known standard and vendor OIDs (incl. Intel AMT) are mapped
   in `%EKU_NAME`; unknown OIDs fall back to the dotted OID.
 - **PKCS#10 CSRs** (`-----BEGIN CERTIFICATE REQUEST-----`): subject, key
-  algorithm/size, signature algorithm, requested extensions (SAN, key usage,
-  …) and a self-signature check.
+  algorithm and size (RSA, EC with its curve, Ed25519, Ed448, X25519, X448,
+  ML-DSA), signature algorithm, the requested extensions by name (SAN, key
+  usage in the order of its bits, basic constraints as `CA:TRUE, path length
+  0`, ...), the attributes of the request (a challenge password is named, never
+  shown: it travels in clear text inside the request) and a self-signature
+  check. The check is made by `Crypt::PKCS10` and, for a key type that module
+  does not verify (Ed25519, Ed448, ML-DSA), by `openssl req -verify`; without
+  an answer from either the row reads *not checked*.
 - **Private keys** (`PRIVATE KEY`, `RSA/EC/DSA PRIVATE KEY`,
   `ENCRYPTED PRIVATE KEY`): RSA, EC, DSA, and in PKCS#8 also **Ed25519, Ed448,
   X25519 and X448**, and with OpenSSL 3.5 or later **ML-DSA, SLH-DSA and ML-KEM**.
@@ -437,7 +463,11 @@ certificates among them are judged is the subject of *Checks on a certificate*,
     modulus + exponent, EC public point, DSA p/q/g/y, the Ed / X public key)
     plus a public-key SHA-256 and the **NIST status** of the key type
     (*[Key types and the NIST dates](#key-types-and-the-nist-dates)*). Encrypted keys
-    are decoded with the passphrase field.
+    are decoded with the passphrase field. An **RSA-PSS** key (`id-RSASSA-PSS`)
+    is read with OpenSSL and shown with its size, NIST status and SPKI pin; it
+    takes part in the key match, but cannot be converted or downloaded. An EC
+    key with **explicit parameters** in place of a named curve gets a
+    *Parameters* row that says so.
   - **Safety** — **processed over HTTPS only**; the private scalar is never
     displayed; PEM and PFX inputs are never mixed.
   - **Passphrase fields** — native masked `type=password` inputs; to stop the
@@ -467,6 +497,10 @@ certificates among them are judged is the subject of *Checks on a certificate*,
   for groups of up to 768 bits (broken), up to 1024 bits (Logjam) and below 2048
   bits, unsafe primes, the RFC 5114 groups and explicit curves. A "prime" of
   more than 16384 bits is shown with its size only.
+- **DSA parameters** (`DSA PARAMETERS`, from `openssl dsaparam`): the sizes of
+  the prime and of the subgroup order, a check that q divides p−1, the NIST
+  status and the three values, with the warning that DSA is withdrawn
+  (FIPS 186-5 keeps it for verifying old signatures only).
 - **Saved OCSP responses** (`-----BEGIN OCSP RESPONSE-----` or a binary DER
   file, e.g. from `openssl ocsp -respout`): response status, responder ID,
   producedAt, the certificate status of each single response (good / revoked
@@ -486,15 +520,25 @@ certificates among them are judged is the subject of *Checks on a certificate*,
   unless it is tied to a certificate you gave. A SHA-1 signature is flagged.
 - **CRL decoder**: paste or upload an X.509 CRL (`-----BEGIN X509 CRL-----` or
   binary DER; `.crl` is in the file picker) to see its issuer, this/next-update,
-  current-or-superseded status, the revoked count and the first 50 revoked serials.
+  current-or-superseded status, the revoked count and the first 50 revoked serials
+  (with the *invalid since* date of an entry that has one). The box also shows
+  the **version**, the **signature algorithm** (SHA-1, MD5 and MD2 are
+  flagged), the **authority key identifier**, the **critical extensions** and
+  the **scope**: a complete CRL, a delta CRL with the number of its base, or
+  what an Issuing Distribution Point limits it to (CA certificates only,
+  end-entity certificates only, some reasons only, indirect).
   A **Download CSV (N entries)** link exports the full revoked list
-  (`serial_hex, serial_dec, revocation_date_utc, reason`).
+  (`serial_hex, serial_dec, revocation_date_utc, reason`). When the copy of the
+  CRL is no longer on the server, the link leads to a page that says so.
 - **Key / request matcher.** When a certificate, a private key, a public key
   and/or a PKCS#10 CSR are pasted together, a **Key / request match** section
   reports whether they share a public key (comparing the SubjectPublicKeyInfo
   SHA-256), answering "is this the right key/CSR for this certificate?". It
   covers cert↔key, cert↔CSR, key↔CSR and every public key against the
   certificates, private keys and CSRs; private-key rows appear over HTTPS only.
+  An encrypted private key is opened with the passphrase field; without a
+  passphrase its row says that the key is encrypted, with a wrong one that the
+  passphrase does not open it.
   A match shows its evidence: the **SPKI pin** (base64 of that SHA-256) the two
   objects have in common. The certificate, private-key, public-key and request
   boxes each show the same value as *SPKI pin (pin-sha256)*, so the match can
@@ -546,13 +590,16 @@ renewal starts from the values already in use:
   (DNS / IP / email / URI), with add and remove controls. An entry that is not
   valid for its type (an IP that is none, a DNS name with a blank or without a
   dot, an e-mail address without a domain, a URI without a scheme) is named
-  with the reason and no request is built; an empty row is ignored.
+  with the reason and no request is built; an empty row is ignored. The same
+  holds for a type that is none of the four.
 - **Key & signature**, either *generate a new private key* (algorithm RSA or
   EC, size/curve and signature digest chosen from select boxes whose defaults
   come from the `CSR_DEFAULT_*` config keys; with OpenSSL 3.5 or later also
   ML-DSA and SLH-DSA, which have a size and a hash of their own), or *use an existing private key*
   by pasting it (with an optional password if it is encrypted) for a same-key
-  renewal.
+  renewal. A key type, key size, curve or digest that is none of the choices of
+  the form is refused with a message that lists the choices, and nothing is
+  generated; no other value is put in its place.
 
 Issuer, validity, serial, AKI/SKI, CRL and OCSP are **not** carried over, a CSR
 only requests a subject, a public key and SANs; the CA sets the rest.
@@ -648,6 +695,21 @@ address to any five recipients.
   (reusing the certificate view and chain analysis) and the private key's public
   parameters, and checks that the key matches the leaf certificate (standard SPKI
   SHA-256). The private key itself is never shown.
+- **Protection** — how the file itself is secured:
+  - *Password / MAC*: *verified* with the hash and the iteration count of the
+    integrity check (or PBMAC1). A file **without a MAC** and a file whose
+    **MAC does not match** (changed after it was written) are named as such,
+    also when the password opens the content. *not verified* for a PBMAC1
+    check (RFC 9579) says that the OpenSSL of the server cannot compute it;
+    that needs OpenSSL 3.4 or later.
+  - *Encryption*: the scheme of each bag, for example *PBES2 with
+    AES-256-CBC*. The old schemes (RC2 with 40 bits, 3DES, RC4) are flagged,
+    and so is a file whose certificates and key are not encrypted at all.
+  - *Key derivation*: the smallest iteration count found. Fewer than 1000
+    iterations are flagged.
+  - *Protection*: the weak points in one list, with the advice to write the
+    file again with AES-256 and a SHA-256 integrity check.
+  - *Friendly name*: the names stored with the entries.
 - **Reader** — the **openssl binary** when available (a 3.x build reads both
   modern AES-256/PBKDF2 and legacy RC2-40/3DES containers), falling back to the
   in-process `Crypt::OpenSSL::PKCS12`. If only a 1.0.2 reader is present and the
@@ -715,7 +777,17 @@ signed `.p7s`/`.p7m`, or an enveloped message), supplied as **DER or PEM**
 - **Reports** — the content type (`SignedData` / `EnvelopedData` / …), the
   digest and content-encryption algorithms, attached vs. detached content, and
   per **signer / recipient**: issuer + serial (or subject-key-id), the
-  digest / signature / key-encryption algorithm, and the signing time.
+  digest / signature / key-encryption algorithm, and the signing time. Also
+  read: `AuthEnvelopedData` (AES-GCM), `DigestedData` and `CompressedData`,
+  the number of CRLs a `SignedData` carries, and a message in its S/MIME
+  wrapper (`Content-Type: application/pkcs7-mime`). A `SignedData` without
+  content and without a signer is called what it is: a certificate bundle. A
+  SHA-1 digest and 3DES content encryption get a note.
+- **Content and signer** (attached `SignedData`): the hash of the content is
+  compared with the `messageDigest` attribute each signer signed. A content
+  that was exchanged after signing shows as *the content does NOT have the
+  hash this signer signed*. This is a comparison of two hashes, not a check of
+  the signature.
 - **Embedded certificates** — the certificate set of a `SignedData` is read
   from the message structure by the tool itself and decoded in full through
   the normal per-certificate view. That works for every form of the signer
@@ -738,7 +810,7 @@ signed `.p7s`/`.p7m`, or an enveloped message), supplied as **DER or PEM**
   From / To / Subject / Date / Message-ID headers plus a body preview; binary
   shows a short hex preview.
 - **Safety** — a read-only structural inspector, parsed straight from the DER via
-  the existing `_tlv()` reader: **nothing is verified and no content is
+  the existing `_tlv()` reader: **no signature is verified and no content is
   decrypted** (the signed content is extracted without validating the signature
   against any trust store), so no private-key material is involved.
 
@@ -752,7 +824,10 @@ The **Cisco config** tile unpacks the certificates stored as hex DER in a Cisco
 decode pipeline, so each one is chain-built, trust-checked and hygiene-flagged
 exactly like a pasted PEM. The serial on the `certificate` line is metadata (not
 part of the DER); a block is accepted only when its hex is an even length and
-begins with a DER `SEQUENCE` long-form length (`30 81/82/83/84`). Each extracted
+begins with a DER `SEQUENCE` long-form length (`30 81/82/83/84`). A block that is
+not accepted is named on the page with its chain, its serial and the reason (an
+odd number of hex digits, no DER `SEQUENCE`), and it counts as a block of the
+input that could not be read. Each extracted
 certificate then offers a **PEM** and a **DER** download. *(Printable A3:*
 [Cisco configuration certificate extraction](help/11-cisco-extraction.a3.pdf).*)*
 
@@ -763,7 +838,7 @@ flowchart TD
   SC -->|"certificate [ca | self-signed | ...] &lt;serial&gt;"| CB["begin a block<br/>(serial = metadata, not DER)"]
   CB --> HX["collect hex lines until 'quit'<br/>strip every non-hex character"]
   HX --> VAL{"even length AND starts<br/>30 81/82/83/84<br/>(DER SEQUENCE)?"}
-  VAL -->|"no"| DROP["discard - not a certificate"]
+  VAL -->|"no"| DROP["not a certificate: named on the page<br/>with chain, serial and reason"]
   VAL -->|"yes"| DER["pack to DER, wrap as PEM<br/>(_cisco_to_pem)"]
   DER --> PIPE["normal decode pipeline<br/>decode_one(): chain building,<br/>trust verification, hygiene warnings"]
   PIPE --> EXP["per-certificate PEM / DER<br/>download (client-side data: URI)"]
@@ -779,6 +854,10 @@ the main decoder points here.*
 - **Reports** — per key: the type and curve/size, `use`, `alg`, `kid` and
   `key_ops`, the RSA public exponent, and the **RFC 7638 thumbprint** (SHA-256).
   If `use` and `key_ops` are both present it notes the RFC 7517 §4.3 advisory.
+  As in the public key box of the decoder there are the **NIST status**, the
+  **SPKI pin** (the same value `openssl` gives for the key in PEM form) and
+  **security warnings**: an RSA key below 2048 bits, an EC point that is not on
+  its curve, a symmetric key (`oct`) that is shorter than the algorithm needs.
 - **Safety** — private and secret members (`d`, `p`, `q`, …, `k`) are **detected
   and never echoed**; the key is flagged private instead. Nothing is fetched from
   `x5u`.
@@ -867,13 +946,21 @@ is used, with a note that a key inside the token proves nothing by itself.
 - **Claims:** every claim with its value and meaning (`iss`, `sub`, `aud`,
   `exp`, `nbf`, `iat`, `jti` and the common OpenID Connect, OAuth and Entra ID
   claims); the times as date and as "in 42 min" / "3 days ago", with 60 seconds
-  of clock skew allowed for `exp` and `nbf`. A time claim must be a NumericDate
+  of clock skew allowed for `exp` and `nbf`. Inside that allowance the text
+  says what is the case: *expired 10 s ago, within the 60 s allowed for clock
+  skew*. A token is expired from the second `exp` names (RFC 7519: "on or
+  after which" it must not be accepted), with the allowance from 60 seconds
+  after it; `nbf` is the first second it is valid. An `iat` that lies more than the allowance ahead of the clock gets the
+  note *Issued in the future (iat)*. A time claim must be a NumericDate
   (seconds since 1970, RFC 7519); a numeric string is read too, anything else is
   marked and does not count.
 - **Signature:** algorithm, size, the key used (with its RFC 7638 thumbprint)
   and the verification result. Supported: HS256 / 384 / 512, RS256 / 384 / 512,
   PS256 / 384 / 512, ES256 / 384 / 512, ES256K, EdDSA (Ed25519, Ed448) and, with
-  OpenSSL 3.5 or later, ML-DSA-44 / 65 / 87 (RFC 9964).
+  OpenSSL 3.5 or later, ML-DSA-44 / 65 / 87 (RFC 9964). A token with
+  `"b64": false` (unencoded payload, RFC 7797) is signed over another input,
+  and its payload may be detached: its signature is shown as *not checked*,
+  never as failed.
 - **Security notes:** `alg: none`, also in another spelling (`None`, `NONE`: a
   known way past a verifier that blocks only the exact word), no `exp`, a time
   claim that is not a NumericDate, a lifetime over 24 hours, an expired or
@@ -1116,12 +1203,15 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
 **HTTPS-only**. CryptX loads only when the feature is enabled.
 
 - **Decode** — upload or paste an OpenSSH or PuTTY key (**public or private**; OpenSSH
-  `authorized_keys` lines, RFC 4716 / SSH2 public keys, `openssh-key-v1`, PEM, PuTTY
+  `authorized_keys` lines, RFC 4716 / SSH2 public keys, a public key in PEM form
+  (`-----BEGIN PUBLIC KEY-----` or `-----BEGIN RSA PUBLIC KEY-----`, as
+  `ssh-keygen -e -m PKCS8` and `-m PEM` write it), `openssh-key-v1`, PEM, PuTTY
   `.ppk` v2/v3, and **FIDO / security-key `sk-*`** keys &ndash; an `sk-*` public line or
   an `id_*_sk` file) and inspect it: format
   (PPK version, encrypted or not), key type, algorithm / size, comment, whether
-  it carries the private half, the cipher and key-derivation (Argon2id parameters for PPK
-  v3, SHA-1 for v2, bcrypt for `openssh-key-v1`), the PuTTY **Private-MAC** verdict, both
+  it carries the private half, the cipher and key-derivation (for PPK v3 the Argon2
+  flavour the file names, Argon2id, Argon2i or Argon2d, with its parameters;
+  SHA-1 for v2, bcrypt for `openssh-key-v1`), the PuTTY **Private-MAC** verdict, both
   **SHA256 and MD5** fingerprints, and the public key in `authorized_keys` form. An
   encrypted OpenSSH key shows its public half without the passphrase; with it the
   private half and the comment are read too, and the page says whether a
@@ -1238,8 +1328,11 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
   key scalars are overwritten in place at the end of the request (best-effort;
   not a hard guarantee under mod_perl).
 - **Dependencies** — CryptX (loaded only when the feature is enabled). PPK
-  **v3 encryption** additionally needs **`Crypt::Argon2`**; without it an
-  encrypted v3 request degrades to a v2-encrypted `.ppk`. For an **encrypted
+  **v3 encryption** additionally needs **`Crypt::Argon2`**, to write such a
+  file and to read one: without the module an encrypted v3 request degrades to
+  a v2-encrypted `.ppk`, and an encrypted v3 file that is decoded shows its
+  public half with the Private-MAC row *not verified (Crypt::Argon2 is not
+  installed on this server)*. For an **encrypted
   OpenSSH key** the tool uses the bcrypt key derivation of **CryptX 0.088 or
   later** (`Crypt::KeyDerivation::bcrypt_pbkdf`). With an older CryptX it
   behaves as up to 1.4.10: such a key is left to CryptX's own reader (the
@@ -1276,7 +1369,11 @@ and **host** certificates.
   id, principals (the user names or host names the certificate is valid for, or a
   note that it is unrestricted), the validity window with an **always** /
   **forever** reading and a current-time **valid / not-yet-valid / expired**
-  status, and the comment.
+  status, and the comment. The window is read as OpenSSH reads it: valid from
+  the second *Valid after* names, expired from the second *Valid before*
+  names. *always* is a start of 0 and *forever* an end of 2^64-1, as
+  `ssh-keygen -V always:forever` writes them; a start of 2^64-1 is shown as
+  *never*, and such a certificate is not yet valid at any time.
 - **Critical options** (enforced &ndash; an unknown one makes the certificate
   refused), with the payload of `force-command` and `source-address` unwrapped,
   and **extensions** (permissions such as `permit-pty`, `permit-port-forwarding`).
@@ -1301,7 +1398,7 @@ the SSH cipher test. What makes OpenSSH refuse the certificate comes first:
 
 | Result | Reason |
 |---|---|
-| NOT VALID | the signature does not verify, there are bytes after the signature, or a critical option is unknown |
+| NOT VALID | the signature does not verify, there are bytes after the signature, the certificate is cut short (a field runs past its end), the type in front of the key is not the type inside it, or a critical option is unknown |
 | EXPIRED, NOT YET VALID | the validity window |
 | UNTRUSTED | the signing CA is not in the trusted set you provided |
 | NOT CHECKED | the tool cannot verify a signature of this CA key type |
@@ -1359,11 +1456,14 @@ does not apply.
 - **Server panel** — the negotiated TLS version, cipher (with the trace option
   also its wire code and IANA name),
   key-exchange group, handshake signature, ALPN protocol, TLS compression,
-  secure-renegotiation and (TLS 1.2) extended-master-secret status, plus
+  secure-renegotiation and extended-master-secret status (both for TLS 1.2
+  and older only: TLS 1.3 has neither, whatever an older `openssl` prints), plus
   **OCSP-stapling** (`s_client -status`: *not stapled* / *stapled (status:
   good/REVOKED)*). A stapled response is shown with two consistency checks —
   its certID serial against the served leaf (**binding**) and its
-  `thisUpdate`/`nextUpdate`/`producedAt` against the clock (**freshness**) —
+  `thisUpdate`/`nextUpdate`/`producedAt` against the clock (**freshness**, 5
+  minutes allowed for clock differences; inside them the text says that
+  `nextUpdate` has passed) —
   and is labelled *signature not verified*: `s_client` prints the response but
   does not validate the responder signature, so a stapled *good* is the
   server's own claim and never counts as "not revoked" (tick the OCSP check
@@ -1383,6 +1483,20 @@ does not apply.
   connection printed none. Text a server controls (a stapled response,
   certificate names, data sent after the handshake) therefore cannot add a
   certificate to the chain or alter the reported session facts.
+- **A server that OpenSSL refuses by default.** OpenSSL ends the handshake with a
+  server that has only weak parameters: a Diffie-Hellman prime below 2048 bits,
+  TLS 1.0 or 1.1 alone, a handshake signed with SHA-1. The check then connects
+  once more and accepts them (OpenSSL security level 0, every suite that
+  authenticates the server), so that such a server can be assessed. The
+  **Server** box says so in an amber **Handshake** row, with the reason the
+  first handshake failed, and the values below it are those of the second one.
+  When that handshake fails as well but the certificates arrived, they are
+  assessed, and the row says that the handshake was not completed. A
+  Diffie-Hellman prime below 2048 bits in the **Key exchange** row is amber.
+- **Groups offered.** Beside its default groups the first connection offers the
+  ones OpenSSL leaves out: ML-KEM alone, SecP384r1MLKEM1024 and the brainpool
+  curves (OpenSSL 3.5 or later). A server that accepts nothing else, as the BSI
+  allows with brainpool, is reached that way.
 - **Two connections can differ.** A server, or a pool behind a load balancer,
   may negotiate another cipher on the second connection. The wire code and
   IANA name are therefore joined to the **Cipher** row only when they belong
@@ -1442,6 +1556,20 @@ does not apply.
   routing as the chain fetch. Opt-in because it opens one connection per protocol
   plus one per cipher found. What a failed connection means is described under
   *Incomplete lists are marked* in the next chapter.
+- **Key exchange of TLS 1.2 and older.** Under each such version the scan lists
+  the key exchanges the server accepts: the curves of its ECDHE suites and the
+  size of the prime of its DHE suites (`Key exchange: X25519, secp384r1, DH with
+  a prime of 2048 bits`). They are found by elimination: all curves are offered,
+  the one the server takes is left out of the next offer, and the same for the
+  Diffie-Hellman groups of RFC 7919. That is one connection for each curve and
+  one more. A server with a prime of its own gives the same answer to every
+  offer. The search needs OpenSSL 3.5 or later, which can list its groups; with
+  an older one the line has what the server chose during the cipher scan and
+  says that it may accept more. A server that has only an ECDSA certificate
+  needs the curve of its key in every offer. The scan keeps that curve as the
+  last entry then. A server that picks by its own order can prefer it to others
+  it accepts: the line says that the list may be incomplete. A prime below 2048
+  bits gets a **Security note** (below 1024 bits: weak, Logjam).
 - **Cipher rating (Mozilla SST)** (optional **"Rate cipher suites (Mozilla SST)"**
   box, only when `RATE_CIPHERS` is on) — rates that inventory against the
   **Mozilla Server-Side TLS** profiles (*modern* / *intermediate*; *old* was
@@ -1511,7 +1639,7 @@ forbidden — that is what a future BSI TR-02102 profile would add.)
 **Suite reasons** come from a name classifier (no forward secrecy, CBC, SHA-1 MAC,
 3DES, single DES, RC4, export-grade, NULL, anonymous, MD5) and are shown next to a
 non-recommended suite. **Forward secrecy** is surfaced explicitly: the summary
-shows a *forward secrecy: N of M suites* count, and any suite lacking it is tagged
+shows a row *Forward secrecy: N / M suites*, and any suite lacking it is tagged
 *no forward secrecy*.
 
 **Matched profile, and what "none" means.** A server *matches* a profile only when
@@ -1539,6 +1667,8 @@ style as the SSH cipher test:
   CBC mode, SHA-1 MAC, MD5 MAC, Triple-DES, single DES, RC4, export-grade, NULL
   and anonymous suites;
 - **protocols**: TLS 1.0 / 1.1 (deprecated by RFC 8996) and SSLv3 (POODLE);
+- **key exchange**: a Diffie-Hellman prime below 2048 bits in TLS 1.2 or older
+  (below 1024 bits: weak, Logjam), with the versions it was seen in;
 - **the leaf certificate**: a SHA-1 or MD5 signature, or an RSA key below 2048
   bits.
 
@@ -1589,8 +1719,9 @@ network, 5 to 10 seconds over the Internet. What could not be tested is named.
 | NSA (USA) | CNSA 2.0 FAQ, version 2.2, and advisory PP-26-4956 (for national security systems only), RFC 9151 for the suites of CNSA 1.0 | TLS 1.3, ML-KEM-1024, ML-DSA-87, AES-256, SHA-384; CNSA 1.0 as an interim step to the end of 2031, for RSA and DH with 3072 or 4096 bits |
 | NCSC (United Kingdom) | [Using TLS to protect data](https://www.ncsc.gov.uk/guidance/using-tls-to-protect-data), version 1.2 | a hybrid or ML-KEM-768, beside it P-256 and P-384; P-256 or RSA from 2048 bits; AES-128-GCM |
 
-Rated are the protocol versions, the TLS 1.3 key-exchange groups, the cipher suites, the
-keys and signatures of the certificates the server sends, and the signature of the
+Rated are the protocol versions, the TLS 1.3 key-exchange groups, the key exchange of
+TLS 1.2 and older (the curves, and the size of the Diffie-Hellman prime), the cipher suites,
+the keys and signatures of the certificates the server sends, and the signature of the
 handshake. The table on top has a column for each agency: whether the server meets the
 recommendation, whether a **quantum-safe key exchange** is offered, and for each kind how many
 values fail or have a remark. The folded boxes below it list every value with its reason:
@@ -1628,8 +1759,17 @@ To read a result:
 The groups are found by elimination, with one connection for each group the server accepts
 and one more. This needs OpenSSL 3.5 or later for the hybrids; with an older one the
 quantum-safe key exchange reads *not tested*. When connections fail during this search, it
-reads *not found, but the list of the groups is incomplete* instead of *no*. Not rated are the groups of TLS 1.2, and
-Encrypt-then-MAC, which the BSI and NIST ask for with CBC suites: such a suite gets a remark.
+reads *not found, but the list of the groups is incomplete* instead of *no*.
+
+The key exchange of TLS 1.2 and older comes from the protocol scan (see *Key exchange of
+TLS 1.2 and older* in the chapter before). For Diffie-Hellman the size of the prime is
+rated: the BSI asks for 3000 bits and recommends DHE to the end of 2029, NIST for 2048
+bits, CNSA 1.0 for 3072. NIST approves only the groups of RFC 7919 and RFC 3526; which
+prime a server uses is not checked, the remark says so. When the list may be incomplete,
+the line under the table says it.
+
+Not rated is Encrypt-then-MAC, which the BSI and NIST ask for with CBC suites: such a suite
+gets a remark.
 
 The rules are one table in `decode_cer.mpl` (`$GOV_RULES`), with the day they were last
 compared with the documents; the page shows that day.
@@ -1826,18 +1966,34 @@ report, so the file is available for `CONV_BUNDLE_TTL` seconds.
       results; a CA certificate that was not in the input is marked as added from
       the CA cache or via AIA;
     - the **certification path** of each server certificate;
-    - the **Overall assessment**, the per-store **Trust verification** table with
-      its notes and the **Path validation (RFC 5280)** checks. Several server
-      certificates in one input each get their own;
+    - the **Overall assessment** with the note that it is an aggregate of the
+      checks and not a browser's decision, the per-store **Trust verification**
+      table with its notes and the **Path validation (RFC 5280)** checks. Several
+      server certificates in one input each get their own;
     - the **revocation** results (CRL and OCSP, each with its reason);
-    - signing requests, **private keys** (type and public-key pin only) and the
-      **key / request match**.
+    - the **other objects of the input** with the rows of their boxes on the
+      page: signing requests, DH, DSA and EC parameters, CRLs and saved OCSP
+      responses;
+    - **private and public keys** (type, public-key pin and the other rows of the
+      box: public values only, NIST status, warnings) and the **key / request
+      match**.
 
-    The PFX and JKS reports also note the source container; the live-server
+    A number of several hundred hex digits (a prime, a modulus) is printed by its
+    first and last digits with its length, and of a long list (the revoked
+    serials of a CRL) the first twelve lines; the report says that the rest is on
+    the page. An input without a certificate has no report.
+
+    The PFX and JKS reports start with the summary of the file as on the page:
+    for a PKCS#12 the result of the password / MAC check (also *no MAC* and *the
+    MAC does NOT match*), the encryption, the key derivation, the weak points
+    and the friendly names; for a keystore its type, its entries and the key
+    aliases. The live-server
     (**Check a live server**) report adds the full **Server** box and the
     **Supported protocols & ciphers** inventory (with the Mozilla ratings when
     rating was run). An **Export PDF** button appears on the result page and
-    streams the file. If there is no report, the page says why.
+    streams the file. If there is no report, the page says why. A report is kept
+    on the server for `CONV_BUNDLE_TTL` (10 minutes); after that the button
+    leads to a page that says so and asks to run the check again.
   - **Cover**: each judged certificate with the verdict of its Overall
     assessment, in the same words. Without an assessment (*Validate trust* off, or
     no trust store installed) the cover says **NOT JUDGED**, or names a fault that
@@ -2149,6 +2305,18 @@ per-certificate warning (the classifier has nothing to go on).
   - **Caching** — a CRL is fetched server-side, parsed once, and a compact **serial
     index** is cached on disk (`$CRL_CACHE`); subsequent checks reload the index
     (fast) until the CRL's `nextUpdate`, with no re-parse.
+  - **Scope** — a CRL answers only for what it covers. A **delta CRL**, a CRL
+    that an Issuing Distribution Point limits to **CA certificates**, to
+    **end-entity certificates**, to attribute certificates or to **some
+    reasons**, an **indirect CRL**, a CRL with a **critical extension the tool
+    does not know** and one whose `thisUpdate` lies in the future are not used
+    for a certificate they do not cover. The next distribution point is tried;
+    if none answers, the result is *unknown* with the reason (*the CRL was not
+    used, it is a delta CRL ...*), not *good*. What a CRL covers is kept in a
+    small text file beside its index (`<md5>.scope`), written by the tool and
+    by `prime_trust.pl`; the index file itself has the format it always had. An
+    index from a version before 1.4.12.1 has no such file and is used as before
+    until it expires (seven days at most).
   - **Routing** — follows the proxy configuration automatically (`PROXY` +
     `LOCAL_NETWORK`): local distribution points go direct, everything else via the
     proxy.
@@ -2404,7 +2572,10 @@ connection refused, timed out, no route to the host, the TLS connection
 failed, the proxy refused the connection, an HTTP status, the answer was cut
 off, too many redirects, the CRL could not be parsed, not an http(s) address
 (ldap), blocked by the SSRF guard (with the kind of address), the time budget of this
-request was used up. A CRL whose signature is wrong, or could not be checked,
+request was used up, and the CRL was not used because it does not cover the
+certificate (a delta CRL, one limited by an Issuing Distribution Point, an
+indirect one, one with a critical extension the tool does not know, see
+*Revocation*). A CRL whose signature is wrong, or could not be checked,
 is not used and ends the check with that reason.
 
 ```mermaid
@@ -2415,7 +2586,7 @@ flowchart TD
   DP --> TB{"'too big' marker still fresh?"}
   TB -->|"yes"| NC["not checked (larger than CRL_MAX)"]
   TB -->|"no"| IX{"fresh serial index cached?"}
-  IX -->|"yes"| LK["look up serial (fast)"]
+  IX -->|"yes"| SC{"does the CRL cover this certificate?<br/>(no delta CRL, not limited to another kind<br/>of certificate or to some reasons, not indirect,<br/>no unknown critical extension)"}
   IX -->|"no"| FE["vet the address (SSRF guard), then<br/>fetch on the configured route<br/>(proxy or direct per LOCAL_NETWORK)<br/>max_size = CRL_MAX"]
   FE -->|"connection fails, or the proxy<br/>does not deliver an internal host"| FB["flip route once (proxy↔direct),<br/>budget permitting"]
   FB --> FE2["fetch via the other route"]
@@ -2426,9 +2597,11 @@ flowchart TD
   FE -->|"not fetched: no http(s) address,<br/>blocked, name not resolved,<br/>HTTP error, time budget"| WHY["note the cause<br/>for this distribution point"]
   FE2 -->|"still fails"| WHY
   SG -->|"wrong, or the check<br/>did not finish"| NV["not checked (with that reason)"]
-  SG -->|"yes"| PA["parse once, cache serial index"]
+  SG -->|"yes"| PA["parse once, cache the serial index<br/>and what the CRL covers (.scope)"]
   PA -->|"cannot be parsed"| WHY
-  PA --> LK
+  PA --> SC
+  SC -->|"no"| WHY
+  SC -->|"yes"| LK["look up serial (fast)"]
   WHY -->|"another one left"| DP
   WHY -->|"none left"| NR["unknown: CRL not checked -<br/>host: cause; host: cause"]
   LK --> Q{"serial listed?"}
@@ -2804,6 +2977,32 @@ For a **CA** certificate:
   intermediate it is the normal way to limit it;
 - a **SubjectAltName on a CA** (SANs identify end-entities, not CAs).
 
+For **every** certificate, what other software reads differently or refuses:
+
+- a **serial number that is not DER** (not in its shortest form) or is empty;
+- a **KeyUsage extension without any usage**, a **path length constraint** that
+  is negative or stands in a certificate that is not a CA, and **`keyCertSign`
+  without `cA`**;
+- a basicConstraints, keyUsage, authorityKeyIdentifier or certificatePolicies
+  extension that **is not the structure RFC 5280 defines**;
+- a **public key algorithm the tool does not know**, and an RSA key with the
+  public exponent 3;
+- **control or direction characters** in a name (subject, issuer, alternative
+  name);
+- a SubjectAltName that holds **no DNS name and no IP address** on a server
+  certificate.
+
+Three things are more than a caution and make the Overall assessment *NOT
+VALID*:
+
+- a **public key that cannot work**: an RSA exponent of 1 or an even one, an
+  even or negative RSA modulus, an EC point that is not on its curve;
+- **validity dates in another form than RFC 5280 requires** (UTCTime or
+  GeneralizedTime in UTC with seconds, without a fraction and without an
+  offset). The *Validity status* then reads *not judged*: OpenSSL and browsers
+  refuse such a certificate, so the tool does not call it valid or expired;
+- a **block of the input that could not be read** (see *Decode PEM / DER*).
+
 ---
 
 ## Certificate policies: how the path check judges them
@@ -2927,9 +3126,9 @@ It shows only the lines that apply:
   first sentence names that day.
 - **CA key on ECDSA P-256**: Chrome
   [intends](https://blog.google/security/keeping-https-connections-safe-in-chrome/) to stop
-  trusting such CA keys on 2027-03-15, in chains to a root of its own store. It is an
-  announcement, so the line stays information. The key of the server certificate and
-  private CAs are not concerned.
+  trusting such CA keys on 2027-03-15, in chains to a root of its own store. Until that day
+  the line is information. From that day on it is a caution as well, see below. The key of
+  the server certificate and private CAs are not concerned.
 - **EKU**: more than `serverAuth` in a certificate issued before 2027-03-15.
 - **Validity**: a period above the maximum of today, or above the next one when it starts
   within a year (`VALIDITY_PERIODE`).
@@ -2938,9 +3137,13 @@ The Outlook is information and never changes the assessment. The PDF report has 
 text. The lines on the CA key and the EKU appear only when Chrome trusts the chain (or no
 Chrome store is primed).
 
-A **caution** (⚠, and **VALID WITH CAUTIONS** in the assessment) appears only for a
+A **caution** (⚠, and **VALID WITH CAUTIONS** in the assessment) appears for a
 certificate that breaks a rule itself: issued on or after 2027-03-15 with more than
-`serverAuth`, or with a validity period above the maximum of its issue date.
+`serverAuth`, or with a validity period above the maximum of its issue date. From
+2027-03-15 on, by the clock of the server, a chain that Chrome trusts and that has a CA key
+on P-256 has a caution too (**CA key** in the assessment): Chrome announced to stop
+trusting such keys from that day. The row of the Chrome Root Store stays *TRUSTED*: the
+store still holds the root, and whether Chrome rejects the chain cannot be seen from here.
 
 ### Key types and the NIST dates
 
@@ -2970,8 +3173,19 @@ Where the tool uses the dates:
   curve (Ed25519, Curve25519, P-256, in OpenPGP also brainpoolP256r1) is *good* to the end
   of 2027, with the remark "legacy after 2027 (NIST)", and *legacy* from 2028 on, by the
   clock of the server;
+- the same ratings for the second row of the table: RSA from 3072 bits, P-384, P-521 and
+  Ed448 are *good* to the end of 2032 and *legacy* from 2033 on, in the SSH cipher test
+  also the Diffie-Hellman key exchanges. The remark is the one of the year: "acceptable through 2028",
+  from 2029 "deprecated since 2029, disallowed from 2033", from 2033 "disallowed from 2033
+  on". Curves without a NIST date (brainpool from 384 bits, X448) do not change;
 - the **security notes** of the SSH cipher test and of the OpenPGP tool, and the key-type
-  advisory of the SSH key generator.
+  advisory of the SSH key generator. A note names P-384 or RSA from 3072 bits as the key
+  to move to as long as NIST accepts them, a quantum-safe algorithm from 2033 on.
+
+The **NIST status** row has the text of the year as well: a P-256 key reads "disallowed
+since 2028-01-01" from 2028 on, an RSA key "deprecated since 2029-01-01" from 2029 and
+"disallowed from 2033 on" from 2033. No update of the tool is needed for that. The date
+of 2033 is a plan of NIST; when NIST changes it, the tool needs the new date.
 
 ### Quantum-safe algorithms
 
@@ -3069,8 +3283,10 @@ Perl 5 with the following modules.
   passphrase-protected OpenSSH key in the format of `ssh-keygen`
   (`bcrypt_pbkdf`); an older CryptX keeps the behaviour of 1.4.10 (see *SSH
   Key-tools*, Dependencies).
-- `Crypt::Argon2` — **only** for **PuTTY PPK v3 encryption** (Argon2id KDF). Without it
-  the tool still runs and an encrypted v3 request degrades to a v2-encrypted `.ppk`.
+- `Crypt::Argon2` — **only** for **encrypted PuTTY PPK v3 files** (Argon2 KDF), to
+  write them and to read them. Without it the tool still runs: an encrypted v3
+  request degrades to a v2-encrypted `.ppk`, and an encrypted v3 file is shown
+  with its public half only.
 
 **Optional – JWT / JWS decoder (`ENABLE_JWT`, on by default):**
 - `JSON::PP` (core since Perl 5.14) and `CryptX` (`Crypt::PK::RSA`,
@@ -3719,9 +3935,16 @@ RLimitCPU 120 180
 # address space per CGI process, in bytes
 RLimitMEM 1073741824 1610612736
 # longest wait for output of the script: mod_cgid (threaded MPMs, httpd 2.4.10
-# and later) has its own directive; with mod_cgi (prefork) "Timeout" applies
+# and later) has its own directive; with mod_cgi (prefork) "Timeout" applies.
+# The default of "Timeout" is 60 s, and that is as long as the tool itself lets
+# one OpenSSL run take (key generation, the check of DH parameters); a request
+# may also spend REQ_BUDGET (90 s) on lookups. With 60 s such a request ends in
+# "504 Gateway Timeout" in place of the message of the tool, so give it more:
 <IfModule cgid_module>
     CGIDScriptTimeout 300
+</IfModule>
+<IfModule !cgid_module>
+    Timeout 300
 </IfModule>
 
 # --- the script under mod_perl ---
@@ -4011,7 +4234,7 @@ not):
 | `$CONV_BUNDLE_TTL`| `600` (10 min)                 | Seconds a download bundle (`cvb_<hash of the token>.dat`, encrypted) stays valid, so every download button on the page keeps working until then. See *Private key handling* |
 | `$CONV_TMP`      | `/www/certcache/tmp`            | Dir for the brief `0600` PKCS#12 / keystore / token-bundle temp files. Keep it private (`0700`, web-user-owned). `''` = system temp (`File::Spec->tmpdir`). If the directory cannot be used (it is missing and cannot be created, it belongs to another user, or group or others can write it), the tool works on with a private directory under the system temp directory, **every page shows a red banner** (*Temporary directory `CONV_TMP` cannot be used: ...*) and the error log names the path and the reason |
 | `$CONV_TMP_TTL`  | `300` (5 min)                   | Seconds after which a crash-stranded conversion temp file (password / p12 / keystore / OCSP) is reaped |
-| `$CRL_CACHE`     | `/www/certcache/crl`            | CRL cache directory (must be writable by the web user). Holds the parsed **serial index** per CRL (`<md5>.idx`) and oversized markers (`<md5>.toobig`)|
+| `$CRL_CACHE`     | `/www/certcache/crl`            | CRL cache directory (must be writable by the web user). Holds the parsed **serial index** per CRL (`<md5>.idx`), what the CRL covers (`<md5>.scope`, a text file) and oversized markers (`<md5>.toobig`)|
 | `$CRL_MAX`       | `8000000` (8 MB)                | Max CRL size (bytes); a larger CRL is reported "not checked". The **first** fetch of a big CRL still parses it in pure Perl (slow), but a parsed serial index is cached so later checks are fast, OCSP stays the quickest path |
 | `$CRL_TIMEOUT`   | `30`                            | CRL fetch timeout in seconds (download of a large CRL)|
 | `$CRL_TOOBIG_TTL`| `21600` (6 h)                   | How long to remember that a distribution point is over `$CRL_MAX`, so an oversized CRL is not re-downloaded every request (a small marker file in `$CRL_CACHE`). `0` disables |
@@ -4049,7 +4272,7 @@ not):
 | `$JS_BASE`       | `/js`                           | Mermaid sub-path, under `$URL_BASE` (`mermaid.min.js`) |
 | `$LOCAL_NETWORK` | `''`                            | Empty (the default): internal hosts are not limited. Set: these hosts/subnets are reached **directly**, not via the proxy (a revocation or AIA host that cannot be reached directly is tried once through the proxy), and any other private address is refused. Hostname globs (`*.acme.com`), single IPs, CIDRs (`192.168.0.0/16`, `fc00::/7`). See *Forward proxy and the local network* |
 | `$PRIVATE_NETWORK` | `''`                          | Empty (the default) limits nothing. Set it only to limit access: the ranges listed here are reached only when `LOCAL_NETWORK` covers the target, also while `LOCAL_NETWORK` is empty. Meant for public address space used inside. Single IPs or CIDRs. See *Forward proxy and the local network* |
-| `$MAX_BLOCKS`    | `64`                            | Max number of PEM blocks accepted per request (independent of the byte cap); a larger input is refused. Also the number of `x5c` certificates of a JWT, of SSH keys or SSH certificates, and of the embedded certificates of a CMS message decoded per request (the rest is reported, not decoded). `0` disables |
+| `$MAX_BLOCKS`    | `64`                            | Max number of PEM blocks accepted per request (independent of the byte cap); a larger input is refused. More uploaded files than this are refused unread, because a binary file can cost several `openssl` runs. Also the number of `x5c` certificates of a JWT, of SSH keys or SSH certificates, and of the embedded certificates of a CMS message decoded per request (the rest is reported, not decoded). `0` disables |
 | `$MAX_POST`      | `4194304` (4 MiB)               | Max request-body size (`$CGI::POST_MAX`): caps a PFX upload and the total size of a pasted/uploaded certificate list |
 | `@menu` (`MENU`) | New query                       | Top-right menu; up to 5 entries. Default is just the **New query** self-link. Config key **`MENU`** is one line of `label => url` (or `->`) entries separated by `;` (quotes optional); `@self` expands to this script's own URL. Omit `MENU` to keep the default; `MENU =` (empty) removes the menu. e.g. `MENU = Home => https://www.acme.com ; RZ-Tools => /rz.html ; New query => @self` |
 | `$MICROSOFT_CA`  | `''`                            | PEM bundle of the **Microsoft** root store (`prime_trust.pl`). When `''`, falls back to `$TRUSTED_CA_DIR/microsoft_trust.pem`. Validated as its own row when present |
@@ -4317,7 +4540,10 @@ revocation list. It writes the *exact* Storable serial index the web tool's
 `_crl_load()` reads (`<md5(url)>.idx`), caps each index's lifetime at the CRL's own
 `nextUpdate` (a still-fresh index is skipped on the next run; `--force-crl`
 overrides), and clears any `.toobig` marker so even an oversized CRL the request
-path would skip becomes usable once indexed. The `openssl` used for the verify
+path would skip becomes usable once indexed. Beside each index it writes
+`<md5(url)>.scope`, a text file that says what the CRL covers (delta CRL,
+limited by an Issuing Distribution Point, ...; see *Revocation*), read from the
+CRL itself in the same way as the web tool does. The `openssl` used for the verify
 (`crl -CAfile`) and the index (`crl -text`) is the configured one (`OPENSSL_BIN` /
 `--openssl`, else `/usr/local/openssl`, else `PATH`). A failure here never affects
 the trust bundles; each skipped CRL prints its reason (refused / fetch /
@@ -4390,7 +4616,7 @@ flowchart TD
   FE --> VF{"verify signature<br/>openssl crl -CAfile &lt;trust bundles + customer store<br/>+ TRUST_CA + CA cache&gt;"}
   VF -->|"not verify OK"| UV["skip: unverified<br/>(issuer in none of them)"]
   VF -->|"verify OK"| IX["index: openssl crl -text &rarr;<br/>{ nu, list: HEXSERIAL &rarr; revDate, fmt=hex }"]
-  IX --> WR["write &lt;md5(url)&gt;.idx (v=1,<br/>exp = min(nextUpdate, now+7d));<br/>clear .toobig marker"]
+  IX --> WR["write &lt;md5(url)&gt;.scope (what the CRL covers),<br/>then &lt;md5(url)&gt;.idx (v=1,<br/>exp = min(nextUpdate, now+7d));<br/>clear .toobig marker"]
   WR --> RD["request-time _crl_load() now hits<br/>the warm, pre-indexed cache"]
 ```
 
@@ -5434,8 +5660,20 @@ applies. dNSName constraints, the common case, are unchanged.
 Replace the scripts and `decode_cer.css` (or pull the new container image). No
 config key has to be set and no primer run is needed.
 
+**Where `prime_trust.pl --crl` fills the CRL cache:** one run with `--force-crl`
+after the update writes the new `<md5>.scope` file beside every primed index at
+once. Without that run the files follow as the indexes expire (seven days at
+most); until then a primed CRL is used as before.
+
 **For ML-DSA, SLH-DSA and ML-KEM** `OPENSSL_BIN` must be OpenSSL 3.5 or later. The
 container has it.
+
+**Plain CGI with mod_cgi (prefork):** where the Apache configuration sets no
+`Timeout`, its default of 60 seconds is as long as the tool lets one OpenSSL run
+take. Set `Timeout 300` as in *Web server limits*, so that a run that reaches
+its limit ends in the message of the tool and not in "504 Gateway Timeout".
+Nothing to do with mod_perl, with mod_cgid and `CGIDScriptTimeout`, or in the
+container.
 
 ---
 

@@ -853,8 +853,10 @@ our $HAVE_PDF = eval { require PDF::API2; 1 } ? 1 : 0;
 
 # Request-scoped rows captured during page assembly and handed to report_pdf():
 # the trust-verification table, the private-key summaries, the key/request match
-# table, and (online check only) the Server box rows and the protocol/cipher
-# enumeration. Cleared at the start of each result page (mod_perl safety) via
+# table, the rows of the other objects of the input (requests, parameters, CRLs,
+# saved OCSP responses), and (online check only) the Server box rows and the
+# protocol/cipher enumeration. The summary of a PKCS#12 or keystore is passed to
+# emit_pdf_report_button() by its page (_pdf_container_rows()). Cleared at the start of each result page (mod_perl safety) via
 # _pdf_rows_reset().
 our @PDF_TRUST_ROWS;
 our @PDF_TRUST_NOTES;     # the notes under the trust table: [ text, 'bad' | 'warn' | 'info' ]
@@ -862,6 +864,7 @@ our @PDF_PATH_ROWS;       # the path validation table: [ check, 'OK' | 'CAUTION'
 our @PDF_LEAVES;          # the results of each server certificate judged, for the PDF report:
                           # { cn, trust, trust_notes, path, combined }
 our @PDF_CSR_ROWS;        # signing requests: { cn, rows => [ [ label, text ], ... ] }
+our @PDF_OBJ_ROWS;        # parameters, CRLs, saved OCSP responses: { head, rows => [ [ label, text ], ... ] }
 our @PDF_CRL_ROWS;        # CRL check per certificate: [ name, 'CRL: ...', reason ]
 our %REQ_OCSP_ROWS;       # OCSP results of the request, per list of certificates (_ocsp_rows)
 our @PDF_MATCH_ROWS;
@@ -880,6 +883,19 @@ our $PDF_GOV_REMARK = ''; #   "   what could not be tested for them
 # single combined "Overall assessment" row that folds the chain-trust verdict
 # together with those leaf checks. Cleared per request for mod_perl safety.
 our %REQ_LEAF_VERDICTS;
+# How many certificate blocks of this request decode_one() refused (not DER, an
+# extension twice, ...). The overall assessment fails closed when there is one.
+our $REQ_REFUSED_CERTS = 0;
+# _name_visible() counts here what it had to make visible in a name; the
+# structure checks of a certificate read it. $X509_NEW_ORIG is the constructor
+# of Crypt::X509 behind the wrapper of _x509_wrap().
+our @REQ_UPLOAD_WHY;            # why a binary upload gave nothing (normalize_blob), for the notice of the page
+our $REQ_DER_UPLOADS = 0;             # binary files among the uploads of the decoder
+our @CISCO_BAD;                       # _cisco_extract_certs: blocks under "certificate ..." that are no certificate
+our $SSH_SHORT = 0;                   # _ssh_gs and its relatives count here a field that runs past the end of its data
+our @PFX_FRIENDLY;                    # friendly names of the PKCS#12 that _pfx_extract_cli read last
+our $NAME_CTRL_SEEN = 0;
+our $X509_NEW_ORIG;
 
 #------------------------------------------------------------------------------#
 # function name: _pdf_rows_reset()                                             #
@@ -890,13 +906,14 @@ our %REQ_LEAF_VERDICTS;
 #------------------------------------------------------------------------------#
 sub _pdf_rows_reset
 {
-  @PDF_LEAVES = @PDF_PATH_ROWS = @PDF_CRL_ROWS = @PDF_CSR_ROWS = ();
+  @PDF_LEAVES = @PDF_PATH_ROWS = @PDF_CRL_ROWS = @PDF_CSR_ROWS = @PDF_OBJ_ROWS = ();
   %REQ_OCSP_ROWS = ();
   @PDF_TRUST_ROWS = @PDF_TRUST_NOTES = @PDF_MATCH_ROWS = @PDF_KEY_ROWS
       = @PDF_SERVER_ROWS = @PDF_CIPHER_ROWS = @PDF_TLS_ISSUES = @PDF_GOV_ROWS = ();
   $PDF_CIPHER_RATED = 0;
   $PDF_GOV_REMARK   = '';
   %REQ_LEAF_VERDICTS = ();
+  $REQ_REFUSED_CERTS = 0;
 }
 
 # JSON parser for the JWK / JWKS viewer. JSON::PP is core since Perl 5.14; when
@@ -1484,6 +1501,7 @@ sub _openssl_child_env
 #------------------------------------------------------------------------------#
 # global vars                                                                  #
 #------------------------------------------------------------------------------#
+_x509_wrap();                         # names in one form for every certificate parsed below
 my $query = CGI->new;
 $REQ_TOOL = _current_tool($query);   # which tool's result/form this is (for New query / Tools)
 $REQ_WRITE_OK = _same_origin_post($query);   # F6: gate state-writing actions
@@ -1491,6 +1509,10 @@ _key_tokens_post_only($query);               # a token for key material counts o
 @REQ_CERT_DERS = ();                  # reset the per-submission certificate set
 %OCSP_MEM = ();                       # reset the per-request OCSP memo
 %REQ_LEAF_VERDICTS = ();              # per-leaf verdict stash: never carried into another request
+$REQ_REFUSED_CERTS = 0;               # certificate blocks of this request that decode_one refused
+$REQ_DER_UPLOADS   = 0;               # uploaded files of the decoder that are binary (DER), not PEM text
+@REQ_UPLOAD_WHY = ();
+@CISCO_BAD         = ();              # certificate blocks of a Cisco configuration that could not be read
 %REQ_CERT_AUX      = ();              # TRUSTED CERTIFICATE trust settings of this request only
 $OCSP_PRIMED = 0;
 # Run OCSP before CRL when both are wanted, so the small OCSP requests get the
@@ -1507,6 +1529,9 @@ sub esc
   my $s = shift;
   return '' unless defined $s;
   my $e = CGI::escapeHTML($s);
+  # A control character other than tab and line end is never part of a text to
+  # show: written out it is cut (NUL) or acts on a terminal (ESC). Make it visible.
+  $e =~ s/([\x00-\x08\x0B\x0C\x0E-\x1F\x7F])/sprintf '\\x%02X', ord $1/ge;
   # Crypt::X509 returns UTF8String DN fields (e.g. "Baden-Wurttemberg")
   # as decoded character strings with the UTF-8 flag on. Printed raw they
   # downgrade to single Latin-1 bytes (U+00FC -> 0xFC), which is invalid on
@@ -1862,20 +1887,31 @@ sub _pkcs8_pq_alg
 #------------------------------------------------------------------------------#
 # function name: key_pem_spki_sha256()                                         #
 #                                                                              #
-# helper: SPKI SHA-256 of a private key PEM, via CryptX                        #
+# helper: SPKI SHA-256 of a private key PEM, via CryptX. An encrypted key is   #
+# opened with $pass by load_pk(), which keeps the limits on the key-derivation #
+# cost; without the passphrase, or with a wrong one, the result is undef.      #
 #------------------------------------------------------------------------------#
 sub key_pem_spki_sha256
 {
-  my $key_pem = shift;
+  my ( $key_pem, $pass ) = @_;
   return undef unless $HAVE_PK;
   return undef if !defined $key_pem || length($key_pem) > 32768;      # as in load_pk
+  if ( defined $pass && length $pass && $key_pem =~ /ENCRYPTED/ )
+  {
+    my ($pk) = load_pk( $key_pem, $pass );
+    return pk_spki_sha256($pk) if $pk;
+    my $pss = _pss_key_spki( $key_pem, $pass );
+    return defined $pss ? uc Digest::SHA::sha256_hex($pss) : undef;
+  }
   for my $c ( 'Crypt::PK::RSA', 'Crypt::PK::ECC', 'Crypt::PK::DSA', _pk_edx_classes() )
   {
     my $pk = eval { $c->new( \$key_pem ) };
     return pk_spki_sha256($pk) if $pk;
   }
   my ($pq) = _pq_key_load($key_pem);
-  return $pq ? pk_spki_sha256($pq) : undef;
+  return pk_spki_sha256($pq) if $pq;
+  my $pss = _pss_key_spki( $key_pem, $pass );                    # RSA-PSS, through OpenSSL
+  return defined $pss ? uc Digest::SHA::sha256_hex($pss) : undef;
 }
 
 #------------------------------------------------------------------------------#
@@ -2079,17 +2115,30 @@ our $NIST_TIMELINE_REF = [ 'NIST, transition timelines for cryptographic algorit
 # of NSA, CISA and NIST of the same day covers them. Returns ( state, short    #
 # text, long text ) with the state deprecated, acceptable, disallowed or       #
 # advised, or () when there is nothing to say.                                 #
+#                                                                              #
+# State and texts are those of the year: a key that is acceptable in 2028 is   #
+# deprecated in 2029 and disallowed in 2033. The clock decides, $year is for   #
+# the tests.                                                                   #
 #------------------------------------------------------------------------------#
 sub _nist_key_status
 {
-  my ( $type, $bits, $curve ) = @_;
+  my ( $type, $bits, $curve, $year ) = @_;
   $type = lc( $type // '' );
   $bits ||= 0;
+  $year //= ( gmtime time )[5] + 1900;
   my $use   = $type eq 'dsa' || $type eq 'ed25519' ? 'new signatures' : 'new signatures and key agreement';
-  my @small = ( 'deprecated', 'deprecated, disallowed after 2027 (NIST)',
-                "deprecated since 2026-12-30, disallowed after 2027-12-31 for $use" );
-  my @large = ( 'acceptable', 'acceptable through 2028 (NIST)',
-                'acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)' );
+  my @small = $year <= 2027
+            ? ( 'deprecated', 'deprecated, disallowed after 2027 (NIST)',
+                "deprecated since 2026-12-30, disallowed after 2027-12-31 for $use" )
+            : ( 'disallowed', 'disallowed since 2028 (NIST)', "disallowed since 2028-01-01 for $use" );
+  my @large = $year <= 2028
+            ? ( 'acceptable', 'acceptable through 2028 (NIST)',
+                'acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)' )
+            : $year <= 2032
+            ? ( 'deprecated', 'deprecated since 2029, disallowed from 2033 (NIST, planned)',
+                "deprecated since 2029-01-01, disallowed from 2033 (planned) for $use" )
+            : ( 'disallowed', 'disallowed from 2033 on (NIST timeline of 2026)',
+                "disallowed from 2033 on for $use, by the NIST timeline of 2026-12-30" );
   my @out   = ( 'disallowed', 'disallowed (NIST)', "disallowed for $use" );
   my @leave = ( 'advised', 'NSA, CISA and NIST advise to replace it',
                 'no NIST date for this curve; NSA, CISA and NIST advise to leave prime-field curves other than '
@@ -2122,6 +2171,20 @@ sub _curve256_tier
     my $year = shift // ( gmtime time )[5] + 1900;
     return ( 'good', 'legacy after 2027 (NIST)' ) if $year <= 2027;
     return ( 'legacy', '256-bit curve, disallowed by NIST after 2027' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _classic_ok()                                                 #
+#                                                                              #
+# True as long as NIST accepts RSA and the elliptic curves from 384 bits for   #
+# new signatures and key agreement: to the end of 2032 (_nist_key_status). The #
+# texts that name a key to move to ask it: P-384 or RSA until then, a quantum- #
+# safe algorithm after that. The clock decides, $year is for the tests.        #
+#------------------------------------------------------------------------------#
+sub _classic_ok
+{
+    my $year = shift;
+    return ( ( _nist_key_status( 'ec', 384, 'P-384', $year ) )[0] // '' ) ne 'disallowed' ? 1 : 0;
 }
 
 #------------------------------------------------------------------------------#
@@ -2935,6 +2998,10 @@ our $SERVERAUTH_ONLY_FROM = '2027-03-15';
 # The day from which Chrome intends to stop trusting CA keys on ECDSA P-256 in
 # chains that lead to a root of the Chrome Root Store (announced in December 2026;
 # private CAs and the key of the server certificate itself are not concerned).
+# Before that day the Outlook names it; from that day on such a chain has a
+# caution that counts in the Overall assessment. The row of the Chrome Root Store
+# stays as it is: the store still holds the root, and whether Chrome rejects the
+# chain cannot be seen from here.
 # https://blog.google/security/keeping-https-connections-safe-in-chrome/
 our $CHROME_P256_CA_END = '2027-03-15';
 
@@ -3427,7 +3494,9 @@ sub _outlook_model
   # a CA key on P-256
   if ( $a{chrome} && length( $a{p256_ca} // '' ) )
   {
-    push @items, qq{CA "$a{p256_ca}" has an ECDSA P-256 key: Chrome intends to stop trusting such CA keys on $CHROME_P256_CA_END.};
+    push @items, qq{CA "$a{p256_ca}" has an ECDSA P-256 key: }
+               . ( $today ge $CHROME_P256_CA_END ? "Chrome announced to stop trusting such CA keys from $CHROME_P256_CA_END."
+                                                 : "Chrome intends to stop trusting such CA keys on $CHROME_P256_CA_END." );
     $barred = 1 if $CHROME_P256_CA_END le $end;
     push @stop, [ $CHROME_P256_CA_END, 'when Chrome intends to stop trusting its CA key' ] if $CHROME_P256_CA_END le $end;
   }
@@ -3539,20 +3608,31 @@ sub _der_int
 #------------------------------------------------------------------------------#
 # function name: _der_oid()                                                    #
 #                                                                              #
-# OBJECT IDENTIFIER content bytes -> dotted-decimal string.                    #
+# OBJECT IDENTIFIER content bytes -> dotted-decimal string. The first          #
+# subidentifier holds the first two arcs (40 * X + Y) and may, like every      #
+# other, take more than one octet: 2.999 is 88 37. A subidentifier of more     #
+# than 56 bits (a UUID under 2.25) is computed with Math::BigInt. One that     #
+# lacks its last octet is left out.                                            #
 #------------------------------------------------------------------------------#
 sub _der_oid
 {
-  my @b = map { ord } split //, shift;
-  return '' unless @b;
-  my $f = shift @b;
-  my $x = $f < 80 ? int( $f / 40 ) : 2;
-  my @o = ( $x, $f - 40 * $x );
-  my $v = 0;
-  for my $byte (@b)
+  my ( @sub, @cur );
+  for my $byte ( map { ord } split //, shift // '' )
   {
-    $v = ( $v << 7 ) | ( $byte & 0x7f );
-    unless ( $byte & 0x80 ) { push @o, $v; $v = 0; }
+    push @cur, $byte & 0x7f;
+    unless ( $byte & 0x80 ) { push @sub, [@cur]; @cur = (); }
+  }
+  return '' unless @sub;
+  my @o;
+  for my $i ( 0 .. $#sub )
+  {
+    my $g = $sub[$i];
+    my $v = 0;
+    if ( @$g <= 8 ) { $v = ( $v << 7 ) | $_ for @$g; }
+    else { require Math::BigInt; $v = Math::BigInt->new(0); $v = $v * 128 + $_ for @$g; }
+    if ($i) { push @o, ref $v ? $v->bstr : $v; next; }
+    my $x = ref $v ? 2 : $v < 40 ? 0 : $v < 80 ? 1 : 2;
+    push @o, $x, ( ref $v ? ( $v - 80 )->bstr : $v - 40 * $x );
   }
   return join '.', @o;
 }
@@ -3587,6 +3667,30 @@ our %DN_ATTR = (
   '0.9.2342.19200300.100.1.25' => 'DC',
 );
 
+# Attributes of a DN that Crypt::X509 prints as OIDs: the ones of extended
+# validation and qualified certificates. For the rows that show a name; the
+# comparisons of names keep the OIDs.
+our %DN_ATTR_LONG = (
+  '2.5.4.15' => 'businessCategory',              '2.5.4.97' => 'organizationIdentifier',
+  '2.5.4.5'  => 'serialNumber',                  '2.5.4.9'  => 'street',
+  '2.5.4.17' => 'postalCode',                    '2.5.4.4'  => 'SN',
+  '2.5.4.42' => 'GN',                            '2.5.4.12' => 'title',
+  '1.3.6.1.4.1.311.60.2.1.1' => 'jurisdictionL', '1.3.6.1.4.1.311.60.2.1.2' => 'jurisdictionST',
+  '1.3.6.1.4.1.311.60.2.1.3' => 'jurisdictionC',
+);
+
+#------------------------------------------------------------------------------#
+# function name: _dn_show()                                                    #
+#                                                                              #
+# The "type=value" parts of a name, as Crypt::X509 returns them, joined for a  #
+# row of the page: an attribute the module leaves as an OID gets its name      #
+# (%DN_ATTR_LONG).                                                             #
+#------------------------------------------------------------------------------#
+sub _dn_show
+{
+  return join( ', ', map { my $p = $_; $p =~ s/\A(\d+(?:\.\d+)+)=/ ( $DN_ATTR_LONG{$1} || $1 ) . '=' /e; $p } @_ );
+}
+
 #------------------------------------------------------------------------------#
 # function name: _attr_short()                                                 #
 #                                                                              #
@@ -3596,9 +3700,132 @@ our %DN_ATTR = (
 sub _attr_short { my $o = shift; return $DN_ATTR{$o} || $o; }
 
 #------------------------------------------------------------------------------#
+# function name: _name_visible()                                               #
+#                                                                              #
+# A name value as characters, with everything made visible that a reader       #
+# cannot see or that changes how the rest is shown: control characters (NUL,   #
+# CR, LF, ESC, ... and the C1 range) become \xNN, zero-width and direction     #
+# characters (U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069, U+FEFF)    #
+# become \u{NNNN}. Counts every replacement in $NAME_CTRL_SEEN, which the      #
+# structure checks read to raise a security warning.                           #
+#------------------------------------------------------------------------------#
+sub _name_visible
+{
+  my $s = shift;
+  return $s unless defined $s;
+  $NAME_CTRL_SEEN += ( $s =~ s/([\x00-\x1F\x7F-\x{9F}])/sprintf '\\x%02X', ord $1/ge );
+  $NAME_CTRL_SEEN += ( $s =~ s/([\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2069}\x{FEFF}])/sprintf '\\u{%04X}', ord $1/ge );
+  return $s;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _name_chars()                                                 #
+#                                                                              #
+# The bytes of an ASN.1 string with tag $tag as characters: BMPString is       #
+# UTF-16, UniversalString UTF-32, UTF8String UTF-8; every other type, and a    #
+# UTF8String that is not UTF-8, is read as Latin-1, which is what              #
+# TeletexString holds in practice. undef stays undef.                          #
+#------------------------------------------------------------------------------#
+sub _name_chars
+{
+  my ( $tag, $raw ) = @_;
+  return undef unless defined $raw;
+  require Encode;
+  my $enc = $tag == 0x1E ? 'UTF-16BE' : $tag == 0x1C ? 'UTF-32BE' : $tag == 0x0C ? 'UTF-8' : '';
+  my $s = length $enc ? eval { my $c = $raw; Encode::decode( $enc, $c, Encode::FB_CROAK() ) } : undef;
+  $s = Encode::decode( 'ISO-8859-1', $raw ) unless defined $s;
+  return $s;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _name_text()                                                  #
+#                                                                              #
+# The value of a name (an attribute of a DN, a DNS name, mail address or URI   #
+# of a GeneralName) for the page, as UTF-8 bytes: decoded by its string type   #
+# (_name_chars), unseen characters made visible (_name_visible).               #
+#------------------------------------------------------------------------------#
+sub _name_text
+{
+  my ( $tag, $raw ) = @_;
+  return '' unless defined $raw;
+  require Encode;
+  return Encode::encode( 'UTF-8', _name_visible( _name_chars( $tag, $raw ) ) );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _x509_fix_names()                                             #
+#                                                                              #
+# Bring the names of a parsed certificate or CRL (an rdnSequence of            #
+# Crypt::X509 or Crypt::X509::CRL) into one form. Convert::ASN1 decodes only   #
+# UTF8String; a BMPString, UniversalString or TeletexString arrives as raw     #
+# bytes and would be printed as such (NUL bytes, no valid UTF-8). Each value   #
+# becomes a character string, unseen characters are made visible               #
+# (_name_visible). A plain ASCII value is left as it is.                       #
+#------------------------------------------------------------------------------#
+sub _x509_fix_names
+{
+  my $rdns = shift;
+  return unless ref $rdns eq 'ARRAY';
+  my %tag = ( bmpString => 0x1E, universalString => 0x1C, utf8String => 0x0C );
+  for my $rdn (@$rdns)
+  {
+    for my $atv ( ref $rdn eq 'ARRAY' ? @$rdn : () )
+    {
+      my $v = ref $atv eq 'HASH' ? $atv->{value} : undef;
+      next unless ref $v eq 'HASH';
+      for my $k ( keys %$v )
+      {
+        my $s = $v->{$k};
+        next if !defined $s || ref $s;
+        next if $s =~ /\A[\x20-\x7E]*\z/ && !$tag{$k};          # printable ASCII: nothing to do
+        $s = _name_chars( $tag{$k} // 0, $s ) unless utf8::is_utf8($s);   # a UTF8String is decoded already
+        $v->{$k} = _name_visible($s);
+      }
+    }
+  }
+  return;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _x509_wrap()                                                  #
+#                                                                              #
+# Put a wrapper around Crypt::X509->new, once per interpreter: every           #
+# certificate the tool parses then has its names in one form                   #
+# (_x509_fix_names), a KeyUsage without bits that the accessor of the module   #
+# can read without a warning, and no warnings of the ASN.1 decoder in the      #
+# error log for an encoding error of the input (the structure checks report    #
+# those). $X509_NEW_ORIG keeps the constructor of the module.                  #
+#------------------------------------------------------------------------------#
+sub _x509_wrap
+{
+  return 1 if $X509_NEW_ORIG;
+  $X509_NEW_ORIG = \&Crypt::X509::new;
+  no warnings 'redefine';
+  *Crypt::X509::new = sub {
+    my $o = do { local $SIG{__WARN__} = sub { }; $X509_NEW_ORIG->(@_) };
+    return $o unless ref $o && !$o->error;
+    my $tbs = $o->{tbsCertificate};
+    if ( ref $tbs eq 'HASH' )
+    {
+      _x509_fix_names( $tbs->{$_}{rdnSequence} ) for grep { ref $tbs->{$_} eq 'HASH' } qw(subject issuer);
+      # KeyUsage ::= BIT STRING with no bit at all ("03 01 00", or no content):
+      # the accessor of the module reads two octets. Give it two that are zero.
+      for my $e ( ref $tbs->{extensions} eq 'ARRAY' ? @{ $tbs->{extensions} } : () )
+      {
+        $e->{extnValue} = "\x03\x02\x00\x00"
+            if ( $e->{extnID} // '' ) eq '2.5.29.15' && defined $e->{extnValue} && $e->{extnValue} =~ /\A\x03(?:\x00|\x01.)\z/s;
+      }
+    }
+    return $o;
+  };
+  return 1;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _dn_string()                                                  #
 #                                                                              #
-# A directoryName Name (RDNSequence SEQUENCE bytes) -> "CN=a, O=b" string.     #
+# A directoryName Name (RDNSequence SEQUENCE bytes) -> "CN=a, O=b" string. A   #
+# value is decoded by its string type and shown with _name_text.               #
 #------------------------------------------------------------------------------#
 sub _dn_string
 {
@@ -3620,7 +3847,7 @@ sub _dn_string
       my $oid = _der_oid( substr( $d, $ai + $oh, $ol ) );
       my $vi = $ai + $otot;
       my ( $vt, $vh, $vl ) = _tlv( $d, $vi );                 # value (string)
-      push @ava, _attr_short($oid) . '=' . substr( $d, $vi + $vh, $vl );
+      push @ava, _attr_short($oid) . '=' . _name_text( $vt, substr( $d, $vi + $vh, $vl ) );
       $q += $atot;
     }
     push @rdns, join( '+', @ava );
@@ -3639,9 +3866,9 @@ sub _general_name
   my ( $d, $o ) = @_;
   my ( $t, $hl, $len ) = _tlv( $d, $o );
   my $c = substr( $d, $o + $hl, $len );
-  return 'email:' . $c              if $t == 0x81;
-  return 'DNS:' . $c                if $t == 0x82;
-  return 'URI:' . $c                if $t == 0x86;
+  return 'email:' . _name_text( 0x16, $c ) if $t == 0x81;
+  return 'DNS:' . _name_text( 0x16, $c )   if $t == 0x82;
+  return 'URI:' . _name_text( 0x16, $c )   if $t == 0x86;
   return 'IP:' . _nc_ip($c)         if $t == 0x87;
   return 'DirName:' . _dn_string($c) if $t == 0xA4;   # [4] EXPLICIT Name
   return 'registeredID:' . _der_oid($c) if $t == 0x88;
@@ -3767,23 +3994,32 @@ sub _decode_qc_statements
 #------------------------------------------------------------------------------#
 # function name: _unotice_text()                                               #
 #                                                                              #
-# UserNotice -> explicitText (a DisplayText), decoded from DER at offset $p.   #
+# UserNotice -> explicitText (a DisplayText), decoded from DER at offset $p,   #
+# with the noticeRef (organization and notice numbers) in front of it when     #
+# the notice has one.                                                          #
 #------------------------------------------------------------------------------#
 sub _unotice_text
 {
   my ( $v, $p ) = @_;
   my ( $t, $hl, $len ) = _tlv( $v, $p );
   return undef unless $t == 0x30;                 # UserNotice SEQUENCE
-  my ( $q, $end ) = ( $p + $hl, $p + $hl + $len );
+  my ( $q, $end, $ref ) = ( $p + $hl, $p + $hl + $len, '' );
   while ( $q < $end )
   {
     my ( $et, $eh, $el, $etot ) = _tlv( $v, $q );
+    last unless $et;
     # DisplayText: UTF8String / IA5String / VisibleString / BMPString
-    return substr( $v, $q + $eh, $el ) if $et == 0x0C || $et == 0x16 || $et == 0x1A;
-    if ( $et == 0x1E ) { my $b = substr( $v, $q + $eh, $el ); $b =~ s/\x00//g; return $b; }
-    $q += $etot;                                   # skip noticeRef, etc.
+    return $ref . _name_text( $et, substr( $v, $q + $eh, $el ) ) if $et == 0x0C || $et == 0x16 || $et == 0x1A || $et == 0x1E;
+    if ( $et == 0x30 )                             # noticeRef ::= { organization DisplayText, noticeNumbers SEQUENCE OF INTEGER }
+    {
+      my @i = _der_items( substr( $v, $q + $eh, $el ) );
+      my $org = @i ? _name_text( $i[0]{t}, $i[0]{c} ) : '';
+      my @n   = @i > 1 && $i[1]{t} == 0x30 ? map { hex( _int_hex( $_->{c} ) ) } grep { $_->{t} == 0x02 && $_->{l} <= 4 } _der_items( $i[1]{c} ) : ();
+      $ref = '[' . $org . ( @n ? ' notice ' . join( ', ', @n ) : '' ) . '] ' if length $org || @n;
+    }
+    $q += $etot;
   }
-  return undef;
+  return length $ref ? $ref =~ s/ \z//r : undef;
 }
 
 #------------------------------------------------------------------------------#
@@ -3935,8 +4171,10 @@ our %CMS_TYPE = (
   '1.2.840.113549.1.7.6' => 'EncryptedData',
   '1.2.840.113549.1.9.16.1.2'  => 'AuthenticatedData',   # id-ct-authData, RFC 5652
   '1.2.840.113549.1.9.16.1.23' => 'AuthEnvelopedData',   # id-ct-authEnvelopedData, RFC 5083 (AES-GCM S/MIME)
+  '1.2.840.113549.1.9.16.1.9'  => 'CompressedData',      # id-ct-compressedData, RFC 3274
 );
 our %ALG_OID = (
+  '1.2.840.113549.1.9.16.3.9' => 'id-alg-PWRI-KEK',      # password recipient, RFC 3211
   '2.16.840.1.101.3.4.2.1' => 'SHA-256', '2.16.840.1.101.3.4.2.2' => 'SHA-384',
   '2.16.840.1.101.3.4.2.3' => 'SHA-512', '1.3.14.3.2.26' => 'SHA-1', '1.2.840.113549.2.5' => 'MD5',
   '1.2.840.113549.1.1.1'  => 'rsaEncryption',
@@ -3950,6 +4188,7 @@ our %ALG_OID = (
   '1.3.101.112' => 'Ed25519', '1.3.101.113' => 'Ed448',
   '1.2.840.10045.4.3.2'   => 'ecdsa-with-SHA256', '1.2.840.10045.4.3.3' => 'ecdsa-with-SHA384',
   '2.16.840.1.101.3.4.1.2'  => 'AES-128-CBC', '2.16.840.1.101.3.4.1.42' => 'AES-256-CBC',
+  '2.16.840.1.101.3.4.1.6'  => 'AES-128-GCM', '2.16.840.1.101.3.4.1.26' => 'AES-192-GCM', '2.16.840.1.101.3.4.1.46' => 'AES-256-GCM',
   '2.16.840.1.101.3.4.1.46' => 'AES-256-GCM', '1.2.840.113549.3.7' => 'DES-EDE3-CBC',
   '1.2.840.113549.1.1.7'  => 'RSAES-OAEP',
   '2.16.840.1.101.3.4.1.5'  => 'AES-128-WRAP', '2.16.840.1.101.3.4.1.25' => 'AES-192-WRAP',
@@ -4241,6 +4480,36 @@ sub _cms_signing_time
 }
 
 #------------------------------------------------------------------------------#
+# function name: _cms_signed_attr()                                            #
+#                                                                              #
+# The first value of the signed attribute $oid in a signedAttrs SET at offset  #
+# $o, as its content bytes (for messageDigest: the hash), or undef when the    #
+# attribute is not there.                                                      #
+#------------------------------------------------------------------------------#
+sub _cms_signed_attr
+{
+  my ( $d, $o, $oid ) = @_;
+  my ( $t, $hl, $len ) = _tlv( $d, $o );
+  my ( $p, $end ) = ( $o + $hl, $o + $hl + $len );
+  while ( $p < $end )
+  {
+    my ( $at, $ah, $al, $atot ) = _tlv( $d, $p );
+    last unless $at;
+    my $q = $p + $ah;
+    my ( $ot, $oh, $ol, $otot ) = _tlv( $d, $q );
+    if ( $ot == 0x06 && _der_oid( substr( $d, $q + $oh, $ol ) ) eq $oid )
+    {
+      $q += $otot;
+      my ( $vt, $vh ) = _tlv( $d, $q );              # SET
+      my ( $tt, $th, $tl ) = _tlv( $d, $q + $vh );   # the value
+      return $tt ? substr( $d, $q + $vh + $th, $tl ) : undef;
+    }
+    $p += $atot;
+  }
+  return undef;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _cms_sid()                                                    #
 #                                                                              #
 # issuerAndSerialNumber / subjectKeyIdentifier at offset $o -> \%id.           #
@@ -4277,9 +4546,15 @@ sub _cms_signer
   my ( $vt, $vh, $vl, $vtot ) = _tlv( $d, $p ); $p += $vtot;   # version
   my ( $s, $sidtot ) = _cms_sid( $d, $p ); $p += $sidtot;      # sid
   my ( $g1t, $g1h, $g1l, $g1tot ) = _tlv( $d, $p );
-  $s->{digest} = _alg_name( _alg_oid( $d, $p ) ); $p += $g1tot; # digestAlgorithm
+  $s->{digest_oid} = _alg_oid( $d, $p );
+  $s->{digest} = _alg_name( $s->{digest_oid} ); $p += $g1tot;  # digestAlgorithm
   my ( $at, $ah, $al, $atot ) = _tlv( $d, $p );
-  if ( $at == 0xA0 ) { $s->{signingtime} = _cms_signing_time( $d, $p ); $p += $atot; }  # signedAttrs
+  if ( $at == 0xA0 )                                            # signedAttrs
+  {
+    $s->{signingtime} = _cms_signing_time( $d, $p );
+    $s->{md} = _cms_signed_attr( $d, $p, '1.2.840.113549.1.9.4' );   # messageDigest: the hash of the content
+    $p += $atot;
+  }
   $s->{sigalg} = _alg_name( _alg_oid( $d, $p ) );              # signatureAlgorithm
   return $s;
 }
@@ -4397,6 +4672,8 @@ sub _cms_signed
   while ( $p < $end )
   {
     my ( $tt, $th, $tl, $tot ) = _tlv( $d, $p );
+    last unless $tt;
+    $r->{n_crls} = scalar _der_items( substr( $d, $p + $th, $tl ) ) if $tt == 0xA1;   # crls [1]
     if ( $tt == 0x31 )                                          # signerInfos SET
     {
       my ( $q, $qe, @s ) = ( $p + $th, $p + $th + $tl );
@@ -4460,7 +4737,22 @@ sub cms_summary
   return \%r unless $cc == 0xA0;                               # content [0] EXPLICIT
   my $ci = $p + $ch;
   _cms_signed( $der, $ci, \%r )    if $r{type_oid} eq '1.2.840.113549.1.7.2';
-  _cms_enveloped( $der, $ci, \%r ) if $r{type_oid} eq '1.2.840.113549.1.7.3';
+  # AuthEnvelopedData (RFC 5083) has the fields of EnvelopedData in front
+  _cms_enveloped( $der, $ci, \%r ) if $r{type_oid} eq '1.2.840.113549.1.7.3' || $r{type_oid} eq '1.2.840.113549.1.9.16.1.23';
+  if ( $r{type_oid} eq '1.2.840.113549.1.7.5' || $r{type_oid} eq '1.2.840.113549.1.9.16.1.9' )
+  {
+    # DigestedData ::= { version, digestAlgorithm, encapContentInfo, digest }
+    # CompressedData ::= { version, compressionAlgorithm, encapContentInfo }
+    my ($seq) = _der_items( substr( $der, $ci ) );
+    my @i = $seq && $seq->{t} == 0x30 ? _der_items( $seq->{c} ) : ();
+    if ( @i >= 3 && $i[1]{t} == 0x30 && $i[2]{t} == 0x30 )
+    {
+      my ($ao) = _der_items( $i[1]{c} );
+      $r{inner_alg} = _alg_name( _der_oid( $ao->{c} ) ) if $ao && $ao->{t} == 0x06;
+      my ($eo) = _der_items( $i[2]{c} );
+      $r{econtent_type} = _cms_ct_name( _der_oid( $eo->{c} ) ) if $eo && $eo->{t} == 0x06;
+    }
+  }
   return \%r;
 }
 
@@ -4529,11 +4821,12 @@ sub _spki_from_csr_der
 # and private-key blocks found in one submission, report whether they share a  #
 # public key (SPKI). This answers "is this the right key/CSR for this cert?".  #
 # Keys are only read over HTTPS (their SPKI is public, but the key material is #
-# processed), so key rows are shown only on a secure connection.               #
+# processed), so key rows are shown only on a secure connection. An encrypted  #
+# key is compared when $pass opens it.                                         #
 #------------------------------------------------------------------------------#
 sub match_check_section
 {
-  my ( $blocks, $key_blocks, $https, $pub_blocks ) = @_;
+  my ( $blocks, $key_blocks, $https, $pub_blocks, $pass ) = @_;
   require Digest::SHA;
   my ( @certs, @csrs, @keys, @pubs );
   for my $b ( @$blocks )
@@ -4556,7 +4849,7 @@ sub match_check_section
   }
   if ($https)
   {
-    push @keys, { spki => key_pem_spki_sha256( $_->[1] ) } for @$key_blocks;
+    push @keys, { spki => key_pem_spki_sha256( $_->[1], $pass ), enc => ( $_->[1] =~ /ENCRYPTED/ ? 1 : 0 ) } for @$key_blocks;
   }
   for my $pb ( @{ $pub_blocks || [] } )
   {
@@ -4591,7 +4884,13 @@ sub match_check_section
     {
       $i++;
       my $lbl = ( @keys > 1 ) ? "Private key #$i matches certificate" : 'Private key matches certificate';
-      if ( !defined $k->{spki} ) { push @rows, [ $lbl, 'unknown', "could not read the key's public parameters" ]; next; }
+      if ( !defined $k->{spki} )
+      {
+        push @rows, [ $lbl, 'unknown', $k->{enc}
+            ? ( defined $pass && length $pass ? 'the passphrase does not open this encrypted key' : 'the key is encrypted - enter its passphrase to compare' )
+            : "could not read the key's public parameters" ];
+        next;
+      }
       my $cn = $cert_cn->( $k->{spki} );
       push @rows, defined $cn
         ? [ $lbl, 'yes', $cn, $k->{spki} ]
@@ -5062,7 +5361,9 @@ sub extract_crl_blocks
 #                                                                              #
 # Strip the Perl "die" location (" at FILE line N.") that Convert::ASN1 / the  #
 # Crypt::X509* modules append to their error strings, so a parse failure reads #
-# as a message, not a stack trace leaking an internal module path.             #
+# as a message, not a stack trace leaking an internal module path. Two texts   #
+# of the modules that say nothing to a reader are put into words: the two      #
+# numbers of "decode error", and "Day '30' out of range 1..28".                #
 #------------------------------------------------------------------------------#
 sub _clean_err
 {
@@ -5070,6 +5371,13 @@ sub _clean_err
   $m = '' unless defined $m;
   $m =~ s/ at \S+ line \d+(?:, <\S+> line \d+)?\.?//g;
   $m =~ s/[\s.]+\z//;
+  # Convert::ASN1: "decode error <position> <length>" when the structure ends
+  # before the data does (or the other way round)
+  $m = $1 < $2 ? 'the structure ends after ' . _num_grp($1) . ' of ' . _num_grp($2) . ' bytes: ' . _num_grp( $2 - $1 ) . ' more follow it'
+               : 'the structure is longer than the data (' . _num_grp($2) . ' bytes)'
+      if $m =~ /\Adecode error (\d+) (\d+)\z/;
+  # Time::Local, for a date such as the 30th of February
+  $m = 'a date of the certificate does not exist (' . lc($1) . " $2)" if $m =~ /\A(Day|Month|Hour|Minute|Second) '(\d+)' out of range/;
   return $m;
 }
 
@@ -5087,6 +5395,8 @@ sub decode_crl
   return qq{<div class="cert-error">CRL #$n: could not base64-decode the block.</div>\n}
       unless defined $der && length $der;
   my $crl = eval { Crypt::X509::CRL->new( crl => $der ) };
+  _x509_fix_names( $crl->{tbsCertList}{issuer}{rdnSequence} )
+      if $crl && !$crl->error && ref $crl->{tbsCertList} eq 'HASH' && ref $crl->{tbsCertList}{issuer} eq 'HASH';
   if ( !$crl || $crl->error )
   {
     my $e = _clean_err( $crl ? $crl->error : ( $@ || 'parse error' ) );
@@ -5110,8 +5420,33 @@ sub decode_crl
   my $out = qq{<div class="tool-section">\n}
           . qq{<h2 class="tool-section-title"><span class="cert-index">CRL #$n</span>}
           . qq{<span class="cn">} . esc($idn) . qq{</span></h2>\n<table class="kv">\n};
+  my $scope = _crl_scope($der) || {};
   $out .= row_text( 'Issuer', $idn ) if length $idn;
+  $out .= row_text( 'Version', 'v' . $scope->{version} ) if $scope->{version};
   $out .= row_text( 'CRL number', "$cnum" ) if defined $cnum && length "$cnum";
+  {
+    # what the list covers: the same reading the revocation check uses
+    my @sc;
+    push @sc, 'delta CRL' . ( defined $scope->{base} ? " to base CRL number $scope->{base}" : '' ) if $scope->{delta};
+    push @sc, 'CA certificates only'          if $scope->{only_ca};
+    push @sc, 'end-entity certificates only'  if $scope->{only_user};
+    push @sc, 'attribute certificates only'   if $scope->{only_attr};
+    push @sc, 'some revocation reasons only'  if $scope->{some_reasons};
+    push @sc, 'indirect CRL (entries of other issuers)' if $scope->{indirect};
+    $out .= row_text( 'Scope', @sc ? join( '; ', @sc ) : 'complete CRL of its issuer'
+                             . ( $scope->{idp} ? ' (with an Issuing Distribution Point)' : '' ) );
+    $out .= row( 'Critical extensions', '<span class="st-failed">&#9888; unknown to this tool: '
+               . esc( join( ', ', @{ $scope->{crit} } ) ) . ' &ndash; a verifier must not use this CRL</span>' )
+        if ref $scope->{crit} eq 'ARRAY' && @{ $scope->{crit} };
+    $out .= row_text( 'Authority key identifier', $scope->{aki} ) if defined $scope->{aki};
+    if ( defined $scope->{sig_oid} )
+    {
+      my $weak = { '1.2.840.113549.1.1.2' => 'MD2', '1.2.840.113549.1.1.4' => 'MD5', '1.2.840.113549.1.1.5' => 'SHA-1',
+                   '1.2.840.10045.4.1'    => 'SHA-1', '1.2.840.10040.4.3'  => 'SHA-1' }->{ $scope->{sig_oid} } // '';
+      $out .= row( 'Signature algorithm', esc( _alg_name( $scope->{sig_oid} ) )
+                 . ( length $weak ? qq{ <span class="st-failed">&#9888; $weak is broken for signatures: this CRL can be forged</span>} : '' ) );
+    }
+  }
   $out .= row_text( 'This update', defined $tu ? gmtime($tu) . ' GMT' : 'n/a' );
   $out .= row_text( 'Next update', defined $nu ? gmtime($nu) . ' GMT' : 'n/a' );
   if ( defined $nu )
@@ -5140,6 +5475,8 @@ sub decode_crl
             if defined $info->{revocationDate};
         push @extra, $info->{crlReason}
             if defined $info->{crlReason} && length $info->{crlReason};
+        push @extra, 'invalid since ' . gmtime( $info->{invalidityDate} ) . ' GMT'
+            if defined $info->{invalidityDate} && $info->{invalidityDate} =~ /\A\d+\z/;
       }
       my $line = esc("$hx ($ser)");
       $line .= ' &mdash; ' . join( ', ', map { esc($_) } @extra ) if @extra;
@@ -5155,6 +5492,7 @@ sub decode_crl
         qq{<a class="btn" href="?crlcsv=$csvfp">&#10515; Download CSV ($rn entries)</a>} );
   }
   $out .= "</table>\n</div>\n";
+  _pdf_obj_add($out);                                   # the same rows in the PDF report
   return $out;
 }
 
@@ -5224,16 +5562,24 @@ sub crl_csv_download
 {
   my $query = shift;
   my $fp = $query->param('crlcsv');
-  return 0 unless defined $fp && $fp =~ /^[0-9a-f]{64}$/;
+  return 0 unless defined $fp;
+  # Asked for and not there: say so (before, the start page came without a word).
+  my $gone = sub {
+    return _gone_page( $query, 'CRL list no longer available',
+                       shift // 'The copy of this CRL is no longer on the server. It is kept for a limited time after the CRL was decoded.',
+                       'Decode the CRL again to get the list of its entries.' );
+  };
+  return $gone->() unless $fp =~ /\A[0-9a-f]{64}\z/;
   my $spool = _spool_dir();
-  return 0 unless length $spool;
+  return $gone->() unless length $spool;
   my $f = "$spool/crl/$fp.der";
-  return 0 unless -f $f;
-  my $der = do { local $/; open my $rfh, '<', $f or return 0; binmode $rfh; <$rfh> };
-  return 0 unless defined $der && length $der;
-  return 0 unless eval { require Crypt::X509::CRL; 1 };
+  return $gone->() unless -f $f;
+  my $der = do { local $/; open my $rfh, '<', $f or return $gone->(); binmode $rfh; <$rfh> };
+  return $gone->() unless defined $der && length $der;
+  return $gone->('The list cannot be written: the Perl module Crypt::X509::CRL is not installed on this server.')
+      unless eval { require Crypt::X509::CRL; 1 };
   my $crl = eval { Crypt::X509::CRL->new( crl => $der ) };
-  return 0 unless $crl && !$crl->error;
+  return $gone->('The list cannot be written: the CRL could not be read a second time.') unless $crl && !$crl->error;
   require Math::BigInt; require POSIX;
   my $rl = eval { $crl->revocation_list } || {};
   my $csv = "serial_hex,serial_dec,revocation_date_utc,reason\n";
@@ -6972,6 +7318,15 @@ sub _cms_input_der
         unless defined $der && length $der;
     return ( $der, undef );
   }
+  # A mail body (S/MIME): the message is the base64 part of type pkcs7-mime or
+  # pkcs7-signature. Everything up to the empty line after that header is MIME.
+  if ( $raw =~ m{^Content-Type:\s*application/(?:x-)?pkcs7-(?:mime|signature)\b.*?\r?\n\r?\n([A-Za-z0-9+/=\s]+)}msi )
+  {
+    ( my $b64 = $1 ) =~ s/\s+//g;
+    my $der = eval { MIME::Base64::decode_base64($b64) };
+    return ( $der, undef ) if defined $der && length $der;
+    return ( undef, 'The S/MIME part could not be base64-decoded.' );
+  }
   return ( $raw, undef );   # raw bytes - treat as DER
 }
 
@@ -7353,6 +7708,22 @@ sub _cms_content_section
   $out .= row( 'Size',          _fmt_bytes( $sn->{size} ) );
   $out .= row( 'Charset',       esc( $sn->{charset} ) ) if $sn->{textual} && defined $sn->{charset};
   $out .= row( 'SHA-256',       qq{<span class="v-mono">} . esc($sha) . qq{</span>} );
+  # Each signer signs the hash of the content (its messageDigest attribute).
+  # Comparing the two needs no key and no trust, and shows a changed content.
+  {
+    my %dg = ( '1.3.14.3.2.26' => 'sha1', '2.16.840.1.101.3.4.2.4' => 'sha224', '2.16.840.1.101.3.4.2.1' => 'sha256',
+               '2.16.840.1.101.3.4.2.2' => 'sha384', '2.16.840.1.101.3.4.2.3' => 'sha512' );
+    my $i = 0;
+    for my $s ( @{ $r->{signers} || [] } )
+    {
+      $i++;
+      my $fn = defined $s->{md} ? Digest::SHA->can( $dg{ $s->{digest_oid} // '' } // '' ) : undef;
+      next unless $fn;
+      $out .= row( "Content and signer #$i", $fn->($bytes) eq $s->{md}
+          ? '<span class="st-success">the content has the hash this signer signed</span> <span class="rev-detail">(messageDigest; the signature itself is not checked here)</span>'
+          : '<span class="st-failed">&#9888; the content does NOT have the hash this signer signed</span> &ndash; it was changed after signing, or is not the signed content' );
+    }
+  }
   $out .= "</table>\n";
 
   if ( $sn->{kind} eq 'eml' )
@@ -7410,16 +7781,29 @@ sub _render_cms_summary
     }
     $out .= row( 'Encapsulated content', esc( $r->{econtent_type} ) )
         if defined $r->{econtent_type};
-    $out .= row( 'Content', $r->{attached}
-        ? qq{<span class="st-success">attached</span>}
-        : qq{<span class="rev-unknown">detached</span> &ndash; signature only} );
-    $out .= row( 'Signers', ( $r->{signers} ? scalar @{ $r->{signers} } : 0 ) );
+    my $ns = $r->{signers} ? scalar @{ $r->{signers} } : 0;
+    # no content and no signer: the form in which certificates travel (.p7b)
+    $out .= row( 'Content', $r->{attached} ? qq{<span class="st-success">attached</span>}
+                          : $ns            ? qq{<span class="rev-unknown">detached</span> &ndash; signature only}
+                          :                  'none &ndash; a certificate bundle: nothing is signed' );
+    $out .= row( 'Signers', $ns );
+    $out .= row_text( 'CRLs', "$r->{n_crls} carried in the message (not decoded here; the PEM / DER decoder reads a CRL)" ) if $r->{n_crls};
+    my @weak = grep { /^(?:SHA-1|MD5|MD2)\b/ } map { $_ // '' } @{ $r->{digests} || [] };
+    $out .= row( 'Note', '<span class="rev-unknown">&#9888; ' . esc( $weak[0] =~ s/ .*//r )
+               . ' is broken for signatures: a second content with the same hash can be made</span>' ) if @weak;
   }
-  elsif ( $r->{type} eq 'EnvelopedData' )
+  elsif ( $r->{type} eq 'EnvelopedData' || $r->{type} eq 'AuthEnvelopedData' )
   {
     $out .= row( 'Content encryption', esc( $r->{content_enc} ) )
         if defined $r->{content_enc};
     $out .= row( 'Recipients', ( $r->{recipients} ? scalar @{ $r->{recipients} } : 0 ) );
+    $out .= row( 'Note', '<span class="rev-unknown">&#9888; ' . esc( $1 ) . ' is a cipher of 64-bit blocks and is no longer allowed for new messages</span>' )
+        if ( $r->{content_enc} // '' ) =~ /^(DES-EDE3-CBC|des-ede3-cbc|RC2\S*|DES-CBC)/;
+  }
+  elsif ( $r->{type} eq 'DigestedData' || $r->{type} eq 'CompressedData' )
+  {
+    $out .= row( $r->{type} eq 'DigestedData' ? 'Digest algorithm' : 'Compression', esc( $r->{inner_alg} ) ) if defined $r->{inner_alg};
+    $out .= row( 'Encapsulated content', esc( $r->{econtent_type} ) ) if defined $r->{econtent_type};
   }
   $out .= "</table>\n</div>\n";
 
@@ -9101,6 +9485,89 @@ sub _html_plain
 }
 
 #------------------------------------------------------------------------------#
+# function name: _pdf_obj_add()                                                #
+#                                                                              #
+# Hand the box of an object that is no certificate ($html: DH, DSA or EC       #
+# parameters, a CRL, a saved OCSP response) to the PDF report: its headline    #
+# and the rows of its table go into @PDF_OBJ_ROWS, so the report says what the #
+# page says. A value of several hundred hex digits (a prime) is given by its   #
+# ends and its length, a row of more than 14 lines (the revoked serials of a   #
+# CRL) by its first 12, and the download button of the page is left out; the   #
+# report says where the rest is. Does nothing without PDF::API2.               #
+#------------------------------------------------------------------------------#
+sub _pdf_obj_add
+{
+  my ($html) = @_;
+  return unless $HAVE_PDF && defined $html;
+  my ($head) = $html =~ m{<h2 class="tool-section-title">(.*?)</h2>}s;
+  $head = defined $head ? _html_plain( $head =~ s{</span>\s*<span}{</span> - <span}r ) : 'Object';
+  my @rows;
+  for my $r ( _page_rows($html) )
+  {
+    next if $r->[0] eq 'Full list';                          # the CSV button of the CRL view
+    push @rows, [ $r->[0], _pdf_short_value( $r->[1] ) ];
+  }
+  push @PDF_OBJ_ROWS, { head => $head, rows => \@rows } if @rows;
+  return;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pdf_short_value()                                            #
+#                                                                              #
+# The text of a page row as the PDF report prints it: a run of more than 144   #
+# hex digits (a prime, a modulus) is given by its first 48 and last 16 digits  #
+# and its length, and a value of more than 14 lines by its first 12. The       #
+# report says that the rest is on the page.                                    #
+#------------------------------------------------------------------------------#
+sub _pdf_short_value
+{
+  my $t = shift // '';
+  $t =~ s{(?<![0-9A-Fa-f])([0-9A-Fa-f]{48})[0-9A-Fa-f]{81,}([0-9A-Fa-f]{16})(?![0-9A-Fa-f])}
+         {$1 . '...' . $2 . ' (' . length($&) . ' hex digits, in full on the page)'}ge;
+  my @l = split /\n/, $t;
+  $t = join( "\n", @l[ 0 .. 11 ], '... (' . ( @l - 12 ) . ' more lines on the page)' ) if @l > 14;
+  return $t;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pdf_container_rows()                                         #
+#                                                                              #
+# The rows of the summary table at the top of a PKCS#12 or keystore page       #
+# ($html, as decode_pfx() and decode_jks() return it), each [ label, text ]:   #
+# how the file is secured (password or MAC, encryption, key derivation, weak   #
+# points, friendly names) and what it holds. For the section "Container" of    #
+# the PDF report. An empty list when $html has no such table.                  #
+#------------------------------------------------------------------------------#
+sub _pdf_container_rows
+{
+  my ($html) = @_;
+  return () unless defined $html
+      && $html =~ m{<h2 class="tool-section-title">(?:PKCS\#12 / PFX|Java KeyStore)[^<]*</h2>\s*<table class="kv">(.*?)</table>}s;
+  return _page_rows($1);
+}
+
+#------------------------------------------------------------------------------#
+# function name: _gone_page()                                                  #
+#                                                                              #
+# The page for a download that was asked for and is not on the server (any     #
+# more): a report or a list of certificates whose token has run out, the list  #
+# of a CRL whose copy was removed. $title is the headline, $text says what is  #
+# gone and why, $hint what to do. Before, such a request showed the start page #
+# without a word. Prints the whole page and returns 1, so the download         #
+# routines can end with it.                                                    #
+#------------------------------------------------------------------------------#
+sub _gone_page
+{
+  my ( $query, $title, $text, $hint ) = @_;
+  page_head( $query, no_store => 1 );
+  print _result_header( $query, $title );
+  print qq{<div class="tool-section conv-section">\n<div class="conv-caution">} . esc($text) . qq{</div>\n}
+      . qq{<p class="rev-detail">} . esc($hint) . qq{</p>\n</div>\n};
+  page_foot( $query, new_query => 1 );
+  return 1;
+}
+
+#------------------------------------------------------------------------------#
 # function name: emit_pdf_report_button()                                      #
 #                                                                              #
 # Render the optional PDF report and print its "Export PDF" button. Shared by  #
@@ -9112,6 +9579,8 @@ sub _html_plain
 #   host   - online-check host, shown in the report header (decode page)       #
 #   source - one-line provenance note (e.g. "Source: PKCS#12 / PFX             #
 #            container.")                                                      #
+#   container, container_title - the summary rows of a PKCS#12 or keystore     #
+#            (_pdf_container_rows()) and the headline of their section         #
 #   detail - caption shown beside the button                                   #
 #------------------------------------------------------------------------------#
 sub emit_pdf_report_button
@@ -9137,6 +9606,9 @@ sub emit_pdf_report_button
             leaves       => [ @PDF_LEAVES ],
             revocation   => _pdf_revocation_rows( $query, $metas ),
             csrs         => [ @PDF_CSR_ROWS ],
+            objects      => [ @PDF_OBJ_ROWS ],
+            container    => ( $o{container} && @{ $o{container} } ? $o{container} : undef ),
+            container_title => $o{container_title},
             keys         => ( @PDF_KEY_ROWS   ? [ @PDF_KEY_ROWS ]   : undef ),
             match        => ( @PDF_MATCH_ROWS ? [ @PDF_MATCH_ROWS ] : undef ) } );
   };
@@ -9777,6 +10249,29 @@ sub _render_jwk_key
   $rows .= row( 'Thumbprint (RFC 7638)', defined $tp
       ? '<span class="v-mono">' . esc($tp) . '</span> <span class="rev-detail">(SHA-256)</span>'
       : '<span class="rev-detail">n/a for this key type</span>' );
+  # The same key as a certificate, a PEM key or a request would carry it: the
+  # NIST status, the pin to compare with them, and the warnings of the key views.
+  {
+    my $spki = eval { _jwk_spki($k) };
+    my $ki   = defined $spki ? _spki_info($spki) : undef;
+    if ( $ki && !$ki->{err} )
+    {
+      require Digest::SHA;
+      $rows .= _nist_row( $ki->{type} =~ /^RSA/ ? ( 'rsa', $ki->{bits} ) : $ki->{type} eq 'EC' ? ( 'ec', $ki->{bits}, $ki->{curve} ) : ( $ki->{type} ) );
+      $rows .= row_copy( 'SPKI pin (pin-sha256)', MIME::Base64::encode_base64( Digest::SHA::sha256($spki), '' ) );
+      my @w = _pubkey_warnings($ki);
+      $rows .= row( 'Security warnings', _warn_lines(@w) ) if @w;
+    }
+    elsif ( $kty eq 'oct' && defined $k->{k} )
+    {
+      my $n = 8 * length( _b64url_decode( $k->{k} ) // '' );
+      my ($need) = ( $k->{alg} // '' ) =~ /^HS(256|384|512)$/;
+      my @w = ( $need && $n < $need ) ? ("the secret has $n bits, $k->{alg} needs at least $need (RFC 7518, section 3.2)")
+            : $n < 128                 ? ("the secret has $n bits - below 128 bits it can be searched")
+            :                            ();
+      $rows .= row( 'Security warnings', _warn_lines(@w) ) if @w;
+    }
+  }
 
   my %priv = ( RSA => [qw/d p q dp dq qi/], EC => ['d'], OKP => ['d'], AKP => ['priv'], oct => ['k'] );
   my $has_priv = 0;
@@ -10365,7 +10860,8 @@ sub _jwt_claim_value
 sub _jwt_evaluate
 {
   my ( $tk, $keys, $secret, $now ) = @_;
-  my %e = ( tk => $tk, issues => [] );
+  $now = time unless defined $now;
+  my %e = ( tk => $tk, issues => [], now => $now );          # the page shows the times against the same clock
   my $hdr = _jwt_json( $tk->{prot} );
   if ( ref $tk->{unprot} eq 'HASH' ) { $hdr = { %{ ref $hdr eq 'HASH' ? $hdr : {} }, %{ $tk->{unprot} } }; }
   return { %e, err => 'The header is not valid base64url JSON.' } unless ref $hdr eq 'HASH';
@@ -10396,8 +10892,11 @@ sub _jwt_evaluate
             'RFC 7519 defines exp, nbf and iat as JSON numbers of seconds since 1970-01-01 UTC. A value that is not such a number is ignored or rejected by verifiers, so the token may be refused, or accepted without the limit it was meant to carry.',
             [ map { "$_: " . _jwt_claim_value( $c->{$_} ) } @badt ], 'Issue the claim as a JSON number of seconds, for example "exp": 1798588800.',
             [ [ 'RFC 7519, JSON Web Token', 'https://www.rfc-editor.org/rfc/rfc7519' ] ] ) if @badt;
-    if ( defined $exp && $exp + $JWT_SKEW < $now ) { $e{time} = 'expired'; $e{time_txt} = 'expired ' . _jwt_span( $now - $exp ) . ' ago'; }
+    # RFC 7519 4.1.4: exp is the time "on or after which" the token must not be accepted
+    if ( defined $exp && $exp + $JWT_SKEW <= $now ) { $e{time} = 'expired'; $e{time_txt} = 'expired ' . _jwt_span( $now - $exp ) . ' ago'; }
     elsif ( defined $nbf && $nbf - $JWT_SKEW > $now ) { $e{time} = 'notyet'; $e{time_txt} = 'not valid for another ' . _jwt_span( $nbf - $now ); }
+    elsif ( defined $exp && $exp <= $now )                   # passed, but within the allowance: say so
+    { $e{time} = 'valid'; $e{time_txt} = 'expired ' . _jwt_span( $now - $exp ) . " ago, within the $JWT_SKEW s allowed for clock skew"; }
     elsif ( defined $exp ) { $e{time} = 'valid'; $e{time_txt} = 'expires in ' . _jwt_span( $exp - $now ); }
     else { $e{time} = 'noexp'; $e{time_txt} = ( grep { $_ eq 'exp' } @badt ) ? 'exp unreadable' : 'no expiry'; }
     my $start = defined $iat ? $iat : $nbf;
@@ -10417,6 +10916,8 @@ sub _jwt_evaluate
             [ 'exp ' . _jwt_date($exp) ], 'Request a new token.', [] ) if $e{time} eq 'expired';
     $iss->( 'warn', 'Token not yet valid', 'The nbf time lies in the future; verifiers reject the token until then.',
             [ 'nbf ' . _jwt_date($nbf) ], 'Check the clocks of the issuer and the verifier.', [] ) if $e{time} eq 'notyet';
+    $iss->( 'warn', 'Issued in the future (iat)', 'The iat time lies more than ' . $JWT_SKEW . ' s ahead of the clock of this server. The clock of the issuer is wrong, or the claim was set by hand; some verifiers reject such a token.',
+            [ 'iat ' . _jwt_date($iat) ], 'Check the clocks of the issuer and of this server.', [] ) if defined $iat && $iat - $JWT_SKEW > $now;
   }
 
   # header warnings
@@ -10455,6 +10956,17 @@ sub _jwt_evaluate
             [ "alg: $alg" ], 'Reject alg "none" at every verifier and sign tokens with an asymmetric algorithm (ES256, EdDSA, RS256).', $bcp );
     $iss->( 'weak', 'Non-standard spelling of "none"', 'The algorithm name is case-sensitive and only "none" is registered. Other spellings are a known way to slip an unsigned token past a verifier that blocks the exact string "none" but compares without regard to case elsewhere.',
             [ "alg: $alg" ], 'Have the verifier accept only the algorithms it expects (an allow-list), never a block-list.', $bcp ) if $none_variant;
+  }
+  elsif ( exists $hdr->{b64} && !$hdr->{b64} )
+  {
+    # RFC 7797: the signature covers the payload as it is, which may be kept
+    # outside the token. The signing input built here is the base64url form
+    # only, so the result would be a wrong "FAILED".
+    $e{verify} = 'unchecked';
+    $e{verify_txt} = 'not checked (&quot;b64&quot;: false &ndash; the payload is signed as it is and may be detached, RFC 7797)';
+    $iss->( 'warn', 'Signature not checked', 'The header says "b64": false (RFC 7797): the signature covers the payload as it is, not its base64url form, and the payload may be kept outside the token. This tool verifies the base64url form only.',
+            [ 'b64: false' ], 'Verify such a token with the software of its issuer.',
+            [ [ 'RFC 7797, JWS Unencoded Payload Option', 'https://www.rfc-editor.org/rfc/rfc7797' ] ] );
   }
   elsif ( $a->[0] eq 'HMAC' )
   {
@@ -10604,7 +11116,8 @@ sub _jwt_render
   push @dims, 'Signature ' . ( $vt eq 'valid' ? $tier->( 'tier-good', 'valid' ) . ( $e->{key} && defined $e->{key}{kid} ? ' (key ' . esc( _jwt_scalar( $e->{key}{kid} ) ) . ')' : '' )
                              : $vt eq 'failed' ? $tier->( 'tier-weak', 'does not verify' )
                              : $vt eq 'none'   ? $tier->( 'tier-weak', 'none' )
-                             : '<span class="muted">not checked</span>' . ( $a && $a->[0] eq 'HMAC' ? " ($alg needs the shared secret)" : '' ) );
+                             : '<span class="muted">not checked</span>'
+                               . ( ( $e->{verify_txt} // '' ) =~ /b64/ ? ' (unencoded payload, RFC 7797)' : $a && $a->[0] eq 'HMAC' ? " ($alg needs the shared secret)" : '' ) );
   my $arate = !$a ? $tier->( 'tier-none', 'unrated' ) : $a->[0] eq 'none' ? $tier->( 'tier-weak', 'weak' ) : $tier->( 'tier-good', 'good' );
   push @dims, "Algorithm $arate (" . esc( $alg || '?' ) . ')';
   if ( defined $e->{time} )
@@ -10640,7 +11153,7 @@ sub _jwt_render
   # claims
   if ($c)
   {
-    my $now = time;
+    my $now = $e->{now} // time;
     $h .= qq{<h3 class="result-subhead">Claims (} . scalar( keys %$c ) . qq{)</h3>\n}
         . qq{<table class="list"><thead><tr><th>Claim</th><th>Value</th><th>Meaning</th></tr></thead><tbody>\n};
     my @order = ( ( grep { exists $c->{$_} } qw(iss sub aud exp nbf iat jti) ), sort grep { !/^(?:iss|sub|aud|exp|nbf|iat|jti)$/ } keys %$c );
@@ -10654,9 +11167,16 @@ sub _jwt_render
       if ( defined $tv )
       {
         my $d = $tv - $now;
-        $mean .= $k eq 'exp' ? ' &ndash; ' . ( $d + $JWT_SKEW < 0 ? '<span class="st-failed">expired ' . esc( _jwt_span($d) ) . ' ago</span>' : '<span class="st-success">in ' . esc( _jwt_span($d) ) . '</span>' )
-               : $k eq 'nbf' ? ' &ndash; ' . ( $d - $JWT_SKEW > 0 ? '<span class="st-failed">in ' . esc( _jwt_span($d) ) . '</span>' : '<span class="st-success">reached</span>' )
-               : ' &ndash; ' . esc( $d > 0 ? 'in ' . _jwt_span($d) : _jwt_span($d) . ' ago' );
+        # inside the allowance for clock skew the row says what is the case and that it is tolerated
+        my $tol = " (within the $JWT_SKEW s allowed for clock skew)";
+        $mean .= $k eq 'exp' ? ' &ndash; ' . ( $d + $JWT_SKEW < 0 ? '<span class="st-failed">expired ' . esc( _jwt_span($d) ) . ' ago</span>'
+                                             : $d < 0         ? '<span class="rev-unknown">expired ' . esc( _jwt_span($d) . " ago$tol" ) . '</span>'
+                                             :                  '<span class="st-success">in ' . esc( _jwt_span($d) ) . '</span>' )
+               : $k eq 'nbf' ? ' &ndash; ' . ( $d - $JWT_SKEW > 0 ? '<span class="st-failed">in ' . esc( _jwt_span($d) ) . '</span>'
+                                             : $d > 0         ? '<span class="rev-unknown">in ' . esc( _jwt_span($d) . $tol ) . '</span>'
+                                             :                  '<span class="st-success">reached</span>' )
+               : ' &ndash; ' . ( $d - $JWT_SKEW > 0 ? '<span class="rev-unknown">in ' . esc( _jwt_span($d) ) . ' &ndash; issued in the future</span>'
+                                                    : esc( $d > 0 ? 'in ' . _jwt_span($d) : _jwt_span($d) . ' ago' ) );
       }
       $h .= '<tr><td><code>' . esc($k) . '</code></td><td><span class="v-mono">' . esc($val) . "</span></td><td>$mean</td></tr>\n";
     }
@@ -11869,9 +12389,11 @@ sub _pgp_key_detail
 # the thresholds of the SSH key rating; DSA and ElGamal are weak below 2048    #
 # bits and legacy above (RFC 9580 deprecates both for new keys); a 256-bit     #
 # curve is good to the end of 2027 and legacy after that, as in the SSH tools  #
-# (_curve256_tier), a longer one good; v3 keys are weak. The note names the    #
-# NIST dates (_nist_key_status). The quantum-safe algorithms of RFC 9980 are   #
-# good. $year is for the tests.                                                #
+# (_curve256_tier), a longer one good; v3 keys are weak. RSA from 3072 bits    #
+# and the longer NIST curves are good as long as NIST accepts them for new     #
+# signatures and legacy from 2033 on, again as in the SSH tools; the note      #
+# names the NIST dates of the year (_nist_key_status). The quantum-safe        #
+# algorithms of RFC 9980 are good. The clock decides, $year is for the tests.  #
 #------------------------------------------------------------------------------#
 sub _pgp_key_rating
 {
@@ -11881,10 +12403,12 @@ sub _pgp_key_rating
   return ( 'weak', 0, 'v3 keys are obsolete (MD5 fingerprint)' ) if ( $k->{ver} // 4 ) < 4;
   if ( $a == 1 || $a == 2 || $a == 3 )
   {
-    my $n = ( _nist_key_status( 'rsa', $b ) )[1] // '';
-    return ( 'good', 256, $n ) if $b >= 15360;
-    return ( 'good', 192, $n ) if $b >= 7680;
-    return ( 'good', 128, "meets the 128-bit target; $n" ) if $b >= 3072;
+    my ( $st, $n ) = _nist_key_status( 'rsa', $b, undef, $year );
+    $n //= '';
+    my $good = ( $st // '' ) eq 'disallowed' ? 'legacy' : 'good';
+    return ( $good, 256, $n ) if $b >= 15360;
+    return ( $good, 192, $n ) if $b >= 7680;
+    return ( $good, 128, "meets the 128-bit target; $n" ) if $b >= 3072;
     return ( 'legacy', 112, "below 128-bit; plan to replace; $n" ) if $b >= 2048;
     return ( 'weak', $b >= 1024 ? 80 : 0, 'RSA below 2048 bits' );
   }
@@ -11908,10 +12432,14 @@ sub _pgp_key_rating
     return ( 'none', 0, 'unknown curve' ) unless $k->{cx};
     my %sec = ( 384 => 192, 448 => 224, 512 => 256, 521 => 256 );
     my $c = $k->{cx};
-    my $n = ( _nist_key_status( $c =~ /^(?:ed|x)(?:25519|448)$/ ? ($c) : ( 'ec', $b, $k->{curve} ) ) )[1] // '';
-    return ( 'good', $sec{$b} // 0, $n );
+    my ( $st, $n ) = _nist_key_status( $c =~ /^(?:ed|x)(?:25519|448)$/ ? ( $c, undef, undef, $year ) : ( 'ec', $b, $k->{curve}, $year ) );
+    return ( ( $st // '' ) eq 'disallowed' ? 'legacy' : 'good', $sec{$b} // 0, $n // '' );
   }
-  return ( 'good', 224, ( _nist_key_status( $a == 28 ? 'ed448' : 'x448' ) )[1] // '' ) if $a == 26 || $a == 28;
+  if ( $a == 26 || $a == 28 )
+  {
+    my ( $st, $n ) = _nist_key_status( ( $a == 28 ? 'ed448' : 'x448' ), undef, undef, $year );
+    return ( ( $st // '' ) eq 'disallowed' ? 'legacy' : 'good', 224, $n // '' );
+  }
   if ( my $q = $PGP_PQ{$a} )                               # NIST category 1, 3, 5: as hard to break as AES-128, -192, -256
   {
     my $cat = _pq_alg( $q->{pq} )->{cat};
@@ -12275,6 +12803,10 @@ sub _pgp_issues
   my $nist = [ 'NIST SP 800-57 Part 1 Rev. 5', 'https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-57pt1r5.pdf' ];
   my @keys = ( [ 'primary key', $P ], map { [ 'subkey', $_ ] } grep { !$_->{err} && !$_->{revoked} } @{ $key->{subs} } );
   my ( @weak, @legacy, @v3, @c256 );
+  # what a note names as the key to move to (_classic_ok)
+  my $classic = _classic_ok();
+  my $new     = $classic ? 'NIST P-384 with a P-384 encryption subkey, or RSA 3072-bit or more' : 'the quantum-safe algorithms of RFC 9980';
+  my $use     = ( $classic ? 'Use NIST P-384 (or RSA 3072-bit and more)' : 'Use the quantum-safe algorithms of RFC 9980' ) . ' when the key is next replaced.';
   for my $e (@keys)
   {
     my ( $role, $k ) = @$e;
@@ -12291,7 +12823,7 @@ sub _pgp_issues
     push @out, { sev => 'weak', title => 'Obsolete v3 key',
       desc => 'Version 3 keys date from PGP 2: their fingerprint is an MD5 hash and their key ID can be forged. RFC 9580 forbids creating them.',
       affected => [ map { ucfirst( $_->[0] ) . ' ' . _pgp_hex( $_->[1]{keyid} ) } @v3 ],
-      sol => 'Create a new key (NIST P-384 with a P-384 encryption subkey, or RSA 3072-bit or more) and move to it.',
+      sol => "Create a new key ($new) and move to it.",
       refs => [$rfc] };
   }
   if (@weak)
@@ -12305,7 +12837,7 @@ sub _pgp_issues
     $desc .= ' RFC 9580 deprecates DSA: such keys must not be generated or used to sign or verify.' if $dsa;
     push @out, { sev => 'weak', title => $title, desc => $desc,
       affected => [ map { $_->[2] } @weak ],
-      sol => 'Create a new key (NIST P-384 with a P-384 encryption subkey, or RSA 3072-bit or more), move to it, and publish a revocation for this key once your correspondents have switched.',
+      sol => "Create a new key ($new), move to it, and publish a revocation for this key once your correspondents have switched.",
       refs => [ $rfc, $nist ] };
   }
   my @ss = _pgp_self_sigs($key);
@@ -12361,7 +12893,9 @@ sub _pgp_issues
   {
     my $one   = @legacy == 1 ? $legacy[0] : undef;
     my $elg   = grep { ( $_->[1]{algo} // 0 ) == 16 || ( $_->[1]{algo} // 0 ) == 20 } @legacy;
-    my $ec    = grep { ( $_->[1]{algo} // 0 ) =~ /^(?:18|19|22|25|27)$/ } @legacy;
+    my $ec    = grep { _pgp_curve256( $_->[1] ) } @legacy;
+    # legacy by the date alone: RSA from 3072 bits and the longer curves, once NIST disallows them
+    my $late  = grep { my $a = $_->[1]{algo} // 0; ( $_->[3] // 0 ) >= 128 && $a != 16 && $a != 17 && $a != 20 && !_pgp_curve256( $_->[1] ) } @legacy;
     my $title = $one
       ? 'Legacy ' . ( ( $one->[1]{algo} // 0 ) == 16 ? 'ElGamal' : _pgp_alg_short( $one->[1] ) ) . ' ' . ( ( $one->[1]{usage} // '' ) =~ /Encrypt/ && $one->[0] eq 'subkey' ? 'encryption subkey' : $one->[0] )
       : 'Legacy key algorithms or sizes';
@@ -12369,14 +12903,16 @@ sub _pgp_issues
       desc => join( ' ',
               ( ( grep { ( $_->[3] // 0 ) < 128 } @legacy ) ? 'Keys of this size still give about 112-bit security but are below the 128-bit target.' : () ),
               ( $ec ? $ec_text : () ),
+              ( $late ? 'NIST disallows RSA and the elliptic curves for new signatures and key agreement from 2033 on (timeline of 2026-12-30).'
+                      . ( $ec ? '' : ' Existing signatures may still be verified.' ) : () ),
               ( $elg ? 'RFC 9580 deprecates ElGamal: such keys must not be generated or encrypted to.' : () ),
               ( ( grep { ( $_->[1]{algo} // 0 ) == 17 } @legacy ) ? 'RFC 9580 deprecates DSA: such keys must not be generated or used to sign or verify.' : () ) ),
       affected => [ map { $_->[2] } @legacy ],
-      sol => 'Use NIST P-384 (or RSA 3072-bit and more) when the key is next replaced.',
-      refs => [ ( $ec ? $NIST_TIMELINE_REF : () ), $rfc ] };
+      sol => $use,
+      refs => [ ( $ec || $late ? $NIST_TIMELINE_REF : () ), $rfc ] };
   }
   push @out, { sev => 'warn', title => '256-bit elliptic curves', desc => $ec_text, affected => \@c256,
-    sol => 'Use NIST P-384 (or RSA 3072-bit and more) when the key is next replaced.',
+    sol => $use,
     refs => [ $NIST_TIMELINE_REF, $rfc ] } if @c256;
   my @miss;
   push @miss, 'expiry'    unless $key->{expires} || $key->{revoked};
@@ -13183,7 +13719,8 @@ sub _pgp_sig_evaluate
     {
       $v{weak_key} = 1;
       $iss->( 'weak', 'Weak signing key', 'The signing key gives less than 112-bit security (' . _pgp_alg_short($sg) . '), so forging a signature is within reach of a well-funded attacker. RFC 9580 (section 12.4) says not to verify with RSA keys below 2048 bits.',
-              [ _pgp_alg_short($sg) ], 'Ask the signer to move to a current key (NIST P-384, or RSA 3072-bit and larger).', $rfc );
+              [ _pgp_alg_short($sg) ], 'Ask the signer to move to a current key ('
+              . ( _classic_ok() ? 'NIST P-384, or RSA 3072-bit and larger' : 'the quantum-safe algorithms of RFC 9980' ) . ').', $rfc );
     }
   }
   my $ht = _pgp_hash_rating( $s->{hash} // 0 );
@@ -13594,7 +14131,8 @@ sub pgp_report_pdf
     my $fpl = $P->{ver} >= 5 ? 'SHA-256' : $P->{ver} == 4 ? 'SHA-1' : 'MD5';
     $sub->('Primary key');
     $kv->( [
-      [ 'Key version', 'v' . $P->{ver} ],
+      [ 'Format', ( ( $key->{stream} // '' ) eq 'binary input' ? 'Binary OpenPGP public key' : 'ASCII-armoured OpenPGP public key' ) . ' (transferable public key, RFC 9580)' ],
+      [ 'Key version', 'v' . $P->{ver} . ( $P->{ver} == 5 ? ' (LibrePGP)' : $P->{ver} < 4 ? ' (obsolete)' : '' ) ],
       [ 'Algorithm / size', _pgp_alg_long($P) . ( $P->{qbits} ? " (q: $P->{qbits}-bit)" : '' ) ],
       [ 'Rating', $pt . ( $pbits ? " - ~$pbits-bit security" : '' ) . ( length $pnote ? " ($pnote)" : '' ), 0, $tcol{$pt} ],
       [ "Fingerprint ($fpl)", _pgp_fp_text( $P->{fp} ), 1 ],
@@ -13708,8 +14246,10 @@ sub cert_fields
   # L3: dates read from the DER (correct RFC 5280 UTCTime pivot / GeneralizedTime
   # scaling); fall back to the library value per field if the DER parse fails.
   my ( $nb, $na ) = _der_validity($der);
+  $F{date_form} = ( defined $nb && defined $na ) ? 1 : 0;     # both in the form RFC 5280 requires
   $nb = $decoded->not_before unless defined $nb;
   $na = $decoded->not_after  unless defined $na;
+  for ( $nb, $na ) { $_ = int $_ if defined && /\A-?\d+\.\d+\z/; }
   $F{not_before} = $nb;
   $F{not_after}  = $na;
   {
@@ -13750,8 +14290,11 @@ sub cert_fields
   $F{ec_curve}    = $cname;
   $F{ec_bits}     = $cbits;
   $F{spki_bits}   = $decoded->pubkey_size;
-  $F{key_size}    = _key_size_text( \%F, $der )
-      // ( defined $F{spki_bits} ? "$F{spki_bits} (SPKI bit string)" : undef );
+  $F{key_size}    = _key_size_text( \%F, $der ) // do {
+      my $ki = _spki_info( eval { _spki_from_cert_der($der) } );
+      $ki && $ki->{bits} ? "$ki->{bits} bits ($ki->{type})"
+          : defined $F{spki_bits} ? "$F{spki_bits} bits (length of the key bit string; the key type is not known to this tool)" : undef;
+  };
   my ( $ns, undef, $nist ) = _nist_key_status( _nist_cert_args( \%F, $der ) );
   $nist .= '; browsers still accept such a key in a server certificate' if defined $nist && $ns eq 'deprecated' && !$F{is_ca};
   $F{nist_status} = $nist;
@@ -14018,6 +14561,28 @@ our %EXT_NAME = (
 );
 
 #------------------------------------------------------------------------------#
+# function name: _der_uris()                                                   #
+#                                                                              #
+# Every uniformResourceIdentifier ([6] of a GeneralName) inside the DER value  #
+# $d, at whatever depth, as a list of display strings: the addresses of a      #
+# Freshest CRL extension, whose structure is the one of the CRL distribution   #
+# points. At most 8 levels deep and 32 addresses.                              #
+#------------------------------------------------------------------------------#
+sub _der_uris
+{
+  my ( $d, $depth ) = @_;
+  $depth ||= 0;
+  my @u;
+  for my $i ( _der_items($d) )
+  {
+    if    ( $i->{t} == 0x86 )                     { push @u, _name_text( 0x16, $i->{c} ); }
+    elsif ( ( $i->{t} & 0x20 ) && $depth < 8 )    { push @u, _der_uris( $i->{c}, $depth + 1 ); }
+    last if @u >= 32;
+  }
+  return @u;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _ext_rows()                                                   #
 #                                                                              #
 # The extensions of a certificate for the structure view, in the order they    #
@@ -14065,7 +14630,9 @@ sub _ext_rows
     '1.3.6.1.5.5.7.1.24' => sub { _must_staple($der) ? 'status_request (OCSP must-staple)' : undef },
     '1.3.6.1.4.1.11129.2.4.2' => sub { my $n = () = _sct_timestamps($der); $n ? "$n timestamp" . ( $n == 1 ? '' : 's' ) : undef },
     '1.3.6.1.5.5.7.48.1.5'    => sub { 'present' },
-    '1.3.6.1.4.1.11129.2.4.3' => sub { 'present' },
+    '1.3.6.1.4.1.11129.2.4.3' => sub { 'present: a precertificate for the CT logs, which no client may accept as a certificate' },
+    '2.5.29.18' => sub { $list->( [ _general_names_display( $_[0] ) ] ) },
+    '2.5.29.46' => sub { $list->( [ _der_uris( $_[0] ) ] ) },
   );
   my @out;
   for my $e ( _ext_list($der) )
@@ -14374,7 +14941,13 @@ sub _cert_struct_lints
         if ord( substr $bytes, 0, 1 ) & 0x80;
     push @w, 'certificate serial number is zero (RFC 5280 requires a positive integer)'
         if $bytes =~ /^\x00+$/;
+    # DER: the shortest form only. "00 00 01" and "FF FF" are longer than needed.
+    my ( $b0, $b1 ) = unpack 'CC', $bytes;
+    push @w, 'certificate serial number is not in its shortest form (not DER; OpenSSL refuses the certificate)'
+        if $sl > 1 && ( ( $b0 == 0x00 && !( $b1 & 0x80 ) ) || ( $b0 == 0xFF && ( $b1 & 0x80 ) ) );
   }
+  push @w, 'certificate serial number is empty (not DER; OpenSSL refuses the certificate)'
+      if $st == 0x02 && !$sl;
   my $subj = $decoded ? eval { $decoded->Subject } : undef;
   unless ( $subj && @$subj )
   {
@@ -14383,7 +14956,149 @@ sub _cert_struct_lints
            . ( $san_crit ? '' : ' with no critical SubjectAltName (RFC 5280 requires'
                               . ' the SAN to be critical when the subject is empty)' );
   }
+  # names: a control or direction character in the subject, the issuer or an
+  # alternative name. _name_visible() counts what it made visible.
+  {
+    local $NAME_CTRL_SEEN = 0;
+    my ( $iss, $sub ) = _tbs_names($der);
+    _dn_string($_) for grep { defined && length } $iss, $sub;
+    my @san = _san_display($der);
+    push @w, 'a name of this certificate (subject, issuer or alternative name) holds control or direction characters, '
+           . 'shown here as \\xNN or \\u{NNNN}; other software may cut the name at such a character or show it differently'
+        if $NAME_CTRL_SEEN;
+  }
+  push @w, _cert_ext_lints($der);
   return @w;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _cert_ext_lints()                                             #
+#                                                                              #
+# Checks of the extensions and the key that RFC 5280 states and that path      #
+# validation of OpenSSL enforces in part: a KeyUsage without any bit,          #
+# keyCertSign or a path length in a certificate that is no CA, a negative path #
+# length, an extension of the four the tool relies on (basicConstraints,       #
+# keyUsage, authorityKeyIdentifier, certificatePolicies) that is not the       #
+# structure the RFC defines, an RSA exponent of 3, a key type the tool does    #
+# not know. Returns a (possibly empty) list of messages for the security       #
+# warnings. What makes a key unusable is in _cert_fatal_lints().               #
+#------------------------------------------------------------------------------#
+sub _cert_ext_lints
+{
+  my $der = shift;
+  my @w;
+  my ( $is_ca, $ku_sign ) = ( 0, 0 );
+  # basicConstraints ::= SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER OPTIONAL }
+  if ( my ( undef, $bc ) = _ext_by_oid( $der, '0603551D13' ) )
+  {
+    my ($s) = _der_items($bc);
+    if ( !$s || $s->{t} != 0x30 || $s->{tot} != length $bc )
+    {
+      push @w, 'the basicConstraints extension is not the structure RFC 5280 defines; it was not evaluated';
+    }
+    else
+    {
+      my @i = _der_items( $s->{c} );
+      $is_ca = 1 if @i && $i[0]{t} == 0x01 && $i[0]{c} ne "\x00";
+      my ($pl) = grep { $_->{t} == 0x02 } @i;
+      if ($pl)
+      {
+        push @w, 'path length constraint is negative (RFC 5280: zero or more; OpenSSL refuses the certificate)'
+            if $pl->{l} && ( ord( $pl->{c} ) & 0x80 );
+        push @w, 'path length constraint in a certificate that is not a CA (RFC 5280 4.2.1.9: only with cA TRUE)'
+            unless $is_ca;
+      }
+    }
+  }
+  # keyUsage ::= BIT STRING
+  if ( my ( undef, $ku ) = _ext_by_oid( $der, '0603551D0F' ) )
+  {
+    my ($b) = _der_items($ku);
+    if ( !$b || $b->{t} != 0x03 || $b->{tot} != length $ku )
+    {
+      push @w, 'the keyUsage extension is not the structure RFC 5280 defines; it was not evaluated';
+    }
+    else
+    {
+      my $bits = $b->{l} > 1 ? substr( $b->{c}, 1 ) : '';
+      push @w, 'keyUsage extension without any usage (RFC 5280 4.2.1.3: at least one bit; OpenSSL refuses the certificate)'
+          unless $bits =~ /[^\x00]/;
+      $ku_sign = 1 if length $bits && ( ord($bits) & 0x04 );                # keyCertSign
+    }
+  }
+  push @w, 'keyCertSign is set, but the certificate is not a CA (RFC 5280 4.2.1.9; OpenSSL refuses it as an issuer)'
+      if $ku_sign && !$is_ca;
+  for my $e ( [ '0603551D23', 'authorityKeyIdentifier' ], [ '0603551D20', 'certificatePolicies' ] )
+  {
+    my ( undef, $v ) = _ext_by_oid( $der, $e->[0] ) or next;
+    my ($s) = _der_items($v);
+    push @w, "the $e->[1] extension is not the structure RFC 5280 defines; it was not evaluated"
+        unless $s && $s->{t} == 0x30 && $s->{tot} == length $v;
+  }
+  # the key
+  my $k = _spki_info( eval { _spki_from_cert_der($der) } );
+  if ($k)
+  {
+    push @w, "public key algorithm $k->{oid} is not known to this tool: the key was not checked"
+        if ( $k->{type} // 'unknown' ) eq 'unknown';
+    push @w, 'RSA public exponent is 3: signatures and encryption with it depend on faultless padding; current rules ask for 65537'
+        if ( $k->{type} // '' ) =~ /^RSA/ && ( $k->{e} // '' ) eq '3';
+  }
+  return @w;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _cert_fatal_lints()                                           #
+#                                                                              #
+# What makes the public key of a certificate unusable, whatever else is right: #
+# an RSA exponent of 1 or an even one, an RSA modulus that is even or          #
+# negative, an EC point that is not on its curve (checked with CryptX for the  #
+# curves it knows by name). Returns a (possibly empty) list of messages;       #
+# decode_one() shows them as security warnings and the overall assessment      #
+# reads NOT VALID.                                                             #
+#------------------------------------------------------------------------------#
+sub _cert_fatal_lints
+{
+  my $der  = shift;
+  my $spki = eval { _spki_from_cert_der($der) };
+  my $k    = _spki_info($spki) or return ();
+  my @w;
+  if ( ( $k->{type} // '' ) =~ /^RSA/ && defined $k->{n} && defined $k->{e} )
+  {
+    my ($seq) = _der_items( $k->{subject_key} );
+    my @i = $seq ? _der_items( $seq->{c} ) : ();
+    push @w, 'RSA public exponent is 1: anything "signed" with this key verifies, nothing is protected'
+        if $k->{e} eq '1';
+    push @w, 'RSA public exponent is even: no such RSA key exists'
+        if $k->{e} ne '0' && hex( substr( $k->{e}, -1 ) ) % 2 == 0;
+    push @w, 'RSA modulus is even: it is no product of two large primes'
+        if hex( substr( $k->{n}, -1 ) ) % 2 == 0;
+    push @w, 'RSA modulus is negative (its first bit is set, not DER): OpenSSL cannot load this key'
+        if @i && $i[0]{l} && ( ord( $i[0]{c} ) & 0x80 );
+  }
+  elsif ( _ec_point_off_curve($k) )
+  {
+    push @w, 'EC public key is not a point on its curve: no software can use this key';
+  }
+  return @w;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ec_point_off_curve()                                         #
+#                                                                              #
+# Is the public point of the EC key $k (_spki_info) not on its curve? Answered #
+# with CryptX, which refuses such a key on import, for the curves it is sure   #
+# to know: P-256, P-384, P-521, secp256k1 and the three brainpool curves of    #
+# TLS. 0 for every other curve, for a point in compressed form and without     #
+# CryptX: then nothing is known against the key.                               #
+#------------------------------------------------------------------------------#
+sub _ec_point_off_curve
+{
+  my $k = shift;
+  return 0 unless $HAVE_PK && ref $k eq 'HASH' && ( $k->{type} // '' ) eq 'EC' && defined $k->{x} && defined $k->{spki}
+               && ( $k->{curve_oid} // '' ) =~ /^(?:1\.2\.840\.10045\.3\.1\.7|1\.3\.132\.0\.(?:34|35|10)|1\.3\.36\.3\.3\.2\.8\.1\.1\.(?:7|11|13))$/;
+  my $spki = $k->{spki};
+  return eval { Crypt::PK::ECC->new( \$spki ); 1 } ? 0 : 1;
 }
 
 #------------------------------------------------------------------------------#
@@ -14428,18 +15143,21 @@ sub decode_one
 
   if ( $b64 eq '' )
   {
+    $REQ_REFUSED_CERTS++;
     return qq{<div class="cert-error">Certificate #$n: empty PEM block.</div>\n};
   }
 
   my $der = MIME::Base64::decode($b64);
   if ( !defined $der || length($der) == 0 )
   {
+    $REQ_REFUSED_CERTS++;
     return qq{<div class="cert-error">Certificate #$n: could not base64-decode the PEM block.</div>\n};
   }
 
   my $decoded = Crypt::X509->new( cert => $der );
   if ( $decoded->error )
   {
+    $REQ_REFUSED_CERTS++;
     return qq{<div class="cert-error">Certificate #$n: error parsing certificate: }
          . esc( _clean_err( $decoded->error ) ) . qq{</div>\n};
   }
@@ -14450,6 +15168,7 @@ sub decode_one
   # (as OpenSSL's path validation does) rather than silently using one instance.
   if ( my $dup = _dup_ext_oid($der) )
   {
+    $REQ_REFUSED_CERTS++;
     return qq{<div class="cert-error">Certificate #$n: malformed certificate &ndash; }
          . qq{the X.509v3 extension <code>} . esc($dup) . qq{</code> appears more than }
          . qq{once (RFC 5280 forbids duplicate extensions).</div>\n};
@@ -14567,10 +15286,14 @@ sub decode_one
 
   #--- Subject --------------------------------------------------------------
   my $subj = $decoded->Subject;
-  $out .= row_text( 'Certificate DN', join( ', ', @{$subj} ) )
+  $out .= row_text( 'Certificate DN', _dn_show( @{$subj} ) )
       if $subj && @{$subj};
-  $out .= row_text( 'Subject CN', $decoded->subject_cn )
-      if defined $decoded->subject_cn && length $decoded->subject_cn;
+  {
+    # the row has the first common name; say when the subject holds more
+    my $ncn = $subj ? grep { /^CN=/ } @{$subj} : 0;
+    $out .= row_text( 'Subject CN', $decoded->subject_cn . ( $ncn > 1 ? ' (the first of ' . $ncn . ' common names, see the Certificate DN)' : '' ) )
+        if defined $decoded->subject_cn && length $decoded->subject_cn;
+  }
 
   # SAN rendered from the DER so iPAddress, directoryName and otherName show
   # properly (Crypt::X509 leaves IP raw and dirName/otherName as HASH(0x..)).
@@ -14712,8 +15435,13 @@ sub decode_one
   }
 
   my ( $nb, $na ) = _der_validity($der);                 # L3: correct date semantics
+  # Both dates in the form RFC 5280 requires? Another form (an offset, a fraction,
+  # no seconds) is shown as the module reads it, but the certificate is not
+  # judged to be within its dates: OpenSSL and the browsers refuse it.
+  my $date_form = ( defined $nb && defined $na ) ? 1 : 0;
   $nb = $decoded->not_before unless defined $nb;
   $na = $decoded->not_after  unless defined $na;
+  for ( $nb, $na ) { $_ = int $_ if defined && /\A-?\d+\.\d+\z/; }
   $out .= row_text( 'Do not use before', gmtime($nb) . ' GMT' );
   $out .= row_text( 'Do not use after',  gmtime($na) . ' GMT' );
 
@@ -14732,11 +15460,13 @@ sub decode_one
     my $days = int( ( $na - $now ) / 86400 );
     $vtxt = "valid (expires in $days day" . ( $days == 1 ? '' : 's' ) . ')';
     $vcls = ( $days <= 30 ) ? 'rev-unknown' : 'st-success';   # amber within 30 days
+    ( $vtxt, $vcls ) = ( 'not judged: a validity date is not in the form RFC 5280 requires (UTC with seconds, no fraction, no offset); OpenSSL and browsers refuse such a certificate', 'st-failed' ) unless $date_form;
   }
   $out .= row( 'Validity status', qq{<span class="$vcls">$vtxt</span>} );
   $REQ_LEAF_VERDICTS{ _fp($der) }{validity} =
         ( $nb > $now )            ? 'notyet'
       : ( $na < $now )            ? 'expired'
+      : !$date_form               ? 'malformed'
       : ( ( $na - $now ) <= 30 * 86400 ) ? 'expiring'
       :                            'valid';
 
@@ -14819,6 +15549,15 @@ sub decode_one
           if defined $mbits && $mbits < 2048;
     }
     push @warn, 'MD5 signature (broken)'          if $sh =~ /^MD5$/;
+    {
+      my ($sig_in) = _sigalg_oids($der);
+      $sig_in //= '';
+      push @warn, 'MD2 signature (broken)' if $sig_in eq '1.2.840.113549.1.1.2';
+      push @warn, 'DSA signature - DSA is withdrawn (FIPS 186-5 keeps it for verifying old signatures only); browsers do not accept it'
+          if $sig_in =~ /^(?:1\.2\.840\.10040\.4\.3|2\.16\.840\.1\.101\.3\.4\.3\.[1-4])$/;
+      push @warn, 'DSA key - DSA is withdrawn (FIPS 186-5 keeps it for verifying old signatures only); no browser and no current TLS version uses it'
+          if $pk_oid_w eq '1.2.840.10040.4.1';
+    }
     # SHA-1 is position-aware: a SHA-1-signed leaf or intermediate is hard-rejected
     # by modern browsers, but a SHA-1 self-signed ROOT is fine (the signature is not
     # checked - the root is trusted by key), which is also why AMT firmware once
@@ -14836,8 +15575,12 @@ sub decode_one
     if ( !$is_ca && _eku_allows_server($der) )
     {
       my $san = $decoded->SubjectAltName;
-      push @warn, 'no SubjectAltName - rejected by modern browsers (the CN is not used for hostname matching)'
-          unless $san && grep { /^(?:dNSName|iPAddress)=/i } @$san;
+      if ( !( $san && grep { /^(?:dNSName|iPAddress)=/i } @$san ) )
+      {
+        push @warn, $san && @$san
+            ? 'the SubjectAltName holds no DNS name and no IP address - rejected by modern browsers for a server (the CN is not used for hostname matching)'
+            : 'no SubjectAltName - rejected by modern browsers (the CN is not used for hostname matching)';
+      }
     }
     # Standard length limits on the names and values the certificate carries.
     push @warn, _cert_length_lints( $der, $decoded );
@@ -14886,6 +15629,11 @@ sub decode_one
               . 'the certificate is malformed or has been altered)'
         if _sigalg_mismatch($der);                                    # L1
     push @warn, _cert_struct_lints( $der, $decoded );                 # L2
+    if ( my @fatal = _cert_fatal_lints($der) )
+    {
+      push @warn, @fatal;
+      $REQ_LEAF_VERDICTS{ _fp($der) }{broken} = 'the public key cannot be used (see the security warnings)';
+    }
     if (@warn)
     {
       # Each warning on its own &#9888;-prefixed line; a warning that itself spans
@@ -14926,7 +15674,7 @@ sub decode_one
       # F3: locate the issuer (from the chain + CA cache) so the CRL signature can
       # be verified before its contents are trusted.
       my $crl_issuer = find_issuer_der( $der, \@REQ_CERT_DERS );
-      ( $rstate, $rdetail ) = crl_status( $crl_issuer, $decoded->serial, @urls );
+      ( $rstate, $rdetail ) = crl_status( $crl_issuer, { serial => $decoded->serial, is_ca => $is_ca ? 1 : 0 }, @urls );
       $CRL_TIME += _now() - $t0;
       $CRL_COUNT++ if @urls;
       $rev_state = $rstate;
@@ -14976,7 +15724,12 @@ sub decode_one
   my $size_txt = _key_size_text( $F, $der );
   if ( !defined $size_txt )
   {
-    $size_txt = $size // '';
+    # a key type without a size of its own: the size _spki_info() knows, else
+    # the length of the key bit string, named as what it is
+    my $ki = _spki_info( eval { _spki_from_cert_der($der) } );
+    $size_txt = $ki && $ki->{bits} ? "$ki->{bits} bits ($ki->{type})"
+              : defined $size && $size =~ /^\d+$/ ? "$size bits (length of the key bit string; the key type is not known to this tool)"
+              : ( $size // '' );
   }
   elsif ( defined $size && $size =~ /^\d+$/ && $size_txt !~ /^$size / && ( $F->{pubkey_oid} // '' ) !~ /^1\.3\.101\./
           && !$PQ_ALG{ $F->{pubkey_oid} // '' } )
@@ -15036,7 +15789,7 @@ sub decode_one
 
   #--- Issuer ---------------------------------------------------------------
   my $iss = $decoded->Issuer;
-  $out .= row_text( 'Issuer', join( ', ', @{$iss} ) ) if $iss && @{$iss};
+  $out .= row_text( 'Issuer', _dn_show( @{$iss} ) ) if $iss && @{$iss};
   for my $f (
       [ 'Issuer CN',       'issuer_cn'       ],
       [ 'Issuer country',  'issuer_country'  ],
@@ -15220,7 +15973,7 @@ sub decode_one
 
   #--- Basic constraints ----------------------------------------------------
   if ( defined $decoded->BasicConstraints
-       && @{ $decoded->BasicConstraints } )
+       && ( @{ $decoded->BasicConstraints } || _ext_by_oid( $der, '0603551D13' ) ) )   # also the empty one: cA FALSE by default
   {
     # Same 'critical' leak as KeyUsage; and a critical cA:FALSE leaves Crypt::X509
     # with only 'critical', so state the cA boolean explicitly from the DER.
@@ -15239,6 +15992,7 @@ sub decode_one
     # order: cA first, then pathLenConstraint, then anything else.
     @bc = _bc_canonical_order(@bc);
     @bc = ( _bc_is_ca($der) ? 'cA = TRUE' : 'cA = FALSE' ) unless @bc;
+    unshift @bc, 'cA = FALSE' unless grep { /^\s*cA\s*=/i } @bc;      # a path length alone: say what cA is
     $out .= row_text( 'BasicConstraints' . ( $crit ? ' (critical)' : '' ),
         join( ', ', @bc ) );
   }
@@ -15265,6 +16019,30 @@ sub decode_one
       $out .= row( 'Subject info access',
           '<pre class="block">' . join( "\n", @lines ) . '</pre>' );
     }
+  }
+
+  #--- Every other extension ------------------------------------------------
+  # The rows above are the extensions the page knows a layout for. Whatever
+  # else the certificate carries is listed here, so that nothing is left to the
+  # structure view alone: a precertificate poison, an issuer alternative name,
+  # an extension of a vendor, one that nobody knows.
+  {
+    my %shown = map { $_ => 1 } qw(2.5.29.14 2.5.29.35 2.5.29.17 2.5.29.15 2.5.29.37 2.5.29.19 2.5.29.31 2.5.29.32 2.5.29.30
+                                    2.5.29.36 2.5.29.54 2.5.29.33 1.3.6.1.5.5.7.1.1 1.3.6.1.5.5.7.1.3 1.3.6.1.5.5.7.1.11
+                                    1.3.6.1.5.5.7.1.24 1.3.6.1.4.1.11129.2.4.2);
+    my @ex   = _ext_list($der);
+    my @rows = _ext_rows( $F, $der );
+    my @l;
+    for my $i ( 0 .. $#ex )
+    {
+      next if $shown{ $ex[$i]{oid} } || !$rows[$i];
+      my $known = $EXT_NAME{ $ex[$i]{oid} };
+      push @l, esc( ( $known ? "$known ($ex[$i]{oid})" : $ex[$i]{oid} ) . ': ' . $rows[$i][1] )
+             . ( $ex[$i]{crit} ? ( $known ? ' <span class="rev-detail">(critical)</span>'
+                                          : ' <span class="st-failed">&#9888; critical and not known to this tool: a verifier that does not know it must reject the certificate</span>' )
+                               : '' );
+    }
+    $out .= row( 'Other extensions', join( '<br>', @l ) ) if @l;
   }
 
   #--- PGP extension --------------------------------------------------------
@@ -15815,9 +16593,14 @@ sub report_pdf
   my $vtext_of = sub {
     my $f = shift;
     return 'NOT YET VALID' if $f->{validity_state} eq 'not_yet';
-    return "EXPIRED ($f->{validity_days} days ago)" if $f->{validity_state} eq 'expired';
-    return 'VALID' . ( defined $f->{validity_days} ? " - $f->{validity_days} days remaining" : '' );
+    my $d = $f->{validity_days};
+    my $days = defined $d ? "$d day" . ( $d == 1 ? '' : 's' ) : '';
+    return "EXPIRED ($days ago)" if $f->{validity_state} eq 'expired';
+    return 'NOT JUDGED - a validity date is not in the form RFC 5280 requires (UTC with seconds, no fraction, no offset)' unless $f->{date_form} // 1;
+    return 'VALID' . ( defined $d ? " - $days remaining" : '' );
   };
+  # the state in lower case for the summary line; what follows it keeps its letters (RFC 5280, UTC)
+  my $vlow = sub { my $t = shift; $t =~ s/^([A-Z ]+?)(?= - | \(|$)/lc $1/e; return $t };
   my $role_of = sub { my $f=shift;
     $f->{is_root} ? 'Root CA' : $f->{is_intermediate} ? 'Intermediate CA' : 'Leaf certificate'; };
   # where a certificate comes from that was not in the input
@@ -15883,7 +16666,7 @@ sub report_pdf
     }
 
     { my $sig = ( defined $f->{sig_enc} ? $f->{sig_enc} : '' );
-      $sig .= defined $f->{sig_hash} && length $f->{sig_hash} ? " / $f->{sig_hash}" : '';
+      $sig .= defined $f->{sig_hash} && length $f->{sig_hash} ? ' / ' . _norm_hash( $f->{sig_hash} ) : '';   # as on the page
       $sig = $f->{sig_name} if (!length $sig) && defined $f->{sig_name};
       $section->('Public key & signature');
       $kv->( [ [ 'Algorithm', $f->{pubkey_alg} ], [ 'Key size', $f->{key_size} // '-' ],
@@ -15924,6 +16707,7 @@ sub report_pdf
       push @r, [ 'Authority key id', $f->{aki} ] if defined $f->{aki};
       push @r, $from_page->(qr/^(?:Authorised by|Authority (?!key identifier|info access))/);
       push @r, $from_page->(qr/^(?:Trusted uses|Rejected uses|Alias|Key ID) \(OpenSSL\)/);
+      push @r, $from_page->(qr/^Other extensions$/);
       $section->('Key usage & constraints'); $kv->(\@r, label_w=>130); }
 
     { my @r = $from_page->(qr/^(?:Certificate policies|Name constraints|Policy constraints|Inhibit anyPolicy|Policy mappings|Qualified cert statements)/);
@@ -15993,7 +16777,7 @@ sub report_pdf
   my $nadd  = grep { length $added->($_) } @$metas;
   $para->( ( @judged > 1 ? @judged . ' certificates judged.  ' : $role_of->($F) . '.  ' )
            . ( $ctx->{host} ? "Checked against: $ctx->{host}.  " : '' )
-           . ( @judged > 1 ? '' : 'Validity: ' . lc($vtext_of->($F)) . '.  ' )
+           . ( @judged > 1 ? '' : 'Validity: ' . $vlow->( $vtext_of->($F) ) . '.  ' )
            . "$total certificate" . ($total==1?'':'s') . ' in this decode'
            . ( $nadd ? ", $nadd of them added from the CA cache or via AIA" : '' ) . '.',
            color=>$C{soft}, size=>9.5 );
@@ -16001,6 +16785,16 @@ sub report_pdf
            color=>$C{warn}, size=>9.5 ) unless $assessed;
   $para->( $ctx->{source}, color=>$C{soft}, size=>9.5 )
       if defined $ctx->{source} && length $ctx->{source};
+
+  # ---- PKCS#12 / keystore: how the file itself is secured, as on the page ---
+  if ( $ctx->{container} && @{ $ctx->{container} } ) {
+    $band->( $ctx->{container_title} // 'Container' );
+    $kv->( [ map { [ $_->[0], $_->[1], 0,
+                     $_->[1] =~ /\A(?:no MAC|the MAC does NOT match|none - certificates and key are stored without encryption|no\b)/ ? $C{bad}
+                   : $_->[0] eq 'Protection'                                                                                         ? $C{warn}
+                   :                                                                                                                   undef ] }
+             @{ $ctx->{container} } ], label_w => 130 );
+  }
 
   # ---- online check: Server box -------------------------------------------
   if ( $ctx->{server} && @{ $ctx->{server} } ) {
@@ -16101,6 +16895,12 @@ sub report_pdf
           }
           $y-=11;
         }
+        if ( length( my $kt = _tls_enum_kx_text($r) ) ) {
+          for my $l ( $wrap->( "$kt.", $FN, 8, $CW-14 ) ) {
+            $need->(11); $txt->font($FN,8); $txt->fillcolor($C{soft});
+            $txt->translate($ML+14,$y); $txt->text($l); $y-=11;
+          }
+        }
         if ( length( my $pt = _tls_enum_partial_text( $r->{partial} ) ) ) {
           $need->(11); $txt->font($FN,8); $txt->fillcolor($C{soft});
           $txt->translate($ML+14,$y); $txt->text( $fit1->( "($pt)", $FN, 8, $CW-14 ) ); $y-=11;
@@ -16132,7 +16932,8 @@ sub report_pdf
     my $nm = ( defined $mf->{subject_cn} && length $mf->{subject_cn} ) ? $mf->{subject_cn} : ($mm->{cn}//'(cert)');
     my $rl = $mf->{is_root} ? 'root' : $mf->{is_intermediate} ? 'intermediate' : 'leaf';
     my $vs = $mf->{validity_state} // '';
-    my $why = ( $mm->{revocation}//'' ) eq 'revoked' ? 'revoked' : $vs eq 'expired' ? 'expired' : $vs eq 'not_yet' ? 'not yet valid' : '';
+    my $why = ( $mm->{revocation}//'' ) eq 'revoked' ? 'revoked' : $vs eq 'expired' ? 'expired' : $vs eq 'not_yet' ? 'not yet valid'
+            : ( $mf->{date_form} // 1 ) ? '' : 'dates not in the required form';
     my $dot = $why eq 'not yet valid' ? 'warn' : length $why ? 'bad' : 'ok';
     $rl .= ", $why" if length $why;
     $rl .= ', ' . $added->($mm) if length $added->($mm);
@@ -16167,6 +16968,8 @@ sub report_pdf
         $para->( "- $_", size => 9, color => '#111111' ) for @{ $o->{items} };
         $para->( $o->{advice}, size => 9, color => '#111111' ) if length $o->{advice};
       }
+      $para->( "Aggregate of the checks run for this certificate; it summarises the sections of this report and is not itself a browser's decision.",
+               size => 8.5, color => $C{soft} );
     }
 
     if ( $lf->{trust} && @{$lf->{trust}} ) {
@@ -16203,6 +17006,12 @@ sub report_pdf
     $kv->( $r->{rows}, label_w => 150 );
   }
 
+  # the other objects of the input (parameters, CRLs, saved OCSP responses), with the rows of the page
+  for my $o ( @{ $ctx->{objects} || [] } ) {
+    $band->( $o->{head} );
+    $kv->( [ map { [ $_->[0], $_->[1], 0, $_->[0] eq 'Security warnings' ? $C{warn} : undef ] } @{ $o->{rows} } ], label_w => 150 );
+  }
+
   for my $kind ( 'private', 'public' ) {
     my @ks = grep { ( $_->{kind} // 'private' ) eq $kind } @{ $ctx->{keys} || [] };
     next unless @ks;
@@ -16213,6 +17022,7 @@ sub report_pdf
       push @r, [ 'Public key', $k->{match} ] if defined $k->{match};
       push @r, [ 'SPKI pin', $k->{pin} ]     if defined $k->{pin};
       push @r, [ 'Status', $k->{note}, 0, $C{warn} ] if defined $k->{note};
+      push @r, map { [ $_->[0], $_->[1], 0, $_->[0] =~ /\A(?:Security warnings|Parameters)\z/ ? $C{warn} : undef ] } @{ $k->{extra} || [] };
       $kv->(\@r, label_w=>110);
     }
   }
@@ -16361,6 +17171,60 @@ sub ssh_report_pdf
 }
 
 #------------------------------------------------------------------------------#
+# function name: _csr_ext_text()                                               #
+#                                                                              #
+# The value of an extension or attribute of a signing request as one line of   #
+# text, from what Crypt::PKCS10 returns: a list is joined (the key usages in   #
+# the order of the bits), a hash (basicConstraints) becomes "CA:TRUE, path     #
+# length 0", a string stays. undef when there is no value.                     #
+#------------------------------------------------------------------------------#
+sub _csr_ext_text
+{
+  my ( $name, $v ) = @_;
+  return undef unless defined $v;
+  if ( ref $v eq 'ARRAY' )
+  {
+    my @l = map { ref $_ eq 'HASH' ? join( '=', %$_ ) : $_ } @$v;
+    if ( $name eq 'keyUsage' )
+    {
+      my %pos; my $i = 0;
+      $pos{$_} = $i++ for qw(digitalSignature nonRepudiation keyEncipherment dataEncipherment keyAgreement keyCertSign cRLSign encipherOnly decipherOnly);
+      @l = sort { ( $pos{$a} // 99 ) <=> ( $pos{$b} // 99 ) } @l;
+    }
+    return join( ', ', @l );
+  }
+  if ( ref $v eq 'HASH' )
+  {
+    my %h = map { lc($_) => $v->{$_} } keys %$v;
+    return join( ', ', map { "$_=" . ( ref $v->{$_} ? '...' : $v->{$_} ) } sort keys %$v ) unless exists $h{ca};
+    my $t = 'CA:' . ( ( $h{ca} // '' ) =~ /^(?:1|true)$/i ? 'TRUE' : 'FALSE' );
+    my ($pl) = grep { defined } @h{qw(pathlenconstraint pathlen)};
+    $t .= ", path length $pl" if defined $pl && $pl =~ /^-?\d+$/;
+    return $t;
+  }
+  return "$v";
+}
+
+#------------------------------------------------------------------------------#
+# function name: _csr_sig_openssl()                                            #
+#                                                                              #
+# The self-signature of a signing request (DER) checked by OpenSSL: 1 when it  #
+# verifies, 0 when it does not, undef when OpenSSL is not there, was stopped,  #
+# or cannot read the request (an algorithm it does not know). Used where       #
+# Crypt::PKCS10 has no answer.                                                 #
+#------------------------------------------------------------------------------#
+sub _csr_sig_openssl
+{
+  my $der = shift;
+  return undef unless $HAVE_OPENSSL && defined $der && length $der;
+  my ( $o, $e, $rc ) = openssl_exec( [ 'req', '-inform', 'DER', '-verify', '-noout' ], $der );
+  my $t = ( $o // '' ) . ( $e // '' );
+  return 1 if defined $rc && $rc == 0 && $t =~ /verify OK/i;
+  return 0 if $t =~ /verify failure|signature did not match|bad signature|invalid signature/i;
+  return undef;
+}
+
+#------------------------------------------------------------------------------#
 # function name: decode_csr()                                                  #
 #                                                                              #
 # decode and render a CSR                                                      #
@@ -16442,15 +17306,21 @@ sub decode_csr
   my $pkalg = eval { $csr->pkAlgorithm };
   my $ci    = _spki_info( _spki_from_csr_der($der) );
   my $pq    = $ci ? $ci->{pq} : undef;                         # Crypt::PKCS10 has no name for these
-  $out .= row_text( 'Public key algorithm', $pq ? _alg_name( $ci->{oid} ) : $pkalg )
-      if $pq || ( defined $pkalg && length $pkalg );
+  my $edx   = ( $ci && !$pq && ( $ci->{type} // '' ) =~ /^(?:Ed|X)(?:25519|448)$/ ) ? $ci->{type} : undef;   # nor for these
+  $out .= row_text( 'Public key algorithm', ( $pq || $edx ) ? _alg_name( $ci->{oid} ) : $pkalg )
+      if $pq || $edx || ( defined $pkalg && length $pkalg );
   if ($pq)
   {
     $out .= row_text( 'Public key size', _pq_size_text( $pq, length $ci->{subject_key} ) );
     $out .= _nist_row( $pq->{name} );
   }
+  if ($edx)
+  {
+    $out .= row_text( 'Public key size', _key_size_text( { pubkey_oid => $ci->{oid} } ) // ( 8 * length( $ci->{subject_key} ) . " bits ($edx)" ) );
+    $out .= _nist_row( lc $edx );
+  }
 
-  my $kp = $pq ? undef : eval { $csr->subjectPublicKeyParams };
+  my $kp = ( $pq || $edx ) ? undef : eval { $csr->subjectPublicKeyParams };
   if ( ref $kp eq 'HASH' )
   {
     my $kt  = $kp->{keytype};
@@ -16458,6 +17328,7 @@ sub decode_csr
     my @p;
     push @p, $kt                  if defined $kt  && length $kt;
     push @p, "$len bits"          if defined $len && $len;
+    push @p, $ci->{curve}         if $ci && defined $ci->{curve} && ( $kt // '' ) =~ /^EC/i;
     $out .= row_text( 'Public key size', join( ', ', @p ) ) if @p;
     $out .= _nist_row( _nist_csr_args($kp) );
   }
@@ -16491,22 +17362,43 @@ sub decode_csr
       [ 'Basic constraints',  'basicConstraints' ],
     )
   {
-    my $v = eval { flat( $csr->extensionValue( $f->[1] ) ) };
+    my $v = _csr_ext_text( $f->[1], eval { $csr->extensionValue( $f->[1] ) } );
     $out .= row_text( $f->[0], $v ) if defined $v && length $v;
   }
 
-  my $exts = eval { join( ', ', $csr->extensions ) };
+  my $exts = eval { join( ', ', map { $EXT_NAME{$_} ? "$EXT_NAME{$_} ($_)" : $_ } $csr->extensions ) };
   $out .= row_text( 'Requested extensions', $exts )
       if defined $exts && length $exts;
 
+  #--- Attributes other than the extension request --------------------------
+  for my $a ( eval { grep { $_ ne 'extensionRequest' } $csr->attributes } )
+  {
+    # a challenge password is a secret between requester and CA: named, not shown
+    my $v = $a eq 'challengePassword'
+        ? 'present, not shown (it travels in clear text inside the request)'
+        : _csr_ext_text( $a, eval { scalar $csr->attributes($a) } );
+    $v =~ s/^"(.*)"\z/$1/s if defined $v;                  # Crypt::PKCS10 quotes a string with a blank
+    $out .= row_text( "Attribute $a", $v ) if defined $v && length $v;
+  }
+
   #--- Self-signature -------------------------------------------------------
+  # Crypt::PKCS10 checks RSA, RSA-PSS and ECDSA; for an algorithm with a hash of
+  # its own (Ed25519, ML-DSA, ...) it has no answer, so OpenSSL is asked.
   my $sig_ok = eval { $csr->checkSignature };
+  $sig_ok = _csr_sig_openssl($der) unless defined $sig_ok;
   if ( defined $sig_ok )
   {
     my ( $t, $c ) = $sig_ok
         ? ( 'valid',   'st-success' )
         : ( 'INVALID', 'st-failed'  );
     $out .= row( 'Self-signature', qq{<span class="$c">$t</span>} );
+  }
+  else
+  {
+    $out .= row( 'Self-signature', '<span class="rev-unknown">not checked</span>'
+               . '<span class="rev-detail"> &ndash; '
+               . ( $HAVE_OPENSSL ? 'neither Crypt::PKCS10 nor this OpenSSL can verify this signature algorithm'
+                                 : 'Crypt::PKCS10 cannot verify this signature algorithm, and the openssl program is not available' ) . '</span>' );
   }
 
   # the hash of the request's public key, as the certificate and key boxes show
@@ -16521,6 +17413,78 @@ sub decode_csr
   $out .= "</table>\n</div>\n";
   push @PDF_CSR_ROWS, { cn => $cn, rows => [ _page_rows($out) ] } if $HAVE_PDF;
   return $out;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ec_key_explicit()                                            #
+#                                                                              #
+# Does the unencrypted EC private key in $pem (SEC1 or PKCS#8) carry its curve #
+# as explicit parameters, a SEQUENCE, where a named curve is an OID? 0 for     #
+# every other key and for an encrypted one.                                    #
+#------------------------------------------------------------------------------#
+sub _ec_key_explicit
+{
+  my $pem = shift;
+  return 0 unless defined $pem && $pem =~ /-----BEGIN (EC PRIVATE KEY|PRIVATE KEY)-----(.*?)-----END/s;
+  my ( $kind, $der ) = ( $1, eval { MIME::Base64::decode_base64($2) } );
+  my ($seq) = _der_items( $der // '' );
+  my @i = $seq && $seq->{t} == 0x30 ? _der_items( $seq->{c} ) : ();
+  if ( $kind eq 'EC PRIVATE KEY' )                    # ECPrivateKey: version, key, [0] parameters, [1] public key
+  {
+    my ($par) = grep { $_->{t} == 0xA0 } @i;
+    my ($p)   = $par ? _der_items( $par->{c} ) : ();
+    return $p && $p->{t} == 0x30 ? 1 : 0;
+  }
+  return 0 unless @i >= 3 && $i[1]{t} == 0x30;        # PrivateKeyInfo: version, AlgorithmIdentifier, key
+  my @a = _der_items( $i[1]{c} );
+  return ( @a >= 2 && $a[0]{t} == 0x06 && _der_oid( $a[0]{c} ) eq '1.2.840.10045.2.1' && $a[1]{t} == 0x30 ) ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pem_is_pss_key()                                             #
+#                                                                              #
+# True when $pem is an unencrypted PKCS#8 private key of the type id-RSASSA-   #
+# PSS (1.2.840.113549.1.1.10), read from its structure without OpenSSL. For    #
+# the message of a key that OpenSSL did not read.                              #
+#------------------------------------------------------------------------------#
+sub _pem_is_pss_key
+{
+  my $pem = shift;
+  return 0 unless defined $pem && length($pem) <= 32768 && $pem =~ /-----BEGIN PRIVATE KEY-----(.*?)-----END/s;
+  my ($seq) = _der_items( eval { MIME::Base64::decode_base64($1) } // '' );
+  my @i = $seq && $seq->{t} == 0x30 ? _der_items( $seq->{c} ) : ();
+  my ($o) = @i >= 3 && $i[1]{t} == 0x30 ? _der_items( $i[1]{c} ) : ();
+  return $o && $o->{t} == 0x06 && _der_oid( $o->{c} ) eq '1.2.840.113549.1.1.10' ? 1 : 0;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pss_key_spki()                                               #
+#                                                                              #
+# The SubjectPublicKeyInfo of an RSA-PSS private key (PKCS#8, key type id-     #
+# RSASSA-PSS), derived by OpenSSL, or undef when $pem is no such key or cannot #
+# be opened. CryptX does not load this key type; with the SPKI the key can be  #
+# shown and matched to its certificate. An encrypted key needs $pass and stays #
+# within the limits of the key-derivation cost.                                #
+#------------------------------------------------------------------------------#
+sub _pss_key_spki
+{
+  my ( $pem, $pass ) = @_;
+  return undef unless $HAVE_OPENSSL && defined $pem && length($pem) <= 32768
+                   && $pem =~ /-----BEGIN (ENCRYPTED )?PRIVATE KEY-----(.*?)-----END/s;
+  my ( $enc, $b64 ) = ( $1, $2 );
+  if ( !$enc )
+  {
+    my ($seq) = _der_items( eval { MIME::Base64::decode_base64($b64) } // '' );
+    my @i = $seq && $seq->{t} == 0x30 ? _der_items( $seq->{c} ) : ();
+    my ($o) = @i >= 3 && $i[1]{t} == 0x30 ? _der_items( $i[1]{c} ) : ();
+    return undef unless $o && $o->{t} == 0x06 && _der_oid( $o->{c} ) eq '1.2.840.113549.1.1.10';
+  }
+  elsif ( !defined $pass || !length $pass || _kdf_cost_problem( $pem, 'private key' ) ) { return undef; }
+  my ( $parg, $pwf ) = $enc ? _pass_arg($pass) : ();
+  my ( $out, undef, $rc ) = openssl_capture( [ 'pkey', ( $enc ? ( '-passin', $parg ) : () ), '-pubout', '-outform', 'DER' ], $pem );
+  unlink $pwf if defined $pwf;
+  my $k = ( defined $rc && $rc == 0 ) ? _spki_info($out) : undef;
+  return $k && !$k->{err} && $k->{type} eq 'RSA-PSS' ? $out : undef;
 }
 
 #------------------------------------------------------------------------------#
@@ -16576,6 +17540,32 @@ sub decode_key
   my $pq_why;
   if ( !$pk ) { ( $pk, $pq_why ) = _pq_key_load( $pem, $password ); $cls = ref $pk if $pk; }
 
+  # An RSA-PSS key: CryptX has no class for it. OpenSSL gives its public key,
+  # which is enough to show the key and to match it to its certificate.
+  if ( !$pk && !defined $pq_why && defined( my $pss = _pss_key_spki( $pem, $password ) ) )
+  {
+    my $k = _spki_info($pss);
+    require Digest::SHA;
+    push @PDF_KEY_ROWS, { type => "RSA-PSS $k->{bits}-bit", pin => MIME::Base64::encode_base64( Digest::SHA::sha256($pss), '' ) };
+    my $edec = length $k->{e} <= 8 ? ' (' . hex( $k->{e} ) . ')' : '';
+    return qq{<div class="tool-section">\n}
+         . qq{<h2 class="tool-section-title"><span class="cert-index">Private key #$n</span>}
+         . qq{<span class="cn">RSA-PSS $k->{bits}-bit</span></h2>\n<table class="kv">\n}
+         . row_text( 'Type', 'RSA-PSS private key (id-RSASSA-PSS: the key is bound to PSS signatures)' )
+         . ( defined $source ? row_text( 'Source', $source ) : row( 'Stored encrypted', $encrypted
+               ? qq{<span class="st-failed">yes</span> <span class="rev-detail">(decrypted with the supplied passphrase)</span>}
+               : qq{<span class="st-success">no</span>} ) )
+         . row_text( 'Key size', "$k->{bits} bits" )
+         . _nist_row( 'rsa', $k->{bits} )
+         . row_text( 'Public exponent', '0x' . ( length( $k->{e} ) % 2 ? '0' : '' ) . $k->{e} . $edec )
+         . row_text( 'SPKI SHA-256', uc Digest::SHA::sha256_hex($pss) )
+         . row_copy( 'SPKI pin (pin-sha256)', MIME::Base64::encode_base64( Digest::SHA::sha256($pss), '' ) )
+         . row( 'Note', '<span class="rev-detail">Read with OpenSSL. The key classes of this tool do not load an RSA-PSS key, '
+                      . 'so it cannot be converted or downloaded here.</span>' )
+         . ( ( $k->{bits} // 0 ) < 2048 ? row( 'Security warnings', _warn_lines("weak RSA key ($k->{bits} bits < 2048)") ) : '' )
+         . "</table>\n</div>\n";
+  }
+
   if ( !$pk )
   {
     my $msg =
@@ -16584,6 +17574,8 @@ sub decode_key
         ? ( ( defined $password && length $password )
             ? 'wrong passphrase, or unsupported encryption'
             : 'encrypted key &ndash; passphrase required' )
+        : _pem_is_pss_key($pem)
+        ? 'an RSA-PSS key is read with the openssl program, which ' . ( $HAVE_OPENSSL ? 'did not read this one' : 'is not available on this server' )
         : 'could not parse private key';
     push @PDF_KEY_ROWS, { type => "$label (key $n of the input)", note => 'not read: ' . _html_plain($msg) };
     return qq{<div class="cert-error">Private key #$n: $msg.</div>\n};
@@ -16648,6 +17640,10 @@ sub decode_key
   elsif ( $type eq 'EC' )
   {
     $out .= row_text( 'Curve', $h->{curve_name} ) if $h->{curve_name};
+    $out .= row( 'Parameters', '<span class="rev-unknown">&#9888; written out in full (explicit parameters), not as the name of the curve</span>'
+               . '<span class="rev-detail"> &ndash; Java, Windows and the certificate rules (RFC 5480) take the named form only, and the public key of this file '
+               . 'has another hash than the same key in named form. <code>openssl ec -param_enc named_curve</code> rewrites it.</span>' )
+        if _ec_key_explicit($pem);
     $out .= row_text( 'Field size', "$bits bits" ) if $bits;
     $out .= _nist_row( 'ec', $bits, $h->{curve_name} );
     $out .= row( 'Public point X', '<span class="v-mono">' . esc( lc $h->{pub_x} ) . '</span>' ) if $h->{pub_x};
@@ -16685,6 +17681,9 @@ sub decode_key
   my $pin = _spki_hex_pin($fp);
   $out .= row_copy( 'SPKI pin (pin-sha256)', $pin ) if defined $pin;
   $PDF_KEY_ROWS[-1]{pin} = $pin if defined $pin && @PDF_KEY_ROWS;
+  # for the report: what the box says beyond type and pin
+  $PDF_KEY_ROWS[-1]{extra} = [ map { [ $_->[0], _pdf_short_value( $_->[1] ) ] } grep { $_->[0] !~ /\A(?:Type|SPKI pin \(pin-sha256\))\z/ } _page_rows($out) ]
+      if $HAVE_PDF && @PDF_KEY_ROWS;
 
   $out .= "</table>\n</div>\n";
   return $out;
@@ -18457,11 +19456,13 @@ sub online_fetch_chain
   # no ALPN by default, which would make every server look like it supports
   # none. Harmless to protocols that do not use ALPN (they simply select none).
   push @common, ( '-alpn', 'h2,http/1.1' ) unless $starttls;
-  push @common, _tls_pq_groups();
+  push @common, _tls_more_groups();
   push @common, ( '-starttls', $starttls ) if $starttls;
 
   # One s_client run (a fresh proxy tunnel each time - the forwarder is
-  # single-use). Returns ( stdout, stderr, timed_out, error ).
+  # single-use). Returns ( stdout, stderr, timed_out, error ). With $lax set it
+  # runs under the relaxed configuration of the scan, when one is configured.
+  my $lax = 0;
   my $run = sub {
     my (@extra) = @_;
     my ( $ch, $cp, $pid ) = ( $connect_host, $connect_port );
@@ -18473,7 +19474,8 @@ sub online_fetch_chain
     }
     my $connect = ( $ch =~ /:/ ) ? "[$ch]:$cp" : "$ch:$cp";   # bracket an IPv6 literal
     my ( $o, $er, $rc, $to ) =
-        openssl_sclient( [ 's_client', '-connect', $connect, '-showcerts', @common, @extra ], $timeout );
+        openssl_sclient( [ 's_client', '-connect', $connect, '-showcerts', @common, @extra ], $timeout,
+                         ( $lax ? _tls_enum_env() : undef ) );
     if ( defined $pid ) { kill 'TERM', $pid; waitpid( $pid, 0 ); }   # reap the forwarder
     return ( ( defined $o ? $o : '' ), ( defined $er ? $er : '' ), $to, undef );
   };
@@ -18491,7 +19493,15 @@ sub online_fetch_chain
   # An internal host that the proxy does not deliver is asked directly once (as
   # in safe_lwp_get_routed), so it need not be listed in LOCAL_NETWORK. Not when
   # the user chose "Force proxy".
-  my ( $sum, @ders, $why );
+  #
+  # OpenSSL refuses weak parameters by default: a small Diffie-Hellman prime,
+  # TLS 1.0 and 1.1, a handshake signed with SHA-1. A server that has nothing
+  # else answers in TLS, but the handshake is not completed. One more handshake
+  # then accepts them (security level 0, every suite that authenticates the
+  # server), so that such a server can be assessed at all; the page says so
+  # (hs_weak). When that fails as well and the certificates did arrive, they are
+  # assessed and the page says that the handshake was not completed (hs_failed).
+  my ( $sum, @ders, $why, $sess, @weak );
   for my $try ( 1, 2 )
   {
     my $t_run = _now();
@@ -18499,6 +19509,31 @@ sub online_fetch_chain
     $info{fetch_time} = _now() - $t_run;
     $sum  = defined $rerr ? undef : _sclient_summary($out);
     @ders = $sum ? _scrape_cert_ders( $sum->{chain} ) : ();
+    $sess = $sum ? _parse_sclient_session( $sum->{session} ) : {};
+    if ( !defined $rerr && !$to && !length( $sess->{tls_cipher} // '' ) )
+    {
+      my ( $reason, $known ) = _sclient_hs_reason($e);
+      $info{hs_failed} = length $reason ? $reason : 'the connection ended before it was completed' if @ders;
+      if ( ( $known || @ders ) && !_req_over_budget() )
+      {
+        my @w = ( '-cipher', 'ALL:!aNULL:@SECLEVEL=0' );
+        $lax = 1;
+        $t_run = _now();
+        my ( $o2, undef, $to2, $rerr2 ) = $run->(@w);
+        my $s2 = ( defined $rerr2 || $to2 ) ? undef : _sclient_summary($o2);
+        my $p2 = $s2 ? _parse_sclient_session( $s2->{session} ) : {};
+        my @d2 = $s2 ? _scrape_cert_ders( $s2->{chain} ) : ();
+        if ( @d2 && length( $p2->{tls_cipher} // '' ) )
+        {
+          ( $sum, $sess, @ders ) = ( $s2, $p2, @d2 );
+          @weak = @w;
+          delete $info{hs_failed};
+          $info{hs_weak}    = length $reason ? $reason : 'the connection ended before it was completed';
+          $info{fetch_time} = _now() - $t_run;
+        }
+        else { $lax = 0; }
+      }
+    }
     last if @ders;
     my $err = defined $rerr ? $rerr : $to ? 'connection timed out' : _sclient_err("$out\n$e");
     $why = defined $why ? "through the proxy: $why; directly: $err" : $err;
@@ -18509,7 +19544,6 @@ sub online_fetch_chain
   return ( undef, $why, \%info ) unless @ders;
   $info{served} = scalar @ders;
 
-  my $sess = _parse_sclient_session( $sum->{session} );
   $info{$_} = $sess->{$_} for grep { defined $sess->{$_} } keys %$sess;
 
   # --- Run 2: OCSP stapling (and the optional handshake trace) ---------------
@@ -18522,7 +19556,7 @@ sub online_fetch_chain
   my $traced = ( $want_trace && openssl_has_trace() ) ? 1 : 0;
   unless ( _req_over_budget() )
   {
-    my ( $o2, $e2, $to2, $rerr2 ) = $run->( '-status', ( $traced ? '-trace' : () ) );
+    my ( $o2, $e2, $to2, $rerr2 ) = $run->( @weak, '-status', ( $traced ? '-trace' : () ) );
     if ( !defined $rerr2 && !$to2 )
     {
       my $st = _parse_sclient_staple($o2);
@@ -18601,6 +19635,37 @@ sub _sclient_summary
 }
 
 #------------------------------------------------------------------------------#
+# function name: _sclient_hs_reason()                                          #
+#                                                                              #
+# Why a handshake of s_client failed, from its error output: ( $text, $known   #
+# ). $text names the reason in plain words, as the end of a sentence about the #
+# server. $known is 1 for a reason that a handshake which accepts weak         #
+# parameters (OpenSSL security level 0) can get past. Only the error lines of  #
+# OpenSSL itself are read (thread id, "error", code, "SSL routines", function, #
+# reason): a name from a certificate, which the server chooses, is printed     #
+# inside a line of another form and cannot stand for one. ( '', 0 ) when       #
+# OpenSSL reported no error of the TLS layer.                                  #
+#------------------------------------------------------------------------------#
+sub _sclient_hs_reason
+{
+  my $e = shift // '';
+  my @r = $e =~ /^[0-9A-Fa-f]+:error:[0-9A-Fa-f]+:SSL routines:[^:\n]*:([^:\n]+):/mg;
+  return ( '', 0 ) unless @r;
+  my @known = (
+    [ qr/^dh key too small$/,        'the prime of its Diffie-Hellman key exchange is too small' ],
+    [ qr/^(?:ee|ca) key too small$/, 'a key of its certificates is too small' ],
+    [ qr/^(?:ee|ca) md too weak$/,   'one of its certificates is signed with a hash that is too weak' ],
+    [ qr/alert protocol version$|^unsupported protocol$|^version too low$/, 'it speaks no TLS version from 1.2 on' ],
+    [ qr/^wrong signature type$|^no suitable signature algorithm$/,
+      'it signs the handshake with an algorithm that is not accepted any more' ],
+    [ qr/alert handshake failure$|alert insufficient security$|^no shared cipher$/,
+      'it accepts no cipher suite and group of the default offer' ],
+  );
+  for my $r (@r) { for my $k (@known) { return ( $k->[1], 1 ) if $r =~ $k->[0]; } }
+  return ( ( $r[0] =~ m{^[\w .,/-]{1,80}$} ? "OpenSSL reports \"$r[0]\"" : 'OpenSSL reports an error' ), 0 );
+}
+
+#------------------------------------------------------------------------------#
 # function name: _sclient_err()                                                #
 #                                                                              #
 # Short, safe message from s_client output when no certificate came back.      #
@@ -18619,9 +19684,18 @@ sub _sclient_err
   # port is not TLS at all.
   return 'TLS handshake failed - the server shares no supported protocol, cipher, or key-exchange group with this client'
                                               if $f =~ /handshake failure|SSL alert number 40|no shared cipher|no cipher(?:s)? available|sslv3 alert handshake failure/i;
+  return 'TLS handshake failed - the server accepts no TLS version this OpenSSL can offer'
+                                              if $f =~ /alert protocol version|:unsupported protocol:/i;
   return 'TLS handshake failed (the port may not speak TLS, or needs StartTLS)'
                                               if $f =~ /wrong version number|unknown protocol|ssl handshake|alert/i;
-  return 'proxy refused the CONNECT tunnel'   if $f =~ /CONNECT|407|Forbidden/i;
+  return 'proxy refused the CONNECT tunnel'   if $f =~ /CONNECT(?!ED)|\b407\b|Forbidden/i;   # not the "CONNECTED(" of a connection that was made
+  # Nothing of a connection in the output: the program itself did not run the test.
+  if ( length $f && $f !~ /CONNECTED\(|^---|\bSSL-Session\b/m )
+  {
+    my $why = _openssl_reason($t) // '';
+    $why = substr( $why, 0, 160 ) . ' ...' if length $why > 160;
+    return 'the openssl program did not make a connection' . ( length $why ? " (it said: $why)" : '' );
+  }
   return 'no certificate was served';
 }
 
@@ -18637,7 +19711,9 @@ sub _sclient_err
 # "Cipher:" lines are authoritative; TLS 1.3 prints that block only later      #
 # (with the session ticket), so the "New, TLSv1.3, Cipher is ..." line of the  #
 # summary is the fallback for both. A null cipher (0000 / (NONE)) means the    #
-# handshake produced no usable session.                                        #
+# handshake produced no usable session. For a TLS 1.3 connection secure_reneg  #
+# and ems are not returned: the protocol has neither, and what an older        #
+# OpenSSL prints there is no statement about the server.                       #
 #------------------------------------------------------------------------------#
 sub _parse_sclient_session
 {
@@ -18684,6 +19760,11 @@ sub _parse_sclient_session
   if    ( $t =~ /^\s*Secure Renegotiation IS NOT supported/m ) { $o{secure_reneg} = 'not supported'; }
   elsif ( $t =~ /^\s*Secure Renegotiation IS supported/m )     { $o{secure_reneg} = 'supported'; }
   if ( $t =~ /^\s*Extended master secret:\s*(yes|no)\s*$/mi )  { $o{ems} = lc $1; }
+  # TLS 1.3 has no renegotiation (RFC 8446) and needs no extended master secret.
+  # OpenSSL before 3.2 still prints "Secure Renegotiation IS NOT supported", and
+  # "Extended master secret: no" with the session, for such a connection: that
+  # says nothing about the server, so neither is kept.
+  delete @o{qw(secure_reneg ems)} if ( $o{tls_version} // '' ) eq 'TLSv1.3';
   # TLS-level compression. Must be NONE - TLS compression is the CRIME attack
   # vector - so anything else is worth flagging.
   if ( $t =~ /^\s*Compression:\s*(\S+)/m )                 { $o{compression} = $1; }
@@ -19138,7 +20219,7 @@ sub _tls_enum_ask
   for my $try ( 1, 2 )
   {
     return ( 'budget', {} ) if _req_over_budget();
-    my ($works) = $ask->( [ _tls_pq_groups() ] );
+    my ($works) = $ask->( [ _tls_more_groups() ] );
     if ( $works eq 'ok' || $works eq 'refused' )      # an answer is an answer
     {
       # a server that has shown this behavior once is not asked twice any more,
@@ -19159,12 +20240,15 @@ sub _tls_enum_ask
 #------------------------------------------------------------------------------#
 # function name: _tls_enum_ciphers_legacy()                                    #
 #                                                                              #
-# Enumerate the ciphers a server accepts under one <=1.2 protocol flag.        #
+# Enumerate the ciphers a server accepts under one <=1.2 protocol flag. In     #
+# list context ( \@found, $partial, \@kx ), see the comment at the end; \@kx   #
+# has the key exchanges the server chose in these handshakes (_gov_kx_name),   #
+# each once.                                                                   #
 #------------------------------------------------------------------------------#
 sub _tls_enum_ciphers_legacy
 {
   my ( $ctx, $starttls, $flag, $timeout ) = @_;
-  my ( @found, %seen, $exclude, $is );
+  my ( @found, %seen, $exclude, $is, @kx, %kx );
   $exclude = '';
   for ( 1 .. $TLS_ENUM_MAX_CIPHERS )
   {
@@ -19175,33 +20259,158 @@ sub _tls_enum_ciphers_legacy
     my $c = $s->{tls_cipher};
     last if $seen{$c}++;                       # defensive: no progress
     push @found, $c;
+    my $k = length( $s->{tls_group} // '' ) ? _gov_kx_name( $s->{tls_group} ) : '';
+    push @kx, $k if length $k && !$kx{$k}++;
     $exclude .= ':!' . $c;                      # openssl short name excludes the suite
   }
   # Say so when the list may be incomplete: the loop ran into the request time
   # budget, connections failed, or it found a suite on every one of its
   # $TLS_ENUM_MAX_CIPHERS probes (the server may accept more). List context returns
   # ( \@found, $partial ) with $partial '' | 'cap' | 'budget' | 'failed', or
-  # 'blocked' (see _tls_enum_ask) with an empty list; scalar context keeps
-  # returning the list ref.
+  # 'blocked' (see _tls_enum_ask) with an empty list, and \@kx; scalar context
+  # keeps returning the list ref.
   my $partial = ( $is // '' ) =~ /^(?:failed|blocked)$/ ? $is
               : _req_over_budget()                 ? 'budget'
               : ( @found >= $TLS_ENUM_MAX_CIPHERS ) ? 'cap'
               :                                       '';
-  return wantarray ? ( \@found, $partial ) : \@found;
+  return wantarray ? ( \@found, $partial, \@kx ) : \@found;
 }
 
 #------------------------------------------------------------------------------#
-# function name: _tls_pq_groups()                                              #
+# function name: _tls_groups_legacy()                                          #
 #                                                                              #
-# The s_client option that adds the quantum-safe groups OpenSSL does not offer #
-# by itself (SecP384r1MLKEM1024, ML-KEM alone) to its default list, as an      #
-# argument list. Without them a server that accepts nothing else cannot be     #
-# reached. Empty for an OpenSSL before 3.5.                                    #
+# The groups the configured OpenSSL lists for TLS 1.2 (openssl list -tls1_2    #
+# -tls-groups, from 3.5 on), as its colon-separated string, or ''. The answer  #
+# is kept (_openssl_probe_cached).                                             #
 #------------------------------------------------------------------------------#
-sub _tls_pq_groups
+sub _tls_groups_legacy
+{
+  return _openssl_probe_cached( 'tls12groups', sub {
+      my ( $out, undef, $rc ) = openssl_capture( [qw(list -tls1_2 -tls-groups)] );
+      return defined $rc && $rc == 0 && $out =~ /^([\w:]+)\s*$/m ? $1 : '';
+  } ) // '';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_kx_legacy()                                         #
+#                                                                              #
+# The key exchanges a server accepts under one <=1.2 protocol flag, found by   #
+# elimination as in _tls_enum_groups: the curves with the ECDHE suites of      #
+# $suites (the suites the server accepts), then the Diffie-Hellman groups with #
+# the DHE suites. Returns ( \@names, $partial ), names as _gov_kx_name gives   #
+# them, $partial '', 'budget', 'failed', 'cert' (see below) or 'old': this     #
+# OpenSSL cannot list its groups (before 3.5), nothing was searched.           #
+#                                                                              #
+# A server that does not negotiate the Diffie-Hellman group (RFC 7919) answers #
+# with its own prime whatever is offered; the search ends when an answer comes #
+# a second time.                                                               #
+#                                                                              #
+# A server that has only an ECDSA certificate needs the curve of its key in    #
+# every offer (RFC 8422, 5.1.1) and refuses one without it. Then the curves    #
+# found so far are tried as the last entry of the offer, and the one that      #
+# makes the server answer stays there. The search ends when the server chooses #
+# that curve. That is the end of the list when the server takes the first      #
+# entry of an offer that it accepts: it is known to do so when it chose        #
+# another curve before the kept one, or when it answers two curves in the      #
+# order they are offered. A server that picks by its own order can prefer the  #
+# kept curve although it accepts others: the list may be incomplete then       #
+# ('cert').                                                                    #
+#------------------------------------------------------------------------------#
+sub _tls_enum_kx_legacy
+{
+  my ( $ctx, $starttls, $flag, $suites, $timeout ) = @_;
+  my @ec = split /:/, _tls_groups_legacy();
+  return ( [], 'old' ) unless @ec;
+  my %u;
+  my @dh = grep { /^ffdhe\d+$/i && !$u{ lc $_ }++ } map { split /:/ } _tls_groups_known(), join( ':', @ec );
+  my @found;
+  for my $fam ( [ qr/^(?:ECDHE|AECDH)-/, [ grep { !/^ffdhe/i } @ec ] ], [ qr/^(?:DHE|EDH|ADH)-/, \@dh ] )
+  {
+    my ( $re, $names ) = @$fam;
+    my @cs   = grep { $_ =~ $re } @{ $suites || [] };
+    my @left = @$names;
+    my $ecdsa = @cs && !grep { !/^ECDHE-ECDSA-/ } @cs;       # no other certificate, and no suite without one
+    my ( %had, @mine, $keep, $first );
+    # one handshake with these groups: ( answer, name of the key exchange )
+    my $ask = sub {
+      my @groups = @_;
+      return ('budget') if _req_over_budget();
+      my ( $is, $s ) = _tls_enum_ask( $ctx, $starttls,
+          [ $flag, '-cipher', join( ':', @cs, '@SECLEVEL=0' ), '-groups', join( ':', @groups ) ], $timeout );
+      return ( $is, $is eq 'ok' && length( $s->{tls_group} // '' ) ? _gov_kx_name( $s->{tls_group} ) : '' );
+    };
+    while ( @cs && @left )
+    {
+      my ( $is, $g ) = $ask->( @left, ( defined $keep ? $keep : () ) );
+      return ( \@found, $is ) if $is eq 'failed' || $is eq 'budget';
+      if ( $is ne 'ok' && !defined $keep && $ecdsa )
+      {
+        for my $k (@mine)                      # the curve of the certificate, see above
+        {
+          ( $is, $g ) = $ask->( @left, $k );
+          return ( \@found, $is ) if $is eq 'failed' || $is eq 'budget';
+          next unless $is eq 'ok';
+          $keep = $k;
+          last;
+        }
+      }
+      last unless $is eq 'ok' && length $g;
+      if ( $had{$g}++ )                        # the same answer again
+      {
+        last if !defined $keep || $first;
+        my ($other) = grep { $_ ne $keep } @mine;
+        return ( \@found, 'cert' ) unless defined $other;
+        my ( $is1, $g1 ) = $ask->( $other, $keep );
+        my ( $is2, $g2 ) = $ask->( $keep, $other );
+        for ( $is1, $is2 ) { return ( \@found, $_ ) if $_ eq 'failed' || $_ eq 'budget'; }
+        return ( \@found, 'cert' ) unless length $g1 && length $g2 && $g1 ne $g2;
+        last;
+      }
+      $first = 1 if defined $keep;             # it chose another curve before the kept one
+      push @found, $g;
+      ( my $as = lc $g ) =~ s/^dh-/ffdhe/;
+      push @mine, grep { lc( _gov_group_name($_) ) eq $as } @left;
+      @left = grep { lc( _gov_group_name($_) ) ne $as } @left;
+    }
+  }
+  return ( \@found, '' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _tls_groups_known()                                           #
+#                                                                              #
+# The TLS 1.3 groups the configured OpenSSL lists (openssl list -tls1_3 -tls-  #
+# groups, from 3.5 on), as its colon-separated string, or ''. The answer is    #
+# kept (_openssl_probe_cached).                                                #
+#------------------------------------------------------------------------------#
+sub _tls_groups_known
+{
+  return _openssl_probe_cached( 'tlsgroups', sub {
+      my ( $out, undef, $rc ) = openssl_capture( [qw(list -tls1_3 -tls-groups)] );
+      return defined $rc && $rc == 0 && $out =~ /^([\w:]+)\s*$/m ? $1 : '';
+  } ) // '';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _tls_more_groups()                                            #
+#                                                                              #
+# The s_client option that adds the groups OpenSSL does not offer by itself to #
+# its default list, as an argument list: the quantum-safe ones                 #
+# (SecP384r1MLKEM1024, ML-KEM alone) and the brainpool curves, for TLS 1.3 and #
+# under their names for TLS 1.2. Without them a server that accepts nothing    #
+# else cannot be reached. Only groups this OpenSSL lists are named, so the     #
+# option cannot fail. Empty for an OpenSSL before 3.5.                         #
+#------------------------------------------------------------------------------#
+sub _tls_more_groups
 {
   return () unless openssl_cap('pq');
-  return ( '-groups', 'DEFAULT:SecP256r1MLKEM768:SecP384r1MLKEM1024:MLKEM768:MLKEM1024' );
+  my @pq = qw(SecP256r1MLKEM768 SecP384r1MLKEM1024 MLKEM768 MLKEM1024);
+  my %have = map { lc($_) => 1 } split /:/, _tls_groups_known();
+  # the list could not be read: the quantum-safe groups alone, which every OpenSSL from 3.5 on has
+  return ( '-groups', join( ':', 'DEFAULT', @pq ) ) unless %have;
+  my @g = grep { $have{ lc $_ } } @pq, qw(brainpoolP256r1tls13 brainpoolP384r1tls13 brainpoolP512r1tls13);
+  push @g, map { s/tls13$//r } grep { /^brainpool/ } @g;
+  return @g ? ( '-groups', join( ':', 'DEFAULT', @g ) ) : ();
 }
 
 #------------------------------------------------------------------------------#
@@ -19216,7 +20425,7 @@ sub _tls_enum_ciphers_13
   for my $suite (@TLS13_SUITES)
   {
     last if _req_over_budget();                 # S4: request wall-clock budget
-    my ($is) = _tls_enum_ask( $ctx, $starttls, [ '-tls1_3', '-ciphersuites', $suite, _tls_pq_groups() ], $timeout );
+    my ($is) = _tls_enum_ask( $ctx, $starttls, [ '-tls1_3', '-ciphersuites', $suite, _tls_more_groups() ], $timeout );
     push @found, $suite if $is eq 'ok';
     $failed = 1, last if $is eq 'failed';
   }
@@ -19291,6 +20500,9 @@ sub _cipher_hs2_state
 # shared by the HTML renderer (server_box_html) and the PDF report, so the two #
 # never disagree. Each row is [ label, value, state, mono ]:                   #
 #   state - '' | 'warn' | 'bad'  (HTML v-warn span; PDF cell colour)           #
+# A handshake that was completed only with weak parameters accepted, or not at #
+# all, has a row "Handshake" that says so (hs_weak, hs_failed of               #
+# online_fetch_chain); a Diffie-Hellman prime below 2048 bits is marked.       #
 #   mono  - 1 when the HTML value is a <span class="v-mono"> (TLS flags)       #
 #------------------------------------------------------------------------------#
 sub server_report_rows
@@ -19301,6 +20513,12 @@ sub server_report_rows
   push @r, [ 'StartTLS', $o{starttls} ] if length( $o{starttls} // '' );
   push @r, [ 'Connection',
             $info->{via_proxy} ? "via proxy ($info->{via_proxy})" : 'direct' ];
+  push @r, [ 'Handshake', 'completed only with weak parameters accepted (OpenSSL security level 0); with the default settings '
+                        . "it failed: $info->{hs_weak}", 'warn' ]
+      if length( $info->{hs_weak} // '' );
+  push @r, [ 'Handshake', "not completed: $info->{hs_failed}. The certificates arrived before it failed and are assessed; "
+                        . 'cipher, key exchange and signature of the handshake are not known', 'warn' ]
+      if length( $info->{hs_failed} // '' );
   push @r, [ 'TLS protocol', $info->{tls_version} ] if length( $info->{tls_version} // '' );
   if ( length( $info->{tls_cipher} // '' ) )
   {
@@ -19330,7 +20548,8 @@ sub server_report_rows
           : [ 'Second handshake', "negotiated $what; it could not be compared with the cipher of the first handshake" ];
     }
   }
-  push @r, [ 'Key exchange', $info->{tls_group} . ( $info->{tls_group_hs2} ? ' (from the second handshake)' : '' ) ]
+  push @r, [ 'Key exchange', $info->{tls_group} . ( $info->{tls_group_hs2} ? ' (from the second handshake)' : '' ),
+             ( $info->{tls_group} =~ /^DH, (\d+) bits/ && $1 < 2048 ? 'warn' : '' ) ]
       if length( $info->{tls_group} // '' );
   push @r, [ 'Handshake signature', $info->{peer_sig} ]  if length( $info->{peer_sig} // '' );
   push @r, [ 'ALPN', ( $info->{alpn} eq 'none' ? 'none negotiated' : $info->{alpn} ) ]
@@ -19450,6 +20669,10 @@ sub server_box_html
 # the status 'skipped', one whose connections failed the status 'failed' and   #
 # one that the configuration of OpenSSL rules out the status 'blocked' (see    #
 # _tls_enum_ask).                                                              #
+#                                                                              #
+# An accepted version up to TLS 1.2 also carries kx, the key exchanges the     #
+# server accepts (_gov_kx_name: a curve, or DH-<bits>), and kx_partial when    #
+# that list may be incomplete (_tls_enum_kx_legacy).                           #
 #------------------------------------------------------------------------------#
 sub tls_enumerate
 {
@@ -19484,7 +20707,7 @@ sub tls_enumerate
 
     if ( $id eq 'tls1_3' )
     {
-      my ($is) = _tls_enum_ask( $ctx, $starttls, [ '-tls1_3', _tls_pq_groups() ], $timeout );
+      my ($is) = _tls_enum_ask( $ctx, $starttls, [ '-tls1_3', _tls_more_groups() ], $timeout );
       if ( $is ne 'ok' )
       {
         push @rows, { id => $id, label => $label, status => $state{$is} // 'refused', ciphers => [] };
@@ -19497,15 +20720,19 @@ sub tls_enumerate
     }
 
     # <=1.2: enumerate by elimination under the relaxed policy.
-    my ( $cs, $part ) = _tls_enum_ciphers_legacy( $ctx, $starttls, $flag, $timeout );
+    my ( $cs, $part, $kx ) = _tls_enum_ciphers_legacy( $ctx, $starttls, $flag, $timeout );
     if ( !@$cs )
     {
       push @rows, { id => $id, label => $label,
                     status => $state{$part} // 'refused', ciphers => [] };
       next;
     }
+    # The scan above saw the key exchange the server prefers for each suite; the
+    # others it accepts are searched for here.
+    my ( $more, $kpart ) = _tls_enum_kx_legacy( $ctx, $starttls, $flag, $cs, $timeout );
+    my %k;
     push @rows, { id => $id, label => $label, status => 'accepted', ciphers => $cs,
-                  partial => $part };
+                  partial => $part, kx => [ grep { !$k{$_}++ } @{ $kx || [] }, @$more ], kx_partial => $kpart };
   }
   return ( \@rows, undef );
 }
@@ -19527,6 +20754,28 @@ sub _tls_enum_partial_text
   return 'list may be incomplete: connections to the server failed before the enumeration finished'
       if $part eq 'failed';
   return '';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _tls_enum_kx_text()                                           #
+#                                                                              #
+# The key exchanges of an accepted version up to TLS 1.2 (row {kx},            #
+# {kx_partial}) as one line of plain text, shared by the HTML page and the PDF #
+# report. '' when the row has none: TLS 1.3, or suites with RSA key transport  #
+# only.                                                                        #
+#------------------------------------------------------------------------------#
+sub _tls_enum_kx_text
+{
+  my $r  = shift || {};
+  my @kx = map { /^DH-(\d+)$/ ? "DH with a prime of $1 bits" : $_ } @{ $r->{kx} || [] };
+  return '' unless @kx;
+  my %why = ( budget => 'the request time budget was reached',
+              failed => 'connections to the server failed during the scan',
+              cert   => 'the server needs the curve of its certificate in every offer and may prefer it to others it accepts',
+              old    => 'these are the ones the server chose, it may accept more. To search for them OpenSSL 3.5 or later is needed' );
+  my $p = $r->{kx_partial} // '';
+  return 'Key exchange: ' . join( ', ', @kx )
+       . ( length $p ? ' (the list may be incomplete: ' . ( $why{$p} // $p ) . ')' : '' );
 }
 
 #------------------------------------------------------------------------------#
@@ -19600,6 +20849,8 @@ sub tls_enum_section
               } @c )
             . qq{</div>}
           : qq{<span class="st-success">accepted</span> &ndash; no cipher could be enumerated};
+      my $kt = _tls_enum_kx_text($r);
+      $v .= qq{<div class="rev-detail tls-enum-kx">} . esc($kt) . qq{.</div>} if length $kt;
       my $pt = _tls_enum_partial_text( $r->{partial} );
       $v .= qq{<div class="rev-detail tls-enum-partial">&#9432; } . esc($pt) . qq{.</div>}
           if length $pt;
@@ -19812,9 +21063,12 @@ sub _cipher_broken
 # stay in lockstep (every detectable weakness has exactly one description).   #
 #                                                                             #
 # Each def: { id, sev (weak=hard break / warn=legacy-or-advisory), kind       #
-# (cipher|proto|cert), title, desc, sol, refs=>[[text,url],...], and the key: #
+# (cipher|proto|kx|cert), title, desc, sol, refs=>[[text,url],...], and the   #
+# key:                                                                        #
 #   cipher -> attr   (one _cipher_attrs reason string)                        #
 #   proto  -> protos (one or more @TLS_ENUM_PROTOS ids)                       #
+#   kx     -> test (sub($name)->bool, $name a key exchange of a row, see      #
+#             tls_enumerate) + affected (sub($name)->string)                  #
 #   cert   -> test (sub($leaf)->bool) + affected (sub($leaf)->string) }.      #
 #=============================================================================#
 
@@ -19921,6 +21175,32 @@ sub _tls_issue_defs
             refs  => [ [ 'Moeller et al., POODLE (CVE-2014-3566)', 'https://www.openssl.org/~bodo/ssl-poodle.pdf' ],
                        [ 'RFC 7568 - Deprecating SSLv3', 'https://www.rfc-editor.org/rfc/rfc7568' ] ],
         },
+        # --- key exchange of TLS 1.2 and older (keyed by the names in row {kx}) -
+        {   id => 'dhweak', sev => 'weak', kind => 'kx',
+            test     => sub { $_[0] =~ /^DH-(\d+)$/ && $1 < 1024 },
+            affected => sub { $_[0] =~ /^DH-(\d+)$/ ? "Diffie-Hellman prime of $1 bits" : $_[0] },
+            title => 'Diffie-Hellman key exchange with a prime below 1024 bits (Logjam)',
+            desc  => 'The discrete logarithm for a prime of this size can be computed in '
+                   . 'practice. An attacker who has done that for the prime of the server '
+                   . 'reads and changes the connections that use it (Logjam, CVE-2015-4000).',
+            sol   => 'Use a prime of at least 2048 bits, better one of the groups of RFC 7919 '
+                   . 'from ffdhe3072 on, or offer only ECDHE suites.',
+            refs  => [ [ 'Adrian et al., Imperfect Forward Secrecy (Logjam)', 'https://weakdh.org/' ],
+                       [ 'RFC 9325 - Recommendations for Secure Use of TLS', 'https://www.rfc-editor.org/rfc/rfc9325' ] ],
+        },
+        {   id => 'dhsmall', sev => 'warn', kind => 'kx',
+            test     => sub { $_[0] =~ /^DH-(\d+)$/ && $1 >= 1024 && $1 < 2048 },
+            affected => sub { $_[0] =~ /^DH-(\d+)$/ ? "Diffie-Hellman prime of $1 bits" : $_[0] },
+            title => 'Diffie-Hellman key exchange with a prime below 2048 bits',
+            desc  => 'A prime of 1024 bits is within reach of an attacker with the means of a '
+                   . 'state, and one computation breaks every connection that uses the same '
+                   . 'prime. Current clients refuse such a key exchange: OpenSSL does at its '
+                   . 'default security level, the browsers have removed the DHE suites.',
+            sol   => 'Use a prime of at least 2048 bits, better one of the groups of RFC 7919 '
+                   . 'from ffdhe3072 on, or offer only ECDHE suites.',
+            refs  => [ [ 'Adrian et al., Imperfect Forward Secrecy (Logjam)', 'https://weakdh.org/' ],
+                       [ 'RFC 9325 - Recommendations for Secure Use of TLS', 'https://www.rfc-editor.org/rfc/rfc9325' ] ],
+        },
         # --- the leaf certificate's own signature / key -----------------------
         {   id => 'certsha1', sev => 'weak', kind => 'cert',
             test     => sub { ( $_[0]->{sig_hash} // '' ) =~ /^SHA-?1$/ && !$_[0]->{selfsigned} },
@@ -19985,9 +21265,10 @@ our @GOV_AGENCY = (
     other => 'not in the recommended profiles' },
 );
 # The rules, one per line: agency | kind | values | steps | text
-#   kind    proto (protocol version), group (TLS 1.3 key exchange), suite (cipher suite
-#           by its OpenSSL name), key (certificate key), csig (signature of a
-#           certificate), hsig (signature of the handshake)
+#   kind    proto (protocol version), group (TLS 1.3 key exchange), kx12 (key exchange
+#           of TLS 1.2 and older: the curve, or DH-<bits> for the size of the prime),
+#           suite (cipher suite by its OpenSSL name), key (certificate key), csig
+#           (signature of a certificate), hsig (signature of the handshake)
 #   values  names separated by blanks; /regex/; NAME>=bits; * for any. The first rule
 #           that matches counts; a value without a rule is "not listed"
 #   steps   level, or level:year,level:year,level - a level holds to the end of its
@@ -19999,10 +21280,16 @@ bsi  | proto | TLSv1.2 | ok:2031 |
 bsi  | proto | * | bad | not recommended
 bsi  | group | SecP256r1MLKEM768 SecP384r1MLKEM1024 | pq | hybrid, conforms to the guideline and is to be listed in its next version
 bsi  | group | X25519MLKEM768 | pq | hybrid, usable according to the BSI
-bsi  | group | MLKEM512 MLKEM768 MLKEM1024 | none | the BSI recommends ML-KEM only as a hybrid
+bsi  | group | MLKEM768 MLKEM1024 | none | the BSI recommends ML-KEM only as a hybrid
+bsi  | group | MLKEM512 | none | TR-02102-1 recommends ML-KEM-768 and ML-KEM-1024 only, and as a hybrid
 bsi  | group | secp384r1 secp521r1 brainpoolP384r1 brainpoolP512r1 ffdhe3072 ffdhe4096 | ok:2031 | as the only key agreement
 bsi  | group | secp256r1 brainpoolP256r1 | warn:2031 | the BSI advises to replace 256-bit curves by 384 bits or more soon
 bsi  | group | ffdhe2048 | bad | below 3000 bits
+bsi  | kx12  | secp384r1 secp521r1 brainpoolP384r1 brainpoolP512r1 | ok:2031 |
+bsi  | kx12  | secp256r1 brainpoolP256r1 | warn:2031 | the BSI advises to replace 256-bit curves by 384 bits or more soon
+bsi  | kx12  | /^(?:sec[pt]|brainpoolP)(?:1\d\d|2[0-4]\d)[kr]\d$/ | bad | below 250 bits
+bsi  | kx12  | DH>=3000 | ok:2029 | the guideline lists the groups ffdhe3072 and ffdhe4096
+bsi  | kx12  | DH>=0 | bad | the prime is below 3000 bits
 bsi  | suite | TLS_AES_128_GCM_SHA256 TLS_AES_256_GCM_SHA384 TLS_AES_128_CCM_SHA256 | ok | until 2032 or later
 bsi  | suite | /(?:^|-)(?:RC4|DES|DES3|NULL|EXP|MD5|ADH|AECDH)(?:-|$)|DES-CBC/ | bad | weak or without authentication
 bsi  | suite | /^ECDHE-(?:ECDSA|RSA|PSK)-AES(?:128-GCM-SHA256|256-GCM-SHA384|128-CCM|256-CCM)$/ | ok:2031 |
@@ -20018,17 +21305,18 @@ bsi  | key   | EC-secp384r1 EC-secp521r1 EC-brainpoolP384r1 EC-brainpoolP512r1 |
 bsi  | key   | EC-secp256r1 EC-brainpoolP256r1 | warn | listed, but the BSI advises to replace 256-bit curves by 384 bits or more soon
 bsi  | key   | DSA>=3000 | ok:2029 |
 bsi  | key   | DSA>=0 | bad | below 3000 bits
-bsi  | key   | ML-DSA-65 ML-DSA-87 | pq | recommended in TR-02102-1 as a hybrid, not yet in the TLS part
+bsi  | key   | /^EC-\D+(?:1\d\d|2[0-4]\d)(?:\D|$)/ | bad | below 250 bits
+bsi  | key   | ML-DSA-65 ML-DSA-87 | none | TR-02102-1 recommends ML-DSA only together with a classical signature
 bsi  | key   | /^SLH-DSA-.*-(?:192|256)[sf]$/ | pq | recommended in TR-02102-1, not yet in the TLS part
 bsi  | csig  | /^RSA-PKCS1-SHA-(?:256|384|512)$/ | ok:2025 | PKCS #1 v1.5 padding, chosen by the CA
 bsi  | csig  | /^(?:RSA-PSS|ECDSA)-SHA-(?:256|384|512)$/ | ok | until 2032 or later
-bsi  | csig  | ML-DSA-65 ML-DSA-87 | pq | recommended in TR-02102-1 as a hybrid, not yet in the TLS part
+bsi  | csig  | ML-DSA-65 ML-DSA-87 | none | TR-02102-1 recommends ML-DSA only together with a classical signature
 bsi  | csig  | /^SLH-DSA-.*-(?:192|256)[sf]$/ | pq | recommended in TR-02102-1, not yet in the TLS part
 bsi  | csig  | /SHA-1$|MD5$/ | bad | not recommended
 bsi  | hsig  | /^ecdsa_(?:secp|brainpoolp)256r1/ | warn | listed, but the BSI advises to replace 256-bit curves by 384 bits or more soon
 bsi  | hsig  | /^rsa_pss_(?:rsae|pss)_sha(?:256|384|512)$|^ecdsa_(?:secp|brainpoolp)\d+r1/ | ok | until 2032 or later
 bsi  | hsig  | /^rsa_pkcs1_sha(?:256|384|512)$/ | ok:2025 | PKCS #1 v1.5 padding
-bsi  | hsig  | mldsa65 mldsa87 | pq | recommended in TR-02102-1 as a hybrid, not yet in the TLS part
+bsi  | hsig  | mldsa65 mldsa87 | none | TR-02102-1 recommends ML-DSA only together with a classical signature
 bsi  | hsig  | /^slhdsa_(?:sha2|shake)_(?:192|256)[sf]$/ | pq | recommended in TR-02102-1, not yet in the TLS part
 bsi  | hsig  | /sha1$|md5/ | bad | not recommended
 nist | proto | TLSv1.3 | ok | required since 2024-01-01
@@ -20039,18 +21327,28 @@ nist | group | /MLKEM/ | pq | ML-KEM (FIPS 203), alone or as a hybrid
 nist | group | secp256r1 | warn:2027 | deprecated since 2026-12-30, disallowed after 2027
 nist | group | secp384r1 secp521r1 /^ffdhe/ | ok:2028,warn:2032 | acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)
 nist | group | X25519 X448 | bad | alone not approved: NIST disallows key agreement outside SP 800-56A, which does not name it
+nist | kx12  | secp224r1 secp256r1 | warn:2027 | deprecated since 2026-12-30, disallowed after 2027
+nist | kx12  | secp384r1 secp521r1 | ok:2028,warn:2032 | acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)
+nist | kx12  | sect233k1 sect233r1 sect283k1 sect283r1 | warn:2027 | deprecated, disallowed after 2027
+nist | kx12  | sect409k1 sect409r1 sect571k1 sect571r1 | warn:2032 | deprecated, disallowed after 2032
+nist | kx12  | secp192r1 sect163k1 sect163r2 | bad | disallowed
+nist | kx12  | DH>=2048 | warn:2032 | deprecated from 2029, disallowed after 2032 (planned); NIST approves only the groups of RFC 7919 and RFC 3526, which prime the server uses is not checked here
+nist | kx12  | DH>=0 | bad | the prime is below 2048 bits, disallowed
+nist | kx12  | X25519 X448 | bad | alone not approved: NIST disallows key agreement outside SP 800-56A, which does not name it
 nist | suite | TLS_AES_128_GCM_SHA256 TLS_AES_256_GCM_SHA384 TLS_AES_128_CCM_SHA256 TLS_AES_128_CCM_8_SHA256 | ok |
 nist | suite | /^(?:EC)?DHE-(?:RSA|ECDSA|DSS)-AES(?:128|256)-(?:GCM-SHA(?:256|384)|CCM8?)$/ | ok |
 nist | suite | /^(?:EC)?DHE-(?:RSA|ECDSA|DSS)-AES(?:128|256)-SHA(?:256|384)$/ | warn | CBC, only with Encrypt-then-MAC (not checked here)
 nist | suite | /^(?:EC)?DHE?-(?:RSA|ECDSA|DSS)-AES(?:128|256)-SHA$/ | warn:2030 | HMAC-SHA-1 is deprecated and disallowed after 2030
 nist | suite | /^(?:EC)?DH-(?:RSA|ECDSA|DSS)-AES(?:128|256)-GCM-SHA(?:256|384)$/ | ok | static key, a suite with forward secrecy is preferred
 nist | suite | /^(?:EC)?DH-(?:RSA|ECDSA|DSS)-AES(?:128|256)-SHA(?:256|384)$/ | warn | static key and CBC, only with Encrypt-then-MAC (not checked here)
-nist | suite | /^(?:DHE-)?PSK-AES(?:128|256)-(?:GCM-SHA(?:256|384)|CCM8?|CBC-SHA(?:256|384)?)$|^ECDHE-PSK-AES(?:128|256)-CBC-SHA(?:256|384)?$/ | warn | pre-shared key, only inside one organization
+nist | suite | /^(?:(?:EC)?DHE-)?PSK-AES(?:128|256)-CBC-SHA$/ | warn:2030 | pre-shared key, only inside one organization; HMAC-SHA-1 is deprecated and disallowed after 2030
+nist | suite | /^(?:DHE-)?PSK-AES(?:128|256)-(?:GCM-SHA(?:256|384)|CCM8?|CBC-SHA(?:256|384))$|^ECDHE-PSK-AES(?:128|256)-CBC-SHA(?:256|384)$/ | warn | pre-shared key, only inside one organization
 nist | suite | /^AES(?:128|256)-/ | bad | RSA key transport is disallowed
 nist | suite | * | bad | not in the lists of SP 800-52, which allows no other suite
 nist | key   | RSA>=2048 | ok:2028,warn:2032 | acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)
 nist | key   | RSA>=0 DSA>=0 | bad | disallowed
-nist | key   | EC-secp256r1 Ed25519 | warn:2027 | deprecated since 2026-12-30, disallowed after 2027
+nist | key   | EC-secp224r1 EC-secp256r1 Ed25519 | warn:2027 | deprecated since 2026-12-30, disallowed after 2027
+nist | key   | EC-secp192r1 | bad | disallowed
 nist | key   | EC-secp384r1 Ed448 | ok:2028,warn:2032 | acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)
 nist | key   | EC-secp521r1 | warn:2032 | SP 800-52 names P-256 and P-384 for certificates, disallowed from 2033 (planned)
 nist | key   | /^(?:ML|SLH)-DSA-/ | pq | FIPS 204 or FIPS 205
@@ -20074,6 +21372,10 @@ cnsa | group | secp384r1 ffdhe3072 ffdhe4096 | warn:2031 | CNSA 1.0, only as an 
 cnsa | group | ffdhe6144 ffdhe8192 | warn:2031 | only as an interim step, RFC 9151 names 3072 and 4096 bits
 cnsa | group | secp521r1 | warn:2031 | only as an interim step, CNSA 1.0 lists P-384
 cnsa | group | * | bad | ML-KEM-1024 is required
+cnsa | kx12  | secp384r1 | warn:2031 | CNSA 1.0, only as an interim step
+cnsa | kx12  | DH>=3072 | warn:2031 | CNSA 1.0, only as an interim step
+cnsa | kx12  | secp521r1 | warn:2031 | only as an interim step, CNSA 1.0 lists P-384
+cnsa | kx12  | * | bad | CNSA 1.0 needs P-384 or a prime from 3072 bits
 cnsa | suite | TLS_AES_256_GCM_SHA384 | ok |
 cnsa | suite | /^(?:EC)?DHE-(?:RSA|ECDSA)-AES256-GCM-SHA384$/ | warn:2031 | CNSA 1.0, only as an interim step
 cnsa | suite | AES256-GCM-SHA384 | warn:2031 | CNSA 1.0 (RFC 9151), only as an interim step, without forward secrecy
@@ -20099,6 +21401,7 @@ ncsc | group | X25519MLKEM768 SecP256r1MLKEM768 MLKEM768 | pq | recommended
 ncsc | group | SecP384r1MLKEM1024 MLKEM1024 | pq | acceptable
 ncsc | group | secp256r1 | ok | the traditional profile, not quantum-safe
 ncsc | group | secp384r1 | ok | in the OpenSSL configuration the NCSC recommends, not quantum-safe
+ncsc | kx12  | secp256r1 | ok | the recommended profiles for TLS 1.2
 ncsc | suite | /(?:^|-)(?:RC4|DES|DES3|NULL|EXP|MD5|ADH|AECDH)(?:-|$)|DES-CBC/ | bad | weak or without authentication
 ncsc | suite | TLS_AES_128_GCM_SHA256 | ok |
 ncsc | suite | ECDHE-ECDSA-AES128-GCM-SHA256 ECDHE-RSA-AES128-GCM-SHA256 | ok |
@@ -20297,7 +21600,8 @@ sub _gov_rate
 #                                                                              #
 # The group of a handshake by one name, from what s_client prints: "X25519,    #
 # 253 bits", "ECDH, prime256v1, 256 bits", "DH, 3072 bits" or the name of a    #
-# hybrid.                                                                      #
+# hybrid. An OpenSSL before 3.5 prints the NIST name of a curve ("P-256",      #
+# "K-283"); the name of the TLS registry is returned for it.                   #
 #------------------------------------------------------------------------------#
 sub _gov_group_name
 {
@@ -20306,8 +21610,27 @@ sub _gov_group_name
   $g =~ s/^ECDH,\s*//;
   $g =~ s/,.*$//;
   $g =~ s/tls13$//;
-  my %n = ( prime256v1 => 'secp256r1', 'P-256' => 'secp256r1', 'P-384' => 'secp384r1', 'P-521' => 'secp521r1' );
-  return $n{$g} // $g;
+  my %n = ( prime256v1 => 'secp256r1', prime192v1 => 'secp192r1',
+            'P-192' => 'secp192r1', 'P-224' => 'secp224r1', 'P-256' => 'secp256r1', 'P-384' => 'secp384r1', 'P-521' => 'secp521r1',
+            'K-163' => 'sect163k1', 'B-163' => 'sect163r2', 'K-233' => 'sect233k1', 'B-233' => 'sect233r1', 'K-283' => 'sect283k1',
+            'B-283' => 'sect283r1', 'K-409' => 'sect409k1', 'B-409' => 'sect409r1', 'K-571' => 'sect571k1', 'B-571' => 'sect571r1' );
+  return $n{$g} // ( $g =~ /^x(25519|448)$/ ? "X$1" : $g );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _gov_kx_name()                                                #
+#                                                                              #
+# The key exchange of a handshake of TLS 1.2 or older by one name, from what   #
+# s_client prints as the temporary key of the server: the curve as             #
+# _gov_group_name gives it, or "DH-2048" for a Diffie-Hellman prime of 2048    #
+# bits. In these versions the server may use a prime of its own, so the size   #
+# is what counts, not the name of a group.                                     #
+#------------------------------------------------------------------------------#
+sub _gov_kx_name
+{
+  my $g = shift // '';
+  return "DH-$1" if $g =~ /^DH,\s*(\d+) bits/;
+  return _gov_group_name($g);
 }
 
 #------------------------------------------------------------------------------#
@@ -20324,11 +21647,7 @@ sub _tls_group_list
                brainpoolP512r1tls13 ffdhe2048 ffdhe3072 ffdhe4096 ffdhe6144 ffdhe8192);
   if ( openssl_cap('pq') )
   {
-    my $l = _openssl_probe_cached( 'tlsgroups', sub {
-        my ( $out, undef, $rc ) = openssl_capture( [qw(list -tls1_3 -tls-groups)] );
-        return defined $rc && $rc == 0 && $out =~ /^([\w:]+)\s*$/m ? $1 : '';
-    } );
-    my %have = map { lc($_) => 1 } split /:/, $l // '';
+    my %have = map { lc($_) => 1 } split /:/, _tls_groups_known();
     my @have = grep { $have{ lc $_ } } @all;
     return @have if @have;
   }
@@ -20402,7 +21721,8 @@ sub _gov_cert_facts
     next if !$d || $d->error;
     my $k = _spki_info( _spki_from_cert_der($der) ) || {};
     my $t = $k->{type} // '';
-    my %c = ( 'NIST P-256' => 'secp256r1', 'NIST P-384' => 'secp384r1', 'NIST P-521' => 'secp521r1' );
+    my %c = ( 'NIST P-192' => 'secp192r1', 'NIST P-224' => 'secp224r1', 'NIST P-256' => 'secp256r1', 'NIST P-384' => 'secp384r1',
+              'NIST P-521' => 'secp521r1' );
     push @keys, $t =~ /^RSA/ ? 'RSA-' . ( $k->{bits} // 0 )
               : $t eq 'DSA'  ? 'DSA-' . ( $k->{bits} // 0 )
               : $t eq 'EC'   ? 'EC-' . ( $c{ $k->{curve} // '' } // $k->{curve} // 'unknown curve' )
@@ -20470,7 +21790,8 @@ sub _gov_rows
 #                                                                              #
 # Rate a TLS server by the rules of the agencies. Pure function over the       #
 # facts: protos (accepted versions), suites, groups (TLS 1.3, undef when not   #
-# tested), keys and csigs (_gov_cert_facts), hsig (handshake signature), no_pq #
+# tested), kx12 (key exchanges of TLS 1.2 and older, _gov_kx_name), keys and   #
+# csigs (_gov_cert_facts), hsig (handshake signature), no_pq                   #
 # (this OpenSSL has no ML-KEM), refused (versions that were tested and not     #
 # accepted), untested (versions that could not be tested), of (where a value   #
 # comes from, see _gov_rows), groups_partial (the search for the groups was    #
@@ -20489,7 +21810,7 @@ sub gov_rating
   for my $ag (@GOV_AGENCY)
   {
     my %r = %{ _gov_rows( $ag, $f, [ 'proto', 'Protocol versions', $f->{protos} ], [ 'group', 'Key exchange (TLS 1.3)', $f->{groups} ],
-                [ 'suite', 'Cipher suites', $f->{suites} ], [ 'key', 'Keys of the certificates', $f->{keys} ],
+                [ 'kx12', 'Key exchange (TLS 1.2 and older)', $f->{kx12} ], [ 'suite', 'Cipher suites', $f->{suites} ], [ 'key', 'Keys of the certificates', $f->{keys} ],
                 [ 'csig', 'Signatures of the certificates', $f->{csigs} ],
                 [ 'hsig', 'Signature of the handshake', [ grep { length } $f->{hsig} // '' ] ] ) };
     if ( $r{pq} ) { $r{pq_text} = 'yes'; }
@@ -20731,10 +22052,10 @@ sub _gov_where
 # function name: _gov_run()                                                    #
 #                                                                              #
 # Collect the facts for a server and rate it: the accepted versions and suites #
-# from the rows of tls_enumerate, the groups with _tls_enum_groups, keys and   #
-# signatures from the certificates, the handshake signature from the first     #
-# connection. Returns ( \@model, $remark ), the remark when the facts are not  #
-# complete.                                                                    #
+# and the key exchanges of TLS 1.2 and older from the rows of tls_enumerate,   #
+# the groups of TLS 1.3 with _tls_enum_groups, keys and signatures from the    #
+# certificates, the handshake signature from the first connection. Returns (   #
+# \@model, $remark ), the remark when the facts are not complete.              #
 #------------------------------------------------------------------------------#
 sub _gov_run
 {
@@ -20744,6 +22065,7 @@ sub _gov_run
   my ( $keys, $sigs, $of ) = _gov_cert_facts($ders);
   my %f = ( protos => [ map { $l{ $_->{id} } // $_->{label} } @ok ], suites => [ map { @{ $_->{ciphers} || [] } } @ok ],
             keys => $keys, csigs => $sigs, of => $of, hsig => lc( $info->{peer_sig} // '' ), no_pq => openssl_cap('pq') ? 0 : 1,
+            kx12 => [ map { @{ $_->{kx} || [] } } grep { $_->{id} ne 'tls1_3' } @ok ],
             refused => [ map { $l{ $_->{id} } // $_->{label} } grep { $_->{status} eq 'refused' } @$erows ],
             untested => [ map { $l{ $_->{id} } // $_->{label} } grep { $_->{status} !~ /^(?:accepted|refused)$/ } @$erows ] );
   # before 3.5 OpenSSL gives the kind of the key, not the name of the scheme
@@ -20759,6 +22081,7 @@ sub _gov_run
     $f{groups_partial} = 1 if $g && @$g && length $part;
   }
   push @remark, 'the list of the cipher suites may be incomplete' if grep { length( $_->{partial} // '' ) } @ok;
+  push @remark, 'the list of the key exchanges of TLS 1.2 and older may be incomplete' if grep { length( $_->{kx_partial} // '' ) && @{ $_->{kx} || [] } } @ok;
   my @miss = map { $_->{label} } grep { $_->{status} =~ /^(?:unavailable|skipped|failed|blocked)$/ } @$erows;
   push @remark, 'not tested: ' . join( ', ', @miss ) if @miss;
   return ( [ gov_rating( \%f ) ], join '; ', @remark );
@@ -20771,17 +22094,22 @@ sub _gov_run
 # decoded leaf against _tls_issue_defs(). Returns the fired issues (in         #
 # definition order), each { %def, affected => [names] }. $leaf is from         #
 # _tls_leaf_sig_info() (or undef - then the certificate-signature groups are   #
-# simply skipped).                                                             #
+# simply skipped). A key exchange is named with the versions it was seen in.   #
 #------------------------------------------------------------------------------#
 sub _tls_issues
 {
     my ( $rows, $leaf ) = @_;
     $rows ||= [];
-    my ( %attr_seen, %attr_order, %proto );
+    my ( %attr_seen, %attr_order, %proto, @kx, %kx );
     for my $r (@$rows)
     {
         next unless $r->{status} && $r->{status} eq 'accepted';
         $proto{ $r->{id} } = $r->{label} if defined $r->{id};
+        for my $k ( grep { defined && length } @{ $r->{kx} || [] } )
+        {
+            push @kx, $k unless $kx{$k};
+            push @{ $kx{$k} }, $r->{label} // '';
+        }
         for my $s ( @{ $r->{ciphers} || [] } )
         {
             next unless defined $s && length $s;
@@ -20798,6 +22126,10 @@ sub _tls_issues
         my @aff;
         if    ( $d->{kind} eq 'cipher' ) { @aff = @{ $attr_order{ $d->{attr} } || [] }; }
         elsif ( $d->{kind} eq 'proto' )  { @aff = grep { defined } map { $proto{$_} } @{ $d->{protos} }; }
+        elsif ( $d->{kind} eq 'kx' )
+        {
+            @aff = map { $d->{affected}->($_) . ' (' . join( ', ', @{ $kx{$_} } ) . ')' } grep { $d->{test}->($_) } @kx;
+        }
         elsif ( $d->{kind} eq 'cert' )   { next unless $leaf && $d->{test}->($leaf); @aff = ( $d->{affected}->($leaf) ); }
         push @out, { %$d, affected => [ @aff ] } if @aff;
     }
@@ -21601,6 +22933,170 @@ sub _crl_verify
 }
 
 #------------------------------------------------------------------------------#
+# function name: _crl_scope()                                                  #
+#                                                                              #
+# What a CRL (DER or PEM) says about itself beyond its list, read from the     #
+# TBSCertList without touching the entries: version, signature algorithm OID,  #
+# thisUpdate (tu), the Issuing Distribution Point (only_user, only_ca,         #
+# only_attr, some_reasons, indirect), the delta CRL indicator (delta, with the #
+# number of the base CRL), the authority key identifier (aki) and the critical #
+# extensions this tool does not know (crit). Returns a hashref, or undef when  #
+# the structure cannot be read.                                                #
+#------------------------------------------------------------------------------#
+sub _crl_scope
+{
+  my $der = shift;
+  return undef unless defined $der && length $der;
+  $der = pem_body_der($der) if $der =~ /\A\s*-----BEGIN/;
+  return undef unless defined $der && length $der;
+  my ( $t, $h ) = _tlv( $der, 0 );                       return undef unless $t == 0x30;   # CertificateList
+  my ( $tt, $th, undef, $ttot ) = _tlv( $der, $h );      return undef unless $tt == 0x30;  # TBSCertList
+  my %s = ( version => 1, crit => [] );
+  my ( $q, $end, $times, $algs ) = ( $h + $th, $h + $ttot, 0, 0 );
+  while ( $q < $end )
+  {
+    my ( $it, $ih, $il, $itot ) = _tlv( $der, $q );
+    last unless $it;
+    if ( $it == 0x02 && $q == $h + $th ) { $s{version} = 1 + hex( unpack 'H*', $il ? substr( $der, $q + $ih, $il ) : "\x00" ); }
+    elsif ( $it == 0x30 && !$algs++ )
+    {
+      my ( $ot, $oh, $ol ) = _tlv( $der, $q + $ih );
+      $s{sig_oid} = _der_oid( substr( $der, $q + $ih + $oh, $ol ) ) if $ot == 0x06;
+    }
+    elsif ( ( $it == 0x17 || $it == 0x18 ) && !$times++ ) { $s{tu} = _asn1_time_epoch( $it, substr( $der, $q + $ih, $il ) ); }
+    elsif ( $it == 0xA0 )                                  # crlExtensions [0] EXPLICIT
+    {
+      my ($seq) = _der_items( substr( $der, $q + $ih, $il ) );
+      for my $e ( $seq && $seq->{t} == 0x30 ? _der_items( $seq->{c} ) : () )
+      {
+        my @p = $e->{t} == 0x30 ? _der_items( $e->{c} ) : ();
+        next unless @p >= 2 && $p[0]{t} == 0x06;
+        my $oid  = _der_oid( $p[0]{c} );
+        my $crit = ( $p[1]{t} == 0x01 && $p[1]{c} ne "\x00" ) ? 1 : 0;
+        my $val  = $p[-1]{t} == 0x04 ? $p[-1]{c} : '';
+        my ($v)  = _der_items($val);
+        if ( $oid eq '2.5.29.27' )                         # deltaCRLIndicator ::= BaseCRLNumber
+        {
+          $s{delta} = 1;
+          $s{base}  = hex( _int_hex( $v->{c} ) ) if $v && $v->{t} == 0x02 && $v->{l} <= 6;
+        }
+        elsif ( $oid eq '2.5.29.28' )                      # issuingDistributionPoint
+        {
+          $s{idp} = 1;
+          for my $i ( $v && $v->{t} == 0x30 ? _der_items( $v->{c} ) : () )
+          {
+            my $on = ( $i->{l} == 1 && $i->{c} ne "\x00" ) ? 1 : 0;
+            $s{only_user}    = 1 if $i->{t} == 0x81 && $on;
+            $s{only_ca}      = 1 if $i->{t} == 0x82 && $on;
+            $s{some_reasons} = 1 if $i->{t} == 0x83;
+            $s{indirect}     = 1 if $i->{t} == 0x84 && $on;
+            $s{only_attr}    = 1 if $i->{t} == 0x85 && $on;
+          }
+        }
+        elsif ( $oid eq '2.5.29.35' )                      # authorityKeyIdentifier: [0] keyIdentifier
+        {
+          my ($kid) = grep { $_->{t} == 0x80 } ( $v && $v->{t} == 0x30 ? _der_items( $v->{c} ) : () );
+          $s{aki} = join( ':', unpack( '(A2)*', uc unpack( 'H*', $kid->{c} ) ) ) if $kid;
+        }
+        elsif ( $crit && $oid !~ /^(?:2\.5\.29\.(?:20|46|18)|1\.3\.6\.1\.5\.5\.7\.1\.1)$/ )
+        {
+          push @{ $s{crit} }, $oid;
+        }
+      }
+    }
+    $q += $itot;
+  }
+  return \%s;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_scope_problem()                                          #
+#                                                                              #
+# Why a CRL with the scope $s (_crl_scope) cannot answer for a certificate, as #
+# a phrase for the page, or undef when it can. $is_ca is the kind of the       #
+# certificate: 1 a CA, 0 an end entity, undef not known. A delta CRL, one for  #
+# some reasons only, an indirect one, one for attribute certificates, one with #
+# a critical extension the tool does not know, one dated in the future (5      #
+# minutes of clock skew allowed) and one that is limited to the other kind of  #
+# certificate are not used: RFC 5280 6.3.3 asks for all of it, and OpenSSL     #
+# does the same. Without a scope (an index of an older version in the cache)   #
+# nothing is known against the CRL.                                            #
+#------------------------------------------------------------------------------#
+sub _crl_scope_problem
+{
+  my ( $s, $is_ca ) = @_;
+  return undef unless ref $s eq 'HASH';
+  return 'it has a critical extension this tool does not know (' . join( ', ', @{ $s->{crit} } ) . ')'
+      if ref $s->{crit} eq 'ARRAY' && @{ $s->{crit} };
+  return 'it is a delta CRL, which holds only the changes since its base CRL'            if $s->{delta};
+  return 'it is an indirect CRL, whose entries can belong to other issuers'              if $s->{indirect};
+  return 'it covers only some of the revocation reasons'                                 if $s->{some_reasons};
+  return 'it covers attribute certificates only'                                         if $s->{only_attr};
+  if ( $s->{only_ca} || $s->{only_user} )
+  {
+    my $what = $s->{only_ca} ? 'CA certificates' : 'end-entity certificates';
+    return "it covers $what only, and the kind of the checked certificate is not known" unless defined $is_ca;
+    return "it covers $what only" if $s->{only_ca} ? !$is_ca : $is_ca;
+  }
+  return 'its thisUpdate lies in the future' if defined $s->{tu} && $s->{tu} > time + 300;
+  return undef;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_scope_file()                                             #
+#                                                                              #
+# Keep the scope of a CRL (_crl_scope) beside its cached index, and read it    #
+# back. The index file itself stays as it is: the scope lives in a file of its #
+# own, <md5 of the URL>.scope, written before the index and marked with the    #
+# nextUpdate of the CRL it belongs to. It is a text file of "name=value"       #
+# lines, read with a pattern for each known name, so nothing in it is executed #
+# or trusted beyond its values. With ( $base, $idx, $scope ) the file is       #
+# written; with ( $base, $idx ) the scope is returned, or undef when there is  #
+# none for this index (an index written by an older version or by              #
+# prime_trust.pl).                                                             #
+#------------------------------------------------------------------------------#
+sub _crl_scope_file
+{
+  my ( $base, $idx, $scope ) = @_;
+  my $sf   = "$base.scope";
+  my @flag = qw(delta idp only_user only_ca only_attr some_reasons indirect);
+  my @num  = qw(for_nu version tu base);
+  if ( ref $scope eq 'HASH' )
+  {
+    return 0 unless defined $idx->{nu};
+    my %v = ( %$scope, for_nu => $idx->{nu} );
+    my $txt = join( '', map { "$_=$v{$_}\n" } grep { defined $v{$_} && $v{$_} =~ /\A-?\d+\z/ } @num, @flag );
+    $txt .= "sig_oid=$v{sig_oid}\n" if ( $v{sig_oid} // '' ) =~ /\A\d+(?:\.\d+)+\z/;
+    $txt .= "aki=$v{aki}\n"         if ( $v{aki} // '' ) =~ /\A[0-9A-F:]+\z/;
+    $txt .= 'crit=' . join( ' ', grep { /\A\d+(?:\.\d+)+\z/ } @{ $v{crit} || [] } ) . "\n";
+    return eval {
+      require Fcntl;
+      my $nofollow = eval { Fcntl::O_NOFOLLOW() } || 0;
+      my $tmp = "$sf.$$.tmp";
+      sysopen my $fh, $tmp, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL() | $nofollow, 0600 or return 0;
+      print {$fh} $txt;
+      if ( close $fh ) { rename $tmp, $sf or unlink $tmp; }
+      else             { unlink $tmp; }
+      1;
+    } ? 1 : 0;
+  }
+  return undef unless -f $sf && !-l $sf && -s _ < 4096;
+  open my $fh, '<', $sf or return undef;
+  my %s = ( crit => [] );
+  while ( my $l = <$fh> )
+  {
+    chomp $l;
+    if    ( $l =~ /\A([a-z_]+)=(-?\d+)\z/ && grep { $_ eq $1 } @num, @flag ) { $s{$1} = $2 + 0; }
+    elsif ( $l =~ /\Asig_oid=(\d+(?:\.\d+)+)\z/ )                           { $s{sig_oid} = $1; }
+    elsif ( $l =~ /\Aaki=([0-9A-F:]+)\z/ )                                    { $s{aki} = $1; }
+    elsif ( $l =~ /\Acrit=([0-9. ]*)\z/ )                                     { $s{crit} = [ grep { /\A\d+(?:\.\d+)+\z/ } split / /, $1 ]; }
+  }
+  close $fh;
+  return undef unless defined $s{for_nu} && defined $idx->{nu} && $s{for_nu} == $idx->{nu};
+  return \%s;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _crl_load()                                                   #
 #                                                                              #
 # Load a CRL as a serial index (fresh cached index, else fetch+parse+cache,    #
@@ -21632,6 +23128,9 @@ sub _crl_load
         my $idx = eval { require Storable; Storable::retrieve($if) };
         if ( ref $idx eq 'HASH' && defined $idx->{nu} )
         {
+            # The scope of the CRL is kept in a file of its own (_crl_scope_file)
+            # and joins the index in memory only.
+            $idx->{scope} = _crl_scope_file( $base, $idx ) if $idx->{v};
             # Fast path only for a verified index (older caches lack {v}) that is
             # still within its (TTL-capped) freshness window.
             return $idx if $idx->{v} && time <= ( $idx->{exp} // $idx->{nu} );
@@ -21701,6 +23200,8 @@ sub _crl_load
             # far-future nextUpdate cannot pin a bad CRL for everyone.
             my $cap = time + 7 * 86400;
             $idx->{exp} = ( defined $idx->{nu} && $idx->{nu} < $cap ) ? $idx->{nu} : $cap;
+            my $scope = _crl_scope($der);
+            _crl_scope_file( $base, $idx, $scope ) if $scope;
             # Serialise to a fresh 0600 temp (O_EXCL, no symlink following) and
             # rename into place, so a reader never sees a half-written index.
             eval {
@@ -21716,6 +23217,7 @@ sub _crl_load
                 }
             };
             unlink $bf;                                       # no longer oversized
+            $idx->{scope} = $scope;                           # after the index is written: not part of its file
             return $idx;
         }
         $CRL_WHY{$url} = 'the CRL could not be parsed';
@@ -21739,11 +23241,19 @@ sub crl_get
 #------------------------------------------------------------------------------#
 # function name: crl_status()                                                  #
 #                                                                              #
-# ( state, detail ) where state is good | revoked | unknown                    #
+# ( state, detail ) where state is good | revoked | unknown. $cert is the      #
+# serial number of the checked certificate, or { serial => ..., is_ca => 0 | 1 #
+# }. A CRL answers only for what it covers (_crl_scope_problem): a delta or    #
+# indirect CRL, one limited to some reasons or to the other kind of            #
+# certificate, one with an unknown critical extension or dated in the future   #
+# is passed over with its reason, and the next distribution point is tried.    #
+# With a bare serial the kind of the certificate is not known, and a CRL       #
+# limited to one kind is not used.                                             #
 #------------------------------------------------------------------------------#
 sub crl_status
 {
-    my ( $issuer_der, $serial, @urls ) = @_;
+    my ( $issuer_der, $cert, @urls ) = @_;
+    my ( $serial, $is_ca ) = ref $cert eq 'HASH' ? ( $cert->{serial}, $cert->{is_ca} ) : ( $cert, undef );
     $serial = "$serial";    # force decimal string (matches CRL list keys)
     return ( 'unknown', 'no CRL distribution point' ) unless @urls;
     # F3: without the issuer we cannot verify the CRL signature, so we must not
@@ -21781,6 +23291,13 @@ sub crl_status
                 . 'against the issuer (' . crl_host($url) . ')' );
         }
 
+        # Does this CRL answer for this certificate at all?
+        if ( defined( my $np = _crl_scope_problem( $crl->{scope}, $is_ca ) ) )
+        {
+            push @why, crl_host($url) . ": the CRL was not used, $np";
+            next;
+        }
+
         my $nu      = $crl->{nu};
         my $expired = ( defined $nu && time > $nu ) ? 1 : 0;
         my $list    = $crl->{list};
@@ -21791,7 +23308,8 @@ sub crl_status
         if ( ref $list eq 'HASH' && defined $key && exists $list->{$key} )
         {
             my $rd   = $list->{$key};
-            my $when = ( $rd && $rd =~ /^\d+$/ ) ? ' on ' . gmtime($rd) . ' GMT' : '';
+            # 1 stands for "listed, date not read" (_crl_to_index, the primer): no date then
+            my $when = ( $rd && $rd =~ /^\d+$/ && $rd > 1 ) ? ' on ' . gmtime($rd) . ' GMT' : '';
             return ( 'revoked',
                 'listed in CRL ' . crl_host($url) . $when );
         }
@@ -21895,6 +23413,8 @@ sub decode_pfx
            . qq{</div>\n}, \@meta );
   }
   my ( $leaf, $ca, $key, $mac_ok ) = ( '', '', '', 0 );
+  my $prot = _p12_protection( \$der );             # integrity check and encryption, as the file states them
+  my $mac_bad = 0;                                  # a MAC is there and does not fit password and content
   my $pfx_cli_err;                                  # what OpenSSL said when it could not read the file
   if ( $HAVE_OPENSSL )
   {
@@ -21919,7 +23439,11 @@ sub decode_pfx
     my $p12 = eval { Crypt::OpenSSL::PKCS12->new_from_string($der) };
     if ( $p12 )
     {
-      $mac_ok = eval { $p12->mac_ok($pass) } ? 1 : 0;
+      my $m = eval { $p12->mac_ok($pass) };
+      $mac_ok  = $m ? 1 : 0;
+      # The content came out, the check did not: the file and its MAC do not
+      # belong together. PBMAC1 is left open: an older libcrypto cannot compute it.
+      $mac_bad = ( !$m && defined $prot->{mac} && $prot->{mac} ne 'PBMAC1' ) ? 1 : 0;
       $leaf = eval { $p12->certificate($pass) };    $leaf = '' unless defined $leaf;
       $ca   = eval { $p12->ca_certificate($pass) }; $ca   = '' unless defined $ca;
       $key  = eval { $p12->private_key($pass) };    $key  = '' unless defined $key;
@@ -21951,9 +23475,43 @@ sub decode_pfx
   my $out = qq{<div class="tool-section">\n}
           . qq{<h2 class="tool-section-title">PKCS#12 / PFX</h2>\n}
           . qq{<table class="kv">\n};
-  $out .= row( 'Password / MAC',
-      $mac_ok ? qq{<span class="st-success">verified</span>}
-              : qq{<span class="rev-unknown">not verified</span>} );
+  {
+    my $how = defined $prot->{mac}
+        ? ' <span class="rev-detail">(' . esc( $prot->{mac} eq 'PBMAC1' ? 'PBMAC1' : "HMAC-$prot->{mac}" )
+          . ( defined $prot->{mac_iter} ? ', ' . _num_grp( $prot->{mac_iter} ) . ' iteration' . ( $prot->{mac_iter} == 1 ? '' : 's' ) : '' ) . ')</span>'
+        : '';
+    $out .= row( 'Password / MAC',
+          !defined $prot->{mac} ? qq{<span class="st-failed">&#9888; no MAC</span> &ndash; the file has no integrity check: }
+                                 . qq{a change to it cannot be noticed} . ( $mac_ok ? '. The password opens the content.' : '' )
+        : $mac_ok               ? qq{<span class="st-success">verified</span>$how}
+        : $mac_bad              ? qq{<span class="st-failed">&#9888; the MAC does NOT match</span> &ndash; the file was changed after it was }
+                                 . qq{written, or this is not the password of its integrity check. The content below is not protected by it.$how}
+        :                         qq{<span class="rev-unknown">not verified</span>$how}
+                                  # the content came out of the reader that makes no PBMAC1 check
+                                  . ( ( $prot->{mac} // '' ) eq 'PBMAC1'
+                                      ? ' &ndash; the OpenSSL of this server cannot compute a PBMAC1 integrity check (RFC 9579); OpenSSL 3.4 or later can'
+                                      : '' ) );
+    my @weak = ( ( $prot->{mac} // '' ) eq 'SHA-1' ? 'integrity check with SHA-1' : () );
+    my @enc  = map {
+        $_->[1] eq 'ok' ? esc( $_->[0] )
+                        : ( push( @weak, "$_->[0]: $_->[2]" ), '<span class="' . ( $_->[1] eq 'bad' ? 'st-failed' : 'rev-unknown' ) . '">&#9888; ' . esc( $_->[0] ) . '</span>' )[1]
+    } @{ $prot->{enc} };
+    $out .= row( 'Encryption', @enc ? join( '; ', @enc )
+                 : '<span class="st-failed">&#9888; none</span> &ndash; certificates and key are stored without encryption' );
+    push @weak, 'no encryption' unless @enc;
+    my ($it) = sort { $a <=> $b } grep { defined } $prot->{iter}, $prot->{mac_iter};
+    if ( defined $it )
+    {
+      push @weak, _num_grp($it) . ' key-derivation iteration' . ( $it == 1 ? '' : 's' ) . ': a password is tried ' . ( $it < 100 ? 'millions' : 'many thousands' ) . ' of times a second'
+          if $it < 1000;
+      $out .= row_text( 'Key derivation', 'at least ' . _num_grp($it) . ' iteration' . ( $it == 1 ? '' : 's' ) );
+    }
+    $out .= row( 'Protection', '<span class="rev-unknown">&#9888; ' . join( '<br>&#9888; ', map { esc($_) } @weak ) . '</span>'
+                             . '<br><span class="rev-detail">Write the file again with AES-256 and a SHA-256 integrity check '
+                             . '(<code>openssl pkcs12 -export</code> of OpenSSL 3 does) when the other side can read it.</span>' )
+        if @weak;
+    $out .= row_text( 'Friendly name', join( ', ', @PFX_FRIENDLY ) ) if @PFX_FRIENDLY;
+  }
   $out .= row_text( 'Certificates', scalar @blocks );
   $out .= row_text( 'Private key',  ( $key ne '' ? 'present' : 'none' ) );
   if ( $key ne '' && @blocks )
@@ -22201,6 +23759,66 @@ sub _p12_mac_iterations
   return undef unless defined $q;
   my ($v) = _ber_uint( $b, $q );
   return defined $v ? $v : 1;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _p12_protection()                                             #
+#                                                                              #
+# How a PKCS#12 in $$buf is protected, read from what stands in the clear: the #
+# integrity check (mac: the name of its hash, "PBMAC1", or undef when the file #
+# has no MacData at all; mac_iter), the encryption schemes of the bags (enc: a #
+# list of [ name, level, reason ], level "ok", "weak" or "bad"; empty when     #
+# nothing is encrypted) and the smallest key-derivation iteration count in the #
+# file (iter). The scheme OIDs are looked for wherever they stand, as          #
+# _kdf_costs does, so BER files and nested structures are covered. Nothing is  #
+# derived or decrypted here.                                                   #
+#------------------------------------------------------------------------------#
+sub _p12_protection
+{
+  my $buf = shift;
+  my %r = ( enc => [] );
+  # MacData ::= SEQUENCE { mac DigestInfo, macSalt, iterations DEFAULT 1 }, the third element of the PFX
+  if ( my ( $tag, $h ) = _ber_hdr( $buf, 0 ) )
+  {
+    my $p = $tag == 0x30 ? _ber_end( $buf, $h ) : undef;               # version
+    $p = _ber_end( $buf, $p ) if defined $p;                           # authSafe
+    my ( $mt, $mh ) = defined $p ? _ber_hdr( $buf, $p ) : ();
+    if ( defined $mt && $mt == 0x30 )
+    {
+      my ( $dt, $dh ) = _ber_hdr( $buf, $p + $mh );                    # DigestInfo
+      my ( $at, $ah ) = defined $dt ? _ber_hdr( $buf, $p + $mh + $dh ) : ();   # AlgorithmIdentifier
+      my ( $ot, $oh, $ol ) = defined $at ? _ber_hdr( $buf, $p + $mh + $dh + $ah ) : ();
+      my $oid = ( defined $ot && $ot == 0x06 && defined $ol ) ? _der_oid( substr( $$buf, $p + $mh + $dh + $ah + $oh, $ol ) ) : '';
+      $r{mac} = { '1.3.14.3.2.26' => 'SHA-1', '2.16.840.1.101.3.4.2.4' => 'SHA-224', '2.16.840.1.101.3.4.2.1' => 'SHA-256',
+                  '2.16.840.1.101.3.4.2.2' => 'SHA-384', '2.16.840.1.101.3.4.2.3' => 'SHA-512',
+                  '1.2.840.113549.1.5.14' => 'PBMAC1' }->{$oid} // ( length $oid ? $oid : 'unknown' );
+      $r{mac_iter} = _p12_mac_iterations($buf);
+    }
+  }
+  # the schemes of the encrypted bags
+  my $p12pbe = "\x2a\x86\x48\x86\xf7\x0d\x01\x0c\x01";
+  my %old = ( 1 => [ 'pbeWithSHA1And128BitRC4', 'weak', 'RC4 is broken' ],              2 => [ 'pbeWithSHA1And40BitRC4', 'bad', 'a 40-bit key is searched in minutes' ],
+              3 => [ 'pbeWithSHA1And3-KeyTripleDES-CBC', 'weak', '3DES with a SHA-1 key derivation, the format of before 2021' ],
+              4 => [ 'pbeWithSHA1And2-KeyTripleDES-CBC', 'weak', 'two-key 3DES' ],      5 => [ 'pbeWithSHA1And128BitRC2-CBC', 'weak', 'RC2 is obsolete' ],
+              6 => [ 'pbeWithSHA1And40BitRC2-CBC', 'bad', 'a 40-bit key is searched in minutes' ] );
+  for my $n ( sort keys %old ) { push @{ $r{enc} }, $old{$n} if index( $$buf, $p12pbe . chr($n) ) >= 0; }
+  my $pbes2 = "\x2a\x86\x48\x86\xf7\x0d\x01\x05\x0d";
+  my %ciph = ( "\x60\x86\x48\x01\x65\x03\x04\x01\x02" => 'AES-128-CBC', "\x60\x86\x48\x01\x65\x03\x04\x01\x16" => 'AES-192-CBC',
+               "\x60\x86\x48\x01\x65\x03\x04\x01\x2a" => 'AES-256-CBC', "\x60\x86\x48\x01\x65\x03\x04\x01\x06" => 'AES-128-GCM',
+               "\x60\x86\x48\x01\x65\x03\x04\x01\x2e" => 'AES-256-GCM', "\x2a\x86\x48\x86\xf7\x0d\x03\x07"     => 'DES-EDE3-CBC' );
+  my ( $at, %seen ) = (0);
+  while ( ( my $i = index( $$buf, $pbes2, $at ) ) >= 0 && keys %seen < 8 )
+  {
+    $at = $i + 1;
+    my $near = substr( $$buf, $i, 160 );                               # the parameters follow: KDF, then the cipher
+    my ($c) = sort { index( $near, $a ) <=> index( $near, $b ) } grep { index( $near, $_ ) >= 0 } keys %ciph;
+    my $name = defined $c ? $ciph{$c} : 'another cipher';
+    next if $seen{$name}++;
+    push @{ $r{enc} }, [ "PBES2 with $name", $name eq 'DES-EDE3-CBC' ? ( 'weak', '3DES' ) : ( 'ok', '' ) ];
+  }
+  my @it = map { $_->[1] } grep { $_->[0] eq 'iter' } _kdf_costs($buf);
+  ( $r{iter} ) = sort { $a <=> $b } @it if @it;
+  return \%r;
 }
 
 #------------------------------------------------------------------------------#
@@ -22633,6 +24251,7 @@ sub _pfx_extract_cli
   push @REQ_TMP, $p12;
   binmode $pfh; print $pfh $der; close $pfh;
   my ( $passarg, $pwf ) = _pass_arg( defined $pass ? $pass : '', $dir );   # file:PATH
+  @PFX_FRIENDLY = ();
 
   my @tries = openssl_cap('legacy_flag') ? ( [], [ '-legacy' ] ) : ( [] );
   my ( @blocks, $err, $late );
@@ -22645,6 +24264,10 @@ sub _pfx_extract_cli
       @blocks = ();
       while ( $out =~ /(-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----)/sg )
       { push @blocks, $1; }
+      # the friendly names stand in the bag attributes, between the blocks
+      my %fn;
+      @PFX_FRIENDLY = grep { length && !$fn{$_}++ } map { _name_text( 0x0C, s/\s+\z//r ) } $out =~ /^\s*friendlyName: *(.*)$/mg;
+      splice @PFX_FRIENDLY, 8 if @PFX_FRIENDLY > 8;
       last if @blocks;
     }
     else { $err = $e; }
@@ -22698,7 +24321,7 @@ sub _openssl_cap_note
   my $v = openssl_cap('version');
   $v = length $v ? "OpenSSL $v" : 'the configured OpenSSL';
   return qq{<div class="info-tip">$what needs OpenSSL&nbsp;3.x with the legacy }
-       . qq{provider; this host runs } . esc($v) . qq{. Point <code>OPENSSL_BIN</code> }
+       . qq{provider; } . ( $HAVE_OPENSSL ? 'this host runs ' . esc($v) : 'this host has no openssl program' ) . qq{. Point <code>OPENSSL_BIN</code> }
        . qq{at a 3.x build (with <code>OPENSSL_CONF</code>/<code>OPENSSL_MODULES</code>) }
        . qq{to enable it.</div>\n};
 }
@@ -23371,9 +24994,12 @@ sub pdf_report_download
   return 0 unless $HAVE_PDF;
   return 0 unless uc( eval { $query->request_method } || $ENV{REQUEST_METHOD} || '' ) eq 'POST';
   my $tok = $query->param('pdf');
-  return 0 unless defined $tok && $tok =~ /\A[a-f0-9]{32}\z/;
-  my $c = conv_bundle_load($tok);
-  return 0 unless $c && defined $c->{pdf} && length $c->{pdf};
+  return 0 unless defined $tok;
+  my $c = $tok =~ /\A[a-f0-9]{32}\z/ ? conv_bundle_load($tok) : undef;
+  return _gone_page( $query, 'Report no longer available',
+                     'This PDF report is no longer on the server. A report is kept for ' . _conv_ttl_human() . ' after its page was made, then it is deleted.',
+                     'Run the check again with "Generate PDF report" ticked to get a new report.' )
+      unless $c && defined $c->{pdf} && length $c->{pdf};
   # A report may carry its own base file name (e.g. the SSH scan report);
   # otherwise fall back to the certificate-report naming.
   my $fname;
@@ -23439,9 +25065,12 @@ sub certs_report_download
 {
   my ($query) = @_;
   my $tok = $query->param('certs');
-  return 0 unless defined $tok && $tok =~ /\A[a-f0-9]{32}\z/;
-  my $c = conv_bundle_load($tok);
-  return 0 unless $c && defined $c->{certs_pem} && length $c->{certs_pem};
+  return 0 unless defined $tok;
+  my $c = $tok =~ /\A[a-f0-9]{32}\z/ ? conv_bundle_load($tok) : undef;
+  return _gone_page( $query, 'Download no longer available',
+                     'This list of certificates is no longer on the server. It is kept for ' . _conv_ttl_human() . ' after its page was made, then it is deleted.',
+                     'Open the keystore again to get a new download.' )
+      unless $c && defined $c->{certs_pem} && length $c->{certs_pem};
   my $name = $c->{cn};
   $name = 'keystore' unless defined $name && length $name;
   $name =~ s/[^A-Za-z0-9._-]+/_/g;
@@ -24256,7 +25885,13 @@ sub jks_extract_key {
     return ( undef, 'Wrong key password for this alias.' ) unless defined $pkcs8;
     my @blocks = ( _jks_pem_key($pkcs8), map { _jks_pem_cert($_) } @{ $ent->{chain} } );
     my $c = pem_components( \@blocks, undef );
-    return $c ? ( $c, undef ) : ( undef, "could not assemble the key for alias '$alias'" );
+    return ( $c, undef ) if $c;
+    # the usual reason: the entry holds a key and a certificate that do not belong together
+    my $kfp = key_pem_spki_sha256( $blocks[0] );
+    my $cfp = @blocks > 1 ? cert_spki_sha256( $blocks[1] ) : undef;
+    return ( undef, "the private key of alias '$alias' does not belong to the certificate stored with it (their public keys differ)" )
+        if defined $kfp && defined $cfp && $kfp ne $cfp;
+    return ( undef, "could not assemble the key for alias '$alias'" );
 }
 
 #------------------------------------------------------------------------------#
@@ -24830,6 +26465,7 @@ sub _is_enc_pkcs8_der
 sub _cisco_extract_certs
 {
   my ($text) = @_;
+  @CISCO_BAD = ();
   return () unless defined $text;
   my @out;
   my $chain = '';
@@ -24862,6 +26498,13 @@ sub _cisco_extract_certs
       if ( length($hex) % 2 == 0 && $hex =~ /^30(?:81|82|83|84)/i )
       {
         push @out, { der => pack( 'H*', $hex ), chain => $chain, kind => $kind, serial => $serial };
+      }
+      else
+      {
+        # named, not dropped: the page says which block it could not read
+        push @CISCO_BAD, { chain => $chain, serial => $serial,
+                           why => !length $hex ? 'no hex data' : length($hex) % 2 ? 'an odd number of hex digits' : 'does not start like a certificate' }
+            if @CISCO_BAD < 50;
       }
       next;
     }
@@ -24955,8 +26598,12 @@ sub normalize_blob
   return '' unless defined $b && length $b;
   if ( $b =~ /-----BEGIN PKCS7-----/ )
   {
-    my ($o) = openssl_run( [qw(pkcs7 -print_certs)], $b );
-    return ( defined $o && $o =~ /BEGIN CERTIFICATE/ ) ? $o : '';
+    my ( $o, $why ) = openssl_run( [qw(pkcs7 -print_certs)], $b );
+    return $o if defined $o && $o =~ /BEGIN CERTIFICATE/;
+    push @REQ_UPLOAD_WHY, !$HAVE_OPENSSL ? 'a PKCS#7 bundle is read with the openssl program, which is not available on this server'
+                        : defined $o     ? 'a PKCS#7 bundle holds no certificate'
+                        :                  'a PKCS#7 bundle could not be read (' . ( $why // 'conversion failed' ) . ')';
+    return '';
   }
   # Binary DER of the kinds recognised in pure Perl (no openssl fork): an OCSP
   # response, a SubjectPublicKeyInfo, DH / EC parameters. Wrapped as the PEM
@@ -24967,6 +26614,7 @@ sub normalize_blob
   }
   if ( substr( $b, 0, 1 ) eq "\x30" )            # binary DER (SEQUENCE)
   {
+    my $timed = 0;
     if ($HAVE_OPENSSL)
     {
       for my $args ( [qw(pkcs7 -inform DER -print_certs)],
@@ -24975,8 +26623,9 @@ sub normalize_blob
                      [qw(req   -inform DER)],
                      [qw(pkey  -inform DER)] )     # unencrypted key only (no passphrase here)
       {
-        my ($o) = openssl_run( $args, $b );
-        return $o if defined $o && $o =~ /-----BEGIN /;
+        my ( $o, undef, $rc ) = openssl_exec( $args, $b );
+        return $o if defined $rc && $rc == 0 && defined $o && $o =~ /-----BEGIN /;
+        if ( _exec_timed_out($rc) ) { $timed = 1; last; }   # a run that hit the time limit is not tried in another form
       }
     }
     # An encrypted PKCS#8 private key (DER) is not converted above - those
@@ -24987,9 +26636,20 @@ sub normalize_blob
          . MIME::Base64::encode_base64($b)
          . "-----END ENCRYPTED PRIVATE KEY-----\n"
         if _is_enc_pkcs8_der($b);
-    return '' if $HAVE_OPENSSL;
+    # Nothing came out: the page says why, in place of "No PEM block found".
+    if ($HAVE_OPENSSL)
+    {
+      push @REQ_UPLOAD_WHY, $timed
+          ? 'a binary (DER) file was not read: OpenSSL timed out after ' . _exec_limit() . ' s and was stopped (EXEC_TIMEOUT)'
+          : 'a binary (DER) file is none of the kinds this page reads (certificate, CRL, signing request, private or public key, '
+          . 'parameters, OCSP response, PKCS#7 bundle), or it is damaged';
+      return '';
+    }
     my $d = eval { Crypt::X509->new( cert => $b ) };   # fallback: single DER cert
-    return ( $d && !$d->error ) ? cert_pem_from_der($b) : '';
+    return cert_pem_from_der($b) if $d && !$d->error;
+    push @REQ_UPLOAD_WHY, 'a binary (DER) file that is no certificate is read with the openssl program, which is not available on this server; '
+                        . 'paste the object as PEM text instead';
+    return '';
   }
   return $b;                                      # text passes through
 }
@@ -25251,6 +26911,8 @@ sub _csr_san_ok
   $val =~ s/^\s+|\s+$//g;
   return () unless length $val && length $val <= 255;
   $type = lc( $type // 'dns' );
+  $type = 'dns' unless length $type;
+  return () unless $type =~ /\A(?:dns|ip|email|uri)\z/;     # no such type: nothing goes into the request
   if ( $type eq 'ip' )
   {
     return () unless _looks_like_ip($val);
@@ -25311,10 +26973,13 @@ sub _csr_san_problem
   ( my $v = $val ) =~ s/[\x00-\x1f\x7f]//g;
   $v =~ s/^\s+|\s+$//g;
   return '' unless length $v;
-  return '' if _csr_san_ok( $type, $val );
   my $show = length $v > 60 ? substr( $v, 0, 60 ) . '...' : $v;
   my $head = qq{Subject alternative name "$show": };
   my $tail = ' Correct or remove the entry. Nothing was generated.';
+  # a type that is none of the choices of the form is refused, not read as DNS
+  return $head . 'its type is not one of DNS, IP, email, URI.' . $tail
+      if defined $type && length $type && lc($type) !~ /\A(?:dns|ip|email|uri)\z/;
+  return '' if _csr_san_ok( $type, $val );
   return $head . 'longer than 255 characters.' . $tail if length $v > 255;
   $type = lc( $type // 'dns' );
   return $head . 'not an IP address. Use an IPv4 address such as 192.0.2.10, or an IPv6 address.' . $tail
@@ -25835,6 +27500,20 @@ sub csr_generate_page
     push @san, [ @ok ] if @ok;
   }
 
+  # A value that is none of the choices of the form is refused, not replaced:
+  # the request would otherwise be built with something the sender did not ask for.
+  for my $c ( [ 'p_csr_digest', 'digest',     [qw(sha256 sha384 sha512)] ],
+              [ 'p_csr_bits',   'key size',   [ 2048, 3072, 4096 ] ],
+              [ 'p_csr_curve',  'curve',      [ 'P-256', 'P-384', 'P-521' ] ],
+              [ 'p_csr_alg',    'key type',   [ 'RSA', 'EC', _csr_pq_algs() ] ],
+              [ 'p_csr_keymode','key source', [ 'new', 'existing' ] ] )
+  {
+    my $v = scalar $query->param( $c->[0] );
+    next unless defined $v && length $v;
+    next if grep { $_ eq $v } @{ $c->[2] };
+    ( my $show = substr( $v, 0, 40 ) ) =~ s/[^\x20-\x7e]/?/g;
+    return $fail->( qq{The $c->[1] "$show" is not one of the choices of this form (} . join( ', ', @{ $c->[2] } ) . '). Nothing was generated.' );
+  }
   my $digest  = _csr_pick( scalar $query->param('p_csr_digest'),
                            { sha256 => 1, sha384 => 1, sha512 => 1 }, 'sha256' );
   my $keymode = ( ( $query->param('p_csr_keymode') // 'new' ) eq 'existing' ) ? 'existing' : 'new';
@@ -27394,7 +29073,7 @@ sub _norm_mail_step
 # SSH Key-tools engine                                                         #
 #                                                                              #
 # Generate and convert SSH keys in OpenSSH and PuTTY (.ppk) formats using       #
-# CryptX only (+ Crypt::Argon2 for PPK v3 encryption) - no ssh-keygen, no       #
+# CryptX only (+ Crypt::Argon2 for encrypted v3 PPKs) - no ssh-keygen, no       #
 # puttygen, no openssl binary. Wire formats are taken from the PuTTY source     #
 # (sshpubk.c / sshecc.c) and OpenSSH PROTOCOL.key, and were cross-checked       #
 # byte-for-byte against real puttygen 0.84 sample files: RSA/DSA PPK v2,        #
@@ -27551,9 +29230,25 @@ sub _ssh_wrap {                                   # base64, wrapped at $w column
 #------------------------------------------------------------------------------#
 # function name: _ssh_gs()                                                     #
 #                                                                              #
-# Read one SSH string from $$r at offset $$o and advance the offset.           #
+# Read one SSH string from $$r at offset $$o and advance the offset. The       #
+# length in front of the string is checked against what is left: a string that #
+# runs past the end gives what is there (or ''), the offset stops at the end   #
+# and $SSH_SHORT is counted, so a caller can tell a file or certificate that   #
+# is cut short. Nothing is read outside the data.                              #
 #------------------------------------------------------------------------------#
-sub _ssh_gs { my ($r,$o)=@_; my $l=unpack('N',substr($$r,$$o,4)); $$o+=4; my $s=substr($$r,$$o,$l); $$o+=$l; $s }
+sub _ssh_gs {
+    my ( $r, $o ) = @_;
+    my $n = length $$r;
+    # a field that runs past the end of the data: the rest is returned, the
+    # offset stops at the end, and $SSH_SHORT tells the caller that it happened
+    if ( $$o + 4 > $n ) { $SSH_SHORT++; $$o = $n; return ''; }
+    my $l = unpack( 'N', substr( $$r, $$o, 4 ) );
+    $$o += 4;
+    if ( $l > $n - $$o ) { $SSH_SHORT++; my $s = substr( $$r, $$o ); $$o = $n; return $s; }
+    my $s = substr( $$r, $$o, $l );
+    $$o += $l;
+    return $s;
+}
 
 #------------------------------------------------------------------------------#
 # function name: _ssh_hx()                                                     #
@@ -27567,7 +29262,13 @@ sub _ssh_hx { my $b=shift; $b=~s/^\x00+//; unpack('H*',$b) }
 #                                                                              #
 # Read a uint32 from $$r at offset $$o and advance the offset.                 #
 #------------------------------------------------------------------------------#
-sub _ssh_gu32 { my ($r,$o)=@_; my $v=unpack('N',substr($$r,$$o,4)); $$o+=4; $v }
+sub _ssh_gu32 {
+    my ( $r, $o ) = @_;
+    if ( $$o + 4 > length $$r ) { $SSH_SHORT++; $$o = length $$r; return 0; }      # cut short, see _ssh_gs
+    my $v = unpack( 'N', substr( $$r, $$o, 4 ) );
+    $$o += 4;
+    return $v;
+}
 
 #------------------------------------------------------------------------------#
 # function name: _ssh_gu64()                                                   #
@@ -27578,8 +29279,11 @@ sub _ssh_gu32 { my ($r,$o)=@_; my $v=unpack('N',substr($$r,$$o,4)); $$o+=4; $v }
 # use for "no expiry".                                                         #
 #------------------------------------------------------------------------------#
 sub _ssh_gu64 {
-    my ($r,$o)=@_; my ($hi,$lo)=unpack('N2',substr($$r,$$o,8)); $$o+=8;
+    my ( $r, $o ) = @_;
     require Math::BigInt;
+    if ( $$o + 8 > length $$r ) { $SSH_SHORT++; $$o = length $$r; return ( Math::BigInt->new(0), 0 ); }   # cut short, see _ssh_gs
+    my ( $hi, $lo ) = unpack( 'N2', substr( $$r, $$o, 8 ) );
+    $$o += 8;
     return ( Math::BigInt->new($hi)->blsft(32)->badd($lo),
              ( $hi==0xFFFFFFFF && $lo==0xFFFFFFFF ) ? 1 : 0 );
 }
@@ -27880,9 +29584,14 @@ sub _ssh_parse_ppk {
             my ( $a2m, $a2t, $a2p ) = map { _ssh_ppk_fld( $text, "Argon2-$_" ) } qw(Memory Passes Parallelism);
             if ( my $why = _ppk_cost_problem( $a2m, $a2t, $a2p ) ) { die "$why\n"; }
             die "this encrypted PPK v3 needs Crypt::Argon2 (not installed)\n" unless _ssh_have_argon2();
-            require Crypt::Argon2; Crypt::Argon2->import('argon2id_raw');
+            require Crypt::Argon2;
+            # PuTTY writes Argon2id and reads all three flavours: take the one the file names
+            my $kdf = _ssh_ppk_fld( $text, 'Key-Derivation' ) // '';
+            my $fn  = { Argon2id => \&Crypt::Argon2::argon2id_raw, Argon2i => \&Crypt::Argon2::argon2i_raw,
+                        Argon2d  => \&Crypt::Argon2::argon2d_raw }->{$kdf}
+                or die "this PuTTY key names a key derivation this tool does not know (" . ( length $kdf ? $kdf : 'none' ) . ")\n";
             my $salt = pack('H*', _ssh_ppk_fld($text,'Argon2-Salt'));
-            my $blk = argon2id_raw($pass, $salt, $a2t, $a2m.'k', $a2p, 80);
+            my $blk = $fn->($pass, $salt, $a2t, $a2m.'k', $a2p, 80);
             ($ck,$iv,$mackey) = (substr($blk,0,32),substr($blk,32,16),substr($blk,48,32));
         }
     } else { die "unsupported PPK version $ver\n"; }
@@ -28347,11 +30056,13 @@ sub _ssh_sk_flags {
 # SSH key strength rating: key type + size -> ( tier, security-bits, note ).   #
 # Tiers: 'good' (recommended), 'legacy' (works, plan to replace), 'weak'       #
 # (avoid / effectively broken). Ed25519 and P-256 are good to the end of 2027  #
-# and legacy after that (_curve256_tier), the note says so; for the other      #
-# types it names the NIST dates (_nist_key_status). Rates the KEY (type +      #
-# size); the signature algorithm (ssh-rsa SHA-1 vs rsa-sha2-*) is judged       #
-# separately. Security bits are the symmetric-equivalent strength (NIST SP     #
-# 800-57). $year is for the tests.                                             #
+# and legacy after that (_curve256_tier), the note says so. The other types    #
+# that are good by their size (RSA from 3072 bits, P-384, P-521, Ed448) are    #
+# good as long as NIST accepts them for new signatures and legacy from 2033    #
+# on; the note names the NIST dates of the year (_nist_key_status). Rates the  #
+# KEY (type + size); the signature algorithm (ssh-rsa SHA-1 vs rsa-sha2-*) is  #
+# judged separately. Security bits are the symmetric-equivalent strength (NIST #
+# SP 800-57). The clock decides, $year is for the tests.                       #
 #------------------------------------------------------------------------------#
 sub _ssh_key_rating
 {
@@ -28359,24 +30070,26 @@ sub _ssh_key_rating
     $type = lc( $type // '' );
     $bits ||= 0;
 
-    my $nist = ( $type eq 'ecdsa' ? _nist_key_status( 'ec', $bits, "nistp$bits" ) : _nist_key_status( $type, $bits ) )[1] // '';
+    my ( $state, $nist ) = $type eq 'ecdsa' ? _nist_key_status( 'ec', $bits, "nistp$bits", $year ) : _nist_key_status( $type, $bits, undef, $year );
+    $nist //= '';
+    my $good = ( $state // '' ) eq 'disallowed' ? 'legacy' : 'good';   # by its size; legacy once NIST disallows the algorithm
 
     my ( $t256, $n256 ) = _curve256_tier($year);
     return ( $t256, 128, $n256 )                                       if $type eq 'ed25519';
-    return ( 'good', 224, "Strong; client support is thinner; $nist" ) if $type eq 'ed448';
+    return ( $good, 224, "Strong; client support is thinner; $nist" )  if $type eq 'ed448';
 
     if ( $type eq 'ecdsa' ) {
-        return ( 'good',   256, "NIST P-521; $nist" ) if $bits >= 521;
-        return ( 'good',   192, "NIST P-384; $nist" ) if $bits >= 384;
+        return ( $good,    256, "NIST P-521; $nist" ) if $bits >= 521;
+        return ( $good,    192, "NIST P-384; $nist" ) if $bits >= 384;
         return ( $t256,    128, "NIST P-256; $n256" ) if $bits >= 256;
         return ( 'weak',     0, 'Curve below P-256 / unrecognised' );
     }
     if ( $type eq 'rsa' ) {
-        return ( 'good',   256, ucfirst $nist )                          if $bits >= 15360;
-        return ( 'good',   192, ucfirst $nist )                          if $bits >= 7680;
-        return ( 'good',   128, "Meets the 128-bit target; $nist" )      if $bits >= 3072;
+        return ( $good,    256, ucfirst $nist )                          if $bits >= 15360;
+        return ( $good,    192, ucfirst $nist )                          if $bits >= 7680;
+        return ( $good,    128, "Meets the 128-bit target; $nist" )      if $bits >= 3072;
         return ( 'legacy', 112, "Below 128-bit; plan to replace; $nist" ) if $bits >= 2048;
-        return ( 'weak',     0, 'Too small' );
+        return ( 'weak', $bits >= 1024 ? 80 : 0, 'Too small' );      # the strength as the OpenPGP rating names it
     }
     return ( 'weak', 80, 'SHA-1, 1024-bit only; removed in OpenSSH 10.0' ) if $type eq 'dsa';
 
@@ -29044,18 +30757,46 @@ sub _ssh_curve256 {
 }
 
 #------------------------------------------------------------------------------#
+# function name: _ssh_classic()                                                #
+#                                                                              #
+# True for a host-key algorithm or a key exchange of SSH that rests on RSA, on #
+# finite-field Diffie-Hellman, on the curves P-384 and P-521 or on Ed448       #
+# alone: the classical algorithms NIST accepts through 2032                    #
+# (_nist_key_status). Not for the hybrids, and not for the 256-bit curves,     #
+# which have their own date (_ssh_curve256).                                   #
+#------------------------------------------------------------------------------#
+sub _ssh_classic {
+    return ( shift // '' ) =~ /\A(?:
+          diffie-hellman[-_]group.*
+        | ecdh-sha2-nistp(?:384|521) | kexAlgoECDH(?:384|521)
+        | (?:x509v3-)?ecdsa-sha2-nistp(?:384|521)(?:-cert-v01)?(?:\@openssh\.com)?
+        | (?:ssh-)?rsa-sha2-(?:256|512)(?:-cert-v01)?(?:\@openssh\.com)?
+        | ssh-rsa-sha(?:224|256|384|512)\@ssh\.com | spi-sign-rsa
+        | x509v3-rsa2048-sha256 | x509v3-sign-rsa(?:-sha(?:224|256|384|512))?(?:\@ssh\.com)?
+        | ssh-ed448(?:-cert-v01)?(?:\@openssh\.com)?
+        )\z/x;
+}
+
+#------------------------------------------------------------------------------#
 # function name: _ssh_rating()                                                 #
 #                                                                              #
 # The rating of one entry of the ratings table ({ tier, reason }, name $n) as  #
 # it is shown: ( $tier, $reason ). A 256-bit curve the table calls good gets   #
-# the tier and the remark of _curve256_tier. $year is for the tests.           #
+# the tier and the remark of _curve256_tier. A classical algorithm the table   #
+# calls good (_ssh_classic) is legacy from 2033 on, when NIST disallows it, as #
+# the keys are in the SSH Key-tools (_ssh_key_rating). $year is for the tests. #
 #------------------------------------------------------------------------------#
 sub _ssh_rating {
     my ( $n, $e, $year ) = @_;
     my ( $tier, $reason ) = ( $e->{tier}, $e->{reason} // '' );
-    return ( $tier, $reason ) unless $tier eq 'good' && _ssh_curve256($n);
-    my ( $t256, $n256 ) = _curve256_tier($year);
-    return ( $t256, $n256 . ( $t256 eq 'good' && length $reason ? "; $reason" : '' ) );
+    return ( $tier, $reason ) unless $tier eq 'good';
+    if ( _ssh_curve256($n) )
+    {
+        my ( $t256, $n256 ) = _curve256_tier($year);
+        return ( $t256, $n256 . ( $t256 eq 'good' && length $reason ? "; $reason" : '' ) );
+    }
+    return ( 'legacy', 'disallowed by NIST from 2033 on' ) if _ssh_classic($n) && !_classic_ok($year);
+    return ( $tier, $reason );
 }
 
 #------------------------------------------------------------------------------#
@@ -29291,6 +31032,8 @@ sub _ssh_audit_section {
 # public ones.                                                                 #
 #------------------------------------------------------------------------------#
 sub _ssh_audit_issue_defs {
+    # what a note names to move to: classical algorithms as long as NIST accepts them (_classic_ok)
+    my $classic = _classic_ok();
     return (
         {   id    => 'ec256', sev => 'warn',
             title => '256-bit elliptic curves in use',
@@ -29300,10 +31043,14 @@ sub _ssh_audit_issue_defs {
                    . 'disallows them for new signatures and key agreement after 2027. '
                    . 'NSA, CISA and NIST advise to replace P-256 and Ed25519 quickly; '
                    . 'their statement covers Curve25519 as well.',
-            sol   => 'Key exchange: prefer a hybrid with a post-quantum algorithm '
+            sol   => $classic
+                   ? 'Key exchange: prefer a hybrid with a post-quantum algorithm '
                    . '(mlkem768x25519-sha256, sntrup761x25519-sha512), then '
                    . 'ecdh-sha2-nistp384 or diffie-hellman-group16-sha512. Host keys: '
-                   . 'add RSA with 3072 bits or more (rsa-sha2-512) or ecdsa-sha2-nistp384.',
+                   . 'add RSA with 3072 bits or more (rsa-sha2-512) or ecdsa-sha2-nistp384.'
+                   : 'Key exchange: use a hybrid with a post-quantum algorithm '
+                   . '(mlkem1024nistp384-sha384, mlkem768x25519-sha256). Host keys: add a '
+                   . 'quantum-safe one (ML-DSA) when client and server have it.',
             refs  => [ $NIST_TIMELINE_REF,
                        [ 'ODNI, ONCD, NSA, CISA, NIST: joint statement of 2026-12-30', 'https://www.nist.gov/news-events/news/2026/12/usg-follow-joint-statement-post-quantum-cryptography' ] ],
         },
@@ -29314,9 +31061,13 @@ sub _ssh_audit_issue_defs {
             desc  => 'SHA-1 has practical collision attacks. They break signatures '
                    . '(the ssh-rsa host-key algorithm signs with SHA-1), not HMAC-SHA-1, '
                    . 'which is outdated: NIST has deprecated it and disallows it after 2030.',
-            sol   => 'Use the SHA-2 variants instead: rsa-sha2-256/512 host keys, '
+            sol   => $classic
+                   ? 'Use the SHA-2 variants instead: rsa-sha2-256/512 host keys, '
                    . 'hmac-sha2-256/512 MACs, diffie-hellman-group16-sha512, '
-                   . 'ecdh-sha2-nistp384 or mlkem768x25519-sha256 key exchange.',
+                   . 'ecdh-sha2-nistp384 or mlkem768x25519-sha256 key exchange.'
+                   : 'Use the SHA-2 variants instead: rsa-sha2-256/512 host keys as long '
+                   . 'as no quantum-safe one is available, hmac-sha2-256/512 MACs, and a '
+                   . 'hybrid key exchange (mlkem768x25519-sha256).',
             refs  => [ $NIST_TIMELINE_REF,
                        [ 'Stevens et al., "The first collision for full SHA-1"', 'https://shattered.io/' ],
                        [ 'Google, "Gradually sunsetting SHA-1"', 'https://security.googleblog.com/2014/09/gradually-sunsetting-sha-1.html' ] ],
@@ -29382,8 +31133,8 @@ sub _ssh_audit_issue_defs {
             match => qr/^diffie-hellman-group1-sha1$/,
             desc  => 'diffie-hellman-group1-sha1 uses a fixed 1024-bit MODP '
                    . 'group, within reach of state-level precomputation (Logjam).',
-            sol   => 'Disable group1; use mlkem768x25519-sha256, ecdh-sha2-nistp384 or '
-                   . 'diffie-hellman-group16-sha512.',
+            sol   => 'Disable group1; use mlkem768x25519-sha256'
+                   . ( $classic ? ', ecdh-sha2-nistp384 or diffie-hellman-group16-sha512.' : ' or mlkem1024nistp384-sha384.' ),
             refs  => [ [ 'Adrian et al., "Imperfect Forward Secrecy" (Logjam)', 'https://weakdh.org/' ] ],
         },
     );
@@ -29708,7 +31459,8 @@ sub _ssh_decode_meta {
         $m{pubtext} = _ssh_openssh_pub( $pub, defined $cmt ? $cmt : '' );
         $m{kdf}     = !$m{enc} ? undef
                     : $ver == 2 ? 'SHA-1'
-                    : sprintf( 'Argon2id - memory %s KiB, passes %s, parallelism %s',
+                    : sprintf( '%s - memory %s KiB, passes %s, parallelism %s',
+                               _ssh_ppk_fld( $t, 'Key-Derivation' )     // 'Argon2 (flavour not named)',
                                _ssh_ppk_fld( $t, 'Argon2-Memory' )      // '?',
                                _ssh_ppk_fld( $t, 'Argon2-Passes' )      // '?',
                                _ssh_ppk_fld( $t, 'Argon2-Parallelism' ) // '?' );
@@ -29726,7 +31478,7 @@ sub _ssh_decode_meta {
                 if ( $e =~ /^This PuTTY key / ) { $m{mac} = 'refused'; chomp $e;      # S2b: cost limit
                     push @{ $m{notes} }, 'The private key is not unlocked; public parameters are shown. '
                                        . _kdf_refusal_text($e); }
-                elsif ( $e =~ /needs Crypt::Argon2/ ) { $m{mac} = 'unverified';
+                elsif ( $e =~ /needs Crypt::Argon2/ ) { $m{mac} = 'nomodule';
                     push @{ $m{notes} }, 'Encrypted PPK v3 needs Crypt::Argon2 to verify '
                         . 'and unlock here (not installed); public parameters are shown.'; }
                 else { $m{mac} = 'failed'; chomp $e;
@@ -29798,6 +31550,30 @@ sub _ssh_decode_meta {
             my $app = _ssh_sk_app($pub);
             $m{app} = $app if defined $app;
         }
+        return \%m;
+    }
+
+    # ---- a public key in PEM form (ssh-keygen -e -m PKCS8 / -m PEM) ----
+    if ( $data =~ /(-----BEGIN (RSA )?PUBLIC KEY-----.*?-----END (?:RSA )?PUBLIC KEY-----)/s ) {
+        my ( $block, $pkcs1 ) = ( $1, $2 );
+        my $pk;
+        for my $c ( 'Crypt::PK::RSA', 'Crypt::PK::ECC', 'Crypt::PK::DSA', _pk_edx_classes() ) {
+            my $t = eval { $c->new( \$block ) };
+            if ($t) { $pk = $t; last; }
+        }
+        my ( $alg, $pub ) = $pk ? eval { _ssh_blobs_for($pk) } : ();
+        my ( $kt, $label ) = defined $pub ? _ssh_pub_info($pub) : ();
+        die "could not parse this public key, or SSH has no key type for it\n" unless defined $kt;
+        my ( $f256, $fmd5 ) = _ssh_fp($pub);
+        $m{fmt}     = $pkcs1 ? 'PEM public key (PKCS#1, -----BEGIN RSA PUBLIC KEY-----)' : 'PEM public key (SubjectPublicKeyInfo, -----BEGIN PUBLIC KEY-----)';
+        $m{enc}     = 0;
+        $m{haspriv} = 0;
+        $m{alg}     = $kt;
+        $m{size}    = $label;
+        $m{comment} = undef;
+        $m{fp256}   = $f256;
+        $m{fpmd5}   = $fmd5;
+        $m{pubtext} = _ssh_openssh_pub( $pub, '' );
         return \%m;
     }
 
@@ -30452,6 +32228,7 @@ sub _sshkey_result_section
     my %mt = ( ok         => '<span class="t-ok">OK &ndash; verified</span>',
                failed     => '<span class="t-bad">verification failed</span>',
                unverified => '<span class="muted">not verified (passphrase needed)</span>',
+               nomodule   => '<span class="muted">not verified (Crypt::Argon2 is not installed on this server)</span>',
                refused    => '<span class="muted">not verified (the key was not opened, see the note above)</span>' );
     push @rows, [ 'Private-MAC', $mt{ $meta->{mac} } // esc( $meta->{mac} ) ];
   }
@@ -30469,7 +32246,7 @@ sub _sshkey_result_section
   # negotiated, so this is advisory, not a downgrade of the key's rating.
   if ( ( $meta->{alg} // '' ) eq 'ssh-rsa' )
   {
-    print qq{<p class="rev-detail">&#9432; The key is RSA (fine). The legacy }
+    print qq{<p class="rev-detail">&#9432; On RSA keys, apart from the rating of this key: the legacy }
         . qq{<code>ssh-rsa</code> (SHA-1) <em>signature</em> algorithm is deprecated; }
         . qq{modern servers sign with <code>rsa-sha2-256</code>/<code>rsa-sha2-512</code> }
         . qq{using this same key.</p>\n};
@@ -30919,7 +32696,7 @@ sub _ssh_cert_pubparams {
 sub _ssh_cert_decode {
     my ( $text ) = @_;
     require MIME::Base64;
-    my ( $b64, $comment );
+    my ( $b64, $comment, $line_type );
     if ( defined( my $ssh2 = _ssh2_first_body($text) ) ) {
         my $body = $ssh2; my @lines;
         for my $ln ( split /\r?\n/, $body ) {
@@ -30930,7 +32707,7 @@ sub _ssh_cert_decode {
         $b64 = join '', @lines;
     }
     elsif ( $text =~ /(\S+-cert-v01\@openssh\.com)\s+([A-Za-z0-9+\/=]+)(?:\s+(\S.*?))?\s*$/ ) {
-        ( $b64, $comment ) = ( $2, $3 );
+        ( $line_type, $b64, $comment ) = ( $1, $2, $3 );
     }
     else {
         ( my $t = $text ) =~ s/\s+//g;
@@ -30942,6 +32719,7 @@ sub _ssh_cert_decode {
     die "Certificate is too short to be valid.\n" if length $blob < 16;
 
     my $o = 0;
+    local $SSH_SHORT = 0;
     my $type = eval { _ssh_gs( \$blob, \$o ) };
     my $base = _ssh_cert_base($type)
         or die 'Not an OpenSSH certificate'
@@ -30950,6 +32728,8 @@ sub _ssh_cert_decode {
     my ( $base_alg, $nfields ) = @$base;
 
     my %c = ( type => $type, base_alg => $base_alg, comment => $comment );
+    # the type in front of the key and the type inside it: OpenSSH compares them
+    $c{line_type} = $line_type if defined $line_type && $line_type ne $type;
     $c{nonce} = _ssh_gs( \$blob, \$o );
     my $ss = $o; _ssh_gs( \$blob, \$o ) for 1 .. $nfields;
     $c{subject} = _ssh_str($base_alg) . substr( $blob, $ss, $o - $ss );
@@ -30970,6 +32750,7 @@ sub _ssh_cert_decode {
     $c{trailing} = length($blob) - $o;
     { my $so = 0; $c{sig_alg} = _ssh_gs( \$c{sig}, \$so ); $c{sig_raw} = _ssh_gs( \$c{sig}, \$so ); }
     { my $co = 0; $c{ca_alg}  = _ssh_gs( \$c{cakey}, \$co ); }
+    $c{short} = 1 if $SSH_SHORT;                     # a field ran past the end: the certificate is cut short
     return \%c;
 }
 
@@ -31041,15 +32822,38 @@ sub _ssh_cert_sigalg_rate {
 #------------------------------------------------------------------------------#
 # function name: _ssh_cert_validity()                                          #
 #                                                                              #
-# Validity status against the current time: 'valid' | 'notyet' | 'expired'.    #
+# Validity status against the current time: 'valid' | 'notyet' | 'expired',    #
+# as OpenSSH decides it: not yet valid before valid_after, expired from        #
+# valid_before on. The largest value of the field (2^64-1) means "no expiry"   #
+# in valid_before; in valid_after it is a start that no time reaches, so such  #
+# a certificate is never valid.                                                #
 #------------------------------------------------------------------------------#
 sub _ssh_cert_validity {
     my $c = shift; my $now = time;
-    my $va = $c->{va_max} ? undef : ( $c->{valid_after}  ? $c->{valid_after}->numify  : 0 );
+    return 'notyet' if $c->{va_max};
+    my $va = $c->{valid_after} ? $c->{valid_after}->numify : 0;
     my $vb = $c->{vb_max} ? undef : ( $c->{valid_before} ? $c->{valid_before}->numify : undef );
-    return 'notyet'  if defined $va && $now < $va;
+    return 'notyet'  if $now < $va;
     return 'expired' if defined $vb && $now >= $vb;          # valid until the second before
     return 'valid';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_cert_window()                                            #
+#                                                                              #
+# The two ends of the validity of an SSH certificate as text: ( from, to ). A  #
+# valid_after of 0 is "always" and a valid_before of 2^64-1 "forever (no       #
+# expiry)", as ssh-keygen writes them with -V always:forever. A valid_after of #
+# 2^64-1 is a start that never comes.                                          #
+#------------------------------------------------------------------------------#
+sub _ssh_cert_window {
+    my $c = shift;
+    my $va = $c->{valid_after} ? $c->{valid_after}->numify : 0;
+    my $from = $c->{va_max} ? 'never (the field holds its largest value, a start that no time reaches)'
+             : $va == 0     ? 'always'
+             :                _ssh_cert_utc($va);
+    my $to = $c->{vb_max} ? 'forever (no expiry)' : _ssh_cert_utc( $c->{valid_before} ? $c->{valid_before}->numify : undef );
+    return ( $from, $to );
 }
 
 #------------------------------------------------------------------------------#
@@ -31094,12 +32898,16 @@ sub _ssh_cert_verdict {
 
     my @say;                              # [ tier, word or undef, reason ], the first word wins
     push @say, [ 'weak', 'NOT VALID', 'the signature does NOT verify against the embedded CA key' ] if $r->{verify} eq 'failed';
-    push @say, [ 'weak', 'NOT VALID', $c->{trailing} . ' bytes follow the signature; OpenSSH refuses such a certificate' ] if $c->{trailing};
+    push @say, [ 'weak', 'NOT VALID', 'the certificate is cut short: a field runs past its end, so what is shown is incomplete; OpenSSH refuses it' ] if $c->{short};
+    push @say, [ 'weak', 'NOT VALID', "the type in front of the key ($c->{line_type}) is not the type inside it ($c->{type}); OpenSSH refuses the line (key type does not match)" ]
+        if defined $c->{line_type};
+    push @say, [ 'weak', 'NOT VALID', $c->{trailing} . ' bytes follow the signature; OpenSSH refuses such a certificate' ] if $c->{trailing} && !$c->{short};
     push @say, [ 'weak', 'NOT VALID', 'unknown critical option ' . join( ', ', @crit ) . '; OpenSSH rejects the certificate' ] if @crit;
     push @say, [ 'weak',   'EXPIRED',       'the certificate has expired' ]      if $r->{validity} eq 'expired';
     push @say, [ 'legacy', 'NOT YET VALID', 'the certificate is not yet valid' ] if $r->{validity} eq 'notyet';
     push @say, [ 'legacy', 'UNTRUSTED', 'the signing CA is not in the trusted set you provided' ] if ( $r->{trust} // '' ) eq 'unknown';
-    push @say, [ 'none',   'NOT CHECKED', "the signature was not checked (CA key type $r->{ca_alg})" ] if $r->{verify} eq 'unsupported';
+    push @say, [ 'none',   'NOT CHECKED', 'the signature was not checked (' . ( length( $r->{ca_alg} // '' ) ? "CA key type $r->{ca_alg}" : 'no CA key could be read' ) . ')' ]
+        if $r->{verify} eq 'unsupported' && !$c->{short};
     for ( [ 'subject key', $subj ], [ 'CA key', $ca ], [ 'signature algorithm', $r->{sig} ] )
     {
         my ( $what, $tier ) = @$_;
@@ -31160,8 +32968,7 @@ sub _sshcert_result_section {
     my $role = $c->{role} == 1 ? 'user certificate'
              : $c->{role} == 2 ? 'host certificate'
              : 'unknown (' . $c->{role} . ')';
-    my $va_txt = $c->{va_max} ? 'always' : _ssh_cert_utc( $c->{valid_after}  ? $c->{valid_after}->numify  : 0 );
-    my $vb_txt = $c->{vb_max} ? 'forever (no expiry)' : _ssh_cert_utc( $c->{valid_before} ? $c->{valid_before}->numify : undef );
+    my ( $va_txt, $vb_txt ) = _ssh_cert_window($c);
     my %vcls = ( valid => 'tier-good', expired => 'tier-weak', notyet => 'tier-legacy' );
     my %vtxt = ( valid => 'currently valid', expired => 'EXPIRED', notyet => 'not yet valid' );
     my $vstat = qq{<span class="$vcls{$validity}">} . $vtxt{$validity} . qq{</span>};
@@ -32793,6 +34600,7 @@ sub _pubkey_warnings
     # an uncompressed point is 04 || X || Y, each coordinate as long as the field
     push @w, 'the public point does not have the length of this curve - the key is malformed'
         if $k->{curve} && $k->{bits} && defined $k->{x} && length( $k->{x} ) != 2 * int( ( $k->{bits} + 7 ) / 8 );
+    push @w, 'the public point is not on its curve - no software can use this key' if _ec_point_off_curve($k);
   }
   elsif ( defined $k->{pub} )
   {
@@ -32812,13 +34620,16 @@ sub _pubkey_warnings
 #                                                                              #
 # Warning for a named curve below 256 bits: below 224 bits it gives less than  #
 # 112-bit security; a 224-bit curve gives about 112 bits, and NIST disallows   #
-# curves below 384 bits after 2027 (_nist_key_status).                         #
+# curves below 384 bits after 2027 (_nist_key_status). It names P-384 as the   #
+# way out as long as NIST accepts it, a quantum-safe algorithm after that      #
+# (_classic_ok); $year is for the tests.                                       #
 #------------------------------------------------------------------------------#
 sub _ec_size_warning
 {
-  my ( $name, $bits ) = @_;
-  return "weak EC curve ($name, $bits bits) - below 112-bit security; use P-384 or larger" if $bits < 224;
-  return "small EC curve ($name) - about 112-bit security, below the 128-bit level, and NIST disallows elliptic curves below 384 bits after 2027; use P-384 or larger";
+  my ( $name, $bits, $year ) = @_;
+  my $use = _classic_ok($year) ? 'use P-384 or larger' : 'use a quantum-safe algorithm';
+  return "weak EC curve ($name, $bits bits) - below 112-bit security; $use" if $bits < 224;
+  return "small EC curve ($name) - about 112-bit security, below the 128-bit level, and NIST disallows elliptic curves below 384 bits after 2027; $use";
 }
 
 #------------------------------------------------------------------------------#
@@ -32925,6 +34736,9 @@ sub decode_pubkey
   $PDF_KEY_ROWS[-1]{pin} = MIME::Base64::encode_base64( Digest::SHA::sha256($spki), '' ) if @PDF_KEY_ROWS;
   my @w = _pubkey_warnings($k);
   $out .= row( 'Security warnings', _warn_lines(@w) ) if @w;
+  # for the report: what the box says beyond type and pin
+  $PDF_KEY_ROWS[-1]{extra} = [ map { [ $_->[0], _pdf_short_value( $_->[1] ) ] } grep { $_->[0] !~ /\A(?:Type|SPKI pin \(pin-sha256\))\z/ } _page_rows($out) ]
+      if $HAVE_PDF && @PDF_KEY_ROWS;
   $out .= "</table>\n</div>\n";
   return $out;
 }
@@ -33006,7 +34820,7 @@ sub extract_param_blocks
   my $text = shift;
   return () unless defined $text;
   my @blocks;
-  while ( $text =~ /-----BEGIN ((?:X9\.42 )?DH PARAMETERS|EC PARAMETERS)-----/g )
+  while ( $text =~ /-----BEGIN ((?:X9\.42 )?DH PARAMETERS|EC PARAMETERS|DSA PARAMETERS)-----/g )
   {
     my $label = $1;
     my $body_start = pos($text);
@@ -33040,6 +34854,52 @@ sub _dh_safe_prime_check
   return ( 'no', 'the generator is not suitable' )    if $t =~ /not a (?:suitable )?generator|unable to check the generator/i;
   return ( 'yes', '' )                                if $t =~ /appear to be ok/i;
   return ( undef, 'not checked (OpenSSL could not read the parameters)' );
+}
+
+#------------------------------------------------------------------------------#
+# function name: decode_dsaparams()                                            #
+#                                                                              #
+# Decode and render DSA parameters (-----BEGIN DSA PARAMETERS-----, Dss-Parms  #
+# ::= SEQUENCE { p, q, g }): the sizes of p and q, whether q divides p - 1,    #
+# and the warnings: a prime below 2048 bits, and that DSA is withdrawn. Primes #
+# above 16384 bits are shown with their size only, as for DH parameters.       #
+#------------------------------------------------------------------------------#
+sub decode_dsaparams
+{
+  my ( $der, $n ) = @_;
+  my ($s) = _der_items( $der // '' );
+  my @i = ( $s && $s->{t} == 0x30 ) ? _der_items( $s->{c} ) : ();
+  return qq{<div class="cert-error">DSA parameters #$n: not valid DSA parameters.</div>\n}
+      unless @i == 3 && !grep { $_->{t} != 0x02 } @i;
+  my ( $p, $q, $g ) = map { _int_hex( $_->{c} ) } @i;
+  my ( $bits, $qb ) = ( _hex_bits($p), _hex_bits($q) );
+  my @w;
+  my $out = qq{<div class="tool-section">\n}
+          . qq{<h2 class="tool-section-title"><span class="cert-index">DSA parameters #$n</span>}
+          . qq{<span class="cn">$bits-bit</span></h2>\n<table class="kv">\n};
+  $out .= row_text( 'Type', 'DSA parameters (-----BEGIN DSA PARAMETERS-----)' );
+  $out .= row_text( 'Prime size', "$bits bits" );
+  if ( $bits > 16384 )
+  {
+    $out .= row( 'Checks', '<span class="muted">not done: the prime is larger than 16384 bits</span>' );
+  }
+  else
+  {
+    require Math::BigInt;
+    my $div = eval { ( Math::BigInt->from_hex($p) - 1 ) % Math::BigInt->from_hex($q) == 0 } ? 1 : 0;
+    $out .= row( 'Subgroup order q', esc("$qb bits") . ( $div ? '' : ' &ndash; <span class="st-failed">q does not divide p&minus;1</span>' ) );
+    push @w, 'q does not divide p-1 - the parameters are inconsistent' unless $div;
+  }
+  $out .= _nist_row('dsa');
+  $out .= row( 'Prime p',     '<span class="v-mono">' . esc($p) . '</span>' );
+  $out .= row( 'Subprime q',  '<span class="v-mono">' . esc($q) . '</span>' );
+  $out .= row( 'Generator g', '<span class="v-mono">' . esc($g) . '</span>' );
+  push @w, "weak DSA parameters ($bits bits < 2048)" if $bits < 2048;
+  push @w, 'DSA is withdrawn: FIPS 186-5 keeps it for verifying old signatures only; use ECDSA, EdDSA or ML-DSA for new keys';
+  $out .= row( 'Security warnings', _warn_lines(@w) );
+  $out .= "</table>\n</div>\n";
+  _pdf_obj_add($out);                                   # the same rows in the PDF report
+  return $out;
 }
 
 #------------------------------------------------------------------------------#
@@ -33120,6 +34980,7 @@ sub decode_dhparams
   }
   $out .= row( 'Security warnings', _warn_lines(@w) ) if @w;
   $out .= "</table>\n</div>\n";
+  _pdf_obj_add($out);                                   # the same rows in the PDF report
   return $out;
 }
 
@@ -33174,6 +35035,7 @@ sub decode_ecparams
           . row_text( 'Type', 'Elliptic-curve parameters (-----BEGIN EC PARAMETERS-----)' ) . join( '', @rows );
   $out .= row( 'Security warnings', _warn_lines(@w) ) if @w;
   $out .= "</table>\n</div>\n";
+  _pdf_obj_add($out);                                   # the same rows in the PDF report
   return $out;
 }
 
@@ -33557,7 +35419,10 @@ sub _ocsp_match_cert
 # function name: _ocsp_freshness()                                             #
 #                                                                              #
 # The freshness of a single response against the clock (5-minute skew, as for  #
-# stapled responses): ( css class, text ).                                     #
+# stapled responses): ( css class, text ). A response dated more than 5        #
+# minutes ahead and one more than 5 minutes past its nextUpdate fail; one      #
+# inside those 5 minutes counts as current, and the text says that nextUpdate  #
+# has passed. Without nextUpdate newer information may exist at any time.      #
 #------------------------------------------------------------------------------#
 sub _ocsp_freshness
 {
@@ -33572,6 +35437,8 @@ sub _ocsp_freshness
       return ( 'st-failed', 'stale &ndash; past nextUpdate' . ( $ago > 0 ? " by $ago day" . ( $ago == 1 ? '' : 's' ) : '' ) );
     }
     my $left = $s->{next} - $now;
+    return ( 'st-success', 'current</span> <span class="rev-detail">(nextUpdate has just passed, within the 5 minutes allowed for clock differences)' )
+        if $left < 0;
     my $txt = $left >= 86400 ? int( $left / 86400 ) . ' day' . ( int( $left / 86400 ) == 1 ? '' : 's' )
             : $left >= 3600  ? int( $left / 3600 ) . ' h'
             : $left >= 60    ? int( $left / 60 ) . ' min' : 'less than a minute';
@@ -33630,7 +35497,9 @@ sub decode_ocsp_resp
   {
     $out .= row( 'Note', esc( $r->{err} ? "the response could not be read: $r->{err}"
                                         : 'an unsuccessful response carries no certificate status and no signature' ) );
-    return $out . "</table>\n</div>\n";
+    $out .= "</table>\n</div>\n";
+    _pdf_obj_add($out);
+    return $out;
   }
   $out .= row_text( 'Response type', 'Basic OCSP response (1.3.6.1.5.5.7.48.1.1)' );
   $out .= row_text( 'Responder ID', defined $r->{rid_name} ? 'by name: ' . _dn_string( $r->{rid_name} )
@@ -33692,6 +35561,7 @@ sub decode_ocsp_resp
              . 'Baseline Requirements no longer allow SHA-1 for the OCSP responses of public CAs (ballot SC-053, 2022)' ) )
       if $sn && $sn->[1] eq 'SHA1';
   $out .= "</table>\n</div>\n";
+  _pdf_obj_add($out);                                   # the same rows in the PDF report
   return $out;
 }
 
@@ -34694,9 +36564,14 @@ sub _ocsp_do
     # Build the (nonce-less, idempotent) request once; reuse it for a retry.
     my ( $rfh, $reqp ) = File::Temp::tempfile( 'ocsp_XXXXXXXX', DIR => $dir, SUFFIX => '.ocsp', UNLINK => 0 );
     close $rfh; push @tmp, $reqp; push @REQ_TMP, $reqp;
-    my ( undef, undef, $rc1 ) =
+    my ( undef, $e1, $rc1 ) =
         openssl_capture( [ 'ocsp', '-issuer', $ip, '-cert', $cp, '-reqout', $reqp, '-no_nonce' ] );
-    die "could not build OCSP request\n" if $rc1 != 0;
+    if ( $rc1 != 0 )
+    {
+      my $why = _exec_timed_out($rc1) ? 'OpenSSL timed out' : ( _openssl_reason($e1) // '' );
+      $why = substr( $why, 0, 160 ) . ' ...' if length $why > 160;
+      die 'could not build OCSP request' . ( length $why ? " ($why)" : '' ) . "\n";
+    }
     open my $rf, '<:raw', $reqp or die "req read\n";
     local $/; my $req = <$rf>; close $rf;
     die "empty OCSP request\n" unless defined $req && length $req;
@@ -35795,9 +37670,9 @@ sub _general_names_display
     my ( $gt, $gh, $gl, $gtot ) = _tlv( $val, $p );
     last unless $gt;                                        # sentinel -> stop
     my $c = substr( $val, $p + $gh, $gl );
-    if    ( $gt == 0x82 ) { push @out, 'DNS:' . $c; }
-    elsif ( $gt == 0x81 ) { push @out, 'email:' . $c; }
-    elsif ( $gt == 0x86 ) { push @out, 'URI:' . $c; }
+    if    ( $gt == 0x82 ) { push @out, 'DNS:' . _name_text( 0x16, $c ); }
+    elsif ( $gt == 0x81 ) { push @out, 'email:' . _name_text( 0x16, $c ); }
+    elsif ( $gt == 0x86 ) { push @out, 'URI:' . _name_text( 0x16, $c ); }
     elsif ( $gt == 0x87 ) { push @out, 'IP:' . _nc_ip_disp($c); }        # 4 or 16 raw bytes
     elsif ( $gt == 0x88 ) { push @out, 'registeredID:' . _der_oid($c); }
     elsif ( $gt == 0xA4 ) { push @out, 'DirName:' . _dn_string($c); }    # [4] Name
@@ -35825,7 +37700,7 @@ sub _othername_display
   return "otherName($oid)" unless $wt;                      # malformed -> name only
   my $inner = substr( $d, $otot + $wh, $wl );
   my ( $st, $sh, $sl ) = _tlv( $inner, 0 );                 # the wrapped value
-  my $sval = $st ? substr( $inner, $sh, $sl ) : '';
+  my $sval = $st ? _name_text( $st, substr( $inner, $sh, $sl ) ) : '';
   return 'UPN:' . $sval if $oid eq '1.3.6.1.4.1.311.20.2.3';
   return length $sval ? "otherName($oid):$sval" : "otherName($oid)";
 }
@@ -36753,6 +38628,10 @@ sub verify_trust_store
 # Otherwise a certificate with a date that cannot be read is not known to be   #
 # within its dates, and neither is a value that is no certificate at all:      #
 # 'dates unreadable'. Fail closed, as the path validation does.                #
+#                                                                              #
+# "Can be read" for the answer '' means the form RFC 5280 requires (UTC, with  #
+# seconds, no fraction, no offset). A date in another form is read with the    #
+# parser module only to say 'expired' or 'not yet valid'.                      #
 #------------------------------------------------------------------------------#
 sub _cert_date_state
 {
@@ -36760,7 +38639,8 @@ sub _cert_date_state
   return 'dates unreadable' unless defined $c && !ref $c && length $c;
   # L3: DER-parsed dates with correct RFC 5280 semantics; fall back per field.
   my ( $nb, $na ) = _der_validity($c);
-  unless ( defined $nb && defined $na )
+  my $form = ( defined $nb && defined $na ) ? 1 : 0;       # both in the form RFC 5280 requires
+  unless ($form)
   {
     my $d = eval { Crypt::X509->new( cert => $c ) };
     if ( $d && !$d->error )
@@ -36769,11 +38649,12 @@ sub _cert_date_state
       $na = eval { $d->not_after }  unless defined $na;
     }
   }
+  for ( $nb, $na ) { $_ = int $_ if defined $_ && /\A-?\d+\.\d+\z/; }   # the module keeps a fraction
   for ( $nb, $na ) { undef $_ unless defined $_ && /\A-?\d+\z/; }    # epoch seconds, or no date
   my $now = time;
   return 'expired'          if defined $na && $now > $na;
   return 'not yet valid'    if defined $nb && $now < $nb;
-  return 'dates unreadable' unless defined $nb && defined $na;
+  return 'dates unreadable' unless $form;
   return '';
 }
 
@@ -37034,7 +38915,8 @@ sub _combined_verdict_model
   if ( defined $v->{validity} )
   {
     my %d = ( valid => [ 2, 'in date' ], expiring => [ 1, 'expires soon' ],
-              expired => [ 0, 'EXPIRED' ], notyet => [ 0, 'not yet valid' ] );
+              expired => [ 0, 'EXPIRED' ], notyet => [ 0, 'not yet valid' ],
+              malformed => [ 0, 'dates not in the form RFC 5280 requires' ] );
     my $dd = $d{ $v->{validity} } || [ 1, $v->{validity} ];
     push @dims, [ 'Validity', @$dd ];
   }
@@ -37049,14 +38931,20 @@ sub _combined_verdict_model
   # M4: the leaf raised Security warnings (SHA-1/MD5 signature, weak key, no SAN,
   # hygiene lints, ...). They appear on the page with a caution icon, so the
   # aggregate must say "VALID WITH CAUTIONS", not "all checks passed".
-  if ( $v->{hygiene} )
+  # A key that no software can use (_cert_fatal_lints) is no caution.
+  if ( $v->{broken} )
+  {
+    push @dims, [ 'Certificate', 0, $v->{broken} ];
+  }
+  elsif ( $v->{hygiene} )
   {
     push @dims, [ 'Certificate', 1, 'has security warnings (see the certificate)' ];
   }
-  # The two policy cautions of the trust panel, for a publicly anchored leaf: a
-  # validity period above the maximum of its issue date, and more than serverAuth
-  # on a leaf issued on or after $SERVERAUTH_ONLY_FROM (not before: until then the
-  # certificate is in order and the Outlook looks ahead).
+  # The policy cautions of the trust panel, for a publicly anchored leaf: a
+  # validity period above the maximum of its issue date, more than serverAuth on
+  # a leaf issued on or after $SERVERAUTH_ONLY_FROM (not before: until then the
+  # certificate is in order and the Outlook looks ahead), and a CA key on P-256
+  # from $CHROME_P256_CA_END on (before that day the Outlook names it).
   if ( defined $v->{policy_validity} )
   {
     push @dims, [ 'Validity period', 1, $v->{policy_validity} ];
@@ -37064,6 +38952,10 @@ sub _combined_verdict_model
   if ( $v->{policy_eku} )
   {
     push @dims, [ 'EKU', 1, 'more than serverAuth (see Trust verification)' ];
+  }
+  if ( $v->{policy_p256} )
+  {
+    push @dims, [ 'CA key', 1, 'on P-256, which Chrome announced to stop trusting (see Trust verification)' ];
   }
   # The input holds a certificate outside its dates that no store uses: the
   # stores are not affected, the bundle is to be cleaned up (trust_section).
@@ -37076,6 +38968,15 @@ sub _combined_verdict_model
   if ( $v->{walk_stopped} )
   {
     push @dims, [ 'Path search', 1, 'stopped at its limit, the trust result is incomplete (see Trust verification)' ];
+  }
+
+  # A certificate block of the input was refused (not DER, an extension twice,
+  # ...): what is assessed is then not all of what was given, and the refused
+  # block may have been the leaf. Fail closed.
+  if ($REQ_REFUSED_CERTS)
+  {
+    push @dims, [ 'Input', 0, ( $REQ_REFUSED_CERTS == 1 ? 'a certificate block' : "$REQ_REFUSED_CERTS certificate blocks" )
+                            . ' of the input could not be read (see the message in its place)' ];
   }
 
   return undef unless @dims;
@@ -37683,9 +39584,22 @@ sub trust_section
           $notes .= qq{<div class="conv-caution">&#9888; } . esc($eku_txt) . qq{</div>};
           push @PDF_TRUST_NOTES, [ $eku_txt, 'warn' ];
         }
+        # A CA key on P-256 in a chain that Chrome trusts ($CHROME_P256_CA_END): a
+        # caution from that day on, and it counts in the Overall assessment. Before,
+        # the Outlook names the date.
+        my $p256 = _p256_ca_name( $path ? $path->{chain} : [] );
+        if ( $chrome && defined $p256 && _ymd(time) ge $CHROME_P256_CA_END )
+        {
+          $sig->{policy_p256} = 1;
+          my $p256_txt = qq{CA key: "$p256" has an ECDSA P-256 key. Chrome announced to stop trusting CA keys on P-256 from }
+                       . "$CHROME_P256_CA_END in chains that lead to a root of its store, so Chrome may reject this chain. "
+                       . 'Ask the CA for a chain whose CA keys are on P-384 or RSA.';
+          $notes .= qq{<div class="conv-caution">&#9888; } . esc($p256_txt) . qq{</div>};
+          push @PDF_TRUST_NOTES, [ $p256_txt, 'warn' ];
+        }
         $sig->{outlook} = { nb => $nb, na => $na, now => time, extra => \@extra, chrome => $chrome,
                             root => $di->{cn}, sct => $di->{sct}, off => $di->{off}, active => $di->{active},
-                            p256_ca => scalar _p256_ca_name( $path ? $path->{chain} : [] ),
+                            p256_ca => $p256,
                             over => defined $sig->{policy_validity} ? 1 : 0 };
       }
     }
@@ -37932,15 +39846,29 @@ if ( defined $query->param('ssh_ratings') )
 # PKCS#7, or binary DER. normalize_blob() converts everything to PEM text; the
 # results are concatenated and any text outside BEGIN/END markers is ignored.
 my $cert_in = '';
+@REQ_UPLOAD_WHY = ();
 {
   my @fhs = eval { $query->upload('p_pemfiles') };
+  # A binary file can cost several openssl runs (normalize_blob), and a request
+  # may hold thousands of small files. More files than objects allowed for one
+  # request would be refused below in any case, so none of them is read.
+  if ( $MAX_BLOCKS > 0 && @fhs > $MAX_BLOCKS )
+  {
+    push @REQ_UPLOAD_WHY, scalar(@fhs) . " files were uploaded, and the limit is $MAX_BLOCKS objects per request (MAX_BLOCKS): "
+                        . 'none of the files was read. Upload fewer files at a time';
+    @fhs = ();
+    $cert_in .= "\n";                 # input was given: the decode page shows the reason, not the empty form
+  }
   for my $fh (@fhs)
   {
     next unless $fh;
     local $/;
     binmode $fh;
     my $d = <$fh>;
-    $cert_in .= "\n" . normalize_blob($d) if defined $d && length $d;
+    next unless defined $d && length $d;
+    my $pem = normalize_blob($d);
+    $REQ_DER_UPLOADS++ if $d !~ /-----BEGIN / && $pem =~ /\S/;      # a binary file that was read, not PEM text
+    $cert_in .= "\n" . $pem;
   }
 }
 {
@@ -38054,7 +39982,8 @@ if ( defined $pfx_name && length $pfx_name )
       print chain_controls( $meta_full );
       emit_pdf_report_button( $query, \@pdf_meta,
           source => 'Source: PKCS#12 / PFX container.',
-          detail => 'Full report of this PFX (all certificates, trust, revocation, private key).' );
+          container => [ _pdf_container_rows($h) ], container_title => 'PKCS#12 / PFX container',
+          detail => 'Full report of this PFX (protection of the file, all certificates, trust, revocation, private key).' );
       print ocsp_section($meta) if _net_ocsp_wanted($query);
       print revocation_timing_html();
       if ( $query->param('p_allowconv') )
@@ -38168,7 +40097,8 @@ elsif ( length( $query->param('p_jks') // '' ) )
       print chain_controls( $meta_full );
       emit_pdf_report_button( $query, \@pdf_meta,
           source => "Source: Java KeyStore ($type).",
-          detail => 'Full report of this keystore (all certificates, trust, revocation, private key).' );
+          container => [ _pdf_container_rows($h) ], container_title => 'Java KeyStore',
+          detail => 'Full report of this keystore (its entries, all certificates, trust, revocation, private key).' );
       # Every certificate in the keystore as one PEM bundle. Shown for any
       # keystore with certs - including a pure truststore (no private key), the
       # case the single-identity store exports below cannot cover.
@@ -38528,6 +40458,10 @@ elsif ( defined $cert_in && length $cert_in )
     {
       # the Cisco tile: the input is a device configuration, and the PEM
       # message below would say nothing about what was looked for
+      print qq{<div class="cert-error">} . scalar(@CISCO_BAD) . ( @CISCO_BAD == 1 ? ' block' : ' blocks' )
+          . qq{ under a <code>certificate &hellip;</code> line could not be read as a certificate: }
+          . esc( join( '; ', map { ( length $_->{chain} ? "$_->{chain}, " : '' ) . "certificate $_->{serial} ($_->{why})" } @CISCO_BAD ) )
+          . qq{. Copy the block again, complete up to its <code>quit</code> line.</div>\n} if @CISCO_BAD;
       print qq{<div class="login-notice">No certificate found in this Cisco }
           . qq{configuration. The tool looks for the hex blocks under }
           . qq{<code>crypto pki certificate chain &lt;name&gt;</code> (ASA and }
@@ -38540,6 +40474,7 @@ elsif ( defined $cert_in && length $cert_in )
     }
     else
     {
+      print qq{<div class="cert-error">} . esc( ucfirst $_ ) . qq{.</div>\n} for @REQ_UPLOAD_WHY;
       print qq{<div class="login-notice">No PEM block found in the input. }
           . qq{A block must be delimited by }
           . qq{<code>-----BEGIN CERTIFICATE-----</code>, }
@@ -38549,6 +40484,7 @@ elsif ( defined $cert_in && length $cert_in )
           . qq{<code>-----BEGIN PRIVATE KEY-----</code>, }
           . qq{<code>-----BEGIN PUBLIC KEY-----</code>, }
           . qq{<code>-----BEGIN DH PARAMETERS-----</code>, }
+          . qq{<code>-----BEGIN DSA PARAMETERS-----</code>, }
           . qq{<code>-----BEGIN EC PARAMETERS-----</code> or }
           . qq{<code>-----BEGIN OCSP RESPONSE-----</code> and the matching }
           . qq{<code>END</code> marker. A binary DER file (certificate, CRL, key, }
@@ -38568,13 +40504,27 @@ elsif ( defined $cert_in && length $cert_in )
           . ( $nc == 1 ? '' : 's' )
           . qq{ from the Cisco configuration. Each is decoded and checked below}
           . qq{; use the PEM / DER buttons on a certificate to save it.</p>\n};
+      if (@CISCO_BAD)
+      {
+        print qq{<div class="cert-error">} . scalar(@CISCO_BAD) . ( @CISCO_BAD == 1 ? ' block' : ' blocks' )
+            . qq{ of the configuration could not be read as a certificate: }
+            . esc( join( '; ', map { ( length $_->{chain} ? "$_->{chain}, " : '' ) . "certificate $_->{serial} ($_->{why})" } @CISCO_BAD ) )
+            . qq{. Copy the block again, complete up to its <code>quit</code> line.</div>\n};
+        $REQ_REFUSED_CERTS += @CISCO_BAD;               # the assessment below is then not about all of the input
+      }
     }
     else
     {
-      print qq{<p class="summary-line">Found $count PEM block}
-          . ( $count == 1 ? '' : 's' )
-          . qq{ in the input. Any text outside the BEGIN/END markers was ignored.</p>\n};
+      # a binary upload is read as DER: there are no markers and no text around them
+      print $REQ_DER_UPLOADS
+          ? qq{<p class="summary-line">Found $count object} . ( $count == 1 ? '' : 's' ) . qq{ in the input }
+            . qq{($REQ_DER_UPLOADS binary file} . ( $REQ_DER_UPLOADS == 1 ? '' : 's' ) . qq{ read as DER).</p>\n}
+          : qq{<p class="summary-line">Found $count PEM block}
+            . ( $count == 1 ? '' : 's' )
+            . qq{ in the input. Any text outside the BEGIN/END markers was ignored.</p>\n};
     }
+    # a file that gave nothing, next to input that was read: say so, it is not part of what follows
+    print qq{<div class="cert-error">Not read, and not part of the result below: } . esc($_) . qq{.</div>\n} for @REQ_UPLOAD_WHY;
 
     # Harvest every CA certificate up front, before any per-certificate CRL or
     # OCSP lookup runs.  Otherwise a slow revocation check on one certificate
@@ -38654,10 +40604,11 @@ elsif ( defined $cert_in && length $cert_in )
     print decode_pubkey( $_->[0], $_->[1], ++$pub_n ) for @pub_blocks;
 
     # --- DH / EC parameters ---
-    my ( $dh_n, $ec_n ) = ( 0, 0 );
+    my ( $dh_n, $ec_n, $dsa_n ) = ( 0, 0, 0 );
     for my $pb ( @par_blocks )
     {
-      print $pb->[0] =~ /^EC/ ? decode_ecparams( $pb->[1], ++$ec_n )
+      print $pb->[0] =~ /^DSA/ ? decode_dsaparams( $pb->[1], ++$dsa_n )
+          : $pb->[0] =~ /^EC/ ? decode_ecparams( $pb->[1], ++$ec_n )
                               : decode_dhparams( $pb->[0], $pb->[1], ++$dh_n );
     }
 
@@ -38675,7 +40626,7 @@ elsif ( defined $cert_in && length $cert_in )
 
   # Key / request match: do the pasted certificate, key, public key and/or CSR
   # share a public key? (Shown only when at least two of those kinds are present.)
-  print match_check_section( \@blocks, \@key_blocks, $https, \@pub_blocks ) unless $too_many;
+  print match_check_section( \@blocks, \@key_blocks, $https, \@pub_blocks, $password ) unless $too_many;
 
   # @cert_meta already holds the input + cache-completed certificates in chain
   # order (decoded above), so no second completion pass is needed here.
@@ -38730,6 +40681,8 @@ else
     $tool = $REQ_TOOL;
     $empty_submit = 1;
   }
+  my $asked = $query->param('tool');
+  my $known = length $tool;
   $tool = '' unless $by_id{$tool};
 
   if ( length $tool )
@@ -38742,6 +40695,14 @@ else
   }
   else
   {
+    # a tool that was asked for by name and is not there: say so above the tiles
+    if ( defined $asked && $asked =~ /\S/ )
+    {
+      ( my $name = substr( $asked, 0, 40 ) ) =~ s/[^A-Za-z0-9_-]/?/g;
+      print page_banner( 'info', $known
+          ? qq{The tool "$name" is not available on this server: it is switched off in the configuration, or something it needs is missing.}
+          : qq{There is no tool "$name". The tools of this server are below.} );
+    }
     _render_tiles( $query, \@avail );
   }
   page_foot($query);

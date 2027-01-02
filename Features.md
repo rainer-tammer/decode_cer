@@ -91,8 +91,13 @@ container), a link to the source code on GitHub, plus licence.
   (hex + decimal), validity window and status, public-key algorithm and size,
   signature algorithm, SAN, key usage / extended key usage (named, with the raw
   OID on hover), basic constraints, CRL distribution points, certificate policies,
-  subject/authority key identifiers, and MD5/SHA-1/SHA-256 fingerprints. Non-ASCII
-  DN fields (UTF-8) render correctly.
+  subject/authority key identifiers, and MD5/SHA-1/SHA-256 fingerprints. Names
+  are shown as text in every string type (UTF8String, BMPString,
+  UniversalString, TeletexString); control and direction characters in a name
+  are made visible (`\xNN`, `\u{NNNN}`) and flagged. An extension without a row
+  of its own is listed under **Other extensions** (issuer alternative name,
+  freshest CRL, precertificate poison, vendor extensions); one that is critical
+  and not known to the tool is flagged.
 - **Structure view** — a per-certificate **Structure** button opens a read-only
   field tree of the whole ASN.1 structure (TBSCertificate fields, every extension
   in its order with its critical mark, unknown ones with OID and size, the outer
@@ -118,11 +123,15 @@ container), a link to the source code on GitHub, plus licence.
   `basicConstraints`), a grey *Cached* pill for certs pulled from the CA cache, and
   a violet *Fetched via AIA* pill for an issuer retrieved from its caIssuers URL to
   complete a chain.
-- **CSRs (PKCS#10)** — subject, key algorithm/size, signature algorithm, requested
-  extensions, and a self-signature check.
+- **CSRs (PKCS#10)** — subject, key algorithm/size (RSA, EC with its curve,
+  Ed25519, Ed448, ML-DSA), signature algorithm, the requested extensions by
+  name, the attributes of the request (a challenge password is named, never
+  shown), and a self-signature check for every one of these key types.
 - **Private keys** — RSA, EC, DSA and, in PKCS#8, Ed25519 / Ed448 / X25519 /
   X448: type, size/curve and **public parameters only** (the private scalar is
-  never shown); processed over **HTTPS only**.
+  never shown); processed over **HTTPS only**. RSA-PSS keys are read with
+  OpenSSL (size, NIST status, SPKI pin, key match); explicit EC parameters
+  are named.
 - **Public keys** — `PUBLIC KEY` (SPKI) and `RSA PUBLIC KEY` (PKCS#1) blocks or
   DER files: RSA, RSA-PSS, EC (named or explicit curve), DSA, Ed25519, Ed448,
   X25519, X448 — type, size, public values, SPKI SHA-256 and pin, with warnings
@@ -135,7 +144,8 @@ container), a link to the source code on GitHub, plus licence.
   check** for an unknown prime, the X9.42 subgroup order, the generator, the
   named curve or explicit parameters; warnings for groups below 2048 bits
   (broken up to 768, Logjam up to 1024), unsafe primes, RFC 5114 groups and
-  explicit curves.
+  explicit curves. **DSA parameters**: sizes of p and q, q divides p−1, with
+  the note that DSA is withdrawn.
 - **OCSP responses** — a saved response (PEM `OCSP RESPONSE` or DER): status,
   responder, producedAt, each certificate's status (good / revoked with reason /
   unknown), this / next update with freshness, nonce; **matched** to the
@@ -144,11 +154,20 @@ container), a link to the source code on GitHub, plus licence.
   issued by that CA; carried in the response or given in the input). A response
   from a CA of the same name with another key is *NOT AUTHORISED*, and a CA
   certificate supplied only by the response is no anchor.
-- **CRLs** — issuer, this/next-update, current-or-superseded status, revoked count,
-  a sample of revoked serials and their reason codes. Binary DER and PEM CRLs are
+- **CRLs** — issuer, version, signature algorithm (SHA-1 and MD5 flagged),
+  authority key identifier, critical extensions and **scope** (complete, delta
+  with the number of its base, or limited by an Issuing Distribution Point),
+  this/next-update, current-or-superseded status, revoked count,
+  a sample of revoked serials with their reason codes and invalidity dates. Binary DER and PEM CRLs are
   both accepted (upload a `.crl`/`.der` file; the picker lists `.crl`). The on-page
   table shows the first 50 revoked serials; a **Download CSV (N entries)** link
   exports the *full* list (`serial_hex, serial_dec, revocation_date_utc, reason`).
+- **PKCS#12 / PFX** over HTTPS: the certificates, the public part of the key and
+  the key-certificate match, and **how the file is protected**: the integrity
+  check (hash and iterations, or PBMAC1; a missing MAC and a MAC that does not
+  match are named), the encryption scheme of each bag (RC2-40, 3DES and no
+  encryption are flagged), the key-derivation iterations and the friendly
+  names.
 - **Java keystores (JKS / JCEKS)** over HTTPS: every certificate, grouped by
   alias, and one private key by alias (RSA, EC, DSA; public parameters only).
   **List entries** shows the content before anything is decoded: a table of
@@ -197,15 +216,27 @@ container), a link to the source code on GitHub, plus licence.
   renewed. Dates of the root (last SCT date Chrome accepts, full distrust), a CA
   key on ECDSA P-256, purposes besides `serverAuth`, and the validity period
   against the maximum of today and the next one. Information only.
+- **CA key on ECDSA P-256**: from 2027-03-15 on, the day Chrome announced, a
+  chain that Chrome trusts has a caution for it and reads VALID WITH CAUTIONS.
 - **NIST status**: a neutral row for the key of a certificate, signing request,
   private or public key: until when NIST accepts the key type (P-256 and Ed25519
-  through 2027, RSA, P-384 and P-521 until 2029 / 2033).
+  through 2027, RSA, P-384 and P-521 until 2029 / 2033). The text is the one of
+  the year the tool runs in.
 - **Certificate hygiene warnings** — display-only cautions in the **Security
   warnings** row (page and PDF). For a TLS-server leaf: a KeyUsage that cannot
   serve TLS, `dataEncipherment` without `keyEncipherment`, `nonRepudiation`, and
   internal / reserved SAN identifiers (single-label names, `.local`, `localhost`,
   loopback / RFC 1918 / CGNAT / link-local / ULA IPs). For a CA: no `keyCertSign`,
-  an Extended Key Usage on a self-signed root, and a SAN on a CA.
+  an Extended Key Usage on a self-signed root, and a SAN on a CA. For every
+  certificate: a serial number that is not DER, a KeyUsage without any usage,
+  a path length constraint that is negative or stands in a non-CA,
+  `keyCertSign` without `cA`, an extension that is not its RFC 5280 structure,
+  an unknown public key algorithm, the RSA exponent 3.
+- **What makes a certificate NOT VALID beside trust and dates** — a public key
+  that cannot work (RSA exponent 1 or even, even or negative modulus, an EC
+  point that is not on its curve), validity dates in another form than RFC 5280
+  requires (*not judged*, as OpenSSL and browsers refuse them), and a
+  certificate block of the input that could not be read.
 - **RFC 5280 path validation** — the trust walk runs a top-down validation pass
   over the built chain as the acceptance test inside its backtracking climb: a path
   that reaches an anchor but fails a *hard* check is **REJECTED** (vs **UNTRUSTED**
@@ -326,7 +357,11 @@ container), a link to the source code on GitHub, plus licence.
 
 - **CRL check** (opt-in) — fetched server-side, parsed once and cached as a compact
   on-disk serial index until `nextUpdate`; result *good / REVOKED / unknown* per
-  certificate (*not applicable* for a self-signed root), with large-CRL handling. Up to three distribution points are
+  certificate (*not applicable* for a self-signed root), with large-CRL handling.
+  A CRL answers only for what it covers: a delta CRL, one that an Issuing
+  Distribution Point limits to another kind of certificate or to some reasons,
+  an indirect one and one with an unknown critical extension are passed over,
+  with the reason. Up to three distribution points are
   tried in turn; an *unknown* names each one with the cause (name not
   resolved, connection refused, timed out, HTTP status, not an http(s)
   address, blocked by the SSRF guard, time budget).
@@ -395,7 +430,9 @@ container), a link to the source code on GitHub, plus licence.
 
 - Paste or upload a **JSON Web Key** or key set (RFC 7517). Per key it shows the
   type and **curve / RSA size**, the RSA **public exponent**, `use`, `alg`, `kid`
-  and `key_ops`, and the **RFC 7638 thumbprint** (SHA-256).
+  and `key_ops`, the **RFC 7638 thumbprint** (SHA-256), the **NIST status**,
+  the **SPKI pin** and security warnings (weak RSA size, a point that is not on
+  its curve, a symmetric key that is too short).
 - **Private/secret safety** — private members (`d`, `p`, `q`, …) and a symmetric
   `k` are **detected and never echoed**; the key is flagged private/secret instead.
 - **`use` + `key_ops` advisory** — flags the RFC 7517 §4.3 recommendation when both
@@ -425,14 +462,16 @@ credential.)*
   in your keys), `jku` / `x5u` (shown, never fetched), `x5c`, `crit`, raw JSON.
 - **Claims** — every claim with its meaning (registered, OpenID Connect, OAuth,
   Entra ID); `exp` / `nbf` / `iat` and other times as date and relative time,
-  checked against the clock with 60 s of skew; a time claim that is not a
-  NumericDate is marked.
+  checked against the clock with 60 s of skew (the text says when a time lies
+  inside that allowance); an `iat` in the future is noted; a time claim that is
+  not a NumericDate is marked.
 - **Signature verification** — HS256/384/512, RS256/384/512, PS256/384/512,
   ES256/384/512, ES256K, EdDSA (Ed25519, Ed448), ML-DSA-44/65/87 with a JWK / JWKS (picked by
   `kid`), a PEM public key, a certificate, or the token's own `x5c` / `jwk`
   (flagged: it proves nothing by itself). HMAC tokens with a secret entered
   **over HTTPS only**, never shown or stored. Private and symmetric JWKs are
-  refused in the key field.
+  refused in the key field. A token with an unencoded payload (`"b64": false`,
+  RFC 7797) is shown as *not checked*.
 - **Assessment** — *VALID*, *EXPIRED*, *NOT YET VALID*, *FAILED*, *NOT
   CHECKED*, *UNSECURED*, with the signature, algorithm, time and lifetime.
 - **Security notes** — `alg: none` (also as `None` / `NONE`), no `exp`, a time
@@ -526,6 +565,11 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   the same suite; otherwise an amber **Second handshake** row names the other
   one. Server-controlled text cannot add certificates or alter the reported
   session facts.
+- **Servers with weak parameters only** are assessed as well: when OpenSSL ends
+  the handshake (TLS 1.0 or 1.1 only, a Diffie-Hellman prime below 2048 bits, a
+  SHA-1 signature), one more handshake accepts them, and an amber **Handshake**
+  row says so with the reason. Brainpool curves and ML-KEM alone are offered
+  from the first connection on.
 - Optional **offered groups & signature algorithms** (when the local openssl has
   `enable-ssl-trace`).
 - Optional **protocol & cipher inventory** (opt-in checkbox) — offers every TLS
@@ -546,8 +590,13 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   connection is told apart from a refusal by a control handshake: when that fails
   too, the version reads *not checked*, never *not offered by the server*. SSLv3 needs
   a binary built with `enable-ssl3 enable-ssl3-method` (the container image is).
+  For TLS 1.2 and older it also lists the **key exchange** the server accepts:
+  the curves of its ECDHE suites and the size of its Diffie-Hellman prime, found
+  by elimination (OpenSSL 3.5 or later), and says when that list may be
+  incomplete.
 - Optional **government ratings** (opt-in checkbox, for the page and the PDF
-  report): protocol versions, key-exchange groups, cipher suites, certificate
+  report): protocol versions, key-exchange groups of TLS 1.3, curves and
+  Diffie-Hellman primes of TLS 1.2 and older, cipher suites, certificate
   keys and signatures compared with **BSI TR-02102-2**, **NIST** (transition
   timelines, SP 800-52), **NSA CNSA 2.0** and the **NCSC** TLS guidance, side by
   side in one table, each value with its reason and the year a recommendation
@@ -566,7 +615,8 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   enumeration) — cluster the weaknesses found by shared cause and explain each:
   cipher groups (no forward secrecy, CBC, SHA-1/MD5 MAC, 3DES, single-DES, RC4,
   export, NULL, anonymous), deprecated protocols (TLS 1.0/1.1 per RFC 8996,
-  SSLv3/POODLE) and the leaf certificate's own signature/key (SHA-1 or MD5
+  SSLv3/POODLE), a Diffie-Hellman prime below 2048 bits (Logjam below 1024) and
+  the leaf certificate's own signature/key (SHA-1 or MD5
   signature, sub-2048-bit RSA), each with the affected protocols/suites, a fix
   and a reference. Advisory only — never changes the trust verdict — and included
   in the online-check PDF report. Shares one renderer with the SSH cipher test.
@@ -594,7 +644,14 @@ keys per request — `PGP_MAX_KEY_COUNT`, 1 to 250.)*
   or paste).
 - **Message panel** — the content type (`SignedData`, `EnvelopedData`, …), the
   digest algorithms, and for a `SignedData` whether the content is **attached or
-  detached**; for an `EnvelopedData`, the content-encryption algorithm.
+  detached** (or that it is a certificate bundle) and how many CRLs it carries;
+  for an `EnvelopedData` and an `AuthEnvelopedData`, the content-encryption
+  algorithm. `DigestedData` and `CompressedData` are named with their
+  algorithm; a message in its S/MIME wrapper is unpacked. SHA-1 and 3DES get a
+  note.
+- **Content and signer** — the hash of the attached content is compared with
+  the `messageDigest` each signer signed, so a content that was exchanged
+  after signing shows.
 - **Per signer** — issuer + serial (or subject-key-id), digest algorithm, signature
   algorithm and the **signing time**.
 - **Per recipient** — issuer + serial (or subject-key-id) and key-encryption
@@ -630,9 +687,11 @@ Three boxes: **Decode key**, **Generate a new key**, **Convert an existing key**
 
 - **Key types** — RSA (2048 / 3072 / 4096), DSA (`ssh-dss`, 1024 bit), ECDSA
   (nistp256 / nistp384 / nistp521), Ed25519 and Ed448.
-- **Formats** — OpenSSH public lines, RFC 4716 / SSH2 public keys,
+- **Formats** — OpenSSH public lines, RFC 4716 / SSH2 public keys, public keys
+  in PEM form (`PUBLIC KEY`, `RSA PUBLIC KEY`),
   `openssh-key-v1` (plain or passphrase-protected: bcrypt with AES in CTR or
-  CBC mode), PEM (PKCS#8 / PKCS#1 / SEC1) and PuTTY `.ppk` version 2 and 3.
+  CBC mode), PEM (PKCS#8 / PKCS#1 / SEC1) and PuTTY `.ppk` version 2 and 3
+  (version 3 with Argon2id, Argon2i or Argon2d).
 - **Decode** — inspects a public or private key, uploaded or pasted: format, key
   type, size, comment, whether the private half is present, encryption cipher
   and key derivation, the PuTTY **Private-MAC** verdict, **SHA256 and MD5
@@ -644,7 +703,8 @@ Three boxes: **Decode key**, **Generate a new key**, **Convert an existing key**
   each decoded into their own box.
 - **Key-strength rating** — good / legacy / weak with the symmetric-equivalent
   security bits (NIST SP 800-57) and the NIST date of the key type; 256-bit curves
-  (Ed25519, P-256) are good with a remark and turn legacy after 2027, in the SSH
+  (Ed25519, P-256) are good with a remark and turn legacy after 2027, RSA from
+  3072 bits, P-384, P-521 and Ed448 after 2032, in the SSH
   Cert-tools too. An RSA key carries a note about the
   deprecated SHA-1 `ssh-rsa` signature algorithm.
 - **FIDO / security keys** — `sk-ssh-ed25519@openssh.com` and
@@ -667,8 +727,9 @@ Three boxes: **Decode key**, **Generate a new key**, **Convert an existing key**
   ciphertext in a token bundle, streamed with `Cache-Control: no-store` and
   discarded after `CONV_BUNDLE_TTL`; the page shows the remaining time, and
   **Discard now** deletes the server copy at once.
-- **PPK v3 encryption** uses `Crypt::Argon2`; without that module an encrypted v3
-  request is written as an encrypted v2 file. Encrypted OpenSSH keys use the
+- **Encrypted PPK v3 files** need `Crypt::Argon2`, to write and to read them;
+  without that module an encrypted v3 request is written as an encrypted v2
+  file, and an encrypted v3 file is shown with its public half. Encrypted OpenSSH keys use the
   bcrypt key derivation of CryptX 0.088 or later.
 
 ---
@@ -741,7 +802,9 @@ nothing is stored.)*
 - **Rating** — the subject key, the CA key and the certificate's **signature
   algorithm** are rated good / legacy / weak; a SHA-1 `ssh-rsa` CA signature is
   flagged.
-- **Overall assessment** at the top: not valid, expired, not yet valid,
+- **Overall assessment** at the top: not valid (signature, bytes after the
+  signature, a certificate that is cut short, a type in front of the key that
+  is not the type inside it, an unknown critical option), expired, not yet valid,
   untrusted, not checked, or the worst rating, with all reasons and every check.
 - **Signature verification** against the embedded CA key (Ed25519, Ed448, RSA
   with `ssh-rsa` / `rsa-sha2-256` / `rsa-sha2-512`, ECDSA). The result states
@@ -800,10 +863,13 @@ expires after `CONV_BUNDLE_TTL`.)*
   result as one PDF, on the **decode**, **PFX**, **JKS** and **live-server** pages:
   every certificate in the chain in full, the certification path, the Overall
   assessment, the trust table with its notes, the RFC 5280 path checks, the CRL and
-  OCSP results with their reasons, SCT and CT policy results, signing requests,
-  private keys and the key/request match; cover, path and assessment for each
-  server certificate in the input (the PFX/JKS reports note the
-  source container; the live-server report adds the Server box and the protocols &
+  OCSP results with their reasons, SCT and CT policy results, the other objects
+  of the input with the rows of the page (signing requests, DH / DSA / EC
+  parameters, CRLs, saved OCSP responses), private and public keys and the
+  key/request match; cover, path and assessment for each
+  server certificate in the input (the PFX/JKS reports start with the summary
+  of the file: MAC, encryption, weak points, entries; the live-server report
+  adds the Server box and the protocols &
   ciphers inventory with Mozilla ratings). Built from the same model the page
   renders (so it never disagrees), base-14 fonts (no font files), no private-key
   material.

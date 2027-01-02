@@ -110,7 +110,7 @@ SKIP: {
 
 #--- 2. the Cisco tile, a configuration without a certificate ------------------------------------------
 {
-    like( $src, qr/elsif \( \$REQ_TOOL eq 'cisco' \)\s+\{[\s\S]{0,300}?No certificate found in this Cisco \}\s+\. qq\{configuration\./,
+    like( $src, qr/elsif \( \$REQ_TOOL eq 'cisco' \)\s+\{[\s\S]{0,900}?No certificate found in this Cisco \}\s+\. qq\{configuration\./,
           'the page has a message of its own for the Cisco tile' );
     my ($m) = $src =~ /(No certificate found in this Cisco \}.*?prints them\.<\/div>)/s;
     ok( defined $m, '... found' ) or $m = '';

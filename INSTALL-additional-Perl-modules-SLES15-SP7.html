@@ -619,7 +619,7 @@
 <pre><code>Warning: prerequisite Crypt::OpenSSL::X509 0 not found.
 Warning: prerequisite Crypt::X509 0 not found.</code></pre>
 <p>This document describes how to install both as RPM packages from the openSUSE Build Service (OBS) project <code>devel:languages:perl</code> instead of building them with <code>cpan</code>.</p>
-<p>One further module, <code>Crypt::Argon2</code>, is needed <strong>only</strong> for the optional SSH Key-tools (PuTTY PPK v3 encryption). It needs no repository workaround — a plain <code>cpanm Crypt::Argon2</code> builds it — and is covered in its own section at the end (<em>Optional: Crypt::Argon2</em>), with Rocky/RHEL notes.</p>
+<p>One further module, <code>Crypt::Argon2</code>, is needed <strong>only</strong> for the optional SSH Key-tools (encrypted PuTTY PPK v3 files). It needs no repository workaround — a plain <code>cpanm Crypt::Argon2</code> builds it — and is covered in its own section at the end (<em>Optional: Crypt::Argon2</em>), with Rocky/RHEL notes.</p>
 <p>Tested on 2026-12-05 with SLES 15 SP7, x86_64, <code>decode_cer</code> 1.4.6.</p>
 <div class="callout note"><p><strong>These specifics are a snapshot.</strong> The RPM versions, the repository signing-key fingerprint and its dates, and the exact dependency version numbers quoted below were current on the test date (2026-12-05) and drift over time as the OBS project rebuilds packages and rotates its project key. They are kept for provenance and to help you recognise what you see — the procedure does not depend on the exact values.</p></div>
 </section>
@@ -785,7 +785,7 @@ cpan Crypt::OpenSSL::X509</code></pre>
 <section id="optional-cryptargon2-ssh-key-tools-putty-ppk-v3">
 <div class="section-kicker">14</div>
 <h2>Optional: Crypt::Argon2 (SSH Key-tools, PuTTY PPK v3)</h2>
-<p><code>Crypt::Argon2</code> is needed <strong>only</strong> for the optional <strong>SSH Key-tools</strong> (<code>ENABLE_SSH_KEY = 1</code>) when writing a <strong>PuTTY PPK v3</strong> file with a passphrase (the Argon2id KDF). Without it the tool still runs and an encrypted v3 request degrades to a v2-encrypted <code>.ppk</code>, so you only need this if you enable that feature and want PPK v3 encryption.</p>
+<p><code>Crypt::Argon2</code> is needed <strong>only</strong> for the optional <strong>SSH Key-tools</strong> (<code>ENABLE_SSH_KEY = 1</code>) when writing or reading a <strong>PuTTY PPK v3</strong> file with a passphrase (the Argon2 KDF). Without it the tool still runs: an encrypted v3 request degrades to a v2-encrypted <code>.ppk</code>, and an encrypted v3 file is shown with its public half only. You only need this if you enable that feature and work with encrypted PPK v3 files.</p>
 <p>Unlike the two modules above, it needs <strong>no OBS repository and no system Argon2 package</strong>: the CPAN distribution <strong>bundles its own copy of libargon2</strong> and compiles it privately, so it builds with nothing more than a C toolchain. No <code>libargon2</code>/<code>libargon2-devel</code> has to be installed.</p>
 <h3 id="sles-15-sp7-1">SLES 15 SP7</h3>
 <p>Unlike CryptX, there is <strong>no <code>perl-Crypt-Argon2</code> RPM</strong> in the SLES 15 SP7 repos (including SUSE Package Hub and the <code>devel:languages:perl</code> OBS project) &ndash; <code>zypper install perl-Crypt-Argon2</code> reports <em>&quot;Package &#x27;perl-Crypt-Argon2&#x27; not found&quot;</em>. Install it from CPAN instead, which is confirmed to build cleanly:</p>

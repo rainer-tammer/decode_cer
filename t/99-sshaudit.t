@@ -26,7 +26,7 @@ main::load_decls( '$NIST_TIMELINE_REF', 'sub _ssh_alg_name_ok' );
 main::load_decls( main::pdf_decls() );
 main::load_decls( map { "sub $_" } qw(
     _ssh_audit_port_ok _ssh_in_cidr _ssh_audit_ip_blocked
-    _ssh_audit_db _ssh_audit_db_path _ssh_audit_rate _ssh_aead_only _ssh_curve256 _curve256_tier _ssh_rating
+    _ssh_audit_db _ssh_audit_db_path _ssh_audit_rate _ssh_aead_only _ssh_curve256 _curve256_tier _ssh_classic _classic_ok _nist_key_status _ssh_rating
     _ssh_audit_verdict _ssh_audit_verdict_html _ssh_audit_badge _tier_class
     _ssh_audit_uniq _ssh_audit_parse_kexinit
     _ssh_audit_probe _ssh_audit_read _ssh_audit_read_banner _ssh_audit_v2_packet
@@ -263,6 +263,39 @@ SKIP: {
   # the year of the clock is used when none is given
   my $now = ( gmtime time )[5] + 1900;
   is_deeply( [ main::_ssh_audit_rate( 'kex', ['curve25519-sha256'] ) ]->[0][0]{tier}, $now > 2027 ? 'legacy' : 'good', "the test rates by the year of the clock ($now)" );
+
+  # RSA, Diffie-Hellman, P-384, P-521 and Ed448: good as in the table as long as NIST accepts
+  # them, legacy from 2033 on, as the keys are in the SSH Key-tools
+  for my $n ( [ key => 'rsa-sha2-512' ], [ key => 'rsa-sha2-256-cert-v01@openssh.com' ], [ key => 'x509v3-ecdsa-sha2-nistp384' ], [ key => 'ssh-ed448' ], [ key => 'x509v3-sign-rsa-sha256@ssh.com' ],
+              [ kex => 'ecdh-sha2-nistp384' ], [ kex => 'ecdh-sha2-nistp521' ], [ kex => 'diffie-hellman-group16-sha512' ], [ kex => 'diffie-hellman-group-exchange-sha256' ], [ kex => 'diffie-hellman_group17-sha512' ] )
+  {
+    my $e = $db->{ $n->[0] }{ $n->[1] } or die "not in the table: $n->[1]";
+    is( $e->{tier}, 'good', "$n->[1]: good in the table" );
+    is_deeply( [ main::_ssh_rating( $n->[1], $e, $_ ) ], [ @$e{qw(tier reason)} ], "... $_: as in the table" ) for 2027, 2028, 2029, 2032;
+    is( join( ': ', main::_ssh_rating( $n->[1], $e, $_ ) ), 'legacy: disallowed by NIST from 2033 on', "... $_: legacy" ) for 2033, 2040;
+  }
+  # quantum-safe ones, ciphers and MACs have no such date; an entry that is not good stays as it is
+  for my $n ( [ kex => 'mlkem768x25519-sha256' ], [ kex => 'mlkem1024nistp384-sha384' ], [ kex => 'sntrup761x25519-sha512' ], [ kex => 'curve448-sha512' ], [ key => 'ssh-mldsa-65' ],
+              [ enc => 'aes256-gcm@openssh.com' ], [ mac => 'hmac-sha2-512-etm@openssh.com' ], [ key => 'ssh-rsa' ], [ kex => 'diffie-hellman-group14-sha1' ] )
+  {
+    my $e = $db->{ $n->[0] }{ $n->[1] } or next;
+    is_deeply( [ main::_ssh_rating( $n->[1], $e, $_ ) ], [ @$e{qw(tier reason)} ], "$n->[1], $_: as in the table" ) for 2032, 2033;
+  }
+  ok( !main::_ssh_classic($_), "not a classical algorithm alone: $_" ) for qw(mlkem768x25519-sha256 mlkem1024nistp384-sha384 ecdh-nistp384-kyber-768r3-sha384-d00@openquantumsafe.org
+      ssh-ed25519 ecdh-sha2-nistp256 curve25519-sha256 curve448-sha512 ssh-mldsa44-ed25519 aes256-ctr hmac-sha2-256);
+  # every name of the table that the rule covers is an RSA, DH, ECDH/ECDSA or Ed448 name
+  my @hit = grep { main::_ssh_classic($_) } map { keys %{ $db->{$_} } } qw(key kex);
+  cmp_ok( scalar @hit, '>=', 40, 'the rule covers ' . @hit . ' names of the table' );
+  is_deeply( [ grep { !/rsa|diffie-hellman|nistp(?:384|521)|ECDH(?:384|521)|ed448/ } @hit ], [], '... all of them RSA, Diffie-Hellman, P-384, P-521 or Ed448' );
+  is_deeply( [ grep { /mlkem|kyber|sntrup|mldsa|25519|nistp256/i } @hit ], [], '... no hybrid and no 256-bit curve among them' );
+  # the advice of the notes names classical algorithms only as long as NIST accepts them
+  {
+    no warnings 'redefine';
+    my %sol = map { my $ok = $_; local *main::_classic_ok = sub { $ok }; ( $ok => join ' ', map { $_->{sol} } main::_ssh_audit_issue_defs() ) } 1, 0;
+    like( $sol{1}, qr/ecdh-sha2-nistp384 or diffie-hellman-group16-sha512.*add RSA with 3072 bits/s, 'notes before 2033: P-384, DH group 16 and RSA are named' );
+    unlike( $sol{0}, qr/ecdh-sha2-nistp384|diffie-hellman-group16|RSA with 3072/, 'notes from 2033 on: they are not' );
+    like( $sol{0}, qr/mlkem1024nistp384-sha384.*ML-DSA/s, '... a hybrid key exchange and ML-DSA host keys are' );
+  }
 }
 # the overall assessment, the same for the page and the PDF report
 {

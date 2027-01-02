@@ -104,6 +104,30 @@ is( $s->{tls_cipher},  'TLS_AES_128_GCM_SHA256', 'cipher parsed from "Cipher is"
 is( $s->{tls_group},   'X25519, 253 bits',        'key exchange parsed (Peer Temp Key)' );
 is( $s->{tls_version}, 'TLSv1.3',                 'version parsed' );
 
+# TLS 1.3 has no renegotiation and no extended master secret. OpenSSL before 3.2
+# prints both lines for such a connection; they are not a finding about the server.
+{
+    my $old = <<'OUT';
+New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384
+Server public key is 2048 bit
+Secure Renegotiation IS NOT supported
+Compression: NONE
+SSL-Session:
+    Protocol  : TLSv1.3
+    Cipher    : TLS_AES_256_GCM_SHA384
+    Extended master secret: no
+OUT
+    my $p = _parse_sclient_session($old);
+    is( $p->{tls_version}, 'TLSv1.3', 'TLS 1.3 as OpenSSL 3.0 prints it: version parsed' );
+    ok( !exists $p->{secure_reneg}, '... "Secure Renegotiation IS NOT supported" is not kept: TLS 1.3 has no renegotiation' );
+    ok( !exists $p->{ems}, '... "Extended master secret: no" is not kept either' );
+    is( $p->{compression}, 'NONE', '... the compression line still is' );
+    ( my $v12 = $old ) =~ s/TLSv1\.3/TLSv1.2/g;
+    $p = _parse_sclient_session($v12);
+    is( $p->{secure_reneg}, 'not supported', 'the same lines for TLS 1.2: kept' );
+    is( $p->{ems}, 'no', '... both' );
+}
+
 # ALPN negotiated, secure renegotiation NOT supported
 my $alpn = <<'OUT';
 ALPN protocol: h2

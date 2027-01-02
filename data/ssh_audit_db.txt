@@ -1,6 +1,6 @@
 # decode_cer SSH algorithm rating table
-# generated: 2026-12-24T09:42:43Z
-# source: /tmp/sshaudit_src/ssh2_kexdb.py
+# generated: 2027-01-01T21:14:35Z
+# source: https://raw.githubusercontent.com/jtesta/ssh-audit/master/src/ssh_audit/ssh2_kexdb.py
 # source-project: ssh-audit (jtesta) - MIT, (C) Joe Testa; see COPYING.md
 # format: category|algname|tier|since|reason
 enc|3des-cbc|weak|1.2.2|using broken & deprecated 3DES cipher
@@ -225,6 +225,7 @@ key|ssh-gost2012-512|weak||using untrusted algorithm developed in secret by a go
 key|ssh-mldsa-44|good||uses a PQ algorithm on its own without combining with classical cryptography
 key|ssh-mldsa-65|good||uses a PQ algorithm on its own without combining with classical cryptography
 key|ssh-mldsa-87|good||uses a PQ algorithm on its own without combining with classical cryptography
+key|ssh-mldsa44-ed25519-cert-v01@openssh.com|good|10.4|rated at NIST PQC level 2 (at least as hard to break as SHA256)
 key|ssh-mldsa44-ed25519-cert|good|10.6|rated at NIST PQC level 2 (at least as hard to break as SHA256)
 key|ssh-mldsa44-ed25519@openssh.com|good|10.4|rated at NIST PQC level 2 (at least as hard to break as SHA256)
 key|ssh-mldsa44-ed25519|good|10.6|rated at NIST PQC level 2 (at least as hard to break as SHA256)

@@ -56,8 +56,9 @@
 # --- limits / input -------------------------------------------------------
 #MAX_POST     = 4194304        # max request body in bytes (4 MiB)
 #MAX_BLOCKS   = 64             # max PEM blocks per request (0 = unlimited); also
-                               # the SSH keys / SSH certificates, the x5c
-                               # certificates of a JWT and the embedded
+                               # the files of one upload (more are refused
+                               # unread), the SSH keys / SSH certificates, the
+                               # x5c certificates of a JWT and the embedded
                                # certificates of a CMS message decoded per request
 
 # --- HTTPS detection ------------------------------------------------------
@@ -203,10 +204,11 @@
 #ENABLE_ONLINE_CHECK = 0       # 1 = show the "Check a live server" form
 #ONLINE_TIMEOUT      = 15      # seconds for the whole fetch (connect + TLS)
 # SSH Key-tools: 1 shows the "SSH Key-tools" tab (generate/convert SSH keys in
-# OpenSSH and PuTTY .ppk format). Off by default. Entirely local (no outbound),
-# HTTPS-only, and the CryptX modules load only when enabled. PPK v3 ENCRYPTION
-# additionally needs the Crypt::Argon2 module (without it, an encrypted v3
-# request degrades to a v2-encrypted .ppk).
+# OpenSSH and PuTTY .ppk format). Entirely local (no outbound),
+# HTTPS-only, and the CryptX modules load only when enabled. ENCRYPTED PPK v3
+# files additionally need the Crypt::Argon2 module, to write and to read them
+# (without it, an encrypted v3 request degrades to a v2-encrypted .ppk, and an
+# encrypted v3 file is shown with its public half only).
 #ENABLE_SSH_KEY      = 1       # on by default; 0 = hide the "SSH Key-tools" form
 # OpenPGP Key-tools: reads an OpenPGP / GnuPG public key, verifies its
 # self-signatures, rates its algorithms, hashes and preferences, and verifies

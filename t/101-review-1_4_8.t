@@ -21,6 +21,12 @@ main::load_decls(
   'sub identity_match', 'sub _idna_to_ascii', 'sub _dns_name_problem',
   'sub _looks_like_ip', 'sub _ip_eq', 'sub _punycode_encode', 'sub _puny_adapt',
   'sub _combined_verdict_model', 'sub _combined_verdict_html', 'sub esc', 'sub _fp',
+  # what the structure checks read besides the fields above: the names, the
+  # extensions and the key of the certificate
+  '%DN_ATTR', '%SPKI_ALG', '%EC_CURVE', '%EC_CURVE_INFO',
+  map( { "sub $_" } qw(_tbs_names _dn_string _attr_short _san_display _ext_by_oid _general_names_display
+      _othername_display _nc_ip_disp _cert_ext_lints _cert_fatal_lints _ec_point_off_curve _der_items _spki_info
+      _spki_from_cert_der _int_hex _hex_bits _curve_names) ),
 );
 # the map-initialised suffix set is defined here (testlib's grab only reads
 # simple scalar/hash decls); _wildcard_suffix_risk reads it from main::

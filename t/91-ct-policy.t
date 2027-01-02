@@ -205,6 +205,29 @@ my ($E,$F) = ('e' x 64,'f' x 64);
   $STUB_LOGS = \%logs_div;
   is( ct_policy_verdict( [ res( [ $A, 'valid' ], [ $C, 'valid' ], [ $B, 'noissuer' ] ) ], 90 )->{verdict}, 'indeterminate',
       'diversity is not denied while an SCT is unverified' );
+  # exact seconds: an SCT counts when it, and the certificate, are older than the retirement
+  my $end = $now - 50 * $day;
+  $STUB_LOGS = $logs->($end);
+  is( ct_policy_verdict( $r3->( $R => $end - 1 ), 199 )->{verdict}, 'compliant', 'the SCT a second before the retirement: it counts' );
+  $v = ct_policy_verdict( $r3->( $R => $end ), 199 );
+  is( $v->{verdict}, 'noncompliant', 'the SCT in the second of the retirement: it does not count' );
+  like( $v->{detail}, qr/^only 2 qualified SCTs \(needs 3 by lifetime\) \(1 SCT from a retired\/rejected log, not counted\)$/, '  detail counts both, each with its number' );
+  is( ct_policy_verdict( $r3->( $A => $end - 1, $B => $end - 1, $R => $end - 2 ), 199 )->{verdict}, 'compliant',
+      'the certificate (earliest SCT of a log accepted today) a second older than the retirement: it counts' );
+  is( ct_policy_verdict( $r3->( $A => $end, $B => $end + 5, $R => $end - 2 ), 199 )->{verdict}, 'noncompliant',
+      'the certificate issued in the second of the retirement: it does not count' );
+  is( ct_policy_verdict( $r3->( $A => $end + 5, $B => $end - 1, $R => $end - 2 ), 199 )->{verdict}, 'compliant',
+      'the earlier of the two SCTs is the issue date, whichever log gave it' );
+  $STUB_LOGS = $logs->($now);
+  like( ct_policy_verdict( $r3->(), 199 )->{detail}, qr/1 SCT from a log that was retired later, counted/, 'a retirement in this second: the log is retired' );
+  $STUB_LOGS = $logs->( $now + 1 );
+  unlike( ct_policy_verdict( $r3->(), 199 )->{detail} // '', qr/retired/, 'a retirement a second ahead: not yet' );
+
+  # one and several: the texts follow the numbers
+  $STUB_LOGS = { $A => { state => 'usable', operator => 'Google' }, $B => { state => 'retired', operator => 'Cloudflare', retired => $end },
+                 $R => { state => 'retired', operator => 'Sectigo', retired => $end } };
+  $v = ct_policy_verdict( $r3->( $B => $end, $R => $end ), 199 );
+  like( $v->{detail}, qr/^only 1 qualified SCT \(needs 3 by lifetime\) \(2 SCTs from a retired\/rejected log, not counted\)$/, 'one qualified SCT, two that do not count' );
 }
 # --- the limit is exactly 180 days --------------------------------------------
 {
@@ -212,6 +235,7 @@ my ($E,$F) = ('e' x 64,'f' x 64);
   my $two = [ res( [ $A, 'valid' ], [ $B, 'valid' ] ) ];
   is( ct_policy_verdict( $two, 180 )->{need}, 2, 'exactly 180 days: 2 SCTs' );
   is( ct_policy_verdict( $two, 180 + 1 / 86400 )->{need}, 3, 'one second more: 3 SCTs' );
+
 }
 
 done_testing();

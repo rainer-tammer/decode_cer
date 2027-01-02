@@ -271,6 +271,10 @@ t/153-nist-catalog.t
 t/154-ssh-government-ratings.t
 t/155-tls-scan-failures.t
 t/156-structure-view.t
+t/157-tls12-key-exchange.t
+t/158-field-audit.t
+t/159-error-messages.t
+t/160-boundaries.t
 t/jks-fixtures.pl
 t/data/jks/openjdk21.fix
 t/data/decode/ca-trusted.pem

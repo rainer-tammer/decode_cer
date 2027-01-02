@@ -13,7 +13,7 @@ require "$FindBin::Bin/testlib.pl";
 
 main::load_decls( '%DN_ATTR', '%CMS_TYPE', '%ALG_OID',
     map { "sub $_" } qw/_tlv _der_oid _dn_string _attr_short _alg_oid _alg_name
-      _cms_ct_name _cms_signing_time _cms_sid _cms_signer _cms_recipient
+      _cms_ct_name _cms_signing_time _cms_signed_attr _der_items _cms_sid _cms_signer _cms_recipient
       _cms_signed _cms_enveloped cms_summary _cms_fmt_time _cms_cert_ders/ );
 our %CMS_TYPE;
 

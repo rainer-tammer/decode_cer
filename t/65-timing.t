@@ -14,7 +14,7 @@ use warnings 'redefine', 'once';
 
 our ( $CRL_TIME, $CRL_COUNT, $OCSP_TIME, $OCSP_COUNT, $REV_TIMING_SHOWN, $POST_CONTROLS_CONTENT );
 require "$FindBin::Bin/testlib.pl";
-main::load_decls( map { "sub $_" } qw/_fmt_secs revocation_timing_html tls_enum_section _tls_enum_partial_text _tls_enum_status_text/ );
+main::load_decls( map { "sub $_" } qw/_fmt_secs revocation_timing_html tls_enum_section _tls_enum_partial_text _tls_enum_status_text _tls_enum_kx_text/ );
 
 #--- _fmt_secs: ms under a second, seconds above --------------------------------
 is( main::_fmt_secs(0.357), '357 ms', 'sub-second time in ms' );

@@ -315,7 +315,7 @@ sub limit_decls
 #   main::load_decls( main::pdf_decls() );
 sub pdf_decls
 {
-    return map { "sub $_" } qw( _pdf_kit _pdf_chars _pdf_text _pdf_state _html_plain _pdf_gov _gov_where _gov_words _gov_matrix );
+    return map { "sub $_" } qw( _pdf_kit _pdf_chars _pdf_text _pdf_state _html_plain _pdf_gov _gov_where _gov_words _gov_matrix _norm_hash );
 }
 
 # What the routines that start OpenSSL need since they have a time
@@ -363,6 +363,14 @@ sub pq_decls
              'sub _pkcs8_pq_alg', 'sub _pq_key_load', 'sub _der_items' );
 }
 
+# The helpers that turn a name of a certificate into text for the page. Many
+# decoders call them (_dn_string, the general names, the user notice), so
+# load_decls() adds them to a batch that uses them.
+sub name_decls
+{
+    return ( 'sub _name_visible', 'sub _name_chars', 'sub _name_text' );
+}
+
 sub load_decls
 {
     my @names = @_;
@@ -376,6 +384,14 @@ sub load_decls
     # print during `make test`.
     my $code  = "package $pkg;\nno strict 'vars';\nno warnings 'redefine';\n"
               . join( '', map { grab($_) } @names );
+    if ( $code =~ /\b_name_(?:text|chars|visible)\s*\(/ )
+    {
+        for my $n ( name_decls() )
+        {
+            my ($s) = $n =~ /^sub (\S+)/;
+            $code .= grab($n) unless $code =~ /^sub \Q$s\E\b/m || $pkg->can($s);
+        }
+    }
     local $@;
     eval $code;                      ## no critic
     die "testlib: failed to load [@names]: $@" if $@;

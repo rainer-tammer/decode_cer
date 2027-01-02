@@ -1658,6 +1658,10 @@ sub prime_cipher_policy
 #                                 fmt => 'hex', v => 1,
 #                                 exp => min(nextUpdate, now + 7d) }
 #
+# and beside it <md5(url)>.scope, the text file that says what the CRL covers
+# (_crl_scope_text), so that the web tool passes a delta or partitioned CRL over
+# as it does for a CRL it fetched itself,
+#
 # so a request never pays the cold-fetch + first-parse cost of a large list.
 # openssl (the configured binary) does the signature verify (crl -CAfile) and the
 # -text dump we parse; no CryptX dependency here.  A .toobig marker left by the
@@ -2535,16 +2539,18 @@ sub _crl_index_der
 }
 
 #------------------------------------------------------------------------------#
-# function name: _crl_store_idx()                                              #
+# function name: _crl_store_file()                                             #
 #                                                                              #
-# Atomically write the Storable index (O_EXCL|O_NOFOLLOW temp -> rename),      #
-# handing ownership to the cache dir's owner when running as root (the web     #
-# user reads it).                                                              #
+# Write a file of the CRL cache in one step: $write->($fh) fills a temporary   #
+# file of the same directory (O_EXCL|O_NOFOLLOW), which is then renamed to     #
+# $path, so a reader never sees half a file. As root the file is handed to the #
+# web user, or to the owner of the cache directory: the web tool reads it.     #
+# Returns 1 when the file is in place.                                         #
 #------------------------------------------------------------------------------#
-sub _crl_store_idx
+sub _crl_store_file
 {
-    my ( $path, $idx ) = @_;
-    require Storable; require Fcntl; require File::Basename;
+    my ( $path, $write ) = @_;
+    require Fcntl; require File::Basename;
     my $d = File::Basename::dirname($path);
     my $NOFOLLOW = eval { Fcntl::O_NOFOLLOW() } || 0;
     my $flags = Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL() | $NOFOLLOW;
@@ -2557,13 +2563,204 @@ sub _crl_store_idx
     }
     return 0 unless $fh;
     binmode $fh;
-    my $ok = eval { Storable::nstore_fd( $idx, $fh ); 1 };
+    my $ok = eval { $write->($fh); 1 };
     if ( defined $web_uid ) { _web_chown($fh); }                 # explicit web owner
     elsif ( $> == 0 ) { my @ds = stat $d;                        # else inherit the dir owner
             chown $ds[4], $ds[5], $fh if @ds && ( $ds[4] || $ds[5] ); }
     unless ( $ok && close $fh ) { unlink $tmp; return 0; }
     rename $tmp, $path or do { unlink $tmp; return 0; };
     return 1;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_store_idx()                                              #
+#                                                                              #
+# Write the Storable index $idx to $path (see _crl_store_file).                #
+#------------------------------------------------------------------------------#
+sub _crl_store_idx
+{
+    my ( $path, $idx ) = @_;
+    require Storable;
+    return _crl_store_file( $path, sub { Storable::nstore_fd( $idx, $_[0] ) } );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _der_tlv()                                                    #
+#                                                                              #
+# One DER element of $d at offset $o: ( tag, header length, content length ).  #
+# An empty list when the element does not lie inside the data, when its length #
+# takes more than four octets or has the indefinite form, and for the tag 0,   #
+# which no element of a CRL has.                                               #
+#------------------------------------------------------------------------------#
+sub _der_tlv
+{
+    my ( $d, $o ) = @_;
+    return () if $o < 0 || $o + 2 > length $d;
+    my ( $tag, $l ) = unpack 'CC', substr( $d, $o, 2 );
+    my $hl = 2;
+    if ( $l & 0x80 )
+    {
+        my $n = $l & 0x7f;
+        return () if !$n || $n > 4 || $o + 2 + $n > length $d;
+        $l = 0;
+        $l = ( $l << 8 ) | $_ for unpack 'C*', substr( $d, $o + 2, $n );
+        $hl += $n;
+    }
+    return () if !$tag || $o + $hl + $l > length $d;
+    return ( $tag, $hl, $l );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _der_list()                                                   #
+#                                                                              #
+# The DER elements that follow each other in $d, each as [ tag, content ].     #
+# Stops at the first element that is not whole, and after 4096 elements.       #
+#------------------------------------------------------------------------------#
+sub _der_list
+{
+    my ($d) = @_;
+    my @it;
+    my $o = 0;
+    while ( $o < length $d && @it < 4096 )
+    {
+        my ( $t, $h, $l ) = _der_tlv( $d, $o );
+        last unless $t;
+        push @it, [ $t, substr( $d, $o + $h, $l ) ];
+        $o += $h + $l;
+    }
+    return @it;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _der_oid_text()                                               #
+#                                                                              #
+# The content of an OBJECT IDENTIFIER in dotted form. The first subidentifier  #
+# holds the first two numbers (40 * X + Y) and can take more than one octet; a #
+# number of more than 56 bits is computed with Math::BigInt.                   #
+#------------------------------------------------------------------------------#
+sub _der_oid_text
+{
+    my ( @sub, @cur );
+    for my $byte ( unpack 'C*', defined $_[0] ? $_[0] : '' )
+    {
+        push @cur, $byte & 0x7f;
+        unless ( $byte & 0x80 ) { push @sub, [@cur]; @cur = (); }
+    }
+    return '' unless @sub;
+    my @o;
+    for my $i ( 0 .. $#sub )
+    {
+        my $g = $sub[$i];
+        my $v = 0;
+        if ( @$g <= 8 ) { $v = ( $v << 7 ) | $_ for @$g; }
+        else { require Math::BigInt; $v = Math::BigInt->new(0); $v = $v * 128 + $_ for @$g; }
+        if ($i) { push @o, ref $v ? $v->bstr : $v; next; }
+        my $x = ref $v ? 2 : $v < 40 ? 0 : $v < 80 ? 1 : 2;
+        push @o, $x, ( ref $v ? ( $v - 80 )->bstr : $v - 40 * $x );
+    }
+    return join '.', @o;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _crl_scope_text()                                             #
+#                                                                              #
+# What the CRL $der (DER or PEM) covers, as the text of the file "<md5 of the  #
+# URL>.scope" that decode_cer.mpl reads beside an index (its                   #
+# _crl_scope_file()): lines of "name=value", marked with the nextUpdate $nu of #
+# the index they belong to. The web tool passes a CRL over that does not       #
+# answer for the certificate it checks: a delta CRL, one that an Issuing       #
+# Distribution Point limits to CA certificates, to end-entity certificates, to #
+# attribute certificates or to some reasons, an indirect one, one with a       #
+# critical extension it does not know, one whose thisUpdate lies in the        #
+# future. Read from the DER itself, as the web tool does, so both write the    #
+# same file for the same CRL. Returns undef when $der is no CRL or $nu is not  #
+# a number.                                                                    #
+#------------------------------------------------------------------------------#
+sub _crl_scope_text
+{
+    my ( $der, $nu ) = @_;
+    return undef unless defined $der && length $der && defined $nu && $nu =~ /\A\d+\z/;
+    if ( $der =~ /\A\s*-----BEGIN/ )
+    {
+        my ($b64) = $der =~ /-----BEGIN [^-]+-----(.*?)-----END/s;
+        return undef unless defined $b64;
+        require MIME::Base64;
+        $der = MIME::Base64::decode_base64($b64);
+    }
+    my ($list) = _der_list($der);                                  # CertificateList
+    return undef unless $list && $list->[0] == 0x30;
+    my ($tbs) = _der_list( $list->[1] );                           # TBSCertList
+    return undef unless $tbs && $tbs->[0] == 0x30;
+    my %s = ( for_nu => $nu, version => 1 );
+    my ( @crit, $times, $algs, $first );
+    for my $it ( _der_list( $tbs->[1] ) )
+    {
+        my ( $t, $c ) = @$it;
+        if ( $t == 0x02 && !$first ) { $s{version} = 1 + hex( unpack 'H*', length $c ? $c : "\x00" ); }
+        elsif ( $t == 0x30 && !$algs++ )                            # signature AlgorithmIdentifier
+        {
+            my ($o) = _der_list($c);
+            $s{sig_oid} = _der_oid_text( $o->[1] ) if $o && $o->[0] == 0x06;
+        }
+        elsif ( ( $t == 0x17 || $t == 0x18 ) && !$times++ )         # thisUpdate
+        {
+            if ( $c =~ ( $t == 0x17 ? qr/\A(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z\z/ : qr/\A(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z\z/ ) )
+            {
+                my ( $y, $mo, $d, $h, $mi, $se ) = ( $1, $2, $3, $4, $5, $6 );
+                $y += ( $y <= 49 ? 2000 : 1900 ) if $t == 0x17;     # RFC 5280, section 4.1.2.5.1
+                require Time::Local;
+                my $e = ( $mo < 1 || $mo > 12 || $d < 1 || $d > 31 || $h > 23 || $mi > 59 || $se > 60 ) ? undef
+                      : eval { Time::Local::timegm( $se, $mi, $h, $d, $mo - 1, $y ) };
+                $s{tu} = $e if defined $e;
+            }
+        }
+        elsif ( $t == 0xA0 )                                        # crlExtensions [0] EXPLICIT
+        {
+            my ($seq) = _der_list($c);
+            for my $e ( $seq && $seq->[0] == 0x30 ? _der_list( $seq->[1] ) : () )
+            {
+                my @p = $e->[0] == 0x30 ? _der_list( $e->[1] ) : ();
+                next unless @p >= 2 && $p[0][0] == 0x06;
+                my $oid  = _der_oid_text( $p[0][1] );
+                my $crit = ( $p[1][0] == 0x01 && $p[1][1] ne "\x00" ) ? 1 : 0;
+                my ($v)  = _der_list( $p[-1][0] == 0x04 ? $p[-1][1] : '' );
+                if ( $oid eq '2.5.29.27' )                          # deltaCRLIndicator ::= BaseCRLNumber
+                {
+                    $s{delta} = 1;
+                    $s{base}  = hex( unpack 'H*', $v->[1] ) if $v && $v->[0] == 0x02 && length $v->[1] <= 6;
+                }
+                elsif ( $oid eq '2.5.29.28' )                       # issuingDistributionPoint
+                {
+                    $s{idp} = 1;
+                    for my $i ( $v && $v->[0] == 0x30 ? _der_list( $v->[1] ) : () )
+                    {
+                        my $on = ( length $i->[1] == 1 && $i->[1] ne "\x00" ) ? 1 : 0;
+                        $s{only_user}    = 1 if $i->[0] == 0x81 && $on;
+                        $s{only_ca}      = 1 if $i->[0] == 0x82 && $on;
+                        $s{some_reasons} = 1 if $i->[0] == 0x83;
+                        $s{indirect}     = 1 if $i->[0] == 0x84 && $on;
+                        $s{only_attr}    = 1 if $i->[0] == 0x85 && $on;
+                    }
+                }
+                elsif ( $oid eq '2.5.29.35' )                       # authorityKeyIdentifier: [0] keyIdentifier
+                {
+                    my ($kid) = grep { $_->[0] == 0x80 } ( $v && $v->[0] == 0x30 ? _der_list( $v->[1] ) : () );
+                    $s{aki} = join( ':', unpack( '(A2)*', uc unpack( 'H*', $kid->[1] ) ) ) if $kid;
+                }
+                elsif ( $crit && $oid !~ /^(?:2\.5\.29\.(?:20|46|18)|1\.3\.6\.1\.5\.5\.7\.1\.1)$/ )
+                {
+                    push @crit, $oid;                               # not CRL number, freshest CRL, issuer alt. name, AIA
+                }
+            }
+        }
+        $first = 1;
+    }
+    my $txt = join '', map { "$_=$s{$_}\n" } grep { defined $s{$_} && $s{$_} =~ /\A-?\d+\z/ }
+                       qw(for_nu version tu base delta idp only_user only_ca only_attr some_reasons indirect);
+    $txt .= "sig_oid=$s{sig_oid}\n" if defined $s{sig_oid} && $s{sig_oid} =~ /\A\d+(?:\.\d+)+\z/;
+    $txt .= "aki=$s{aki}\n"         if defined $s{aki}     && $s{aki} =~ /\A[0-9A-F:]+\z/;
+    $txt .= 'crit=' . join( ' ', grep { /\A\d+(?:\.\d+)+\z/ } @crit ) . "\n";
+    return $txt;
 }
 
 #------------------------------------------------------------------------------#
@@ -2737,6 +2934,10 @@ sub prime_crls
         my $cap = time + 7 * 86400;                    # match _crl_load's 7-day cap
         $idx->{exp} = ( defined $idx->{nu} && $idx->{nu} < $cap ) ? $idx->{nu} : $cap;
         next if $dry;
+        # what the CRL covers, for the web tool: written before the index it belongs to
+        my $scope = _crl_scope_text( $der, $idx->{nu} );
+        _crl_store_file( "$base.scope", sub { print { $_[0] } $scope } )
+            or warn "crl-cache: could not write $base.scope\n" if defined $scope;
         if ( _crl_store_idx( $idxf, $idx ) )
         {
             unlink "$base.toobig";                     # let the web tool use this index

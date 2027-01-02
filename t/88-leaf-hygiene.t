@@ -57,7 +57,7 @@ like( $src, qr/if \( \$sh =~ \/\^SHA-\?1\$\/ \)\s*\n\s*\{\s*\n\s*push \@warn, \$
 # no-SAN
 like( $src, qr/no SubjectAltName - rejected by modern browsers/,
       'CN-only (no SAN) is warned' );
-like( $src, qr/unless \$san && grep \{ \/\^\(\?:dNSName\|iPAddress\)=\/i \} \@\$san/,
+like( $src, qr/if \( !\( \$san && grep \{ \/\^\(\?:dNSName\|iPAddress\)=\/i \} \@\$san \) \)/,
       'no-SAN check accepts a dNSName or iPAddress SAN and is gated to end-entities' );
 
 # insufficient SCTs vs Chrome CT count policy

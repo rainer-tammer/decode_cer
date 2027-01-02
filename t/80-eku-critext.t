@@ -204,6 +204,14 @@ is( main::_eku_label('1.3.6.1.5.5.7.3.1'), 'serverAuth', '_eku_label names serve
   ok( $ce && $ce->{ok} && !$ce->{warn}, 'a chain with only known critical exts passes' );
 }
 {
+  # ... and in the default mode it carries no caution either
+  local $main::STRICT_CRITICAL_EXT = 0;
+  my $v  = main::rfc5280_validate( [ @D{qw/leaf_good int root/} ] );
+  my $ce = check_named( $v, 'Critical extensions' );
+  ok( $ce && $ce->{ok} && !$ce->{warn}, 'a chain with only known critical exts: no caution without STRICT_CRITICAL_EXT' );
+  ok( $v->{ok}, '... and the path is accepted' );
+}
+{
   # Intel AMT cert with a CRITICAL EKU (known ext 2.5.29.37) carrying the vendor
   # OID: STRICT_CRITICAL_EXT must NOT reject it (the EKU extension is processed),
   # and the vendor purpose is out of nesting scope.

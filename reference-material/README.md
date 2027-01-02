@@ -34,11 +34,14 @@ for the RFC, before you rely on it.
 |---|---|---|
 | [BSI TR-02102-2](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR02102/BSI-TR-02102-2.pdf?__blob=publicationFile&v=14), version 2026-01, 27 January 2026 | the [terms of use of the BSI](https://www.bsi.bund.de/DE/Service/Nutzungsbedingungen/Nutzungsbedingungen_node.html) ask for its consent before a publication is republished | `eed80d1a38ec0d7d8908765c3a09ea6f17a7ca729bef95b0d358d5d129af3f1f` |
 | [BSI TR-02102-4](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR02102/BSI-TR-02102-4.pdf?__blob=publicationFile&v=10) (SSH), version 2026-01, 27 January 2026 | as above | `d1ae824d84b8028b3e780c046b29aaaa48a2421be352cf4d3c36c7682eac9750` |
+| [BSI TR-02102-1](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR02102/BSI-TR-02102.pdf?__blob=publicationFile&v=21) (the general part: ML-KEM and ML-DSA, sections 2.4 and 5.3.4), version 2026-01, 23 January 2026 | as above | `07d18200c1434887ee31c503e633861d4dddb3c13d5881f533eac75f3720dcec` |
+| [BSI, application notes on TR-02102](https://www.bsi.bund.de/EN/Themen/Unternehmen-und-Organisationen/Standards-und-Zertifizierung/Technische-Richtlinien/TR-nach-Thema-sortiert/tr02102/tr-02102.html), December 2026 | a web page, as above | none |
+| [NCSC, Next steps in preparing for post-quantum cryptography](https://www.ncsc.gov.uk/whitepaper/next-steps-preparing-for-post-quantum-cryptography), white paper, version 2.0, 14 August 2024 | a web page, there is no file | none |
 | [Canadian Centre for Cyber Security, ITSP.40.062](https://www.cyber.gc.ca/en/guidance/guidance-securely-configuring-network-protocols-itsp40062), version 3, January 2025 | the [terms](https://www.cse-cst.gc.ca/en/about-apropos/terms-and-conditions) ask for a written permission for commercial redistribution and for the government symbols | `0d7f8a67dfcef1a933a5c1963844550672b915819ed829784716ba60676cd65f` |
 
 Download the documents and compare them with their SHA-256 to have the versions named here.
 The page of the Canadian guidance has a link to the PDF file:
 
 ```
-sha256sum BSI-TR-02102-2.pdf BSI-TR-02102-4.pdf itsp.40.062*.pdf
+sha256sum BSI-TR-02102.pdf BSI-TR-02102-2.pdf BSI-TR-02102-4.pdf itsp.40.062*.pdf
 ```

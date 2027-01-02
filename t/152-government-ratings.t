@@ -37,7 +37,7 @@ our ( @GOV_AGENCY, $GOV_RULES, %GOV_PARSED, $GOV_ASOF, $GOV_INTRO, %CAP );
     my ($i) = $src =~ /^(\$GOV_INTRO = .*?;\n)/ms;
     eval "$t$i; 1" or die $@;                        ## no critic
 }
-main::load_decls( map { "sub $_" } qw(_gov_rules _gov_rate _gov_group_name _tls_group_list _tls_pq_groups _tls_enum_ask _tls_enum_groups _gov_rows gov_rating _gov_where
+main::load_decls( map { "sub $_" } qw(_gov_rules _gov_rate _gov_group_name _gov_kx_name _tls_group_list _tls_groups_known _tls_more_groups _tls_enum_ask _tls_enum_groups _gov_rows gov_rating _gov_where
                                       _gov_words _gov_matrix gov_section row row_text) );
 {
     no warnings qw(redefine once);
@@ -56,7 +56,7 @@ my $text = sub { my ( $a, $k, $v, $y ) = @_; return ( _gov_rate( $ag{$a}, $k, $v
     my $n = 0; $n += @$_ for map { values %$_ } values %$r;
     is( $n, scalar( grep { /\S/ } split /\n/, $GOV_RULES ), "... and none is lost ($n)" );
     is_deeply( [ sort keys %$r ], [qw(bsi cnsa ncsc nist)], 'rules for the four agencies' );
-    for my $a ( sort keys %$r ) { is_deeply( [ sort keys %{ $r->{$a} } ], [qw(csig group hsig key proto suite)], "$a: rules for every kind" ); }
+    for my $a ( sort keys %$r ) { is_deeply( [ sort keys %{ $r->{$a} } ], [qw(csig group hsig key kx12 proto suite)], "$a: rules for every kind" ); }
     like( $GOV_ASOF, qr/^20\d\d-\d\d-\d\d$/, 'the rules carry the day they were last compared with the sources' );
     ok( !( grep { $_->{url} !~ m{^https://[\w.]+\.(?:bund\.de|gov|gov\.uk)/} } @GOV_AGENCY ), 'every source is a page of the agency' );
     %GOV_PARSED = ();

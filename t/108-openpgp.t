@@ -34,7 +34,7 @@ my @subs = $src =~ /^sub (_?pgp_\w+)/mg;
 ok( scalar(@subs) > 40, 'found the OpenPGP subs in decode_cer.mpl (' . scalar(@subs) . ')' );
 main::load_decls(
     ( map { "%$_" } qw(PGP_PK_ALGO PGP_HASH PGP_HASH_BITS PGP_SYM PGP_COMP PGP_AEAD PGP_CURVE PGP_SIGTYPE PGP_TAG PGP_KNOWN_SUB) ),
-    '$PGP_MAX_PACKETS', '$PGP_MAX_KEY_COUNT', '$PGP_MAX_SIGS', '$NIST_TIMELINE_REF', 'sub _nist_key_status', 'sub _curve256_tier',
+    '$PGP_MAX_PACKETS', '$PGP_MAX_KEY_COUNT', '$PGP_MAX_SIGS', '$NIST_TIMELINE_REF', 'sub _nist_key_status', 'sub _curve256_tier', 'sub _classic_ok',
     'sub esc', 'sub row', 'sub row_text', 'sub row_copy', 'sub _tier_class', 'sub _issue_notes_section',
     ( map { "sub $_" } grep { $_ ne 'pgp_decode_page' && $_ ne '_form_pgp' } @subs ), 'sub _looks_like_pgp',
 );
@@ -53,13 +53,15 @@ my $D   = "$FindBin::Bin/data/openpgp";
 sub slurp { my $f = shift; open my $fh, '<:raw', "$D/$f" or die "$D/$f: $!"; local $/; my $d = <$fh>; close $fh; return $d; }
 sub parse { my ( $raw, $now ) = @_; return pgp_parse_input( $raw, $now // $NOW ); }
 sub one   { my ( $k, $n, $e ) = parse( slurp(shift) ); die "parse: $e" if $e; die 'not one key' unless @$k == 1; return ( $k->[0], $n ); }
-# run $code as if it were this year: the rating of 256-bit curves depends on it
+# run $code as if it were this year: the rating of 256-bit curves depends on it,
+# and from 2033 on that of RSA and the longer curves
 sub in_year
 {
     my ( $y, $code ) = @_;
-    my $tier = \&_curve256_tier;
+    my ( $tier, $nist ) = ( \&_curve256_tier, \&_nist_key_status );
     no warnings qw(redefine once);
-    local *main::_curve256_tier = sub { return $tier->($y) };
+    local *main::_curve256_tier   = sub { return $tier->($y) };
+    local *main::_nist_key_status = sub { my @a = @_[ 0 .. 2 ]; return $nist->( @a, $y ) };
     return $code->();
 }
 sub fp    { _pgp_hex( $_[0]{primary}{fp} ) }
@@ -153,6 +155,45 @@ for my $f ( sort keys %FP )
         is( _pgp_curve256($key) ? 1 : 0, $c256 ? 1 : 0, 'algorithm ' . $c->[0] . ' ' . ( $c->[1] // '' ) . ": 256-bit curve: " . ( $c256 ? 'yes' : 'no' ) );
         $c256 ? is( "@t", 'good legacy', '... good, legacy from 2028 on' ) : is( $t[0], $t[1], "... $t[0] in both years" );
     }
+}
+{
+    # RSA from 3072 bits and the longer NIST curves: good as long as NIST accepts them for
+    # new signatures, legacy from 2033 on, as in the SSH tools; the note has the dates of the year
+    for my $c ( [ 1, undef, 3072 ], [ 1, undef, 8192 ], [ 19, 'secp384r1', 384 ], [ 18, 'secp521r1', 521 ], [ 22, 'ed448', 448 ], [ 28, undef, 448 ] )
+    {
+        my $key = { ver => 4, algo => $c->[0], cx => $c->[1], curve => $c->[1], bits => $c->[2] };
+        my $what = 'algorithm ' . $c->[0] . ' ' . ( $c->[1] // $c->[2] );
+        is( join( ' ', map { ( _pgp_key_rating( $key, $_ ) )[0] } 2027, 2028, 2029, 2032, 2033, 2040 ), 'good good good good legacy legacy', "$what: good to the end of 2032, legacy from 2033 on" );
+        like( ( _pgp_key_rating( $key, 2028 ) )[2], qr/acceptable through 2028 \(NIST\)$/, '... 2028: acceptable' );
+        like( ( _pgp_key_rating( $key, 2029 ) )[2], qr/deprecated since 2029, disallowed from 2033 \(NIST, planned\)$/, '... 2029: deprecated' );
+        like( ( _pgp_key_rating( $key, 2033 ) )[2], qr/disallowed from 2033 on \(NIST timeline of 2026\)$/, '... 2033: disallowed' );
+    }
+    # no NIST date for them: the year changes nothing
+    for my $c ( [ 19, 'brainpoolp384r1', 384 ], [ 19, 'brainpoolp512r1', 512 ], [ 26, undef, 448 ] )
+    {
+        my $key = { ver => 4, algo => $c->[0], cx => $c->[1], curve => $c->[1], bits => $c->[2] };
+        is( join( ' ', map { ( _pgp_key_rating( $key, $_ ) )[0] } 2027, 2033, 2040 ), 'good good good', 'algorithm ' . $c->[0] . ' ' . ( $c->[1] // '' ) . ': good in every year' );
+    }
+    is( join( ' ', map { ( _pgp_key_rating( { ver => 4, algo => 1, bits => 2048 }, $_ ) )[0] } 2027, 2033 ), 'legacy legacy', 'RSA 2048: legacy in every year' );
+    is( join( ' ', map { ( _pgp_key_rating( { ver => 4, algo => 1, bits => 1024 }, $_ ) )[0] } 2027, 2033 ), 'weak weak', 'RSA 1024: weak in every year' );
+
+    my ($k) = one('bob.asc');                                   # RSA 3072, with an RSA 3072 subkey
+    in_year( 2032, sub {
+        my ( $w, $l ) = _pgp_assessment($k);
+        is( $l, 'GOOD', 'bob, 2032: RSA 3072 is good' );
+        ok( !( grep { $_->{title} =~ /^Legacy/ } _pgp_issues($k) ), '... no note on the algorithm' );
+    } );
+    in_year( 2033, sub {
+        my ( $w, $l, $dims ) = _pgp_assessment($k);
+        is( $l, 'LEGACY - plan to replace this key', 'bob, 2033: legacy' );
+        my ($note) = grep { $_->{title} =~ /^Legacy/ } _pgp_issues($k);
+        is( $note->{title}, 'Legacy key algorithms or sizes', '... one note for both keys' );
+        is( $note->{desc}, 'NIST disallows RSA and the elliptic curves for new signatures and key agreement from 2033 on (timeline of 2026-12-30). Existing signatures may still be verified.',
+            '... which gives the reason' );
+        is( $note->{sol}, 'Use the quantum-safe algorithms of RFC 9980 when the key is next replaced.', '... and no longer names RSA or P-384 as the way out' );
+        is( $note->{refs}[0][1], 'https://csrc.nist.gov/projects/crypto-transitions/timelines', '... with the timelines as the first reference' );
+        unlike( join( ' ', map { "$_->{sol} $_->{desc}" } _pgp_issues($k) ), qr/P-384|RSA 3072-bit/, '... nor does any other note of this key' );
+    } );
 }
 {
     my ($k) = one('dave.asc');

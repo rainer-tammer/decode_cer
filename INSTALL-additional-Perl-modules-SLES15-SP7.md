@@ -12,7 +12,7 @@ Build Service (OBS) project `devel:languages:perl` instead of building them
 with `cpan`.
 
 One further module, `Crypt::Argon2`, is needed **only** for the optional SSH
-Key-tools (PuTTY PPK v3 encryption). It needs no repository workaround — a plain
+Key-tools (encrypted PuTTY PPK v3 files). It needs no repository workaround — a plain
 `cpanm Crypt::Argon2` builds it — and is covered in its own section at the end
 (*Optional: Crypt::Argon2*), with Rocky/RHEL notes.
 
@@ -305,10 +305,11 @@ Re-run `make test`: `t/97-sshkey.t` now runs instead of being skipped.
 ## Optional: Crypt::Argon2 (SSH Key-tools, PuTTY PPK v3)
 
 `Crypt::Argon2` is needed **only** for the optional **SSH Key-tools**
-(`ENABLE_SSH_KEY = 1`) when writing a **PuTTY PPK v3** file with a passphrase
-(the Argon2id KDF). Without it the tool still runs and an encrypted v3 request
-degrades to a v2-encrypted `.ppk`, so you only need this if you enable that
-feature and want PPK v3 encryption.
+(`ENABLE_SSH_KEY = 1`) when writing or reading a **PuTTY PPK v3** file with a
+passphrase (the Argon2 KDF). Without it the tool still runs: an encrypted v3
+request degrades to a v2-encrypted `.ppk`, and an encrypted v3 file is shown
+with its public half only. You only need this if you enable that feature and
+work with encrypted PPK v3 files.
 
 Unlike the two modules above, it needs **no OBS repository and no system Argon2
 package**: the CPAN distribution **bundles its own copy of libargon2** and

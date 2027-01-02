@@ -18,7 +18,7 @@ require "$FindBin::Bin/testlib.pl";
 
 my $src = main::tool_src();
 sub esc { my $s = shift // ''; $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; return $s }
-main::load_decls( '$NIST_TIMELINE_REF', map { "sub $_" } qw(row _nist_key_status _nist_row _nist_csr_args _nist_cert_args _ec_size_warning
+main::load_decls( '$NIST_TIMELINE_REF', map { "sub $_" } qw(row _nist_key_status _nist_row _classic_ok _nist_csr_args _nist_cert_args _ec_size_warning
                                                              _validity_days _crl_result _iso_epoch _ct_logs) );
 
 #--- 1. NIST -----------------------------------------------------------------------
@@ -34,23 +34,52 @@ my %want = (
     'Ed448'            => [ 'acceptable', 'Ed448' ],
     'X25519'           => [ 'advised', 'X25519' ],                         'secp256k1'   => [ 'advised', 'ec', 256, 'secp256k1' ],
     'brainpoolP256r1'  => [ 'advised', 'ec', 256, 'brainpoolP256r1' ] );
-is( ( _nist_key_status( @{ $want{$_} }[ 1 .. $#{ $want{$_} } ] ) )[0], $want{$_}[0], "$_: $want{$_}[0]" ) for sort keys %want;
-is( scalar( my @n = _nist_key_status(@$_) ), 0, 'nothing to say: ' . join ' ', map { $_ // 'undef' } @$_ )
+# the states of 2027; the year is given, so that the test does not depend on the clock
+my $st27 = sub { my @a = @_; $#a = 2 if @a < 3; return _nist_key_status( @a, 2027 ) };
+is( ( $st27->( @{ $want{$_} }[ 1 .. $#{ $want{$_} } ] ) )[0], $want{$_}[0], "$_: $want{$_}[0]" ) for sort keys %want;
+is( scalar( my @n = $st27->(@$_) ), 0, 'nothing to say: ' . join ' ', map { $_ // 'undef' } @$_ )
     for ['X448'], [ 'ec', 512, 'brainpoolP512r1' ], [ 'ec', 0, 'P-256' ], [ 'rsa', undef ], [''], [undef], [ 'ec', undef, undef ];
-is( ( _nist_key_status( 'ec', 256, 'P-256' ) )[2], 'deprecated since 2026-12-30, disallowed after 2027-12-31 for new signatures and key agreement', 'P-256: the dates' );
-is( ( _nist_key_status('ed25519') )[2], 'deprecated since 2026-12-30, disallowed after 2027-12-31 for new signatures', 'Ed25519: signatures only' );
-is( ( _nist_key_status( 'dsa', 2048 ) )[2], 'disallowed for new signatures', 'DSA: signatures only' );
-is( ( _nist_key_status( 'rsa', 3072 ) )[2], 'acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)', 'RSA: the dates' );
-is( _nist_row( 'rsa', 3072 ), row( 'NIST status', '<span class="rev-detail">acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)</span>' ),
+is( ( $st27->( 'ec', 256, 'P-256' ) )[2], 'deprecated since 2026-12-30, disallowed after 2027-12-31 for new signatures and key agreement', 'P-256: the dates' );
+is( ( $st27->('ed25519') )[2], 'deprecated since 2026-12-30, disallowed after 2027-12-31 for new signatures', 'Ed25519: signatures only' );
+is( ( $st27->( 'dsa', 2048 ) )[2], 'disallowed for new signatures', 'DSA: signatures only' );
+is( ( $st27->( 'rsa', 3072 ) )[2], 'acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)', 'RSA: the dates' );
+is( _nist_row( 'rsa', 3072, undef, 2027 ), row( 'NIST status', '<span class="rev-detail">acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)</span>' ),
     'the row is neutral: no warning colour' );
+
+# state and texts follow the year
+my $by = sub { my ( $i, @a ) = @_; $#a = 2 if @a < 3; return join ' | ', map { ( _nist_key_status( @a, $_ ) )[$i] } 2027, 2028, 2029, 2032, 2033, 2040 };
+is( $by->( 0, @$_ ), 'deprecated | disallowed | disallowed | disallowed | disallowed | disallowed', "@$_: deprecated in 2027, disallowed from 2028 on" )
+    for [ 'ec', 256, 'P-256' ], [ 'ec', 224, 'P-224' ], ['ed25519'], [ 'ec', 233, 'sect233k1' ];
+is( $by->( 0, @$_ ), 'acceptable | acceptable | deprecated | deprecated | disallowed | disallowed', "@$_: acceptable through 2028, deprecated to 2032, disallowed from 2033 on" )
+    for [ 'rsa', 2048 ], [ 'rsa', 4096 ], [ 'rsa-pss', 3072 ], [ 'ec', 384, 'P-384' ], [ 'ec', 521, 'secp521r1' ], ['ed448'];
+is( $by->( 0, @$_ ), join( ' | ', ('disallowed') x 6 ), "@$_: disallowed in every year" ) for [ 'rsa', 1024 ], [ 'dsa', 2048 ], [ 'ec', 192, 'P-192' ];
+is( $by->( 0, @$_ ), join( ' | ', ('advised') x 6 ), "@$_: no date, the same in every year" ) for ['x25519'], [ 'ec', 256, 'brainpoolP256r1' ], [ 'ec', 256, 'secp256k1' ];
+is( $by->( 0, 'ML-DSA-65' ), join( ' | ', ('acceptable') x 6 ), 'ML-DSA-65: no end date' );
+is( $by->( 1, 'ec', 256, 'P-256' ), 'deprecated, disallowed after 2027 (NIST) | ' . join( ' | ', ('disallowed since 2028 (NIST)') x 5 ), 'P-256: the short text of each year' );
+is( $by->( 2, 'ed25519' ), 'deprecated since 2026-12-30, disallowed after 2027-12-31 for new signatures | ' . join( ' | ', ('disallowed since 2028-01-01 for new signatures') x 5 ), 'Ed25519: the long text' );
+is( $by->( 1, 'rsa', 3072 ), join( ' | ', ('acceptable through 2028 (NIST)') x 2, ('deprecated since 2029, disallowed from 2033 (NIST, planned)') x 2, ('disallowed from 2033 on (NIST timeline of 2026)') x 2 ),
+    'RSA: the short text of each year' );
+is( $by->( 2, 'ec', 384, 'P-384' ), join( ' | ', ('acceptable through 2028, deprecated from 2029, disallowed from 2033 (planned)') x 2,
+        ('deprecated since 2029-01-01, disallowed from 2033 (planned) for new signatures and key agreement') x 2,
+        ('disallowed from 2033 on for new signatures and key agreement, by the NIST timeline of 2026-12-30') x 2 ), 'P-384: the long text' );
+{
+    my $now = ( gmtime time )[5] + 1900;
+    is_deeply( [ _nist_key_status( 'rsa', 3072 ) ], [ _nist_key_status( 'rsa', 3072, undef, $now ) ], "without a year: the one of the clock ($now)" );
+    my ($tool) = main::tool_src() =~ /^(sub _nist_key_status\b.*?^\})/ms;
+    like( $tool, qr/\$year \/\/= \( gmtime time \)\[5\] \+ 1900;/, '... read at each call, not kept' );
+}
 is( _nist_row('X448'), '', 'no status: no row' );
 is_deeply( [ _nist_csr_args( { keytype => 'ECC', keylen => 256, curve => 'secp256r1' } ) ], [ 'ec', 256, 'secp256r1' ], 'a signing request: EC key' );
 is_deeply( [ _nist_csr_args( { keytype => 'RSA', keylen => 2048 } ) ], [ 'rsa', 2048, undef ], '... RSA key' );
 is_deeply( [ _nist_cert_args( { pubkey_oid => '1.2.840.10045.2.1', ec_bits => 384, ec_curve => 'P-384' } ) ], [ 'ec', 384, 'P-384' ], 'a certificate: EC key' );
 is_deeply( [ _nist_cert_args( { pubkey_oid => '1.2.840.113549.1.1.1', rsa_bits => 2048 } ) ], [ 'rsa', 2048 ], '... RSA key' );
 is_deeply( [ _nist_cert_args( { pubkey_oid => '1.3.6.1.4.1.44363.47.0' } ) ], [''], '... an unknown algorithm' );
-like( _ec_size_warning( 'P-224', 224 ), qr/NIST disallows elliptic curves below 384 bits after 2027; use P-384 or larger$/, 'the warning for a 224-bit curve names the date' );
-like( _ec_size_warning( 'P-192', 192 ), qr/use P-384 or larger$/, 'the warning for a shorter curve recommends P-384' );
+like( _ec_size_warning( 'P-224', 224, 2027 ), qr/NIST disallows elliptic curves below 384 bits after 2027; use P-384 or larger$/, 'the warning for a 224-bit curve names the date' );
+like( _ec_size_warning( 'P-192', 192, 2027 ), qr/use P-384 or larger$/, 'the warning for a shorter curve recommends P-384' );
+# P-384 is the way out only as long as NIST accepts it
+is( join( ' ', map { _classic_ok($_) } 2027, 2028, 2029, 2032, 2033, 2040 ), '1 1 1 1 0 0', 'RSA and P-384 are named as the key to move to until the end of 2032' );
+like( _ec_size_warning( 'P-224', 224, 2032 ), qr/; use P-384 or larger$/, '... the warning of 2032' );
+like( _ec_size_warning( $_->[0], $_->[1], 2033 ), qr/; use a quantum-safe algorithm$/, "... and of 2033, $_->[0]: a quantum-safe algorithm" ) for [ 'P-224', 224 ], [ 'P-192', 192 ];
 
 #--- 2. days ------------------------------------------------------------------------
 my $d0 = timegm( 0, 0, 0, 1, 0, 2027 );

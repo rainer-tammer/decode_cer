@@ -34,7 +34,7 @@ main::load_decls(
     'sub esc', 'sub row', 'sub row_text', 'sub row_copy', 'sub _tlv', 'sub _der_oid', 'sub _der_len', 'sub _fp',
     'sub _der_items', 'sub _int_hex', 'sub _hex_bits', 'sub _curve_names', 'sub _spki_info', 'sub _pkcs1_pub_to_spki',
     'sub extract_pubkey_blocks', 'sub _pubkey_block_spki', 'sub _pubkey_warnings', 'sub _warn_lines', 'sub _pubkey_headline',
-    'sub _nist_key_status', 'sub _nist_row',
+    'sub _nist_key_status', 'sub _nist_row', 'sub _classic_ok',
     'sub decode_pubkey', 'sub _cert_aux_parse', 'sub _aux_purposes', 'sub _cert_aux_rows', 'sub extract_blocks',
     'sub extract_param_blocks', 'sub _dh_safe_prime_check', 'sub decode_dhparams', 'sub decode_ecparams', 'sub _ec_size_warning',
     'sub extract_ocsp_blocks', 'sub _der_time', 'sub _ocsp_exts', 'sub _ocsp_resp_parse', 'sub _is_ocsp_resp_der',
@@ -46,6 +46,7 @@ main::load_decls(
 no warnings 'redefine', 'once';
 *main::ca_cache_list       = sub { [] };
 *main::customer_trust_ders = sub { [] };
+*main::_pdf_obj_add        = sub { return };   # the rows for the PDF report: t/144
 use warnings 'redefine', 'once';
 
 my $D = "$FindBin::Bin/data/decode";

@@ -30,8 +30,9 @@ our ( $budget, %CAP ) = ( 1e9, pq => 0, version => '3.5.10' );
     *main::_tls_proto_compiled = sub { return $_[0] ne 'ssl3' };
     *main::openssl_cap         = sub { return $CAP{ $_[0] } };
     *main::_openssl_child_env  = sub { return {} };
+    *main::_tls_groups_legacy  = sub { return '' };          # an OpenSSL before 3.5: no search for the key exchanges of TLS 1.2
 }
-main::load_decls( '@TLS_ENUM_PROTOS', '@TLS13_SUITES', map { "sub $_" } qw(_tls_enum_ask _tls_pq_groups _tls_enum_env _tls_enum_cipher_spec
+main::load_decls( '@TLS_ENUM_PROTOS', '@TLS13_SUITES', map { "sub $_" } qw(_tls_enum_ask _tls_more_groups _tls_enum_kx_legacy _tls_enum_kx_text _gov_kx_name _gov_group_name _tls_enum_env _tls_enum_cipher_spec
     _tls_enum_ciphers_legacy _tls_enum_ciphers_13 tls_enumerate _tls_enum_partial_text _tls_enum_status_text tls_enum_section _fmt_secs _looks_like_ip) );
 
 #--- 1. one question ------------------------------------------------------------------------
@@ -187,7 +188,8 @@ is( _tls_enum_status_text('blocked'), 'not checked - ruled out by the OpenSSL co
     local *main::gov_rating = sub { %FACTS = %{ $_[0] }; return };
     eval "$run; 1" or die $@;                              ## no critic
     my ( undef, $remark ) = _gov_run( $r, [], {} );
-    is( $remark, 'the groups of TLS 1.3 could not be tested: connections to the server failed during the scan; the list of the cipher suites may be incomplete; not tested: TLS 1.1, TLS 1.0, SSLv3', 'ratings: what could not be tested is said' );
+    is( $remark, 'the groups of TLS 1.3 could not be tested: connections to the server failed during the scan; the list of the cipher suites may be incomplete; '
+      . 'the list of the key exchanges of TLS 1.2 and older may be incomplete; not tested: TLS 1.1, TLS 1.0, SSLv3', 'ratings: what could not be tested is said' );
     is_deeply( $FACTS{refused}, [], '... a version without an answer is not taken for refused' );
     local *main::_tls_enum_groups = sub { return ( ['X25519'], 'failed' ) };
     ( undef, $remark ) = _gov_run( $r, [], {} );

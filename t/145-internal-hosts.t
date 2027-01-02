@@ -23,7 +23,7 @@ our ( $HAVE_OPENSSL, $ONLINE_TIMEOUT ) = ( 1, 5 );
 main::load_decls( map { "sub $_" } qw(
     _ip_is_blocked _internal_rule _not_listed _all_internal _looks_like_ip _host_ips
     _ln_pack _ln_parse _net_match _ip_in_local _ip_in_private_net _host_glob_match host_is_local
-    proxy_active _proxy_parts route_for_host url_is_safe online_fetch_chain _tls_enum_vet _tls_pq_groups
+    proxy_active _proxy_parts route_for_host url_is_safe online_fetch_chain _tls_enum_vet _tls_more_groups _sclient_hs_reason _sclient_err
     _conn_failed safe_lwp_get_routed apply_proxy_to_ua ) );
 
 sub openssl_cap { return 0 }                  # no quantum-safe groups to add
@@ -221,7 +221,7 @@ SKIP: {
                                                ( $DELIVERS{$by} ? 'CHAIN' : 'nothing', '', 0, 0 ) };
     local *main::_sclient_summary      = sub { $_[0] eq 'CHAIN' ? { chain => 'CHAIN', session => '' } : undef };
     local *main::_scrape_cert_ders     = sub { ('DER') };
-    local *main::_parse_sclient_session = sub { {} };
+    local *main::_parse_sclient_session = sub { { tls_cipher => 'TLS_AES_256_GCM_SHA384' } };
     local *main::_parse_sclient_staple = sub { {} };
     local *main::openssl_has_trace     = sub { 0 };
     local *main::_sclient_err          = sub { 'the server closed the connection' };
@@ -250,6 +250,86 @@ SKIP: {
     is( $check->( 'www.example.com', 0, 0, direct => 1 ), 'error: the server closed the connection [CONNECT www.example.com:443]', 'a public server: no direct attempt' );
     is( $check->( '127.0.0.1', 0, 1, proxy => 1 ), 'error: target address not allowed: 127.0.0.1 []', 'loopback through the proxy: refused as well' );
     $PROXY = '';
+}
+
+#--- 7. the live server check: a server that OpenSSL refuses by default -----------------
+# OpenSSL ends the handshake with a server that has only weak parameters. One more
+# handshake accepts them, so that such a server can be assessed.
+{
+    my @e = (
+        [ 'dh',      '80BBE5DAFE7E0000:error:0A00018A:SSL routines:tls_process_ske_dhe:dh key too small:ssl/statem/statem_clnt.c:2354:', 'the prime of its Diffie-Hellman key exchange is too small', 1 ],
+        [ 'tls10',   '804B251A497F0000:error:0A00042E:SSL routines:ssl3_read_bytes:tlsv1 alert protocol version:ssl/record/rec_layer_s3.c:918:SSL alert number 70', 'it speaks no TLS version from 1.2 on', 1 ],
+        [ 'tls10b',  '140206217541520:error:1409442E:SSL routines:ssl3_read_bytes:tlsv1 alert protocol version:../ssl/record/rec_layer_s3.c:1544:SSL alert number 70', 'it speaks no TLS version from 1.2 on', 1 ],
+        [ 'proto',   '80AB:error:0A000102:SSL routines:ssl_choose_client_version:unsupported protocol:ssl/statem/statem_lib.c:2094:', 'it speaks no TLS version from 1.2 on', 1 ],
+        [ 'alert40', '808BE825907F0000:error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure:ssl/record/rec_layer_s3.c:918:SSL alert number 40', 'it accepts no cipher suite and group of the default offer', 1 ],
+        [ 'alert40b','803B863EB27F0000:error:0A000410:SSL routines:ssl3_read_bytes:tls alert handshake failure:ssl/record/rec_layer_s3.c:921:SSL alert number 40', 'it accepts no cipher suite and group of the default offer', 1 ],
+        [ 'eekey',   '80AB:error:0A00018F:SSL routines:tls_process_server_certificate:ee key too small:ssl/statem/statem_clnt.c:1:', 'a key of its certificates is too small', 1 ],
+        [ 'md',      '80AB:error:0A00018D:SSL routines:tls_process_server_certificate:ca md too weak:ssl/statem/statem_clnt.c:1:', 'one of its certificates is signed with a hash that is too weak', 1 ],
+        [ 'sig',     '80AB:error:0A000172:SSL routines:tls12_check_peer_sigalg:wrong signature type:ssl/t1_lib.c:1:', 'it signs the handshake with an algorithm that is not accepted any more', 1 ],
+        [ 'other',   '80AB:error:0A000066:SSL routines:tls_process_ske_dhe:bad dh value:ssl/statem/statem_clnt.c:1:', 'OpenSSL reports "bad dh value"', 0 ],
+        [ 'http',    '80AB:error:0A00010B:SSL routines:tls_validate_record_header:wrong version number:ssl/record/methods/tlsany_meth.c:80:', 'OpenSSL reports "wrong version number"', 0 ],
+        [ 'tcp',     '80AB:error:8000006F:system library:BIO_connect:Connection refused:crypto/bio/bio_sock2.c:178:calling connect()', '', 0 ],
+        [ 'reset',   'write:errno=104', '', 0 ],
+        [ 'name',    'depth=0 CN = x:error:0A00018A:SSL routines:f:dh key too small:', '', 0 ],
+        [ 'name2',   "verify error:num=20:unable to get local issuer certificate\ndepth=0 CN = 80BB:error:0A00018A:SSL routines:f:dh key too small:x", '', 0 ],
+    );
+    my %e = map { $_->[0] => $_->[1] } @e;
+    for my $c (@e)
+    {
+        my ( $text, $known ) = main::_sclient_hs_reason( $c->[1] );
+        is( "$text / $known", "$c->[2] / $c->[3]", "reason $c->[0]: " . ( $c->[2] || 'none' ) );
+    }
+    is( ( main::_sclient_hs_reason( "80AB:error:0A000066:SSL routines:f:<script>alert(1)</script>:x.c:1:" ) )[0], 'OpenSSL reports an error', '... a reason with other characters is not repeated' );
+    is( ( main::_sclient_hs_reason("$e{other}\n$e{dh}") )[0], 'the prime of its Diffie-Hellman key exchange is too small', '... of several errors, the first known one' );
+    is_deeply( [ main::_sclient_hs_reason(undef) ], [ '', 0 ], '... no output: none' );
+
+    # what each connection gives: [ certificates, session, error output ], by the cipher option of the call
+    our ( @CALLS, %SRV );
+    no warnings 'redefine', 'once';
+    local *main::_req_over_budget      = sub { 0 };
+    local *main::_now                  = sub { 0 };
+    local *main::_tls_enum_env         = sub { return { OPENSSL_CONF => '/relaxed.cnf' } };
+    local *main::openssl_sclient       = sub { my ( $a, undef, $env ) = @_;
+                                               my %o; for ( 0 .. $#$a ) { $o{ $a->[$_] } = $a->[ $_ + 1 ] // '' if $a->[$_] =~ /^-(?:cipher|status)$/; }
+                                               my $weak = exists $o{'-cipher'} ? 'weak' : 'default';
+                                               push @CALLS, $weak . ( exists $o{'-status'} ? '+status' : '' ) . ( $env ? '+env' : '' ) . ( $weak eq 'weak' ? " $o{'-cipher'}" : '' );
+                                               my $s = $SRV{$weak} || [ 0, 0, '' ];
+                                               ( ( $s->[0] ? 'CHAIN' : 'NOCHAIN' ) . ( $s->[1] ? ' SESSION' : '' ), $s->[2], 0, 0 ) };
+    local *main::_sclient_summary      = sub { $_[0] =~ /^CHAIN/ ? { chain => 'CHAIN', session => $_[0] } : undef };
+    local *main::_scrape_cert_ders     = sub { ('DER') };
+    local *main::_parse_sclient_session = sub { $_[0] =~ /SESSION/ ? { tls_cipher => 'DHE-RSA-AES256-GCM-SHA384', tls_group => 'DH, 1024 bits' } : { tls_version => 'TLSv1.2' } };
+    local *main::_parse_sclient_staple = sub { {} };
+    local *main::openssl_has_trace     = sub { 0 };
+    %DNS = ( 'old.acme.corp' => ['10.1.2.3'] );
+    config( '', '' );
+    my $check = sub {
+        %SRV = @_; @CALLS = ();
+        my ( $ders, $err, $info ) = online_fetch_chain( 'old.acme.corp', 443, '', 0, 5, 0, 0 );
+        return ( $ders ? 'chain' : "error: $err" ) . join( '', map { defined $info->{$_} ? "; $_: $info->{$_}" : '' } qw(tls_cipher hs_weak hs_failed) ) . ' [' . join( ', ', @CALLS ) . ']';
+    };
+    my $w = 'weak+env ALL:!aNULL:@SECLEVEL=0';
+    is( $check->( default => [ 1, 1, '' ] ), 'chain; tls_cipher: DHE-RSA-AES256-GCM-SHA384 [default, default+status]', 'a normal handshake: nothing changes, no weak parameters are offered' );
+    is( $check->( default => [ 1, 0, $e{dh} ], weak => [ 1, 1, '' ] ),
+        "chain; tls_cipher: DHE-RSA-AES256-GCM-SHA384; hs_weak: the prime of its Diffie-Hellman key exchange is too small [default, $w, weak+status+env ALL:!aNULL:\@SECLEVEL=0]",
+        'a prime that is too small: the certificates arrive, the handshake fails; one more handshake accepts weak parameters, and the page will say so' );
+    is( $check->( default => [ 0, 0, $e{tls10} ], weak => [ 1, 1, '' ] ),
+        "chain; tls_cipher: DHE-RSA-AES256-GCM-SHA384; hs_weak: it speaks no TLS version from 1.2 on [default, $w, weak+status+env ALL:!aNULL:\@SECLEVEL=0]",
+        'a server with TLS 1.0 only: no certificate at first, the second handshake reaches it' );
+    is( $check->( default => [ 1, 0, $e{other} ], weak => [ 1, 0, $e{other} ] ), "chain; hs_failed: OpenSSL reports \"bad dh value\" [default, $w, default+status]",
+        'a handshake that fails both times after the certificates: they are assessed, the page says that it was not completed' );
+    is( $check->( default => [ 1, 0, '' ], weak => [ 0, 0, '' ] ), "chain; hs_failed: the connection ended before it was completed [default, $w, default+status]",
+        '... without an error of OpenSSL: said in general words' );
+    is( $check->( default => [ 0, 0, $e{tls10} ], weak => [ 0, 0, $e{tls10} ] ), "error: TLS handshake failed - the server accepts no TLS version this OpenSSL can offer [default, $w]",
+        'no version in common even then: the error names it' );
+    is( $check->( default => [ 0, 0, $e{alert40} ], weak => [ 0, 0, $e{alert40} ] ),
+        "error: TLS handshake failed - the server shares no supported protocol, cipher, or key-exchange group with this client [default, $w]", '... and nothing else in common' );
+    is( $check->( default => [ 0, 0, $e{http} ] ), 'error: TLS handshake failed (the port may not speak TLS, or needs StartTLS) [default]', 'a port that does not speak TLS: no second handshake' );
+    is( $check->( default => [ 0, 0, $e{tcp} ] ), 'error: connection refused [default]', 'a closed port: no second handshake' );
+    {
+        local *main::_req_over_budget = sub { 1 };
+        is( $check->( default => [ 1, 0, $e{dh} ], weak => [ 1, 1, '' ] ), 'chain; hs_failed: the prime of its Diffie-Hellman key exchange is too small [default]',
+            'the time of the request is used up: no further handshake, the page says what is known' );
+    }
 }
 
 done_testing();

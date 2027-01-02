@@ -34,6 +34,11 @@ no warnings 'redefine', 'once';
 *main::row      = sub { my ($l,$h)=@_; "ROW|$l|$h\n"; };
 *main::row_text = sub { my ($l,$t)=@_; "ROW|$l|".main::esc($t)."\n"; };
 *main::pem_body_der = sub { "DERPLACEHOLDER" };
+# The placeholder is no CRL, so it has no scope to read; the rows that come
+# from the scope are tested with real CRLs in t/158.
+*main::_crl_scope   = sub { return undef };
+*main::_num_grp     = sub { return $_[0] };
+*main::_pdf_obj_add = sub { return };          # the rows for the PDF report: t/144
 *main::_crl_spool_der = sub { 'a' x 64 };   # pretend the DER spooled, fixed key
 use warnings 'redefine';
 

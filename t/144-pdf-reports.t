@@ -11,6 +11,10 @@
 #             certificates, signing requests, unread keys
 #   path      one path per server certificate, indented by level
 #   offer     file names, and a message when there is no report
+#   audit     what the comparison of 144 pages with their reports found: the
+#             summary of a PKCS#12 or keystore, parameters, CRLs and saved OCSP
+#             responses, all rows of a key box, the note under the assessment,
+#             one spelling of the hash, "1 day"
 use strict;
 use warnings;
 use FindBin;
@@ -23,6 +27,7 @@ require "$FindBin::Bin/testlib.pl";
 our ( $HAVE_PDF, $VERSION ) = ( 1, 'x' );
 main::load_decls( main::pdf_decls(), ( map { "sub $_" } qw(
     report_pdf _pdf_paths _page_rows _report_base pdf_offer esc row row_text row_copy
+    _pdf_obj_add _pdf_short_value _pdf_container_rows
     _tlv _spki_from_cert_der _spki_rsa_bits _key_size_text ) ),
     '%KU_BIT', '%EKU_NAME', '%EKU_BY_NAME' );
 
@@ -201,6 +206,79 @@ SKIP: {
     like( $t, qr/^Signing request 1 of 1  -  req\.acme\.com\nSubject DN\n\/CN=req\.acme\.com\nSelf-signature\nvalid$/m, 'a signing request with its content' );
     like( $t, qr/^Status\nnot read: encrypted key - passphrase required$/m, 'a key that could not be read, and why' );
     like( $t, qr/^unknown\ncould not read the key's public parameters$/m, 'the reason of an unknown match' );
+
+    #--- audit: the report says what the page says about the file and the other objects
+    $run->( sub { report_pdf( [ $leaf, $ca ], { leaves => [ $lf->( 'www.acme.com', 1, 'VALID WITH CAUTIONS' ) ],
+        source => 'Source: PKCS#12 / PFX container.', container_title => 'PKCS#12 / PFX container',
+        container => [ [ 'Password / MAC', 'the MAC does NOT match - the file was changed after it was written' ], [ 'Encryption', 'PBES2 with AES-256-CBC' ],
+                       [ 'Protection', "integrity check with SHA-1\nWrite the file again" ], [ 'Friendly name', 'leaf seven' ], [ 'Key matches certificate', 'yes' ] ],
+        objects => [ { head => 'CRL #1 - O=ACME, CN=CA', rows => [ [ 'Scope', 'delta CRL, base CRL number 3' ], [ 'Security warnings', 'signed with SHA-1' ] ] },
+                     { head => 'DH parameters #1 - 2048-bit', rows => [ [ 'Prime size', '2048 bits' ] ] } ],
+        keys => [ { type => 'RSA 2048-bit', pin => 'PIN=', extra => [ [ 'Stored encrypted', 'no' ], [ 'NIST status', 'acceptable through 2028' ], [ 'Security warnings', 'weak' ] ] } ] } ) } );
+    $t = $all->();
+    like( $t, qr/^Source: PKCS#12 \/ PFX container\.\nPKCS#12 \/ PFX container\nPassword \/ MAC\nthe MAC does NOT match - the file was changed after it was written\nEncryption\nPBES2 with AES-256-CBC\nProtection\nintegrity check with SHA-1\nWrite the file again\nFriendly name\nleaf seven\nKey matches certificate\nyes$/m,
+          'PKCS#12: the summary of the file stands in front of the certificates' );
+    cmp_ok( index( $t, 'PKCS#12 / PFX container' ), '<', index( $t, 'Certificate 1 of 2' ), '... before the first certificate' );
+    like( $t, qr/^CRL #1 - O=ACME, CN=CA\nScope\ndelta CRL, base CRL number 3\nSecurity warnings\nsigned with SHA-1\nDH parameters #1 - 2048-bit\nPrime size\n2048 bits$/m, 'a CRL and parameters of the input with their rows' );
+    like( $t, qr/^Private keys\nType\nRSA 2048-bit\nSPKI pin\nPIN=\nStored encrypted\nno\nNIST status\nacceptable through 2028\nSecurity warnings\nweak$/m, 'a key with the other rows of its box' );
+    like( $t, qr/^Aggregate of the checks run for this certificate; it summarises the sections of this report and is not itself a browser's decision\.$/m,
+          'the note under the Overall assessment' );
+    $run->( sub { report_pdf( [$leaf], { source => 'Source: Java KeyStore (JKS).' } ) } );
+    unlike( $all->(), qr/^Container$|Aggregate of the checks/m, 'no summary rows, no assessment: no section and no note for them' );
+
+    # wording: the hash as on the page, one day, the state in lower case and nothing else
+    $run->( sub { report_pdf( [ { cn => 'x', fields => $f->( validity_days => 1, sig_enc => 'RSA', sig_hash => 'SHA256' ) } ], {} ) } );
+    $t = $all->();
+    like( $t, qr/^Signature\nRSA \/ SHA-256$/m, 'the hash of the signature is written as on the page' );
+    like( $t, qr/^Status\nVALID - 1 day remaining$/m, 'one day is "1 day"' );
+    like( $t, qr/Validity: valid - 1 day remaining\./, '... in the summary line too' );
+    $run->( sub { report_pdf( [ { cn => 'x', fields => $f->( validity_state => 'expired', validity_days => 1 ) } ], {} ) } );
+    like( $all->(), qr/Validity: expired \(1 day ago\)\./, 'expired one day ago' );
+    $run->( sub { report_pdf( [ { cn => 'x', fields => $f->( validity_days => 40, date_form => 0 ) } ], {} ) } );
+    like( $all->(), qr/Validity: not judged - a validity date is not in the form RFC 5280 requires \(UTC with seconds/, 'summary line: the state in lower case, "RFC 5280" and "UTC" as they are' );
+    $run->( sub { report_pdf( [ { cn => 'x', fields => $f->( validity_state => 'not_yet' ) } ], {} ) } );
+    like( $all->(), qr/Validity: not yet valid\./, '... "not yet valid"' );
+
+    # the helpers that collect the rows
+    {
+        our @PDF_OBJ_ROWS;
+        local @PDF_OBJ_ROWS;
+        my $hex = 'ab' x 256;
+        _pdf_obj_add( '<div class="tool-section"><h2 class="tool-section-title"><span class="cert-index">DH parameters #2</span><span class="cn">2048-bit</span></h2>'
+                    . '<table class="kv">' . row_text( 'Prime size', '2048 bits' ) . row( 'Prime p', qq{<span class="v-mono">$hex</span>} )
+                    . row( 'Revoked serials', join( '<br>', map { "0$_ ($_)" } 1 .. 30 ) ) . row( 'Full list', '<a class="btn" href="?crlcsv=x">Download CSV (30 entries)</a>' )
+                    . row( 'Security warnings', '<span class="rev-unknown">&#9888; weak parameters</span>' ) . "</table></div>" );
+        is( scalar @PDF_OBJ_ROWS, 1, '_pdf_obj_add: one entry' );
+        is( $PDF_OBJ_ROWS[0]{head}, 'DH parameters #2 - 2048-bit', '... the headline of the box' );
+        my %r = map { $_->[0] => $_->[1] } @{ $PDF_OBJ_ROWS[0]{rows} };
+        is( $r{'Prime size'}, '2048 bits', '... a row as it is' );
+        is( $r{'Prime p'}, ( 'ab' x 24 ) . '...' . ( 'ab' x 8 ) . ' (512 hex digits, in full on the page)', '... a long number by its ends and its length' );
+        like( $r{'Revoked serials'}, qr/\A01 \(1\)\n.*\n012 \(12\)\n\.\.\. \(18 more lines on the page\)\z/s, '... a long list by its first 12 lines' );
+        ok( !exists $r{'Full list'}, '... the download button is left out' );
+        like( $r{'Security warnings'}, qr/^\s*weak parameters$/, '... the warning without the sign the fonts lack' );
+        _pdf_obj_add('<p>no table</p>'); _pdf_obj_add(undef);
+        is( scalar @PDF_OBJ_ROWS, 1, '... nothing for a box without rows' );
+        is( _pdf_short_value('abc'), 'abc', '_pdf_short_value: a short value stays' );
+        is( _pdf_short_value( 'a1' x 72 ), 'a1' x 72, '... 144 hex digits stay' );
+        is( _pdf_short_value(undef), '', '... undef is empty' );
+        is( _pdf_short_value( "x\n" x 14 ), "x\n" x 14, '... 14 lines stay' );
+        my $page = '<div class="tool-section"><h2 class="tool-section-title">PKCS#12 / PFX</h2>' . "\n" . '<table class="kv">' . "\n"
+                 . row( 'Password / MAC', '<span class="st-failed">&#9888; no MAC</span> &ndash; the file has no integrity check' ) . row_text( 'Certificates', 2 ) . "</table>\n</div>\n"
+                 . '<div class="tool-section"><h2 class="tool-section-title">Certificate #1</h2><table class="kv">' . row_text( 'Serial', '01' ) . '</table></div>';
+        is_deeply( [ _pdf_container_rows($page) ], [ [ 'Password / MAC', 'no MAC - the file has no integrity check' ], [ 'Certificates', '2' ] ],
+                   '_pdf_container_rows: the summary table of a PKCS#12 page and nothing of the certificates' );
+        ( my $jks = $page ) =~ s{PKCS#12 / PFX}{Java KeyStore};
+        is( scalar( () = _pdf_container_rows($jks) ), 2, '... of a keystore page' );
+        is( scalar( () = _pdf_container_rows('<h2 class="tool-section-title">Certificate chain</h2><table class="kv">' . row_text( 'A', 'b' ) . '</table>') ), 0, '... none on another page' );
+        is( scalar( () = _pdf_container_rows(undef) ), 0, '... none for undef' );
+    }
+    my $srcall = main::tool_src();
+    is( scalar( () = $srcall =~ /^  _pdf_obj_add\(\$out\);/mg ) + scalar( () = $srcall =~ /^    _pdf_obj_add\(\$out\);/mg ), 6,
+        'DH, DSA and EC parameters, the CRL view and both ends of the OCSP response view hand their box to the report' );
+    like( $srcall, qr/\@PDF_CSR_ROWS = \@PDF_OBJ_ROWS = \(\);/, 'the rows are emptied with every result page' );
+    like( $srcall, qr/container => \[ _pdf_container_rows\(\$h\) \], container_title => 'PKCS#12 \/ PFX container'/, 'the PKCS#12 page passes its summary on' );
+    like( $srcall, qr/container => \[ _pdf_container_rows\(\$h\) \], container_title => 'Java KeyStore'/, 'the keystore page passes its summary on' );
+    like( $srcall, qr/\[ 'Format', \( \( \$key->\{stream\} \/\/ '' \) eq 'binary input' \? 'Binary OpenPGP public key' : 'ASCII-armoured OpenPGP public key' \)/, 'OpenPGP report: the row "Format"' );
 
     $run->( sub { report_pdf( [ { cn => 'x', fields => $f->( subject_cn => "\x{430}cme \xfc", subject_dn => "CN=\x{430}cme \xfc" ) } ], {} ) } );
     like( $all->(), qr/^Common name\n<U\+0430>cme \xfc$/m, 'a name with a foreign character is printed in full' );

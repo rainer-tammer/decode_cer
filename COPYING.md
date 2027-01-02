@@ -232,6 +232,25 @@ Republished courtesy of the National Institute of Standards and Technology.
 - **Source:** https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR02102/BSI-TR-02102-4.pdf?__blob=publicationFile&v=10
 - **Terms:** as for part 2 above.
 
+### BSI TR-02102-1
+
+- **Publisher:** Bundesamt für Sicherheit in der Informationstechnik (BSI), Germany
+- **File:** none, the document is not part of this package
+- **Title:** Technische Richtlinie TR-02102-1, Kryptographische Verfahren: Empfehlungen und
+  Schlüssellängen, version 2026-01, and the application notes on the page of the guideline
+  (December 2026)
+- **Source:** https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR02102/BSI-TR-02102.pdf?__blob=publicationFile&v=21
+  and https://www.bsi.bund.de/EN/Themen/Unternehmen-und-Organisationen/Standards-und-Zertifizierung/Technische-Richtlinien/TR-nach-Thema-sortiert/tr02102/tr-02102.html
+- **Terms:** as for part 2 above.
+
+### NCSC white paper
+
+- **Publisher:** National Cyber Security Centre (NCSC), United Kingdom
+- **File:** none, the document is a web page and not part of this package
+- **Title:** Next steps in preparing for post-quantum cryptography, version 2.0, 14 August 2024
+- **Source:** https://www.ncsc.gov.uk/whitepaper/next-steps-preparing-for-post-quantum-cryptography
+- **Terms:** Crown copyright, Open Government Licence v3.0 as for the NCSC guidance above.
+
 ### ITSP.40.062
 
 - **Publisher:** Canadian Centre for Cyber Security, Communications Security Establishment

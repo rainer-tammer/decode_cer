@@ -26,7 +26,7 @@ main::load_decls(
     'sub _ssh_gs', 'sub _ssh_hx', 'sub _ssh_gu32', 'sub _ssh_gu64', 'sub _ssh_str',
     'sub _ssh_fp', 'sub _ssh_keybits', 'sub _ssh_pub_info',
     'sub _nist_key_status', 'sub _curve256_tier', 'sub _ssh_key_rating', 'sub _ssh_rate_from_meta', 'sub _ssh_ssh2cx',
-    'sub _ssh_audit_db', 'sub _ssh_audit_db_path', 'sub _ssh_curve256', 'sub _ssh_rating',
+    'sub _ssh_audit_db', 'sub _ssh_audit_db_path', 'sub _ssh_curve256', 'sub _ssh_classic', 'sub _classic_ok', 'sub _ssh_rating',
     'sub _ssh_cert_base', 'sub _ssh_cert_pairs', 'sub _tier_class',
     'sub _ssh_cert_known_crit', 'sub _ssh_cert_known_ext', 'sub _sshcert_opt_row',
     'sub _ssh_cert_pubparams', 'sub _ssh_cert_decode', 'sub _ssh_cert_verify',
@@ -426,6 +426,49 @@ sub to_line { my ( $t, $b ) = @_; "$t " . MIME::Base64::encode_base64( $b, '' ) 
     my $at = sub { return _ssh_cert_validity( { valid_after => Math::BigInt->new( $now - 100 ), valid_before => Math::BigInt->new( $now + $_[0] ) } ) };
     is( $at->(0), 'expired', 'validity: the second "valid before" is outside' );
     is( $at->(60), 'valid', '... the time before it inside' );
+}
+
+#--- a certificate that is cut short, and a line whose type is not the type inside -----------------
+SKIP: {
+    skip 'CryptX Ed25519 not available', 9 unless eval { require Crypt::PK::Ed25519; 1 };
+    my ( $sub, $ca ) = map { my $k = Crypt::PK::Ed25519->new; $k->generate_key; $k } 1, 2;
+    my $cakey = S('ssh-ed25519') . S( $ca->export_key_raw('public') );
+    my $cert = build_cert( ctype => 'ssh-ed25519-cert-v01@openssh.com', subj_fields => subj_ed($sub), principals => ['alice'],
+                           cakey => $cakey, sigblob => sub { S('ssh-ed25519') . S( $ca->sign_message( $_[0] ) ) } );
+    my @warn;
+    local $SIG{__WARN__} = sub { push @warn, @_ };
+    my $c = _ssh_cert_decode( to_line( 'ssh-ed25519-cert-v01@openssh.com', $cert ) );
+    ok( !$c->{short} && !defined $c->{line_type} && !$c->{trailing}, 'a whole certificate: not short, type as stated' );
+    for my $cut ( 200, 120, 60, 40 )
+    {
+        my $t = _ssh_cert_decode( to_line( 'ssh-ed25519-cert-v01@openssh.com', substr( $cert, 0, $cut ) ) );
+        ok( $t->{short}, "cut after $cut bytes: marked as cut short" );
+    }
+    is( scalar @warn, 0, '... and no warning of Perl for any of them' ) or diag "@warn";
+    my $t = _ssh_cert_decode( to_line( 'ssh-ed25519-cert-v01@openssh.com', substr( $cert, 0, 200 ) ) );
+    ok( $t->{trailing} >= 0, 'no negative count of bytes after the signature' );
+    $c = _ssh_cert_decode( to_line( 'ssh-rsa-cert-v01@openssh.com', $cert ) );
+    is( $c->{line_type}, 'ssh-rsa-cert-v01@openssh.com', 'the type in front of the key differs from the one inside: kept for the verdict' );
+    like( main::tool_src(), qr/the certificate is cut short: a field runs past its end[^\n]*if \$c->\{short\};[\s\S]{0,400}is not the type inside it/,
+          'the verdict names both as NOT VALID' );
+}
+
+#--- the field readers never read outside their data ------------------------------------------------
+{
+    our $SSH_SHORT;
+    local $SSH_SHORT = 0;
+    my @warn;
+    local $SIG{__WARN__} = sub { push @warn, @_ };
+    my ( $d, $o ) = ( S('abc') . "\0\0\0\x09xy", 0 );
+    is( _ssh_gs( \$d, \$o ), 'abc', '_ssh_gs: a whole string' );
+    is( $SSH_SHORT, 0, '... nothing counted' );
+    is( _ssh_gs( \$d, \$o ), 'xy', 'a length of 9 with 2 bytes left: what is there' );
+    is( $o, length $d, '... the offset stops at the end' );
+    is( _ssh_gs( \$d, \$o ), '', 'at the end: an empty string' );
+    is( $SSH_SHORT, 2, '... both counted' );
+    $o = 0; my $big = "\xff\xff\xff\xff" . 'z';
+    is( _ssh_gs( \$big, \$o ), 'z', 'a length of 2^32-1: no read past the end' );
+    is( scalar @warn, 0, 'no warning of Perl' ) or diag "@warn";
 }
 
 done_testing();

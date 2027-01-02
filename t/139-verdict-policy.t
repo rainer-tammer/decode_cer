@@ -10,10 +10,17 @@
 # "VALID WITH CAUTIONS". A leaf issued before that day is in order as it is: the
 # Outlook in the assessment looks ahead, and the verdict does not change.
 #
+# A third caution depends on the day the tool runs: a CA key on P-256 in a chain
+# that Chrome trusts, from 2027-03-15 on ($CHROME_P256_CA_END). Until that day
+# the Outlook names the date. This test sets the clock of the tool for it.
+#
 use strict; use warnings;
 use Test::More;
 use FindBin ();
 use Time::Local qw(timegm);
+# the clock of the code that is loaded below: $FAKE_NOW when it is set
+our $FAKE_NOW;
+BEGIN { no warnings 'once'; *CORE::GLOBAL::time = sub () { return defined $main::FAKE_NOW ? $main::FAKE_NOW : CORE::time() }; }
 require "$FindBin::Bin/testlib.pl";
 
 my $src = main::tool_src();
@@ -60,6 +67,11 @@ sub model { local %M::REQ_LEAF_VERDICTS = ( L => { %base, @_ } ); return M::_com
 
     $m = model( policy_eku => 1, policy_validity => 'above the 398-day maximum for its issue date' );
     is( $m->{label}, 'VALID WITH CAUTIONS', 'both: still a caution' );
+    $m = model( policy_p256 => 1 );
+    is( $m->{label}, 'VALID WITH CAUTIONS', 'a CA key on P-256 that counts: VALID WITH CAUTIONS' );
+    ($d) = grep { $_->[0] eq 'CA key' } @{ $m->{dims} };
+    is_deeply( $d, [ 'CA key', 1, 'on P-256, which Chrome announced to stop trusting (see Trust verification)' ], '... with its own input in the row' );
+    ok( !( grep { $_->[0] eq 'CA key' } @{ model()->{dims} } ), '... which is not there without it' );
     $m = model( policy_eku => 1, revocation => 'revoked' );
     is( $m->{label}, 'NOT VALID', 'a caution never lifts a failure: a revoked leaf stays NOT VALID' );
     $m = model( policy_eku => 1, validity => 'expired' );
@@ -114,6 +126,29 @@ sub model { local %M::REQ_LEAF_VERDICTS = ( L => { %base, @_ } ); return M::_com
     ($d) = grep { $_->[0] eq 'Path search' } @{ $m->{dims} };
     is_deeply( $d, [ 'Path search', 1, 'stopped at its limit, the trust result is incomplete (see Trust verification)' ], '... with its own input in the row' );
     ok( !( grep { $_->[0] eq 'Path search' } @{ model()->{dims} } ), 'no search stopped: the input is not there' );
+}
+
+#--- 1b. the model: when it asks for the Outlook, and with which "ok" --------------------------------
+{
+    no warnings qw(redefine once);
+    my @got;
+    local *M::_outlook_model = sub { @got = @_; return { lead => 'x', items => ['y'], advice => '' } };
+    my $asks = sub { @got = (); my $m = model(@_); return !$m->{outlook} ? 'no' : 'ok=' . {@got}->{ok} };
+    is( $asks->(), 'no', 'no outlook data: the Outlook is not asked for' );
+    is( $asks->( outlook => { active => 0 } ), 'ok=1', 'a certificate in order: asked, and nothing speaks against it' );
+    is( $asks->( outlook => { active => 0 }, validity => 'expiring' ), 'ok=1', 'expires soon: a caution, but no doubt about today' );
+    is( $asks->( outlook => { active => 0 }, revocation => 'unchecked' ), 'ok=1', 'revocation not determined: no doubt either' );
+    is( $asks->( outlook => { active => 0 }, ct => 'indeterminate' ), 'ok=1', 'CT indeterminate: no doubt' );
+    is( $asks->( outlook => { active => 0 }, ct => 'noncompliant' ), 'ok=0', 'CT below the policy: a browser may refuse it today' );
+    is( $asks->( outlook => { active => 0 }, hygiene => 1 ), 'ok=0', 'security warnings: the same' );
+    is( $asks->( outlook => { active => 0 }, identity => 'fail' ), 'no', 'NOT VALID for another reason: no Outlook' );
+    is( $asks->( outlook => { active => 0 }, revocation => 'revoked' ), 'no', 'revoked: no Outlook' );
+    is( $asks->( outlook => { active => 1 }, identity => 'fail' ), 'ok=0', 'NOT VALID and the root is distrusted already: the Outlook says what a replacement needs' );
+    is( $asks->( outlook => { active => 1 }, revocation => 'revoked' ), 'no', '... but not for a revoked certificate' );
+    {
+        local %M::REQ_LEAF_VERDICTS = ( L => { %base, outlook => { active => 0 } } );
+        ok( !M::_combined_verdict_model( 'L', \@trusted, 'expired' )->{outlook}, 'outside its dates: no Outlook' );
+    }
 }
 
 #--- 2. the trust panel: when it sets the two inputs ------------------------------------------------
@@ -229,6 +264,56 @@ my $CAUTION = qr{<div class="conv-caution">&#9888; EKU: this certificate asserts
         $h = panel( day( 2026, 6, 1 ), 3000 );
         ok( !defined $REQ_LEAF_VERDICTS{LEAF}{policy_validity}, 'an internal certificate with a long validity: nothing is counted' );
         like( $h, qr/considered internal; validity-period check skipped/, '... the panel says that the check was skipped' );
+    }
+}
+
+#--- 3. a CA key on P-256: the Outlook before the day, a caution from the day on -----------------------
+like( $src, qr/^our \$CHROME_P256_CA_END\s*=\s*'2027-03-15';/m, 'the day Chrome announced for CA keys on P-256 is 2027-03-15' );
+{
+    no warnings qw(redefine once);
+    local $stub_eku = { $SA => 1 };
+    local *main::verify_trust_store = sub { return ( $stub_reached, $stub_reached ? [ 'LEAF', 'Issuing CA' ] : [] ) };
+    our $ca_curve = 'P-256';
+    local *main::_ec_curve_info = sub { return ( $_[0] // '' ) =~ /CA/ ? ( $ca_curve, 256 ) : () };
+    my $P256 = qr{<div class="conv-caution">&#9888; CA key: "Issuing CA" has an ECDSA P-256 key\. Chrome announced to stop trusting CA keys on P-256 from 2027-03-15 in chains that lead to a root of its store, so Chrome may reject this chain\. Ask the CA for a chain whose CA keys are on P-384 or RSA\.</div>};
+    my $at = sub { local $FAKE_NOW = shift; return panel( $FAKE_NOW - 10 * 86400, 90 ) };
+
+    for my $t ( [ 'ten weeks before', timegm( 0, 0, 12, 1, 0, 2027 ) ], [ 'the last second before', timegm( 59, 59, 23, 14, 2, 2027 ) ] )
+    {
+        my $h = $at->( $t->[1] );
+        unlike( $h, $P256, "$t->[0] the day: no caution" );
+        ok( !$REQ_LEAF_VERDICTS{LEAF}{policy_p256}, '... nothing is counted' );
+        like( $h, qr/Overall assessment.*?VALID - all checks passed/s, '... the assessment is VALID - all checks passed' );
+        like( $h, qr{Outlook:</strong> accepted until 2027-03-15, when Chrome intends to stop trusting its CA key; it expires on \d{4}-\d\d-\d\d\. It cannot be renewed in this form:<ul><li>CA "Issuing CA" has an ECDSA P-256 key: Chrome intends to stop trusting such CA keys on 2027-03-15\.</li>},
+              '... the Outlook names the day' );
+    }
+    for my $t ( [ 'the first second of', timegm( 0, 0, 0, 15, 2, 2027 ) ], [ 'a year after', timegm( 0, 0, 12, 15, 2, 2028 ) ] )
+    {
+        my $h = $at->( $t->[1] );
+        like( $h, $P256, "$t->[0] the day: a caution" );
+        is( $REQ_LEAF_VERDICTS{LEAF}{policy_p256}, 1, '... it is counted' );
+        like( $h, qr/Overall assessment.*?VALID WITH CAUTIONS.*?CA key: <span class="rev-unknown">on P-256, which Chrome announced to stop trusting/s, '... the assessment reads VALID WITH CAUTIONS and names the CA key' );
+        like( $h, qr{<li>CA "Issuing CA" has an ECDSA P-256 key: Chrome announced to stop trusting such CA keys from 2027-03-15\.</li>}, '... the Outlook does not speak of the future any more' );
+        unlike( $h, qr/accepted until|intends to stop/, '... nor does its first line' );
+        like( $h, qr{<th>Chrome Root Store</th><td>.*?TRUSTED}s, '... the row of the store is as it was: the store holds the root' );
+    }
+    {
+        local $ca_curve = 'P-384';
+        my $h = $at->( timegm( 0, 0, 12, 1, 5, 2027 ) );
+        unlike( $h, qr/CA key:/, 'a CA key on P-384, after the day: no caution' );
+        like( $h, qr/VALID - all checks passed/, '... VALID - all checks passed' );
+    }
+    {
+        local $stub_reached = 0;
+        my $h = $at->( timegm( 0, 0, 12, 1, 5, 2027 ) );
+        unlike( $h, qr/CA key:/, 'a private CA with a key on P-256, after the day: no caution' );
+        ok( !$REQ_LEAF_VERDICTS{LEAF}{policy_p256}, '... and nothing counted' );
+    }
+    {
+        # a key on P-256 in the server certificate itself is not concerned
+        local *main::_ec_curve_info = sub { return ( $_[0] // '' ) eq 'LEAF' ? ( 'P-256', 256 ) : () };
+        my $h = $at->( timegm( 0, 0, 12, 1, 5, 2027 ) );
+        unlike( $h, qr/CA key:/, 'a server certificate with a key on P-256 under other CA keys: no caution' );
     }
 }
 

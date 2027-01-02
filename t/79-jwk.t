@@ -31,7 +31,10 @@ main::load_decls(
 # tests control what "the certificate" contains without a real X.509 parser.
 our $STUB_SPKI = '';
 { no warnings 'redefine', 'once';
-  *main::_spki_from_cert_der = sub { $STUB_SPKI }; }
+  *main::_spki_from_cert_der = sub { $STUB_SPKI };
+  # the rows that need the key as a SubjectPublicKeyInfo (NIST status, pin,
+  # warnings) are tested with the whole key code in t/158
+  *main::_spki_info = sub { return undef }; }
 
 sub b64url { my $b = main::_b64url_encode($_[0]); return $b; }
 

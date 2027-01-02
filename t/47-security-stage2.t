@@ -29,7 +29,7 @@ like( $src, qr/openssl_exec\(\s*\[ 'crl', '-in', \$cf, '-inform', \$inform, '-CA
       'the CRL is verified with openssl crl -CAfile' );
 like( $src, qr/my \( \$vok, \$vwhy \) = _crl_verify\( \$der, \$issuer_der \);\s+if \( !\$vok \) \{ [^\n]*return 'UNVERIFIED'; \}/,
       'an unverifiable CRL is rejected before indexing' );
-like( $src, qr/sub crl_status\b[\s\S]{0,500}unless defined \$issuer_der && length \$issuer_der/,
+like( $src, qr/sub crl_status\b[\s\S]{0,900}unless defined \$issuer_der && length \$issuer_der/,
       'crl_status reports unknown when the issuer is unavailable' );
 like( $src, qr/\$crl eq 'UNVERIFIED'/, 'UNVERIFIED surfaces as "unknown" to the user' );
 like( $src, qr/\$idx->\{exp\} = \( defined \$idx->\{nu\} && \$idx->\{nu\} < \$cap \)/,

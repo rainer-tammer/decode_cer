@@ -243,20 +243,28 @@ for my $y ( 2028, 2035 )
 {
     is_deeply( [ main::_ssh_key_rating( 'ed25519', 0, $y ) ], [ 'legacy', 128, '256-bit curve, disallowed by NIST after 2027' ], "ed25519, $y: legacy" );
     is_deeply( [ main::_ssh_key_rating( 'ecdsa', 256, $y ) ], [ 'legacy', 128, 'NIST P-256; 256-bit curve, disallowed by NIST after 2027' ], "ECDSA P-256, $y: legacy" );
-    is( ( main::_ssh_key_rating( 'ecdsa', 384, $y ) )[0], 'good', "ECDSA P-384, $y: not touched" );
 }
+is( ( main::_ssh_key_rating( 'ecdsa', 384, 2028 ) )[0], 'good', 'ECDSA P-384, 2028: the date of the 256-bit curves does not touch it' );
 is( ( main::_ssh_key_rating(@$_) )[0], $c256, "@$_: by the year of the clock ($now)" ) for ['ed25519'], [ 'ecdsa', 256 ];
 is( ( main::_ssh_rate_from_meta( 'ssh-ed25519', 'Ed25519 (255-bit)', $_->[0] ) )[0], $_->[1], "meta Ed25519, $_->[0]: $_->[1]" ) for [ 2027, 'good' ], [ 2028, 'legacy' ];
-is( ( main::_ssh_key_rating('ecdsa',384) )[0], 'good',  'ECDSA P-384 stays good' );
-is( ( main::_ssh_key_rating('ecdsa',521) )[0], 'good',  'ECDSA P-521 stays good' );
-is( ( main::_ssh_key_rating('ed448') )[0],     'good',  'ed448 stays good' );
-for my $r ( [ 'rsa', 16384 ], [ 'rsa', 8192 ], [ 'rsa', 4096 ], [ 'rsa', 3072 ], [ 'rsa', 2048 ], [ 'ecdsa', 384 ], [ 'ecdsa', 521 ], ['ed448'] )
+# the other types: good by their size as long as NIST accepts the algorithm, legacy
+# from 2033 on; the note has the NIST dates of the year
+for my $r ( [ 'rsa', 16384 ], [ 'rsa', 8192 ], [ 'rsa', 4096 ], [ 'rsa', 3072 ], [ 'ecdsa', 384 ], [ 'ecdsa', 521 ], ['ed448'] )
 {
-    like( ( main::_ssh_key_rating(@$r) )[2], qr/acceptable through 2028 \(NIST\)$/i, "@$r: the note names the NIST date" );
+    my @a = @$r; $#a = 1;
+    is( join( ' ', map { ( main::_ssh_key_rating( @a, $_ ) )[0] } 2027, 2028, 2029, 2032, 2033, 2040 ), 'good good good good legacy legacy', "@$r: good to the end of 2032, legacy from 2033 on" );
+    like( ( main::_ssh_key_rating( @a, $_ ) )[2], qr/acceptable through 2028 \(NIST\)$/i, "... $_: the note names the NIST date" ) for 2027, 2028;
+    like( ( main::_ssh_key_rating( @a, $_ ) )[2], qr/deprecated since 2029, disallowed from 2033 \(NIST, planned\)$/i, "... $_: deprecated" ) for 2029, 2032;
+    like( ( main::_ssh_key_rating( @a, $_ ) )[2], qr/disallowed from 2033 on \(NIST timeline of 2026\)$/i, "... $_: disallowed" ) for 2033, 2040;
+    is( ( main::_ssh_key_rating(@$r) )[0], $now >= 2033 ? 'legacy' : 'good', "... by the year of the clock ($now)" );
 }
+is( join( ' ', map { ( main::_ssh_key_rating( 'rsa', 2048, $_ ) )[0] } 2027, 2029, 2033 ), 'legacy legacy legacy', 'RSA-2048: legacy in every year' );
+like( ( main::_ssh_key_rating( 'rsa', 2048, 2027 ) )[2], qr/^Below 128-bit; plan to replace; acceptable through 2028 \(NIST\)$/, '... with the NIST date' );
+is( join( ' ', map { ( main::_ssh_key_rating( 'rsa', 1024, $_ ) )[0] } 2027, 2033 ), 'weak weak', 'RSA-1024: weak in every year' );
+is( ( main::_ssh_rate_from_meta( 'ecdsa-sha2-nistp384', 'ECDSA (384-bit)', $_->[0] ) )[0], $_->[1], "meta ECDSA P-384, $_->[0]: $_->[1]" ) for [ 2032, 'good' ], [ 2033, 'legacy' ];
 is( ( main::_ssh_key_rating('dsa',1024) )[2], 'SHA-1, 1024-bit only; removed in OpenSSH 10.0', 'DSA: the release that removed it' );
 is( ( main::_ssh_key_rating('ed448') )[1],    224,      'ed448 ~224-bit' );
-is( ( main::_ssh_key_rating('rsa',4096) )[0], 'good',   'RSA-4096 good' );
+is( ( main::_ssh_key_rating( 'rsa', 4096, 2027 ) )[0], 'good',   'RSA-4096 good' );
 is( ( main::_ssh_key_rating('rsa',3072) )[1], 128,      'RSA-3072 = 128-bit' );
 is( ( main::_ssh_key_rating('rsa',2048) )[0], 'legacy', 'RSA-2048 legacy' );
 is( ( main::_ssh_key_rating('rsa',1024) )[0], 'weak',   'RSA-1024 weak' );
@@ -411,6 +419,42 @@ is( scalar( main::_ssh_rate_from_meta('ssh-unknown','') ), undef, 'unknown alg -
     );
     is( eval { _ssh_openssh_v1_comment( $wrap->( $bad{$_} ) ) } // 'undef', 'undef', "malformed section ($_): undef" ) for sort keys %bad;
     is( _ssh_openssh_v1_comment( $wrap->( $good, 'aes256-ctr' ) ), undef, 'an encrypted section is not looked into' );
+}
+
+#--- PuTTY v3: the key derivation the file names (Argon2id, Argon2i or Argon2d) ---------------------
+SKIP: {
+    skip 'Crypt::Argon2 or CryptX Ed25519 not available', 10 unless $have_argon2 && eval { require Crypt::PK::Ed25519; 1 };
+    require Crypt::Mode::CBC; require Crypt::Mac::HMAC; require MIME::Base64;
+    my $S = sub { pack( 'N', length $_[0] ) . $_[0] };
+    my $k = Crypt::PK::Ed25519->new; $k->generate_key;
+    my $pub  = $S->('ssh-ed25519') . $S->( $k->export_key_raw('public') );
+    my $priv = $S->( $k->export_key_raw('private') );
+    $priv .= "\x01" x ( 16 - length($priv) % 16 ) if length($priv) % 16;      # padded to the block size, as PuTTY does
+    my $wrap = sub { join "\n", unpack '(A64)*', MIME::Base64::encode_base64( $_[0], '' ) };
+    # a file as PuTTY writes it for the given flavour, built here without the code under test
+    my $file = sub {
+        my ( $flavour, $pass ) = @_;
+        my $salt = 'saltsaltsaltsalt';
+        my $fn = { Argon2id => \&Crypt::Argon2::argon2id_raw, Argon2i => \&Crypt::Argon2::argon2i_raw, Argon2d => \&Crypt::Argon2::argon2d_raw }->{$flavour};
+        my $blk = $fn->( $pass, $salt, 2, '1024k', 1, 80 );
+        my ( $ck, $iv, $mk ) = ( substr( $blk, 0, 32 ), substr( $blk, 32, 16 ), substr( $blk, 48, 32 ) );
+        my $enc = Crypt::Mode::CBC->new( 'AES', 0 )->encrypt( $priv, $ck, $iv );
+        my $mac = unpack 'H*', Crypt::Mac::HMAC::hmac( 'SHA256', $mk, $S->('ssh-ed25519') . $S->('aes256-cbc') . $S->('c') . $S->($pub) . $S->($priv) );
+        my @pl = split /\n/, $wrap->($pub); my @vl = split /\n/, $wrap->($enc);
+        return "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: aes256-cbc\nComment: c\nPublic-Lines: " . @pl . "\n" . join( "\n", @pl )
+             . "\nKey-Derivation: $flavour\nArgon2-Memory: 1024\nArgon2-Passes: 2\nArgon2-Parallelism: 1\nArgon2-Salt: " . unpack( 'H*', $salt )
+             . "\nPrivate-Lines: " . @vl . "\n" . join( "\n", @vl ) . "\nPrivate-MAC: $mac\n";
+    };
+    for my $fl (qw(Argon2id Argon2i Argon2d))
+    {
+        my ( $alg, $p2 ) = eval { _ssh_parse_ppk( $file->( $fl, 'geheim' ), 'geheim' ) };
+        is( $alg, 'ssh-ed25519', "$fl: the right passphrase opens the key" ) or diag $@;
+        is( $p2, $pub, "$fl: the public part is the one written" );
+        ok( !eval { _ssh_parse_ppk( $file->( $fl, 'geheim' ), 'falsch' ); 1 }, "$fl: a wrong passphrase does not" );
+    }
+    ( my $other = $file->( 'Argon2id', 'geheim' ) ) =~ s/Key-Derivation: Argon2id/Key-Derivation: Argon3/;
+    ok( !eval { _ssh_parse_ppk( $other, 'geheim' ); 1 } && $@ =~ /names a key derivation this tool does not know \(Argon3\)/,
+        'a key derivation that is none of the three: named, not tried as Argon2id' );
 }
 
 done_testing();
