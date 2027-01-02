@@ -11,7 +11,8 @@
 *.png binary
 *.ico binary
 *.pdf binary
-# The NIST catalog is kept byte for byte: its SHA-256 is in the README beside it.
+# The NIST catalog is kept byte for byte: its SHA-256 is in
+# README-reference-material.md beside it.
 reference-material/*.json -text
 # DER / binary OpenPGP test data: a CR LF pair inside would be corrupted.
 *.der binary

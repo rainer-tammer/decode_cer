@@ -8,6 +8,25 @@ releases.
 The `$VERSION` string in `decode_cer.mpl` is the authoritative build number and
 is stamped into the rendered documentation.
 
+## [1.4.12.3] - 2027-01-02
+
+### Added
+
+- **Printable documents:** `print-docs/` has every document as an A4 PDF with
+  title page, table of contents and page numbers.
+
+### Changed
+
+- **Two documents renamed,** so that every document has a name of its own:
+  `test-cert/README.md` is now `test-cert/README-test-cert.md`, and
+  `reference-material/README.md` is now
+  `reference-material/README-reference-material.md`. Their HTML and text forms
+  follow. The contents are the same.
+
+### Upgrade note
+
+- Nothing to do on an installed system.
+
 ## [1.4.12.2] - 2027-01-02
 
 The result of an audit of all tools: every field against the standards and a

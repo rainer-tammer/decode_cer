@@ -1,4 +1,4 @@
-decode_cer version 1.4.12.2
+decode_cer version 1.4.12.3
 
 decode_cer internals (DEVELOPER.md)
 ===================================
@@ -52,14 +52,16 @@ Design constraints that shape everything below:
     js/                  bundled mermaid.min.js (docs diagrams; no CDN)
     fonts/               self-hosted web fonts
     help/                pre-rendered A3 PDF diagrams (make help-pdf)
+    print-docs/          every document as an A4 PDF, made for a release
     data/                ssh_audit_db.txt, the SSH rating table
     decode_cer.cfg.sample   annotated config template
     t/                   test suite (prove); testlib.pl is the harness
     t/data/jks/          reference keystores written by Java's keytool, as data
                          (read through t/jks-fixtures.pl; no test starts Java)
-    test-cert/           sample files to try the tools with (its own README)
+    test-cert/           sample files to try the tools with
+                         (described in README-test-cert.md)
     reference-material/  documents behind the government ratings, for reading only
-                         (its own README, rendered by make doc like the others)
+                         (listed in README-reference-material.md)
     tools/               gen-help-pdf.sh, gen-syntax-diagrams.py (docs);
                          gen_ssh_audit_db.pl (SSH rating table, cron);
                          gen_reference_keystore.pl (a new t/data/jks set)
@@ -68,10 +70,15 @@ Design constraints that shape everything below:
     *.md / *.html / *    docs: Markdown source, rendered HTML, plain-text fallback
 
 The .md file is the source of truth for each document. make doc renders it to
-<name>.html (for the in-app Help page) and a plain-text <name> fallback. In the
-HTML the title and the first paragraph form the page header; whatever else
-stands before the first ## heading is rendered at the top of the content, ahead
-of the numbered sections (a one-line Author: paragraph is left to the page
+<name>.html (for the in-app Help page) and a plain-text <name> fallback. Each
+document has a base name of its own, also in a sub-directory:
+test-cert/README-test-cert.md, reference-material/README-reference-material.md.
+A new document needs a line in the doc target of Makefile.PL and its three forms
+in MANIFEST (only INSTALL.md ships as Markdown alone); t/141 checks this.
+
+In the HTML the title and the first paragraph form the page header; whatever
+else stands before the first ## heading is rendered at the top of the content,
+ahead of the numbered sections (a one-line Author: paragraph is left to the page
 footer). README.md is additionally the single source for the flow diagrams; the
 A3 PDFs under help/ are generated from its mermaid blocks by make help-pdf and
 committed. The CLI syntax (railroad) diagrams come from railroad fences (naming
@@ -1476,6 +1483,15 @@ during the passes then sees an empty hash. Keep such lookup data inside the sub
 README.md is the single source of truth for the diagrams. The PDFs are a
 pre-generated convenience, committed to the package.
 
+print-docs/ holds one A4 PDF for each Markdown document, all in one directory
+and named after the document (test-cert/README-test-cert.md is
+print-docs/README-test-cert.pdf). They are built out of tree with md2ibm
+(https://github.com/rainer-tammer/md2ibm-manuals) and added as finished files:
+md2ibm is not part of the package, and no target and no test needs it. Replace
+the PDFs for a release only, when the documents and $VERSION are final; a
+development state keeps those of the last release. A new document needs its PDF
+in MANIFEST; t/141 checks the names, not the age.
+
 14. Test suite
 ==============
 
@@ -1567,8 +1583,8 @@ tokens (Node jose), and the public keys, parameters and OCSP responses of t/109.
 Tests that read the time out of such fixtures pass a fixed clock ($NOW) instead
 of time(), so they keep passing after the fixtures expire. test-cert/ is
 separate: sample files for trying the tools by hand, not read by any test, with
-the expected results in test-cert/README.md (make doc renders it to
-test-cert/README.html and test-cert/README like the other documents).
+the expected results in test-cert/README-test-cert.md (make doc renders it to
+HTML and plain text like the other documents).
 
 14.3 Index of test files
 ------------------------
@@ -2337,7 +2353,10 @@ Security hardening & DoS
 	  script that marks the place (by id, end-of-page rule, the sidebar
 	  follows); --served-in (prefix dropped in HTML only, other links
 	  untouched, unusable values ignored); Makefile.PL passes it, README.md
-	  links the A3 PDFs as help/... and the files exist
+	  links the A3 PDFs as help/... and the files exist; the documents of
+	  MANIFEST: each with a base name of its own, each but INSTALL.md with
+	  its HTML and text form and its line in the doc target, and each with
+	  its PDF in print-docs/, which holds nothing else
 
   File: 142-readme-structure
   Covers: the order of README.md: a rule above every chapter, no title twice,
@@ -2670,11 +2689,12 @@ decode_cer.cfg.sample, and gate the feature on it.
 ------------------------------------
 
 1. Compare the rules with the current documents of the agencies.
-   reference-material/README.md lists them with version and address. Look for a
-   newer version, an erratum, or an RFC in place of a draft, and write down the
-   differences before you change anything. For NIST, download the new catalog
-   and run NIST_CATALOG=<file> prove t/153-nist-catalog.t: it names every date
-   that changed. The program itself downloads nothing for the ratings.
+   reference-material/README-reference-material.md lists them with version and
+   address. Look for a newer version, an erratum, or an RFC in place of a draft,
+   and write down the differences before you change anything. For NIST, download
+   the new catalog and run NIST_CATALOG=<file> prove t/153-nist-catalog.t: it
+   names every date that changed. The program itself downloads nothing for the
+   ratings.
 2. Change the lines of $GOV_RULES (TLS) or $GOV_SSH_RULES (SSH). The first rule
    that matches counts; a value without a rule is "not listed". A level with a
    year holds to the end of that year, then the next step follows, or bad.

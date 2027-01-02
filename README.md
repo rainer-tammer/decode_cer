@@ -379,8 +379,8 @@ material for trying the newer functions: public keys, a TRUSTED CERTIFICATE,
 DH and EC parameters and OCSP responses for the Decode box (`test-cert/decode/`),
 tokens and a JWKS for the JWT / JWS decoder (`test-cert/jwt/`), and OpenPGP keys
 with detached and cleartext signatures (`test-cert/openpgp/`).
-`test-cert/README.md` (also there as `README.html` and as plain-text `README`)
-lists each file and the result it should give.
+`test-cert/README-test-cert.md` (also there as `README-test-cert.html` and as
+plain-text `README-test-cert`) lists each file and the result it should give.
 
 ---
 
@@ -3605,7 +3605,7 @@ server must not deliver the `.git` directory.
 **Get a release.** Each release has a tag, its version number:
 
 ```sh
-TAG=1.4.12.2
+TAG=1.4.12.3
 cd /usr/local/src
 git clone --branch $TAG --depth 1 https://github.com/rainer-tammer/decode_cer.git
 cd decode_cer
@@ -5725,6 +5725,11 @@ line now; an installed vhost is not touched by an upgrade. Under mod_perl the
 line changes nothing, it only prepares the plain CGI fallback. Nothing to do
 with mod_cgid and `CGIDScriptTimeout`, or in the container.
 
+### From 1.4.12.2 to 1.4.12.3
+
+Documents only: two of them have a new name. An installed system needs no
+update.
+
 ---
 
 ## Helper scripts
@@ -5820,6 +5825,11 @@ says that the page is served from `help/`: this file links the A3 diagrams as
 `help/...`, which is right here and on the repository page, and the renderer
 drops the prefix for the HTML page that lies beside them. `make doc` passes
 it.
+
+**Printable documents (`print-docs/`).** Every document of the package is also
+there as an A4 PDF with title page, table of contents and page numbers. They are
+made for a release, and the title page names its version. `make doc` does not
+write them, so between two releases they can be older than the Markdown files.
 
 **Internals (`DEVELOPER.md`).** The architecture of `decode_cer.mpl` for
 contributors (execution model, naming conventions, the DER-centric data model,

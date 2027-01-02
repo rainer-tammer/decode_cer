@@ -295,8 +295,8 @@ doc ::
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help style.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help INSTALL-additional-Perl-modules-SLES15-SP7.md
 	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help help-pdf.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help test-cert/README.md
-	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help reference-material/README.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help test-cert/README-test-cert.md
+	$(FULLPERL) render-doc.pl --version=$(VERSION) --brand=decode_cer --served-in=help reference-material/README-reference-material.md
 
 # Optional: regenerate the printable A3 diagram PDFs under ./help from the
 # mermaid blocks in README.md. Guarded - needs mermaid-cli (mmdc) + a Chrome

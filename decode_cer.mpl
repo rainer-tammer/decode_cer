@@ -39,7 +39,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.12.2';
+our $VERSION = '1.4.12.3';
 
 # Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
 # is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer

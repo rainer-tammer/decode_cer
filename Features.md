@@ -18,7 +18,7 @@ mod_perl) and runs natively on AIX and Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.12.2**.
+> the package. Reflects **v1.4.12.3**.
 
 ---
 
@@ -77,7 +77,8 @@ container), a link to the source code on GitHub, plus licence.
   OpenPGP Key-tools") instead of a bare "no PEM block" message.
 - **Sample files** — the package's `test-cert/` directory holds throwaway public
   keys, parameters, OCSP responses, tokens and OpenPGP keys and signatures to try
-  the tools with; `test-cert/README.md` (also as HTML and plain text) lists the expected results.
+  the tools with; `test-cert/README-test-cert.md` (also as HTML and plain text) lists the
+  expected results.
 - **Upload size shown and enforced** — every upload form states the maximum size
   (`MAX_POST`) and a client-side guard blocks an oversize file before it is sent,
   with an inline message instead of the web server's bare *413* page.

@@ -16,6 +16,10 @@
 # installed into that help directory, next to the PDFs. With --served-in=help
 # the renderer drops the prefix in the HTML page (not in the text version).
 #
+# Names. Each document of the package has a base name of its own, also in a
+# sub-directory, so that no two of them get the same file name when they are
+# collected in one place.
+#
 use strict; use warnings;
 use Test::More;
 require "$FindBin::Bin/testlib.pl";    # an "uninitialized value" warning fails this file
@@ -189,6 +193,28 @@ MD
             is( scalar( grep { !-f "$root/help/$_" } keys %seen ), 0, '... its links to the A3 diagrams name files that lie beside it' );
         }
     }
+}
+
+#--- 6. the documents of the package: one name each, three forms, rendered by "make doc" ---------------
+{
+    my @file = do { open my $f, '<', "$root/MANIFEST" or die "MANIFEST: $!"; map { ( split ' ' )[0] // () } <$f> };
+    my %in   = map { $_ => 1 } @file;
+    my @md   = grep { /\.md\z/ } @file;
+    cmp_ok( scalar @md, '>=', 14, 'MANIFEST names the documents (' . scalar(@md) . ')' );
+    my %name;
+    push @{ $name{ lc( s{.*/}{}r ) } }, $_ for @md;
+    is( join( ' | ', map { "@$_" } grep { @$_ > 1 } @name{ sort keys %name } ), '', '... no two of them have the same file name' );
+    my $mk   = do { open my $f, '<', "$root/Makefile.PL" or die $!; local $/; <$f> };
+    my %rule = map { $_ => 1 } $mk =~ /render-doc\.pl .* (\S+\.md)$/mg;
+    my @doc  = grep { $_ ne 'INSTALL.md' } @md;    # the short pointer to the README: Markdown only
+    is( join( ' ', grep { !$rule{$_} } @doc ), '', '... each has its line in the doc target' );
+    is( join( ' ', grep { !$in{$_} } sort keys %rule ), '', '... and the doc target names no other file' );
+    is( join( ' ', grep { my $b = s/\.md\z//r; !$in{$b} || !$in{"$b.html"} } @doc ), '', '... each ships as HTML and as text, too' );
+
+    # print-docs/: the PDFs of a release. Their age is not checked, a development state may keep older ones.
+    my $pdf = join ' ', sort map { 'print-docs/' . s{.*/}{}r =~ s/\.md\z/.pdf/r } @md;
+    is( join( ' ', sort grep { m{\Aprint-docs/} } @file ), $pdf, '... and each has its PDF in print-docs/, where nothing else is' );
+    is( join( ' ', grep { my $h = ''; if ( open my $f, '<:raw', "$root/$_" ) { read $f, $h, 5; close $f } $h ne '%PDF-' } split / /, $pdf ), '', '... a PDF file each' );
 }
 
 done_testing;

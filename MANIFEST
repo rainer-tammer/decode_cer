@@ -91,6 +91,20 @@ MANIFEST			This list of files
 META.json			Module JSON meta-data (added by MakeMaker)
 META.yml			Module YAML meta-data (added by MakeMaker)
 prime_trust.pl
+print-docs/CHANGELOG.pdf
+print-docs/CONTAINER.install.pdf
+print-docs/CONTAINER.publish.pdf
+print-docs/COPYING.pdf
+print-docs/DEVELOPER.pdf
+print-docs/Features.pdf
+print-docs/help-pdf.pdf
+print-docs/INSTALL.pdf
+print-docs/INSTALL-additional-Perl-modules-SLES15-SP7.pdf
+print-docs/README.pdf
+print-docs/README-reference-material.pdf
+print-docs/README-test-cert.pdf
+print-docs/SECURITY.pdf
+print-docs/style.pdf
 README
 README.html
 README.md
@@ -98,9 +112,9 @@ reference-material/CSA_Immediate_Actions_Push_Toward_PQC.pdf
 reference-material/CSI_CNSA_2.0__FAQ_v2.2.pdf
 reference-material/NCSC-PQC-timeline.pdf
 reference-material/NIST.SP.800-52r2.pdf
-reference-material/README
-reference-material/README.html
-reference-material/README.md
+reference-material/README-reference-material
+reference-material/README-reference-material.html
+reference-material/README-reference-material.md
 reference-material/Using-TLS-to-protect-data_0.pdf
 reference-material/crypto-status.json
 reference-material/crypto-status.schema.json
@@ -397,9 +411,9 @@ test-cert/openpgp/signatures/small.txt
 test-cert/openpgp/signatures/small.txt.asc
 test-cert/openpgp/signatures/v6-signer.asc
 test-cert/openpgp/signatures/weakhash.asc
-test-cert/README
-test-cert/README.html
-test-cert/README.md
+test-cert/README-test-cert
+test-cert/README-test-cert.html
+test-cert/README-test-cert.md
 tools/gen-help-pdf.sh
 tools/gen-syntax-diagrams.py
 tools/gen_reference_keystore.pl

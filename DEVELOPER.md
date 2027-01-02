@@ -49,14 +49,16 @@ decode_cer.css       stylesheet (served, not inlined)
 js/                  bundled mermaid.min.js (docs diagrams; no CDN)
 fonts/               self-hosted web fonts
 help/                pre-rendered A3 PDF diagrams (make help-pdf)
+print-docs/          every document as an A4 PDF, made for a release
 data/                ssh_audit_db.txt, the SSH rating table
 decode_cer.cfg.sample   annotated config template
 t/                   test suite (prove); testlib.pl is the harness
 t/data/jks/          reference keystores written by Java's keytool, as data
                      (read through t/jks-fixtures.pl; no test starts Java)
-test-cert/           sample files to try the tools with (its own README)
+test-cert/           sample files to try the tools with
+                     (described in README-test-cert.md)
 reference-material/  documents behind the government ratings, for reading only
-                     (its own README, rendered by make doc like the others)
+                     (listed in README-reference-material.md)
 tools/               gen-help-pdf.sh, gen-syntax-diagrams.py (docs);
                      gen_ssh_audit_db.pl (SSH rating table, cron);
                      gen_reference_keystore.pl (a new t/data/jks set)
@@ -67,6 +69,12 @@ container/           container build/run assets
 
 The `.md` file is the source of truth for each document. `make doc` renders it
 to `<name>.html` (for the in-app Help page) and a plain-text `<name>` fallback.
+Each document has a base name of its own, also in a sub-directory:
+`test-cert/README-test-cert.md`, `reference-material/README-reference-material.md`.
+A new document needs a line in the `doc` target of `Makefile.PL` and its three
+forms in `MANIFEST` (only `INSTALL.md` ships as Markdown alone); `t/141` checks
+this.
+
 In the HTML the title and the first paragraph form the page header; whatever
 else stands before the first `##` heading is rendered at the top of the content,
 ahead of the numbered sections (a one-line `Author:` paragraph is left to the
@@ -1008,6 +1016,15 @@ sub (or in a `BEGIN`), not as a top-level assignment below the main flow.
 `README.md` is the single source of truth for the diagrams. The PDFs are a
 pre-generated convenience, committed to the package.
 
+**`print-docs/`** holds one A4 PDF for each Markdown document, all in one
+directory and named after the document (`test-cert/README-test-cert.md` is
+`print-docs/README-test-cert.pdf`). They are built out of tree with
+[md2ibm](https://github.com/rainer-tammer/md2ibm-manuals) and added as finished
+files: md2ibm is not part of the package, and no target and no test needs it.
+Replace the PDFs for a release only, when the documents and `$VERSION` are
+final; a development state keeps those of the last release. A new document needs
+its PDF in `MANIFEST`; `t/141` checks the names, not the age.
+
 ## 14. Test suite
 
 The suite is plain `prove`. `make test` runs `t/*.t`. There are two kinds of
@@ -1101,8 +1118,8 @@ tokens (Node `jose`), and the public keys, parameters and OCSP responses of
 `t/109`. Tests that read the time out of such fixtures pass a fixed clock
 (`$NOW`) instead of `time()`, so they keep passing after the fixtures expire.
 `test-cert/` is separate: sample files for trying the tools by hand, not read by
-any test, with the expected results in `test-cert/README.md` (`make doc` renders
-it to `test-cert/README.html` and `test-cert/README` like the other documents).
+any test, with the expected results in `test-cert/README-test-cert.md` (`make doc`
+renders it to HTML and plain text like the other documents).
 
 ### 14.3 Index of test files
 
@@ -1284,7 +1301,7 @@ this index is the map. Grouped by area, numeric order within a group.
 | `138-csr-san-refusal` | `_csr_san_problem`: the sentence per type (IP, DNS, e-mail, URI), long and control characters, empty rows are no entry; end-to-end: an invalid row stops the generation and the page names it (escaped), the form comes back, valid rows with empty ones between give a request with exactly these names |
 | `139-verdict-policy` | the two policy cautions in the Overall assessment: `_combined_verdict_model` with `policy_eku` / `policy_validity` (a caution, never above a failure); `trust_section` with real dates around `$SERVERAUTH_ONLY_FROM`: before 2027-03-15 no caution and nothing is counted, from that day on a caution that counts; not publicly anchored and serverAuth-only: nothing; validity above the cap of the issue date is counted, the cap itself and an internal certificate are not; *Trust* when the path of some stores is outside its dates, the *Supplied chain* caution and the *Path search* caution; a CA key on P-256 in a chain that Chrome trusts, with the clock of the tool set to both sides of `$CHROME_P256_CA_END`: the Outlook before, a caution that counts from that day on, the row of the store unchanged; not for another curve, a private CA or the key of the leaf |
 | `140-ocsp-root-cisco` | `_trust_issuer_der` with a root, a legacy root, an intermediate and a cross-certificate: the issuer from a trust store, a self-signed one preferred (also from a later store), unreadable and empty stores passed over, no store / no certificate / no signature modules: undef; `_ocsp_do` uses it for the issuer and for the climb. Cisco tile: a configuration without a certificate gets the Cisco message, the Decode box keeps the PEM message |
-| `141-render-doc-nav` | `render-doc.pl`: the sidebar (one group per chapter, chapter and section links, no entry from a code block), heading ids unique in the page (`-1`, `-2` for repeated titles) and every sidebar target present, the script that marks the place (by id, end-of-page rule, the sidebar follows); `--served-in` (prefix dropped in HTML only, other links untouched, unusable values ignored); `Makefile.PL` passes it, `README.md` links the A3 PDFs as `help/...` and the files exist |
+| `141-render-doc-nav` | `render-doc.pl`: the sidebar (one group per chapter, chapter and section links, no entry from a code block), heading ids unique in the page (`-1`, `-2` for repeated titles) and every sidebar target present, the script that marks the place (by id, end-of-page rule, the sidebar follows); `--served-in` (prefix dropped in HTML only, other links untouched, unusable values ignored); `Makefile.PL` passes it, `README.md` links the A3 PDFs as `help/...` and the files exist; the documents of `MANIFEST`: each with a base name of its own, each but `INSTALL.md` with its HTML and text form and its line in the `doc` target, and each with its PDF in `print-docs/`, which holds nothing else |
 | `142-readme-structure` | the order of `README.md`: a rule above every chapter, no title twice, every link into the page resolves; the tool chapters follow the tiles of `_tool_defs`; overview, tools, checks, setup, security, upgrading, reference in this order; the upgrade steps join up and end at `$VERSION`; Features stays an overview with a link to each tool chapter; one entry in `tools/gen-help-pdf.sh` and one PDF in `help/` per mermaid block, in the order of the page |
 | `143-policy-path` | `_policy_check` against the verdicts of `openssl verify -policy_check`: CA and leaf policies, required policies, mappings, inhibited `anyPolicy` and mappings, self-issued CA certificates, longer paths; what the row says; the PDF report has the path checks, the notes of the trust table and the revocation results for each server certificate, and every "see" of the Overall assessment names a part that page and report have |
 | `144-pdf-reports` | the PDF reports against the page: characters the fonts lack are shown by number, colours follow the page, cells wrap, headings stay with their content, a long table repeats its head; cover badge (words of the assessment, not judged, several certificates), critical flags, path length, policies, SCT results, requested checks, added CA certificates, signing requests, unread keys; `_pdf_paths`, `_report_base`, `_spki_rsa_bits`; `pdf_offer` with and without a report; the summary of a PKCS#12 or keystore, parameters, CRLs and OCSP responses, all rows of a key box (`_pdf_obj_add`, `_pdf_short_value`, `_pdf_container_rows`), the note under the assessment, one spelling of the hash, "1 day"; a cross-certificate in the card title, the row *Type* and the certification path, the path browsers use and the sentence on the word, and none of it without one |
@@ -1364,8 +1381,8 @@ in `decode_cer.cfg.sample`, and gate the feature on it.
 
 ### 15.5 A change in a government rating
 
-1. Compare the rules with the current documents of the agencies. `reference-material/README.md`
-   lists them with version and address. Look for a newer version, an erratum, or an RFC in
+1. Compare the rules with the current documents of the agencies.
+   `reference-material/README-reference-material.md` lists them with version and address. Look for a newer version, an erratum, or an RFC in
    place of a draft, and write down the differences before you change anything.
    For NIST, download the new catalog and run
    `NIST_CATALOG=<file> prove t/153-nist-catalog.t`: it names every date that changed.

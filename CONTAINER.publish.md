@@ -60,7 +60,7 @@ Everything else — including `configure.sh` — is unchanged.
 
   | Tag | Meaning |
   |---|---|
-  | `:X.Y.Z`, with a level `:X.Y.Z.L` (e.g. `:1.4.12.2`) | Immutable, exact `$VERSION`. **Pin production to the digest of this.** |
+  | `:X.Y.Z`, with a level `:X.Y.Z.L` (e.g. `:1.4.12.3`) | Immutable, exact `$VERSION`. **Pin production to the digest of this.** |
   | `:X.Y` (e.g. `:1.4`) | Moving — latest patch of that minor. |
   | `:latest` | Moving — latest release. Convenience only. |
   | `@sha256:…` | The content digest. The only reference that is truly immutable. |
@@ -98,7 +98,7 @@ it to a mounted directory:
 # extract the deploy kit next to you, then deploy from it exactly as from a checkout
 mkdir decode_cer-deploy && cd decode_cer-deploy
 podman run --rm -v "$PWD:/out:Z" \
-    ghcr.io/rainer-tammer/decode_cer:1.4.12.2 install-assets
+    ghcr.io/rainer-tammer/decode_cer:1.4.12.3 install-assets
 sudo ./install.sh          # same install.sh as the source build
 ```
 
@@ -129,14 +129,14 @@ tag/digest).
 cosign verify \
   --certificate-identity-regexp '^https://github.com/rainer-tammer/decode_cer/\.github/workflows/publish\.ya?ml@refs/tags/[0-9.]+$' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  ghcr.io/rainer-tammer/decode_cer:1.4.12.2
+  ghcr.io/rainer-tammer/decode_cer:1.4.12.3
 
 # 2. Pull (optionally by digest for reproducibility)
-podman pull ghcr.io/rainer-tammer/decode_cer:1.4.12.2
+podman pull ghcr.io/rainer-tammer/decode_cer:1.4.12.3
 
 # 3. Lay down the deploy kit from the image
 mkdir decode_cer-deploy && cd decode_cer-deploy
-podman run --rm -v "$PWD:/out:Z" ghcr.io/rainer-tammer/decode_cer:1.4.12.2 install-assets
+podman run --rm -v "$PWD:/out:Z" ghcr.io/rainer-tammer/decode_cer:1.4.12.3 install-assets
 
 # 4. Install the service (creates /etc/decode_cer, installs the Quadlet units)
 sudo ./install.sh
@@ -225,7 +225,7 @@ jobs:
       - name: Push tags
         id: push
         run: |
-          V=${{ steps.v.outputs.ver }}; MINOR=$(echo "$V" | cut -d. -f1,2)   # 1.4, also for 1.4.12.2
+          V=${{ steps.v.outputs.ver }}; MINOR=$(echo "$V" | cut -d. -f1,2)   # 1.4, also for 1.4.12.3
           podman tag  "$IMAGE:$V" "$IMAGE:$MINOR"
           podman tag  "$IMAGE:$V" "$IMAGE:latest"
           podman push "$IMAGE:$V"
@@ -290,7 +290,7 @@ Operators (or a scanner) can pull and inspect it:
 cosign verify-attestation --type spdxjson \
   --certificate-identity-regexp '…publish…' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  ghcr.io/rainer-tammer/decode_cer:1.4.12.2 | jq -r '.payload' | base64 -d | jq .
+  ghcr.io/rainer-tammer/decode_cer:1.4.12.3 | jq -r '.payload' | base64 -d | jq .
 ```
 
 This is where the pinned OpenSSL version shows up as a verifiable claim, not just a
@@ -304,7 +304,7 @@ build-time detail.
 | `container/Containerfile` | `COPY` the deploy kit into `/usr/share/decode_cer/deploy/`. Extend the `LABEL` block with `source` / `revision` / `licenses` / `base.*` (revision/base via `--build-arg`). |
 | `container/entrypoint.sh` | Add the `install-assets [dest]` subcommand (copy `/usr/share/decode_cer/deploy/.` → dest, then exit) ahead of the `exec httpd` path. |
 | `container/install.sh` | Point the image check/pull at `ghcr.io/…` (overridable), instead of assuming a local `localhost/decode_cer` build. The kit it reads is the one `install-assets` just wrote, so its `$HERE`-relative logic is unchanged. |
-| `container/decode_cer.container`, `…-prime.container` | `Image=ghcr.io/rainer-tammer/decode_cer:1.4.12.2` (digest-pinnable). Optionally add `AutoUpdate=registry` for a moving tag. Keep a documented `localhost/…` override for source builds. |
+| `container/decode_cer.container`, `…-prime.container` | `Image=ghcr.io/rainer-tammer/decode_cer:1.4.12.3` (digest-pinnable). Optionally add `AutoUpdate=registry` for a moving tag. Keep a documented `localhost/…` override for source builds. |
 | `container/test-image.sh` (new) | A thin smoke test used by CI (and `make container` locally): run the image, hit `?rwprobe=1` and the home page, assert HTTP 200 and the expected RW/RO paths. |
 | `Makefile.PL` | A `container_push` target wrapping `build.sh` + the push knobs. |
 | `.github/workflows/publish.yml` (new) | The workflow in §6. |

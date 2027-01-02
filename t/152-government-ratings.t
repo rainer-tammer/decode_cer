@@ -324,11 +324,12 @@ is( $model->('old')->{ncsc}{pq_text}, 'no - the server does not offer TLS 1.3', 
 #--- 7. the reference documents are the ones their README names -----------------------------------------------------------
 {
     require Digest::SHA;
-    open my $fh, '<', "$root/reference-material/README.md" or die "reference-material/README.md: $!";
+    my $list = 'README-reference-material';
+    open my $fh, '<', "$root/reference-material/$list.md" or die "reference-material/$list.md: $!";
     my $md = do { local $/; <$fh> };
     my %want = $md =~ /^\| `([^`]+\.(?:pdf|json|txt))` \|.*?\| `([0-9a-f]{64})` \|$/mg;
-    is( join( ' ', sort keys %want ), join( ' ', sort map { s{.*/}{}r } grep { !/README/ } glob("$root/reference-material/*") ), 'reference-material: the README names every file' );
-    ok( -s "$root/reference-material/$_", "... the README as $_" ) for qw(README.html README);
+    is( join( ' ', sort keys %want ), join( ' ', sort map { s{.*/}{}r } grep { !/\Q$list\E(?:\.html|\.md)?\z/ } glob("$root/reference-material/*") ), 'reference-material: the README names every file' );
+    ok( -s "$root/reference-material/$_", "... the README as $_" ) for ( "$list.html", $list );
     is( Digest::SHA->new(256)->addfile( "$root/reference-material/$_", 'b' )->hexdigest, $want{$_}, "... $_ is unchanged" ) for sort keys %want;
     open my $c, '<', "$root/COPYING.md" or die "COPYING.md: $!";
     my $cp = do { local $/; <$c> };
