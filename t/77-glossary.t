@@ -42,6 +42,40 @@ is( main::_norm_tool('bogus'),    '',          'an unknown ?tool= is rejected' )
     is_deeply( [ grep { $seen{$_}++ } @page ], [], '... no term twice' );
 }
 
+#--- the table of the symbols d, p, q, k at the end of the chapter -------------------------------------
+# The documents are shown in IBM Plex Sans and, inside a code span, in IBM Plex
+# Mono. The table has to get by with characters these fonts have: no formula
+# markup (render-doc.pl prints it as typed, in the HTML and in the text form),
+# no sign of congruence, no Greek letter and no double bar inside a code span.
+{
+    open my $fh, '<:encoding(UTF-8)', "$FindBin::Bin/../README.md" or die "README.md: $!";
+    my $md = do { local $/; <$fh> };
+    my ($g) = $md =~ /^## Glossary\n(.*?)^## /ms;
+    my ($t) = ( $g // '' ) =~ /^### Symbols: d, p, q, k\n(.*?)^---$/ms;
+    ok( defined $t, 'the chapter ends with the table of the symbols d, p, q, k' ) or $t = '';
+    my @rows = grep { /^\|/ } split /\n/, $t;
+    is( scalar @rows, 6, '... a head, its rule and four rows' );
+    is_deeply( [ map { ( split /\s*\|\s*/ )[1] } @rows[ 2 .. $#rows ] ], [ '`d`', '`p`', '`q`', '`k`' ], '... one row for each symbol' );
+    is_deeply( [ map { scalar( () = /\|/g ) } @rows ], [ (6) x @rows ], '... five columns in every row' );
+    like( $rows[0] // '', qr/^\| Symbol \| RSA \| DSA, DH \| EC \(ECDSA, ECDH\) \| ML-KEM \(FIPS 203\) \|$/, '... for RSA, DSA and DH, elliptic curves and ML-KEM' );
+    unlike( $t, qr/\$|\\\(|\\cdot|\\equiv/, '... no formula markup, which the HTML and the text form would show as typed' );
+    unlike( $t, qr/\x{2261}/, '... no sign of congruence: the equation with "mod" needs none, and the font of the documents has none' );
+    # Each formula stands in one piece: no-break spaces (U+00A0) inside it, so that no narrow column breaks it.
+    my $nb = "\x{a0}";
+    for my $f ( "(e \x{b7} d) mod \x{3bb}(n) = 1", "n = p \x{b7} q", "`Q` = d \x{b7} G", "p \x{2212} 1", "d \x{2016} z" )
+    {
+        ( my $kept = $f ) =~ s/ /$nb/g;
+        ok( index( $t, $kept ) >= 0 && index( $t, $f ) < 0, '... with no-break spaces: ' . ( $f =~ s/([^\x20-\x7E])/sprintf '<U+%04X>', ord $1/ger ) );
+    }
+    my @code = $t =~ /`([^`]*)`/g;
+    cmp_ok( scalar @code, '>=', 12, '... the symbols stand in code spans (' . scalar(@code) . ')' );
+    is( scalar( grep { /[^\x20-\x7E]/ } @code ), 0, '... and nothing but ASCII inside one: the fixed-width font has no Greek letters' );
+    my %has = map { $_ => 1 } ( "\x{b7}", "\x{3bb}", "\x{3c6}", "\x{2016}", "\x{2212}", $nb );   # middle dot, lambda, phi, double bar, minus, no-break space
+    is( join( ' ', map { sprintf 'U+%04X', ord } grep { !$has{$_} } $t =~ /([^\x00-\x7F])/g ), '', '... outside ASCII only characters the font of the documents has' );
+    like( $t, qr/In a JWK, also inside a JWK Set \(RFC 7517\), the letters are member names\n\(RFC 7518\): `d`, `p` and `q` of an RSA key and `d` of an EC or OKP key as above;\n`k` is the key itself of a symmetric key \(`kty` `oct`\)\./,
+          '... and the line on the members of a JWK' );
+}
+
 #--- render: grouped by letter, every entry present --------------------------
 main::load_decls( 'sub _glossary_entries', 'sub _form_glossary' );
 my @entries = main::_glossary_entries();

@@ -640,6 +640,10 @@ our $OCSP_PRIME_WANTED = 0;            # request-scoped: run OCSP before CRL thi
 our $OCSP_PRIMED       = 0;            # request-scoped: OCSP priming already done
 our %REQ_CERT_AUX;                     # request-scoped: OpenSSL trust settings of TRUSTED CERTIFICATE
                                        # input (X509_CERT_AUX), keyed by certificate fingerprint.
+our %REQ_CROSS;                        # request-scoped: what _cross_cert() found for a certificate, by its
+                                       # fingerprint: the root it is a cross-certificate of, or 0.
+our $REQ_ROOT_KEYS;                    # request-scoped: the certificates of the trust stores by their key
+                                       # (_cross_cert reads the stores once for a request).
 our @REQ_CERT_DERS;                    # request-scoped: all certificate DERs in THIS submission.
                                        # Lets per-cert checks that run with an empty $known (the
                                        # SCT and CRL issuer lookups) resolve an issuer supplied in
@@ -878,6 +882,7 @@ our @PDF_CIPHER_ROWS;     # online check: the tls_enumerate() row structure
 our $PDF_CIPHER_RATED;    # online check: 1 if the Mozilla rating was run
 our @PDF_TLS_ISSUES;      # online check: grouped TLS/SSL "Security notes" for the PDF
 our ( $GOV_ASOF, $GOV_INTRO, $GOV_SSH_INTRO );   # government ratings: date of the rules and the introductions, set next to them
+our $CROSS_CERT_NOTE;                  # what a cross-certificate is, in one sentence; set next to _cross_cert()
 our @PDF_GOV_ROWS;        # online check: the government ratings (gov_rating), one per agency
 our $PDF_GOV_REMARK = ''; #   "   what could not be tested for them
 
@@ -1511,6 +1516,7 @@ $REQ_TOOL = _current_tool($query);   # which tool's result/form this is (for New
 $REQ_WRITE_OK = _same_origin_post($query);   # F6: gate state-writing actions
 _key_tokens_post_only($query);               # a token for key material counts only in a POST body
 @REQ_CERT_DERS = ();                  # reset the per-submission certificate set
+%REQ_CROSS = (); $REQ_ROOT_KEYS = undef;   # cross-certificates are looked up in the trust stores of this request
 %OCSP_MEM = ();                       # reset the per-request OCSP memo
 %REQ_LEAF_VERDICTS = ();              # per-leaf verdict stash: never carried into another request
 $REQ_REFUSED_CERTS = 0;               # certificate blocks of this request that decode_one refused
@@ -15279,6 +15285,8 @@ sub decode_one
   my $is_ca = cert_is_ca($der);
   my $is_root = ( $selfsigned && $is_ca ) ? 1 : 0;
   my $is_intermediate = ( $is_ca && !$selfsigned ) ? 1 : 0;
+  # an intermediate CA with the name and key of a root of the trust stores
+  my $cross = $is_intermediate ? _cross_cert($der) : undef;
   ca_cache_harvest($der) if $is_ca;                # store CA certs for chain completion
 
   # "New CSR" button (right-aligned in the header) for end-entity certificates:
@@ -15354,6 +15362,7 @@ sub decode_one
           . qq{<h2 class="tool-section-title"><span class="cert-index">Certificate #$n</span>}
           . ( $is_root ? qq{<span class="cert-index pill-root">Root-CA</span>} : '' )
           . ( $is_intermediate ? qq{<span class="cert-index pill-intermediate">Intermediate-CA</span>} : '' )
+          . ( $cross ? qq{<span class="cert-index pill-intermediate" title="} . esc( _cross_cert_title($cross) ) . qq{">Cross-certificate</span>} : '' )
           . ( $from_aia ? qq{<span class="cert-index pill-aia">Fetched via AIA</span>}
               : $cached ? qq{<span class="cert-index pill-cached">Cached</span>} : '' )
           . ( $served ? qq{<span class="cert-index pill-served">Delivered by server</span>} : '' )
@@ -16159,6 +16168,7 @@ sub decode_one
     issuer_cn  => $decoded->issuer_cn,
     selfsigned => $selfsigned,
     is_ca      => $is_ca,
+    cross      => $cross,        # the root this is a cross-certificate of (_cross_cert), else undef
     not_before => $nb,
     not_after  => $na,
     revocation => $rev_state,
@@ -16678,8 +16688,9 @@ sub report_pdf
   };
   # the state in lower case for the summary line; what follows it keeps its letters (RFC 5280, UTC)
   my $vlow = sub { my $t = shift; $t =~ s/^([A-Z ]+?)(?= - | \(|$)/lc $1/e; return $t };
-  my $role_of = sub { my $f=shift;
-    $f->{is_root} ? 'Root CA' : $f->{is_intermediate} ? 'Intermediate CA' : 'Leaf certificate'; };
+  # the role of a certificate; $mm (its entry of $metas) says whether it is a cross-certificate
+  my $role_of = sub { my ( $f, $mm ) = @_;
+    $f->{is_root} ? 'Root CA' : $f->{is_intermediate} ? 'Intermediate CA' . ( $mm && $mm->{cross} ? ' (cross-certificate)' : '' ) : 'Leaf certificate'; };
   # where a certificate comes from that was not in the input
   my $added = sub { my $mm = shift; $mm->{from_aia} ? 'fetched via AIA' : $mm->{from_cache} ? 'from the CA cache' : '' };
 
@@ -16691,7 +16702,7 @@ sub report_pdf
     # rows the page shows and the report takes over as they are, by their label
     my @page = @{ $f->{page_rows} || [] };
     my $from_page = sub { my ($re) = @_; return grep { $_->[0] =~ $re } @page };
-    $band->( "Certificate $num of $total  -  " . $role_of->($f) . "  -  $ccn" );
+    $band->( "Certificate $num of $total  -  " . $role_of->( $f, $mm ) . "  -  $ccn" );
 
     { my @r = ( [ 'Distinguished name', $f->{subject_dn} ] );
       push @r, [ 'Common name', $f->{subject_cn} ] if defined $f->{subject_cn} && length $f->{subject_cn};
@@ -16715,7 +16726,7 @@ sub report_pdf
       $section->('Identity');
       my @idrows = ( [ 'Version', $f->{version} ], [ 'Serial', $serial ],
                      [ 'Self-signed', $f->{selfsigned} ? 'yes' : 'no' ],
-                     [ 'Type', $role_of->($f) ] );
+                     [ 'Type', $role_of->( $f, $mm ) ] );
       push @idrows, [ 'Source', $added->($mm) . ', not part of the input' ] if length $added->($mm);
       # Merkle Tree Certificate: basic note in the PDF (the field tree / MTCProof
       # breakdown is a browser-only Structure view, deliberately not in the PDF).
@@ -16852,7 +16863,7 @@ sub report_pdf
   $para->( "and $more more, see the assessments below", color=>$C{soft}, size=>9.5 ) if $more;
   my $total = scalar @$metas;
   my $nadd  = grep { length $added->($_) } @$metas;
-  $para->( ( @judged > 1 ? @judged . ' certificates judged.  ' : $role_of->($F) . '.  ' )
+  $para->( ( @judged > 1 ? @judged . ' certificates judged.  ' : $role_of->( $F, $metas->[0] ) . '.  ' )
            . ( $ctx->{host} ? "Checked against: $ctx->{host}.  " : '' )
            . ( @judged > 1 ? '' : 'Validity: ' . $vlow->( $vtext_of->($F) ) . '.  ' )
            . "$total certificate" . ($total==1?'':'s') . ' in this decode'
@@ -17008,6 +17019,7 @@ sub report_pdf
     my $mm = $metas->[$i]; my $mf = $mm->{fields} || {};
     my $nm = ( defined $mf->{subject_cn} && length $mf->{subject_cn} ) ? $mf->{subject_cn} : ($mm->{cn}//'(cert)');
     my $rl = $mf->{is_root} ? 'root' : $mf->{is_intermediate} ? 'intermediate' : 'leaf';
+    $rl .= ', cross-certificate' if $mm->{cross};
     my $vs = $mf->{validity_state} // '';
     my $why = ( $mm->{revocation}//'' ) eq 'revoked' ? 'revoked' : $vs eq 'expired' ? 'expired' : $vs eq 'not_yet' ? 'not yet valid'
             : ( $mf->{date_form} // 1 ) ? '' : 'dates not in the required form';
@@ -17025,6 +17037,28 @@ sub report_pdf
     $y-=15;
   }
   $y-=4;
+  # What the page says under its chain. Where a cross-certificate is on a path
+  # and its root is not among the certificates of the report: the path a
+  # browser takes, with the numbers of the certificates. And what the word means.
+  if ( grep { $_->{cross} } @$metas )
+  {
+    my %have = map { lc _fp( $_->{der} ) => 1 } grep { defined $_->{der} && length $_->{der} } @$metas;
+    my ( @way, %said );
+    for my $l ( @{ _pdf_paths($metas) } )
+    {
+      my ( $lvl, $i ) = @$l;
+      my $mm = $metas->[$i]; my $mf = $mm->{fields} || {};
+      my $nr = '#' . ( $mm->{idx} // $i + 1 );
+      splice @way, $lvl;                               # a path starts again at its first certificate
+      my $root = $mm->{cross} && $lvl && !$said{$i}++ ? _cross_root_absent( $mm->{cross}, \%have ) : undef;
+      $para->( 'The path browsers use: '
+               . join( ' -> ', @way, "$root->{cn} (self-signed root in the trust stores: " . join( ' / ', @{ $root->{stores} } ) . ')' )
+               . ". They have this root and ignore the cross-certificate $nr and what is above it.", size => 9 )
+          if $root;
+      push @way, "$nr " . ( ( defined $mf->{subject_cn} && length $mf->{subject_cn} ) ? $mf->{subject_cn} : ( $mm->{cn} // '(cert)' ) );
+    }
+    $para->( $CROSS_CERT_NOTE, size => 8.5, color => $C{soft} );
+  }
 
   for my $lf (@judged) {
     my $of = ( @judged > 1 && defined $lf->{cn} ) ? ": $lf->{cn}" : '';
@@ -17924,33 +17958,101 @@ sub _dnkey
   return lc $s;
 }
 
+# What a cross-certificate is, in one sentence: under the chain of the page when
+# no root is drawn beside it, and under the certification path of a report.
+$CROSS_CERT_NOTE = 'A cross-certificate has the name and the key of a root, but is issued by another CA. A browser '
+  . 'that has the root ends the chain there and ignores the cross-certificate and what is above it, which only '
+  . 'serves clients without the root.';
+
 #------------------------------------------------------------------------------#
-# function name: _store_roots_for()                                            #
+# function name: _cross_cert_title()                                           #
 #                                                                              #
-# The self-signed roots of the trust stores that have one of these keys: what  #
-# a browser uses in place of a cross-certificate. $want maps the SHA-256 of a  #
-# public key (_spki_fp) to the number of its certificate, $have holds the      #
-# fingerprints of certificates that are in the input already; a root among     #
-# them is left out. Returns number => { cn, stores => [ names ] }.             #
+# The text behind the mark "Cross-certificate" of a certificate (the title of  #
+# the pill on its card): the root it stands for and the trust stores that hold #
+# it. $x is what _cross_cert() returns.                                        #
 #------------------------------------------------------------------------------#
-sub _store_roots_for
+sub _cross_cert_title
 {
-  my ( $want, $have ) = @_;
-  my %twin;
-  return () unless %$want;
-  for my $st ( trust_stores() )
+  my ($x) = @_;
+  return 'It has the name and the key of the root "' . ( $x->{cn} // '' ) . '" of the trust stores ('
+       . join( ' / ', @{ $x->{stores} || [] } ) . '), but is issued by another CA. A browser that has the root ignores '
+       . 'this certificate and what is above it.';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _cross_cert()                                                 #
+#                                                                              #
+# Is the certificate $der a cross-certificate: a CA certificate that is not    #
+# self-signed and has the public key of a root that a trust store holds as     #
+# another certificate (a root, signed once more by another CA for clients that #
+# do not have it yet). A browser that has the root ends the chain at it and    #
+# ignores the cross-certificate and what is above it. The key decides, as in   #
+# the trust verification, which ends a path at the first key a store holds.    #
+#                                                                              #
+# Returns { key, cn, stores => [ names ], roots => [ { store, fp, cn } ] }:    #
+# the key (_spki_fp), the common name of the root, the stores that hold it and #
+# each of its certificates there; undef for any other certificate. The answer  #
+# depends on the certificate and the trust stores alone, so the card of a      #
+# certificate, the chain, the ratings and the report name it alike. Without    #
+# trust stores no cross-certificate is found. The stores are read once for a   #
+# request ($REQ_ROOT_KEYS), the answer is kept in %REQ_CROSS.                  #
+#------------------------------------------------------------------------------#
+sub _cross_cert
+{
+  my ($der) = @_;
+  return undef unless defined $der && length $der;
+  my $fp = lc _fp($der);
+  return $REQ_CROSS{$fp} || undef if exists $REQ_CROSS{$fp};
+  $REQ_CROSS{$fp} = 0;
+  my $d = eval { Crypt::X509->new( cert => $der ) };
+  return undef if !$d || $d->error || _self_signed($d) || !cert_is_ca($der);
+  my $k = _spki_fp($der);
+  return undef unless length $k;
+  if ( !$REQ_ROOT_KEYS )
   {
-    for my $rd ( @{ trust_store_ders( $st->{path} ) } )
+    my %idx;
+    for my $st ( trust_stores() )
     {
-      my $k = _spki_fp($rd);
-      next unless length $k && exists $want->{$k};
-      next if $have->{ lc _fp($rd) };
-      my $t = $twin{ $want->{$k} } //= { cn => _cn_of_der($rd), stores => [], seen => {} };
       ( my $short = $st->{label} ) =~ s/\s*(?:\(.*\)|Root Store)\s*$//;
-      push @{ $t->{stores} }, $short unless $t->{seen}{$short}++;
+      for my $rd ( @{ trust_store_ders( $st->{path} ) } )
+      {
+        my $rk = _spki_fp($rd);
+        push @{ $idx{$rk} }, [ $short, $rd ] if length $rk;
+      }
     }
+    $REQ_ROOT_KEYS = \%idx;
   }
-  return %twin;
+  my ( @roots, @stores, %seen );
+  for my $e ( @{ $REQ_ROOT_KEYS->{$k} || [] } )
+  {
+    my ( $short, $rd ) = @$e;
+    my $rfp = lc _fp($rd);
+    next if $rfp eq $fp;                           # the store holds this very certificate: it is an anchor there
+    push @roots, { store => $short, fp => $rfp, cn => _cn_of_der($rd) };
+    push @stores, $short unless $seen{$short}++;
+  }
+  return undef unless @roots;
+  return $REQ_CROSS{$fp} = { key => $k, cn => $roots[0]{cn}, stores => \@stores, roots => \@roots };
+}
+
+#------------------------------------------------------------------------------#
+# function name: _cross_root_absent()                                          #
+#                                                                              #
+# The root a cross-certificate stands for, as far as it is not among the       #
+# certificates shown: { cn, stores => [ names ] } from those certificates of   #
+# the root in the trust stores whose fingerprint is not in %$have, undef when  #
+# each of them is. $x is what _cross_cert() returns. The chain of the page     #
+# draws this root beside the cross-certificate, and a report names it in the   #
+# path browsers use; when the root itself is among the certificates, both show #
+# it already.                                                                  #
+#------------------------------------------------------------------------------#
+sub _cross_root_absent
+{
+  my ( $x, $have ) = @_;
+  my @r = grep { !$have->{ $_->{fp} } } @{ $x && $x->{roots} || [] };
+  return undef unless @r;
+  my %seen;
+  return { cn => $r[0]{cn}, stores => [ grep { !$seen{$_}++ } map { $_->{store} } @r ] };
 }
 
 #------------------------------------------------------------------------------#
@@ -18035,15 +18137,23 @@ sub render_chain
   # root that the trust stores hold (a new root, cross-signed by an older one
   # for clients that do not know it yet). A browser with that root ends the
   # chain there and ignores the cross-certificate and everything above it, so
-  # the diagram must not show the supplied tail as the only way up. %twin maps
-  # the index of such a certificate to the store root: its name and the stores
-  # that hold it. Nothing is added when the root itself is in the set.
-  my %twin;
+  # the diagram must not show the supplied tail as the only way up. %cross maps
+  # the index of every such certificate to the store root: its name and the
+  # stores that hold it (_cross_cert). %twin holds those for which the root is
+  # drawn beside them: nothing is added when the root itself is in the set, and
+  # one root is drawn once, beside the first certificate with its key.
+  my ( %cross, %twin );
   {
-    my @ca = grep { $_->{der} && !$_->{selfsigned} && $_->{is_ca} && $linked{ $_->{idx} } } @c;
-    my %want;
-    for my $m (@ca) { my $k = _spki_fp( $m->{der} ); $want{$k} //= $m->{idx} if length $k; }
-    %twin = _store_roots_for( \%want, { map { lc _fp( $_->{der} ) => 1 } grep { $_->{der} } @c } );
+    my %have = map { lc _fp( $_->{der} ) => 1 } grep { $_->{der} } @c;
+    my %drawn;
+    for my $m ( grep { $_->{der} && $linked{ $_->{idx} } } @c )
+    {
+      my $x = _cross_cert( $m->{der} ) or next;
+      $cross{ $m->{idx} } = $x;
+      next if $drawn{ $x->{key} }++;
+      my $root = _cross_root_absent( $x, \%have );
+      $twin{ $m->{idx} } = $root if $root;
+    }
   }
 
   my ( @nodes, @edges, @roots, @leaves_id, @miss, @cache_id, @dis_id, @twin_id );
@@ -18056,7 +18166,7 @@ sub render_chain
     # children here is still shown as a CA, never as an "end-entity".
     my $tag = $m->{selfsigned} ? 'root (self-signed)'
             : ( $m->{is_ca}    ? 'intermediate CA' : 'end-entity' );
-    $tag = 'cross-certificate' if $twin{$idx};
+    $tag .= ', cross-certificate' if $cross{$idx};
     $tag .= $m->{from_aia} ? ', fetched via AIA'
           : $m->{from_cache} ? ', from cache' : '';
     # Terminal-root distrust badge: this anchor's own status (Chrome SCTNotAfter /
@@ -18276,6 +18386,8 @@ sub render_chain
         . qq{issued by another CA. The node with the thick border is that root as the trust stores hold it; it is }
         . qq{not part of the input. A browser that has the root ends the chain there and ignores the }
         . qq{cross-certificate and the dashed way up from it, which only serves clients without the root.</p>\n}
+      : %cross                                  # the root itself is in the set: nothing is drawn beside it
+      ? qq{<p class="rev-detail">} . $CROSS_CERT_NOTE . qq{</p>\n}
       : '';
 
   #--- HTML -----------------------------------------------------------------
@@ -21787,15 +21899,7 @@ sub _gov_cert_facts
 {
   my $ders = shift;
   my ( @keys, @sigs, %nr, $n );
-  my %ca;                                        # key of a CA certificate that is not self-signed -> its number
-  for my $i ( 0 .. $#$ders )
-  {
-    my $d = eval { Crypt::X509->new( cert => $ders->[$i] ) };
-    next if !$d || $d->error || _self_signed($d) || !cert_is_ca( $ders->[$i] );
-    my $k = _spki_fp( $ders->[$i] );
-    $ca{$k} //= $i + 1 if length $k;
-  }
-  my %cross = _store_roots_for( \%ca, { map { lc _fp($_) => 1 } @$ders } );
+  my %cross = map { _cross_cert( $ders->[$_] ) ? ( $_ + 1 => 1 ) : () } 0 .. $#$ders;      # by the number on the page
   for my $der (@$ders)
   {
     $n++;

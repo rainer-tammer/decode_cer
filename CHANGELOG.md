@@ -139,6 +139,8 @@ PDF reports against the pages, every error path and every date boundary.
   SSH Key-tools read public keys in PEM form.
 - **Signing requests:** the attributes (a challenge password is named, not
   shown) and the name of the curve.
+- **Glossary of the README:** a table of what the symbols d, p, q and k mean
+  in RSA, DSA and DH, elliptic curves, ML-KEM and a JWK.
 
 ### Changed
 
@@ -151,6 +153,11 @@ PDF reports against the pages, every error path and every date boundary.
   after 2027 (NIST)". The ratings are unchanged.
 - **SSH ratings table** (`data/ssh_audit_db.txt`): the state of ssh-audit of
   2027-01-01, 332 algorithms.
+- **Cross-certificate:** named the same way wherever the role of a certificate
+  is given. Its card has a second mark beside "Intermediate-CA", the diagram
+  reads "(intermediate CA, cross-certificate)", and the PDF report names it in
+  the card title and the certification path, with the path browsers use.
+  Before, the card and the report said "intermediate" only.
 
 ### Upgrade note
 

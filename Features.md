@@ -294,7 +294,9 @@ container), a link to the source code on GitHub, plus licence.
   binary).
 - **Cross-signing aware** — anchors are matched by public key (SPKI), not just
   fingerprint, so cross-signed and brand-new cross-signed roots validate correctly
-  (e.g. Let's Encrypt ISRG Root YR/YE via X1/X2).
+  (e.g. Let's Encrypt ISRG Root YR/YE via X1/X2). A **cross-certificate** is
+  named as such on its card, in the chain diagram, in the government ratings
+  and in the PDF report, which also gives the path browsers use.
 - **Browser-distrust warning** — flags chains whose anchor is under a browser
   distrust constraint (e.g. Chrome `SCTNotAfter`, affected Sectigo legacy roots),
   compared against the leaf's earliest embedded SCT.

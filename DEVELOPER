@@ -423,6 +423,11 @@ silently change existing verdicts).
 
 - @REQ_CERT_DERS: every certificate DER in the current submission, so cross-cert
   lookups (for example, is a leaf's issuer also pasted?) do not re-parse input.
+- %REQ_CROSS, $REQ_ROOT_KEYS: what _cross_cert found for a certificate (by its
+  fingerprint: the root it is a cross-certificate of, or 0), and the
+  certificates of the trust stores by their key, read once for a request. Both
+  are emptied with every request, because the stores can change between two
+  requests of a mod_perl process.
 - %CRL_MEM: per-request CRL object memo, cleared before every exit.
 - %OCSP_MEM: per-request OCSP result memo keyed by fingerprint.
 - %AIA_FETCHED, $AIA_FETCH_COUNT, $REQ_DEADLINE, $REQ_BUDGET: the network
@@ -534,6 +539,21 @@ silently change existing verdicts).
   Entry point(s): trust_stores, trust_store_ders, customer_trust_ders,
 		  _trust_climb, verify_trust_store, trust_section
   Notes: per-store TRUSTED/UNTRUSTED/DISTRUSTED/REJECTED
+
+  Area: Cross-certificate
+  Entry point(s): _cross_cert, _cross_root_absent, _cross_cert_title,
+		  $CROSS_CERT_NOTE
+  Notes: _cross_cert is the one place that says whether a certificate is a
+	 cross-certificate: a CA certificate that is not self-signed and has the
+	 key of a root a trust store holds as another certificate (by key, as
+	 verify_trust_store anchors by key). decode_one puts the answer into the
+	 meta of the certificate (cross) and marks the card; render_chain names
+	 it in the diagram and draws the root of the stores beside it when that
+	 root is not among the certificates (_cross_root_absent);
+	 _gov_cert_facts names it in the ratings; report_pdf names it in the
+	 card title, the row Type and the certification path and adds the path
+	 browsers use. $CROSS_CERT_NOTE is the sentence that explains the word,
+	 on the page and in the report
 
   Area: Validity dates per store
   Entry point(s): _cert_date_state, chain_validity, verify_trust_store (two
@@ -1936,7 +1956,12 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 	  DISTRUSTED with the red warning; a cross-certificate that the CA cache
 	  added is not called a certificate of the input. The old root carries a
 	  name of the built-in distrust list; the expectations follow the date
-	  of its full distrust, so the file passes before and after that day
+	  of its full distrust, so the file passes before and after that day;
+	  the card of the certificate carries the mark Cross-certificate, the
+	  diagram reads "(intermediate CA, cross-certificate)", also when the
+	  root itself is in the input (then no root is drawn beside it);
+	  _cross_cert, _cross_root_absent and _cross_cert_title with stores that
+	  hold the root, the very certificate, or nothing
 
   File: 115-render-doc-intro
   Covers: render-doc.pl: the first paragraph is the lede of the page header, the
@@ -2097,7 +2122,11 @@ UI, page structure & tiles
 
   File: 77-glossary
   Covers: Glossary tile: known, last in the catalogue, grouped render; the same
-	  terms in the same order as in the glossary of README.md
+	  terms in the same order as in the glossary of README.md; the table of
+	  the symbols d, p, q, k at the end of the README chapter: four rows,
+	  five columns, no formula markup, no-break spaces inside each formula,
+	  and outside ASCII only characters the fonts of the documents have
+	  (none of them inside a code span)
 
 Security hardening & DoS
 
@@ -2337,7 +2366,10 @@ Security hardening & DoS
 	  _spki_rsa_bits; pdf_offer with and without a report; the summary of a
 	  PKCS#12 or keystore, parameters, CRLs and OCSP responses, all rows of
 	  a key box (_pdf_obj_add, _pdf_short_value, _pdf_container_rows), the
-	  note under the assessment, one spelling of the hash, "1 day"
+	  note under the assessment, one spelling of the hash, "1 day"; a
+	  cross-certificate in the card title, the row Type and the
+	  certification path, the path browsers use and the sentence on the
+	  word, and none of it without one
 
   File: 145-internal-hosts
   Covers: which internal hosts the lookups may reach: addresses of every class

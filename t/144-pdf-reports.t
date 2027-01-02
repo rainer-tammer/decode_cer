@@ -25,11 +25,16 @@ require "$FindBin::Bin/testlib.pl";
     $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s =~ s/"/&quot;/g; $s } unless defined &CGI::escapeHTML;
 
 our ( $HAVE_PDF, $VERSION ) = ( 1, 'x' );
+our $CROSS_CERT_NOTE;                       # the sentence on a cross-certificate, loaded from the tool below
 main::load_decls( main::pdf_decls(), ( map { "sub $_" } qw(
     report_pdf _pdf_paths _page_rows _report_base pdf_offer esc row row_text row_copy
-    _pdf_obj_add _pdf_short_value _pdf_container_rows
+    _pdf_obj_add _pdf_short_value _pdf_container_rows _cross_root_absent _fp
     _tlv _spki_from_cert_der _spki_rsa_bits _key_size_text ) ),
     '%KU_BIT', '%EKU_NAME', '%EKU_BY_NAME' );
+{
+    my ($note) = main::tool_src() =~ /^(\$CROSS_CERT_NOTE = .*?;\n)/ms;
+    eval $note; die $@ if $@;                  ## no critic: the text of the tool itself
+}
 
 #--- text -----------------------------------------------------------------------
 is( _pdf_text("J\xfcrgen M\xfc\xdfig"),           "J\xfcrgen M\xfc\xdfig", 'umlauts as characters stay' );
@@ -279,6 +284,47 @@ SKIP: {
     like( $srcall, qr/container => \[ _pdf_container_rows\(\$h\) \], container_title => 'PKCS#12 \/ PFX container'/, 'the PKCS#12 page passes its summary on' );
     like( $srcall, qr/container => \[ _pdf_container_rows\(\$h\) \], container_title => 'Java KeyStore'/, 'the keystore page passes its summary on' );
     like( $srcall, qr/\[ 'Format', \( \( \$key->\{stream\} \/\/ '' \) eq 'binary input' \? 'Binary OpenPGP public key' : 'ASCII-armoured OpenPGP public key' \)/, 'OpenPGP report: the row "Format"' );
+
+    #--- a cross-certificate is named in the card title, the type, the certification path; the path browsers use
+    {
+        my $ica  = { cn => 'Acme Issuing CA', idx => 2, der => 'der-2', fields => $f->( subject_cn => 'Acme Issuing CA', subject_dn => 'CN=Acme Issuing CA',
+                       issuer_dn => 'CN=Acme New Root R1', issuer_cn => 'Acme New Root R1', is_ca => 1, is_intermediate => 1 ) };
+        my $root = { cn => 'Old Root', idx => 4, der => 'der-4', from_cache => 1, fields => $f->( subject_cn => 'Old Root', subject_dn => 'CN=Old Root', issuer_dn => 'CN=Old Root',
+                       issuer_cn => 'Old Root', selfsigned => 1, is_ca => 1, is_root => 1 ) };
+        my $lf1  = { cn => 'www.acme.com', idx => 1, der => 'der-1', fields => $f->( issuer_dn => 'CN=Acme Issuing CA', issuer_cn => 'Acme Issuing CA' ) };
+        my $x    = { key => 'k', cn => 'Acme New Root R1', stores => [ 'Mozilla', 'Chrome' ],
+                     roots => [ { store => 'Mozilla', fp => lc _fp('der-store-root'), cn => 'Acme New Root R1' }, { store => 'Chrome', fp => lc _fp('der-store-root'), cn => 'Acme New Root R1' } ] };
+        my $cross = sub { return { cn => 'Acme New Root R1', idx => 3, der => 'der-3', @_, fields => $f->( subject_cn => 'Acme New Root R1', subject_dn => 'CN=Acme New Root R1',
+                            issuer_dn => 'CN=Old Root', issuer_cn => 'Old Root', is_ca => 1, is_intermediate => 1 ) } };
+        my $ctx = { leaves => [ $lf->( 'www.acme.com', 2, 'VALID - all checks passed' ) ] };
+        $run->( sub { report_pdf( [ $lf1, $ica, $cross->( cross => $x ), $root ], $ctx ) } );
+        my $t = $all->();
+        like( $t, qr/^Certificate 3 of 4  -  Intermediate CA \(cross-certificate\)  -  Acme New Root R1$/m, 'cross-certificate: named in the title of its card' );
+        like( $t, qr/^Certificate 2 of 4  -  Intermediate CA  -  Acme Issuing CA$/m, '... the CA below it is an intermediate CA only' );
+        like( $t, qr/^Type\nIntermediate CA \(cross-certificate\)$/m, '... in the row "Type"' );
+        like( $t, qr/^Acme New Root R1\n- intermediate, cross-certificate$/m, '... and in the certification path' );
+        like( $t, qr/^Acme Issuing CA\n- intermediate$/m, '... where the CA below it reads "intermediate"' );
+        like( $t, qr/^Old Root\n- root, from the CA cache$/m, '... and the root as before' );
+        ( my $flat = $t ) =~ s/\n/ /g;
+        like( $flat, qr/The path browsers use: #1 www\.acme\.com -> #2 Acme Issuing CA -> Acme New Root R1 \(self-signed root in the trust stores: Mozilla \/ Chrome\)\. They have this root and ignore the cross-certificate #3 and what is above it\./,
+              'the path browsers use, with the numbers of the certificates and the stores' );
+        like( $flat, qr/\Q$CROSS_CERT_NOTE\E/, '... and the sentence that explains the word' );
+        cmp_ok( index( $flat, 'The path browsers use:' ), '>', index( $flat, 'Certification path' ), '... under the certification path' );
+        # the root of the stores is one of the certificates of the report: it is in the paths already
+        $run->( sub { report_pdf( [ $lf1, $ica, $cross->( cross => { %$x, roots => [ { store => 'Mozilla', fp => lc _fp('der-4'), cn => 'Acme New Root R1' } ] } ), $root ], $ctx ) } );
+        ( $flat = $all->() ) =~ s/\n/ /g;
+        unlike( $flat, qr/The path browsers use:/, 'the root is among the certificates: no second path' );
+        like( $flat, qr/Intermediate CA \(cross-certificate\).*\Q$CROSS_CERT_NOTE\E/, '... the name and the sentence stay' );
+        # no cross-certificate: nothing of this
+        $run->( sub { report_pdf( [ $lf1, $ica, $cross->(), $root ], $ctx ) } );
+        ( $flat = $all->() ) =~ s/\n/ /g;
+        unlike( $flat, qr/cross-certificate|The path browsers use/, 'no cross-certificate: the word does not appear' );
+        like( $flat, qr/Certificate 3 of 4  -  Intermediate CA  -  Acme New Root R1/, '... and the card title is the plain one' );
+        my $rs = main::tool_src();
+        like( $rs, qr/^\$CROSS_CERT_NOTE = 'A cross-certificate has the name and the key of a root, but is issued by another CA\. A browser '/m, 'the sentence is one text' );
+        like( $rs, qr/^sub render_chain\b.*?\$CROSS_CERT_NOTE/ms, '... of the page' );
+        like( $rs, qr/^sub report_pdf\b.*?\$para->\( \$CROSS_CERT_NOTE,/ms, '... and of the report' );
+    }
 
     $run->( sub { report_pdf( [ { cn => 'x', fields => $f->( subject_cn => "\x{430}cme \xfc", subject_dn => "CN=\x{430}cme \xfc" ) } ], {} ) } );
     like( $all->(), qr/^Common name\n<U\+0430>cme \xfc$/m, 'a name with a foreign character is printed in full' );

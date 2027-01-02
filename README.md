@@ -437,7 +437,10 @@ certificates among them are judged is the subject of *Checks on a certificate*,
   chain that was judged is not the chain that was given.
 - **Role markers**: a cert is tagged with a *Root-CA* pill (CA and
   self-signed) or an *Intermediate-CA* pill (CA but not self-signed) next to
-  its title; end-entity (leaf) certificates carry no pill. The CA property is
+  its title; end-entity (leaf) certificates carry no pill. An intermediate CA
+  that has the key of a root of the trust stores carries a second pill,
+  *Cross-certificate*; its tooltip names the root and the stores that hold it
+  (see *Trust verification*). The CA property is
   read from the `basicConstraints` **cA** BOOLEAN in the DER (authoritative per
   RFC 5280, and present even on roots that carry no KeyUsage extension). A
   certificate with KeyUsage `keyCertSign` but **without** `cA:TRUE` is *not*
@@ -2190,6 +2193,18 @@ What is looked at on every decoded certificate, whatever tool it came through.
     cross-certificate (thick border, with the stores that hold it), the way up
     from the cross-certificate is dashed and labelled "only for clients without
     the root", and the text chain lists both paths.
+
+  The certificate itself has the same name wherever its role is given: a
+  *Cross-certificate* pill beside *Intermediate-CA* on its card, "(intermediate
+  CA, cross-certificate)" in the diagram, "#n cross-certificate" in the
+  government ratings, and in the PDF report "Intermediate CA
+  (cross-certificate)" in the title of its card and "intermediate,
+  cross-certificate" in *Certification path*. The report adds the path browsers
+  use under its certification path, and one sentence on what the word means.
+  One function decides it from the certificate and the trust stores
+  (`_cross_cert`): a CA certificate that is not self-signed and has the key of
+  a root that a store holds as another certificate. Without primed trust stores
+  no certificate is named so.
 
   Both bundles are valid; Sectigo publishes the chain with and without the
   cross-certificate. The notes under the trust table and a "Chain ends at"
@@ -6156,6 +6171,21 @@ and web-security terms that help place them in context. Grouped alphabetically.
 - **x5c** — X.509 Certificate Chain. An optional JWK parameter (RFC 7517 §4.7)
   carrying a chain of one or more X.509 certificates that validate the public key
   the JWK represents; the JWK tile decodes and trust-checks it.
+
+### Symbols: d, p, q, k
+
+The same letter means different things in different algorithms.
+
+| Symbol | RSA | DSA, DH | EC (ECDSA, ECDH) | ML-KEM (FIPS 203) |
+|:------:|-----|---------|------------------|-------------------|
+| `d` | Private exponent: (e · d) mod λ(n) = 1; older texts use φ(n) | Not used; the private key is `x` | Private key: a number below the order n of the base point G | Seed of the key generation, 32 bytes; the private key in seed form is d ‖ z. `d_u` and `d_v` are something else: the bits kept per coefficient when the ciphertext is compressed (10 and 4 in ML-KEM-768) |
+| `p` | First secret prime factor of the modulus: n = p · q | Prime modulus of the group | Prime of the field the curve is defined over | Not used |
+| `q` | Second secret prime factor of the modulus | Order of the subgroup: a prime that divides p − 1 (*Subprime q*, *Subgroup order q* on the pages) | Capital `Q` = d · G is the public key, a point of the curve. Lower-case `q` is the size of the field in SEC 1 and the order of G in RFC 6979 | Modulus of the coefficients: the prime 3329, in every parameter set |
+| `k` | Length of the modulus in bytes (RFC 8017) | DSA: the secret random number of one signature | ECDSA: the secret random number of one signature. A k that repeats or can be guessed gives the private key away | Rank of the module: 2, 3 and 4 for ML-KEM-512, -768 and -1024 |
+
+In a JWK, also inside a JWK Set (RFC 7517), the letters are member names
+(RFC 7518): `d`, `p` and `q` of an RSA key and `d` of an EC or OKP key as above;
+`k` is the key itself of a symmetric key (`kty` `oct`).
 
 ---
 
