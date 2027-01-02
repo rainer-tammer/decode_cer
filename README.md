@@ -402,12 +402,13 @@ certificates among them are judged is the subject of *Checks on a certificate*,
   accepted too: it is wrapped as an `ENCRYPTED PRIVATE KEY` block and decoded
   with the passphrase field, over HTTPS. A binary OCSP response, public key
   (SPKI or PKCS#1) or DH / EC parameter file is recognised in Perl and wrapped
-  as its PEM block. A binary file that gives nothing says why, above the
-  *No PEM block found* notice: it is none of the kinds the page reads, OpenSSL
-  ran into its time limit, or there is no `openssl` program. Next to input that
-  was read the line is *Not read, and not part of the result below: ...*, and
-  the file is not counted in *Found N objects*. More than `MAX_BLOCKS` files
-  in one request are refused unread.
+  as its PEM block. A file that gives nothing is named with the reason, above the
+  *No PEM block found* notice: it is empty, it is neither PEM text nor binary
+  DER, it is none of the kinds the page reads, OpenSSL ran into its time limit,
+  or there is no `openssl` program. Next to input that was read the line is
+  *Not read, and not part of the result below: the file "name" ...*, and the
+  file is not counted in *Found N objects*. More than `MAX_BLOCKS` files in one
+  request are refused unread.
 - The whole request (pasted text + uploaded files) is posted in one body,
   capped by `$MAX_POST` (default **4 MiB**) and decoded server-side in a single
   response: there is no client-side batching, so a very large certificate list
@@ -1062,8 +1063,10 @@ part is still shown.
   112-bit security (RSA or DSA under 2048 bits), SHA-1 or MD5 self-signatures,
   self-signatures that do not verify, a signing subkey without a valid
   back-signature, cipher preferences without AES, legacy DSA / ElGamal keys, keys on
-  a 256-bit elliptic curve (Ed25519, Curve25519, P-256: good to the end of 2027 with the
-  remark "legacy after 2027 (NIST)", legacy from 2028 on, see
+  a 256-bit elliptic curve (Ed25519, Curve25519, P-256, brainpoolP256r1: good to the end
+  of 2027 with the remark "legacy after 2027 (NIST)" for Ed25519 and P-256 and "legacy
+  after 2027, as P-256 (NIST names no date for this curve)" for the others, legacy from
+  2028 on, see
   *[Key types and the NIST dates](#key-types-and-the-nist-dates)*), an obsolete v3
   key, or a key with no expiry, key flags or features.
 - **Packet structure:** every packet with its offset, tag, length and content,
@@ -1188,7 +1191,8 @@ flowchart TD
 **PDF report.** With *Generate PDF report* ticked, an **Export PDF** button at
 the end of the result downloads the whole decode (signatures, assessment, keys,
 user IDs, subkeys, preferences, certifications, security notes and packets) as
-`openpgp-report-<key-id>.pdf`.
+`openpgp-report-<key-id>.pdf`. The tables of a key have the columns and the
+cells of the page.
 
 To decode an X.509 certificate, CSR or key, use *Decode*; an SSH key or OpenSSH
 certificate goes to *SSH Key-tools* / *SSH Cert-tools*.
@@ -1271,10 +1275,12 @@ format, entirely with CryptX. On by default (`ENABLE_SSH_KEY`; set `0` to hide),
   - **DSA** is `ssh-dss`, SHA-1, 1024-bit only, and removed in OpenSSH 10.0; it is
     always **weak**.
   - **Ed25519 and ECDSA P-256** have 128-bit strength and are **good** with the remark
-    "legacy after 2027 (NIST)": NIST deprecated elliptic curves below 384 bits on 2026-12-30
-    and disallows them for new signatures after 2027. From 2028 on the rating is **legacy**,
-    by the clock of the server, without an update. The SSH Cert-tools and the SSH cipher
-    test have the same rule. See
+    "legacy after 2027 (NIST)": NIST deprecated its elliptic curves below 384 bits on
+    2026-12-30 and disallows them for new signatures after 2027. From 2028 on the rating is
+    **legacy**, by the clock of the server, without an update. The SSH Cert-tools and the
+    SSH cipher test have the same rule. Curve25519 (in the cipher test) gets the same tier
+    and the same year, but NIST names no date for it, so its remark reads "legacy after
+    2027, as P-256 (NIST names no date for this curve)". See
     *[Key types and the NIST dates](#key-types-and-the-nist-dates)*.
   - **Scope.** The rating judges a **standalone key** (type + size). It is *not* a live
     server audit &ndash; it says nothing about the ciphers, key-exchange or MAC algorithms a
@@ -1794,7 +1800,8 @@ DH group exchange are rated by their size as well, as in the SSH Key-tools: belo
 smallest prime the server accepts. ECDSA host keys are
 *good*, also as in the SSH Key-tools, where ssh-audit says legacy. Ed25519, Curve25519
 and P-256 alone are *good* with the remark "legacy after 2027" and turn *legacy* in 2028,
-when NIST disallows them; the hybrids with these curves are not concerned. MACs are shown
+when NIST disallows P-256 and Ed25519. NIST names no date for Curve25519; it is rated as
+P-256, and its remark says so. The hybrids with these curves are not concerned. MACs are shown
 as **not used** and change nothing when every cipher offered is AES-GCM or
 ChaCha20-Poly1305: these protect the data themselves, and OpenSSH cannot send an
 empty list of MACs. What the server sends is
@@ -1909,9 +1916,10 @@ and of Canada are only linked there, because their publishers have to agree firs
 
 **PDF report.** With `PDF::API2` installed the form offers *Generate PDF report*.
 The result page then carries an *Export PDF* button for a formatted report of the
-scan: target, banner, SSH versions, host key, the rated algorithm tables, the
-grouped security notes and, if asked for, the government ratings. It uses the same token download as the certificate
-report, so the file is available for `CONV_BUNDLE_TTL` seconds.
+scan: target, banner, software, SSH versions, host key, the rated algorithm
+tables, the grouped security notes, the time and source of the ratings table
+and, if asked for, the government ratings. It uses the same token download as
+the certificate report, so the file is available for `CONV_BUNDLE_TTL` seconds.
 
 ---
 
@@ -2315,7 +2323,7 @@ per-certificate warning (the classifier has nothing to go on).
     used, it is a delta CRL ...*), not *good*. What a CRL covers is kept in a
     small text file beside its index (`<md5>.scope`), written by the tool and
     by `prime_trust.pl`; the index file itself has the format it always had. An
-    index from a version before 1.4.12.1 has no such file and is used as before
+    index from a version before 1.4.12.2 has no such file and is used as before
     until it expires (seven days at most).
   - **Routing** — follows the proxy configuration automatically (`PROXY` +
     `LOCAL_NETWORK`): local distribution points go direct, everything else via the
@@ -2509,6 +2517,7 @@ flowchart TD
   NB -->|"OCSP response, SPKI / PKCS#1 key,<br/>DH or EC parameters (DER)"| DK["_der_kind(): wrap as PEM"]
   NB -->|"binary DER / PKCS#7"| OS["openssl -> PEM"]
   NB -->|"encrypted PKCS#8 DER"| EK["wrap as ENCRYPTED PRIVATE KEY"]
+  NB -->|"a file that gives nothing: empty,<br/>neither PEM nor DER, unknown kind,<br/>no openssl, time limit"| NR["_upload_check(): named as not read,<br/>with the reason; not counted"]
   DK --> SP
   OS --> SP
   EK --> SP
@@ -3171,8 +3180,9 @@ Where the tool uses the dates:
   certificate with a P-256 key, and the Baseline Requirements allow it;
 - the **ratings** of SSH keys, SSH certificates, SSH servers and OpenPGP keys: a 256-bit
   curve (Ed25519, Curve25519, P-256, in OpenPGP also brainpoolP256r1) is *good* to the end
-  of 2027, with the remark "legacy after 2027 (NIST)", and *legacy* from 2028 on, by the
-  clock of the server;
+  of 2027 and *legacy* from 2028 on, by the clock of the server. The remark is "legacy
+  after 2027 (NIST)" where the date is NIST's (P-256, Ed25519), and "legacy after 2027,
+  as P-256 (NIST names no date for this curve)" for Curve25519 and brainpoolP256r1;
 - the same ratings for the second row of the table: RSA from 3072 bits, P-384, P-521 and
   Ed448 are *good* to the end of 2032 and *legacy* from 2033 on, in the SSH cipher test
   also the Diffie-Hellman key exchanges. The remark is the one of the year: "acceptable through 2028",
@@ -3580,7 +3590,7 @@ server must not deliver the `.git` directory.
 **Get a release.** Each release has a tag, its version number:
 
 ```sh
-TAG=1.4.12.1
+TAG=1.4.12.2
 cd /usr/local/src
 git clone --branch $TAG --depth 1 https://github.com/rainer-tammer/decode_cer.git
 cd decode_cer
@@ -3714,6 +3724,7 @@ file-placement guide shown below. Copy the files by hand:
    each a name-based TLS vhost (with an HTTP→HTTPS redirect) that auto-loads the
    tool and runs `decode_cer.mpl` under `ModPerl::RegistryPrefork`. Copy the one
    matching your Apache version and adjust the hostnames and certificate paths.
+   Both set `Timeout 300` (see *Web server limits*).
 
    By default `$URL_BASE` is `''`: the tool is assumed to own its vhost, so the
    asset directories below sit **directly at the docroot root** (`css/`, `js/`,
@@ -3934,22 +3945,24 @@ MaxRequestWorkers 25
 RLimitCPU 120 180
 # address space per CGI process, in bytes
 RLimitMEM 1073741824 1610612736
-# longest wait for output of the script: mod_cgid (threaded MPMs, httpd 2.4.10
-# and later) has its own directive; with mod_cgi (prefork) "Timeout" applies.
-# The default of "Timeout" is 60 s, and that is as long as the tool itself lets
-# one OpenSSL run take (key generation, the check of DH parameters); a request
-# may also spend REQ_BUDGET (90 s) on lookups. With 60 s such a request ends in
-# "504 Gateway Timeout" in place of the message of the tool, so give it more:
+# longest wait for output of the script. With mod_cgi (prefork) that is
+# "Timeout"; mod_cgid (threaded MPMs, httpd 2.4.10 and later) has its own
+# directive. The default of "Timeout" is 60 s, and that is as long as the tool
+# itself lets one OpenSSL run take (key generation, the check of DH
+# parameters); a request may also spend REQ_BUDGET (90 s) on lookups. With 60 s
+# such a request ends in "504 Gateway Timeout" in place of the message of the
+# tool, so give it more. Both sample vhosts set this line:
+Timeout 300
 <IfModule cgid_module>
     CGIDScriptTimeout 300
-</IfModule>
-<IfModule !cgid_module>
-    Timeout 300
 </IfModule>
 
 # --- the script under mod_perl ---
 # a worker is replaced after 500 connections
 MaxConnectionsPerChild 500
+# "Timeout" does not end a request under mod_perl, the tool's own limits do.
+# The line above still belongs into a mod_perl vhost: it is what the plain CGI
+# fallback for decode_cer.mpl (see "Running under mod_perl") needs.
 ```
 
 An Apache configuration file takes a comment on a line of its own only, as
@@ -4468,9 +4481,18 @@ else):
     SetHandler cgi-script
     Options +ExecCGI
 </Files>
+# plain CGI: Apache ends a request that gives no output for "Timeout" seconds
+# (default 60), which is as long as the tool lets one OpenSSL run take
+Timeout 300
 ```
 
 A fresh process per request removes the shared-interpreter crash entirely.
+As plain CGI the `Timeout` of Apache counts: with the default of 60 seconds a
+request that reaches a limit of the tool ends in "504 Gateway Timeout" in place
+of the tool's message. `Timeout 300` is in both sample vhosts
+(`certtool.conf-sample-apache-2.2.x`, `-2.4.x`) and under *Web server limits*.
+Under mod_perl itself it is not needed: the same request ends after 60 seconds
+with the message of the tool.
 
 ---
 
@@ -5660,20 +5682,33 @@ applies. dNSName constraints, the common case, are unchanged.
 Replace the scripts and `decode_cer.css` (or pull the new container image). No
 config key has to be set and no primer run is needed.
 
+**For ML-DSA, SLH-DSA and ML-KEM** `OPENSSL_BIN` must be OpenSSL 3.5 or later. The
+container has it.
+
+### From 1.4.12.1 to 1.4.12.2
+
+Replace the scripts (or pull the new container image). The style sheet is
+unchanged, no config key has to be set and no primer run is needed.
+
 **Where `prime_trust.pl --crl` fills the CRL cache:** one run with `--force-crl`
 after the update writes the new `<md5>.scope` file beside every primed index at
 once. Without that run the files follow as the indexes expire (seven days at
 most); until then a primed CRL is used as before.
 
-**For ML-DSA, SLH-DSA and ML-KEM** `OPENSSL_BIN` must be OpenSSL 3.5 or later. The
-container has it.
+**Container:** the SSH ratings table is no longer refreshed at every start. It
+follows `PRIME_ON_START` like the trust stores: with 0, the default, nothing is
+fetched at start and the table of the cache volume is used; set
+`PRIME_ON_START=1` in `decode_cer.env` if you want both downloads at start. The
+daily and the weekly schedule are unchanged.
 
 **Plain CGI with mod_cgi (prefork):** where the Apache configuration sets no
 `Timeout`, its default of 60 seconds is as long as the tool lets one OpenSSL run
 take. Set `Timeout 300` as in *Web server limits*, so that a run that reaches
 its limit ends in the message of the tool and not in "504 Gateway Timeout".
-Nothing to do with mod_perl, with mod_cgid and `CGIDScriptTimeout`, or in the
-container.
+Both sample vhosts (`certtool.conf-sample-apache-2.2.x`, `-2.4.x`) have the
+line now; an installed vhost is not touched by an upgrade. Under mod_perl the
+line changes nothing, it only prepares the plain CGI fallback. Nothing to do
+with mod_cgid and `CGIDScriptTimeout`, or in the container.
 
 ---
 

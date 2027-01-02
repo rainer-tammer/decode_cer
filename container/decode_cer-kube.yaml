@@ -99,7 +99,7 @@ spec:
         # --- trust-store downloader schedule (THE configurable execution time) --
         - name: PRIME_SCHEDULE      # daily HH:MM in TZ above; "" disables
           value: "03:30"
-        - name: PRIME_ON_START      # also run once at container start
+        - name: PRIME_ON_START      # "1": also fetch at container start (trust stores, SSH ratings table)
           value: "0"
         #- name: PRIME_ARGS          # extra prime_trust.pl flags; use --email= (no space)
         #  value: "--email=from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com"

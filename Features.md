@@ -18,7 +18,7 @@ mod_perl) and runs natively on AIX and Linux, or as a Podman container.
 
 > This page lists what the tool can do. For installation, configuration keys and
 > security internals, see the `README` and `CONTAINER.install` docs that ship with
-> the package. Reflects **v1.4.12.1**.
+> the package. Reflects **v1.4.12.2**.
 
 ---
 
@@ -743,7 +743,8 @@ Three boxes: **Decode key**, **Generate a new key**, **Convert an existing key**
   key-exchange, cipher and MAC** for SSHv2, the cipher set for SSHv1, each as
   **good / legacy / weak** with the reason. RSA host keys and the DH group exchange
   are rated by size as well (below 3072 bits legacy, below 2048 bits weak),
-  256-bit curves turn legacy after 2027, when NIST disallows them, and MACs
+  256-bit curves turn legacy after 2027, when NIST disallows P-256 and Ed25519
+  (Curve25519, which has no NIST date, is rated alike and says so), and MACs
   that no cipher of the server needs are shown as *not used*. An algorithm the table
   does not know is shown as *unrated*, never as good.
 - **Handshake only** — reads the banner and `KEXINIT` (or the SSHv1 public-key

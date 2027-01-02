@@ -31,7 +31,7 @@ main::load_decls( map { "sub $_" } qw(
     _ssh_audit_uniq _ssh_audit_parse_kexinit
     _ssh_audit_probe _ssh_audit_read _ssh_audit_read_banner _ssh_audit_v2_packet
     _ssh_audit_v2_kex _ssh_wstr _ssh_v2_wire
-    _ssh_audit_issue_defs _ssh_audit_issues ssh_report_pdf ) );
+    _ssh_audit_issue_defs _ssh_audit_issues ssh_report_pdf _ssh_db_note ) );
 
 sub p4 { Socket::inet_pton( Socket::AF_INET(),  $_[0] ) }
 sub p6 { Socket::inet_pton( Socket::AF_INET6(), $_[0] ) }
@@ -242,11 +242,20 @@ SKIP: {
 {
   my ($db) = main::_ssh_audit_db();
   my $pq = 'does not provide protection against post-quantum attacks';
-  for my $n ( [ key => 'ssh-ed25519' ], [ key => 'sk-ssh-ed25519@openssh.com' ], [ key => 'x509v3-ecdsa-sha2-nistp256' ], [ kex => 'curve25519-sha256' ], [ kex => 'curve25519-sha256@libssh.org' ], [ kex => 'ecdh-sha2-nistp256' ] )
+  # P-256 and Ed25519: the date is NIST's
+  for my $n ( [ key => 'ssh-ed25519' ], [ key => 'sk-ssh-ed25519@openssh.com' ], [ key => 'x509v3-ecdsa-sha2-nistp256' ], [ kex => 'ecdh-sha2-nistp256' ] )
   {
     my $e = $db->{ $n->[0] }{ $n->[1] };
     is( join( ': ', main::_ssh_rating( $n->[1], $e, $_ ) ), "good: legacy after 2027 (NIST); $pq", "$n->[1], $_: good" ) for 2026, 2027;
     is( join( ': ', main::_ssh_rating( $n->[1], $e, $_ ) ), 'legacy: 256-bit curve, disallowed by NIST after 2027', "$n->[1], $_: legacy" ) for 2028, 2035;
+  }
+  # Curve25519: the same tier and the same year, but NIST names no date for it, and the remark does not claim one
+  for my $n ( [ kex => 'curve25519-sha256' ], [ kex => 'curve25519-sha256@libssh.org' ] )
+  {
+    my $e = $db->{ $n->[0] }{ $n->[1] };
+    is( join( ': ', main::_ssh_rating( $n->[1], $e, $_ ) ), "good: legacy after 2027, as P-256 (NIST names no date for this curve); $pq", "$n->[1], $_: good" ) for 2026, 2027;
+    is( join( ': ', main::_ssh_rating( $n->[1], $e, $_ ) ), 'legacy: 256-bit curve, rated as P-256, which NIST disallows after 2027 (no NIST date for this curve)',
+        "$n->[1], $_: legacy" ) for 2028, 2035;
   }
   for my $n ( [ kex => 'mlkem768x25519-sha256' ], [ kex => 'mlkem768nistp256-sha256' ], [ kex => 'sntrup761x25519-sha512@openssh.com' ], [ kex => 'ecdh-sha2-nistp384' ], [ kex => 'curve448-sha512' ], [ key => 'ssh-mldsa44-ed25519' ], [ key => 'ssh-ed448' ], [ key => 'ecdsa-sha2-nistp384' ], [ key => 'rsa-sha2-512' ] )
   {
@@ -372,7 +381,7 @@ SKIP: {
 
 # --- PDF report of a scan ---------------------------------------------------
 SKIP: {
-  skip 'PDF::API2 not installed', 4 unless eval { require PDF::API2; 1 };
+  skip 'PDF::API2 not installed', 11 unless eval { require PDF::API2; 1 };
   our ( $HAVE_PDF, $VERSION );
   local $HAVE_PDF = 1; local $VERSION = '1.4.8';
   my $res = {
@@ -389,6 +398,35 @@ SKIP: {
   like( substr( $pdf, 0, 5 ), qr/^%PDF-/, '... with a PDF header' );
   like( $pdf, qr/%%EOF\s*\z/, '... and a PDF trailer' );
   is( main::ssh_report_pdf( undef, {} ), undef, 'ssh_report_pdf: no result -> undef' );
+
+  # the report has what the page has: the row "Software" and the line on the ratings table
+  my @text;
+  no warnings qw(redefine once);
+  my $tx = \&PDF::API2::Content::text;
+  local *PDF::API2::Content::text = sub { push @text, $_[1]; goto &$tx };
+  my $all = sub {
+    my ($r) = @_;
+    @text = ();
+    main::ssh_report_pdf( $r, { host => 'ssh01.example:22', banner => $r->{banner}, versions => 'SSHv2' } );
+    return join "\n", @text;
+  };
+  my $t = $all->( { %$res, software => 'OpenSSH_8.0' } );
+  like( $t, qr/^Banner\nSSH-2\.0-OpenSSH_8\.0\nSoftware\nOpenSSH_8\.0\nSSH versions$/m, 'report: the row "Software" after the banner, as on the page' );
+  my $note = main::_ssh_db_note();
+  like( $note, qr/\ARatings table: generated \d{4}-\d\d-\d\dT[\d:]+Z from ssh-audit \(jtesta\) - MIT, \(C\) Joe Testa; see COPYING\.md\.\z/,
+        '_ssh_db_note: time and source of the table in the package' );
+  ( my $flat = $t ) =~ s/\n/ /g;
+  ok( index( $flat, $note ) > index( $flat, 'Security notes (' ) && index( $flat, 'Security notes (' ) > 0,
+      'report: the line on the ratings table, word for word, after the security notes' );
+  unlike( $all->($res), qr/^Software$/m, 'report: no row "Software" without a value' );
+  {
+    local $SSH_AUDIT_DB = '/nonexistent/table';
+    is( main::_ssh_db_note(), '', '_ssh_db_note: empty without a table' );
+    unlike( $all->($res), qr/Ratings table:/, '... and no line in the report' );
+  }
+  my ($page) = main::tool_src() =~ /^(sub ssh_audit_page\b.*?^\})/ms;
+  like( $page, qr/my \$db_note = _ssh_db_note\(\);\s+print qq\{<p class="rev-detail ssh-db-foot">\} \. esc\(\$db_note\)\s+\. qq\{ <a href=/,
+        'page: the same line, from the same function' );
 }
 
 #--- the ratings table is re-read when the file changes (mod_perl) ---------------

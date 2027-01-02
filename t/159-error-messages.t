@@ -9,6 +9,8 @@
 #   - a binary upload that cannot be converted says why, in place of "No PEM
 #     block found": no OpenSSL, OpenSSL timed out (and is not tried in four more
 #     forms), none of the kinds the page reads; a PKCS#7 bundle likewise,
+#   - an uploaded file that is neither PEM text nor binary DER, or empty, is
+#     named as not read and not counted as "binary file read as DER",
 #   - an RSA-PSS key that OpenSSL did not read is named as such,
 #   - the live check tells a failed openssl program from a server that served
 #     no certificate,
@@ -31,7 +33,7 @@ our ( $HAVE_OPENSSL, @REQ_UPLOAD_WHY, %CRL_WHY, $CRL_MAX );
 $CRL_MAX = 8_000_000;
 
 #--- 1. uploads that cannot be converted ------------------------------------------------------------
-main::load_decls( main::exec_decls(), map { "sub $_" } qw(normalize_blob _tlv _der_items _der_oid _pem_is_pss_key) );
+main::load_decls( main::exec_decls(), map { "sub $_" } qw(normalize_blob _upload_name _upload_check _tlv _der_items _der_oid _pem_is_pss_key) );
 {
     no warnings qw(redefine once);
     my ( @calls, $mode );
@@ -159,15 +161,16 @@ SKIP: {
     like( $body, qr/No PEM block found in the input/, '... and nothing was read' );
     $body = $run->( 'POST', [ [ p_query => 1 ], map { [ p_pemfiles => $junk, "f$_.der" ] } 1 .. 3 ] );
     unlike( $body, qr/files were uploaded, and the limit/, 'three files: read' );
-    like( $body, qr/A binary \(DER\) file (?:is none of the kinds this page reads|that is no certificate is read with the openssl program)/, '... and each that gives nothing has its reason' );
+    like( $body, qr/The binary \(DER\) file &quot;f1\.der&quot; (?:is none of the kinds this page reads|that is no certificate is read with the openssl program)/, '... and each that gives nothing has its reason, with its name' );
+    like( $body, qr/The binary \(DER\) file &quot;f3\.der&quot; /, '... the third one as the first' );
 }
 
 #--- 6. one file of several gives nothing: the page says so next to what it read ---------------------
 SKIP: {
-    skip 'tool runtime (Crypt::X509, Crypt::OpenSSL::X509, CryptX) not installed', 5 unless $main::RT;
+    skip 'tool runtime (Crypt::X509, Crypt::OpenSSL::X509, CryptX) not installed', 21 unless $main::RT;
     my $pem = "$FindBin::Bin/data/decode/ca.pem";
     my $cert = $pem ? do { local $/; open my $f, '<', $pem or die; <$f> } : '';
-    skip 'no sample certificate in t/data', 5 unless $cert =~ /BEGIN CERTIFICATE/;
+    skip 'no sample certificate in t/data', 21 unless $cert =~ /BEGIN CERTIFICATE/;
     my $d = File::Temp::tempdir( CLEANUP => 1 );
     mkdir "$d/$_" for qw(cache crl tmp);
     chmod 0700, "$d/tmp";
@@ -175,10 +178,93 @@ SKIP: {
     my $body = main::cgi_run( 'POST', [ [ p_query => 1 ], [ p_pemfiles => $cert, 'a.pem' ], [ p_pemfiles => "\x30\x03\x02\x01\x05", 'b.der' ] ], cfg => "$d/t.cfg", dir => $d );
     like( $body, qr/Found \d+ PEM blocks? in the input/, 'a certificate and a file that is nothing: the certificate is read' );
     unlike( $body, qr/binary files? read as DER/, '... the file that gave nothing is not counted as read' );
-    like( $body, qr/<div class="cert-error">Not read, and not part of the result below: a binary \(DER\) file /, '... and the page says that a file was not read' );
+    like( $body, qr/<div class="cert-error">Not read, and not part of the result below: the binary \(DER\) file &quot;b\.der&quot; (?:is none of the kinds|that is no certificate)/,
+          '... and the page says which file was not read' );
     unlike( $body, qr/No PEM block found/, '... without the notice for an empty input' );
     $body = main::cgi_run( 'POST', [ [ p_query => 1 ], [ p_pemfiles => $cert, 'a.pem' ] ], cfg => "$d/t.cfg", dir => $d );
     unlike( $body, qr/Not read, and not part of the result below/, 'the certificate alone: no such line' );
+
+    # a file that is neither PEM text nor DER (it does not start with a SEQUENCE): read as nothing, and said so
+    my $run  = sub { return scalar main::cgi_run( 'POST', [ [ p_query => 1 ], @_ ], cfg => "$d/t.cfg", dir => $d ) };
+    my $junk = "\x89PNG\r\n\x1a\n" . join '', map { chr( ( $_ * 37 + 11 ) % 256 ) } 1 .. 600;
+    my $why  = 'is neither PEM text nor binary DER: it holds nothing this page reads\.';
+    $body = $run->( [ p_cert => $cert ], [ p_pemfiles => $junk, 'logo.png' ] );
+    like( $body, qr/Found 1 PEM block in the input\./, 'a certificate as text and a picture as file: the certificate is read' );
+    unlike( $body, qr/binary files? read as DER/, '... and the picture is not counted as a binary file that was read' );
+    like( $body, qr/<div class="cert-error">Not read, and not part of the result below: the file &quot;logo\.png&quot; $why<\/div>/, '... it is named as not read' );
+    ( my $der = $cert ) =~ s/-----[^-]+-----//g;
+    $der = MIME::Base64::decode_base64($der);
+    $body = $run->( [ p_pemfiles => $der, 'ca.cer' ], [ p_pemfiles => $junk, 'logo.png' ] );
+    like( $body, qr/Found 1 object in the input \(1 binary file read as DER\)\./, 'a DER certificate and the picture: one binary file was read' );
+    like( $body, qr/Not read, and not part of the result below: the file &quot;logo\.png&quot; $why/, '... the other one is named' );
+    $body = $run->( [ p_pemfiles => $junk, 'logo.png' ] );
+    like( $body, qr/<div class="cert-error">The file &quot;logo\.png&quot; $why<\/div>\s*<div class="login-notice">No PEM block found/, 'the picture alone: the reason, above the notice' );
+    $body = $run->( [ p_cert => $cert ], [ p_pemfiles => "just a note\n", 'C:\\tmp\\<b>read me.txt' ] );
+    like( $body, qr/Not read, and not part of the result below: the file &quot;&lt;b&gt;read me\.txt&quot; $why/, 'a text file without a block: named without its path and without markup' );
+    $body = $run->( [ p_cert => $cert ], [ p_pemfiles => '', 'zero.cer' ] );
+    like( $body, qr/Not read, and not part of the result below: the file &quot;zero\.cer&quot; is empty\.<\/div>/, 'an empty file is named too' );
+    like( $run->( [ p_pemfiles => '', 'zero.cer' ] ), qr/The file &quot;zero\.cer&quot; is empty\.<\/div>\s*<div class="login-notice">No PEM block found/, '... also when it is all that was sent' );
+    $body = $run->( [ p_cert => $cert ], [ p_pemfiles => '', '' ] );
+    like( $body, qr/Found 1 PEM block in the input\./, 'the form sent without a file (an upload field without a name): read as before' );
+    unlike( $body, qr/Not read, and not part of the result below/, '... and no line about a file' );
+    like( $run->( [ p_cert => '' ], [ p_pemfiles => '', '' ] ), qr/No input was provided &ndash; add your input below and try again\./, '... and the empty form is still the empty form' );
+    $body = $run->( [ p_cert => $cert ], [ p_pemfiles => $junk, "Pr\xc3\xbcfung.bin" ], [ p_pemfiles => $junk, 'x' x 80 . '.bin' ] );
+    like( $body, qr/the file &quot;Pr\xc3\xbcfung\.bin&quot; is neither/, 'a name with an umlaut stays UTF-8' );
+    like( $body, qr/the file &quot;x{60}\.\.\.&quot; is neither/, 'a long name is cut' );
+}
+
+#--- 6b. the name of an upload, and what is said about one file ---------------------------------------
+{
+    is( main::_upload_name('a.cer'),                   'a.cer',      '_upload_name: a plain name' );
+    is( main::_upload_name('C:\\Users\\me\\a.cer'),     'a.cer',      '... without a Windows path' );
+    is( main::_upload_name('/home/me/a.cer'),          'a.cer',      '... without a Unix path' );
+    is( main::_upload_name("a\"b\x07c\n.cer"),         'a?b?c?.cer', '... quotes and control characters as "?"' );
+    is( main::_upload_name("a\xe2\x80\xaeb.cer"),      'a?b.cer',    '... a direction character too' );
+    is( main::_upload_name("Pr\xfcfung.cer"),          'Pr?fung.cer', '... bytes that are not UTF-8 as "?"' );
+    is( main::_upload_name("Pr\xc3\xbcfung.cer"),      "Pr\x{fc}fung.cer", '... UTF-8 as characters' );
+    is( main::_upload_name(''),                        '',           '... no name' );
+    is( main::_upload_name(undef),                     '',           '... no handle' );
+    is( main::_upload_name( \*STDIN ),                 '',           '... a handle that is no upload of CGI.pm' );
+    my $chk = sub { @REQ_UPLOAD_WHY = @{ $_[4] || [] }; my $r = main::_upload_check( @_[ 0 .. 2 ], scalar @REQ_UPLOAD_WHY - ( $_[3] // 0 ) ); return ( $r, @REQ_UPLOAD_WHY ) };
+    my $pem = "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n";
+    is_deeply( [ $chk->( 'a.pem', $pem, $pem ) ],            [0], '_upload_check: PEM text is not a binary file, and has no reason' );
+    is_deeply( [ $chk->( 'a.cer', "\x30\x03", $pem ) ],      [1], '... a binary file that gave a block counts' );
+    is_deeply( [ $chk->( 'a.bin', "\x01\x02", "\x01\x02" ) ], [ 0, 'the file "a.bin" is neither PEM text nor binary DER: it holds nothing this page reads' ], '... content passed on as text: the reason' );
+    is_deeply( [ $chk->( 'a.bin', '', undef ) ],             [ 0, 'the file "a.bin" is empty' ], '... an empty file' );
+    is_deeply( [ $chk->( '', '', undef ) ],                  [0], '... no file chosen: nothing' );
+    is_deeply( [ $chk->( 'a.der', "\x30\x03", '', 1, [ 'earlier', 'a binary (DER) file is none of the kinds' ] ) ],
+               [ 0, 'earlier', 'the binary (DER) file "a.der" is none of the kinds' ], '... the reason of normalize_blob gets the name, an earlier one stays' );
+    is_deeply( [ $chk->( 'a.p7b', $pem, '', 1, ['a PKCS#7 bundle holds no certificate'] ) ],
+               [ 0, 'the PKCS#7 bundle "a.p7b" holds no certificate' ], '... a PKCS#7 bundle as well' );
+    is_deeply( [ $chk->( 'a.x', "\x30", '', 1, ['something else'] ) ], [ 0, 'something else (file "a.x")' ], '... any other reason has the name at its end' );
+    like( $src, qr/\$REQ_DER_UPLOADS\+\+ if _upload_check\( \$fh, \$d, \$pem, \$seen \);/, 'the decoder counts a file only when _upload_check says it was read' );
+}
+
+#--- 7. the time limit of the web server must not take the place of the tool's message ---------------
+# As plain CGI, Apache ends a request that gives no output for "Timeout" seconds (default 60). The tool
+# lets one OpenSSL run take 60 s and the lookups of a request REQ_BUDGET, so the sample vhosts give more.
+{
+    my $src = main::tool_src();
+    my ($budget) = $src =~ /^our \$REQ_BUDGET\s*=\s*(\d+);/m;
+    my @exec = $src =~ /timeout\s*=>\s*(\d+)/g;
+    my ($long) = sort { $b <=> $a } @exec, $budget // 0;
+    ok( $long >= 60, "the longest limit inside the tool is known ($long s)" );
+    for my $name (qw(certtool.conf-sample-apache-2.2.x certtool.conf-sample-apache-2.4.x))
+    {
+        open my $fh, '<', "$FindBin::Bin/../$name" or die "$name: $!";
+        my $c = do { local $/; <$fh> };
+        close $fh;
+        my @t = $c =~ /^[ \t]*Timeout[ \t]+(\d+)[ \t]*$/mg;
+        is( scalar @t, 1, "$name: one Timeout line" );
+        ok( @t && $t[0] > $long, "$name: it is above the longest limit of the tool" );
+        like( $c, qr/^  Timeout 300\n/m, "$name: the line stands in the HTTPS vhost" );
+        ok( index( $c, 'Timeout 300' ) > index( $c, '<VirtualHost *:443>' ), '... after its opening tag' );
+    }
+    open my $fh, '<', "$FindBin::Bin/../README.md" or die "README.md: $!";
+    my $readme = do { local $/; <$fh> };
+    close $fh;
+    like( $readme, qr/^Timeout 300\n<IfModule cgid_module>\n    CGIDScriptTimeout 300\n<\/IfModule>/m, 'README, Web server limits: the same line, and the one of mod_cgid' );
+    like( $readme, qr/SetHandler cgi-script.*?\nTimeout 300\n```/s, 'README, Running under mod_perl: the plain CGI fallback names it' );
 }
 
 done_testing();

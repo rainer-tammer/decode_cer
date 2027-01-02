@@ -581,7 +581,7 @@
       <span class="brand-name">decode_cer</span>
     </div>
     <div class="brand-meta">
-      <span class="pill">v1.4.12.1</span>
+      <span class="pill">v1.4.12.2</span>
       <span class="pill">GPL&#8209;3.0+</span>
     </div>
 
@@ -772,7 +772,7 @@ chcon -Rt container_file_t /etc/decode_cer/customer-trusted-ca.d  # SELinux host
 <h3 id="71-enabling--changing-the-schedule">7.1 Enabling / changing the schedule</h3>
 <p>Two mechanisms: use one:</p>
 <p><strong>In-container schedule</strong> (simplest; the time lives wherever you set the env):</p>
-<ul><li><code>PRIME_SCHEDULE=HH:MM</code>: run daily at that time, in the container&#x27;s <code>TZ</code>. Set it in <code>decode_cer.env</code> (Quadlet and ctl) or inline in the kube YAML.</li><li><code>PRIME_SCHEDULE=</code> (empty), disabled.</li><li><code>PRIME_ON_START=1</code>, also run once at container start.</li><li><code>PRIME_ARGS=...</code>, extra <code>prime_trust.pl</code> flags, kept space-free, e.g. <code>PRIME_ARGS=--email from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com</code></li></ul>
+<ul><li><code>PRIME_SCHEDULE=HH:MM</code>: run daily at that time, in the container&#x27;s <code>TZ</code>. Set it in <code>decode_cer.env</code> (Quadlet and ctl) or inline in the kube YAML.</li><li><code>PRIME_SCHEDULE=</code> (empty), disabled.</li><li><code>PRIME_ON_START=1</code>, also run the downloads once at container start: the trust stores and, while the SSH cipher test is enabled, the SSH ratings table (see 7.5). With <code>PRIME_ON_START=0</code>, the default, nothing is fetched at start and the cache volume is used.</li><li><code>PRIME_ARGS=...</code>, extra <code>prime_trust.pl</code> flags, kept space-free, e.g. <code>PRIME_ARGS=--email from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com</code></li></ul>
 <p>Example in <code>decode_cer.env</code>:</p>
 <span class="file-label">code</span>
 <pre><code>PRIME_SCHEDULE=03:30
@@ -816,7 +816,7 @@ PRIME_ARGS=--email=from=certcache@example.com,to=ops@example.com,smtp=mail.examp
 <p><strong>Internal CA CRLs behind the proxy.</strong> Nothing has to be listed. When a proxy is configured, the primer sends each request through it, and when the proxy does not deliver the CRL of an internal host, e.g. <code>http://idmca01.internal/ca.crl</code>, the primer asks that host once directly. A host in <code>LOCAL_NETWORK</code> (hostname globs, single IPs or CIDRs) or in <code>PRIME_ARGS=--proxy-exclude=HOST,SUBNET</code> is asked directly first, and through the proxy only if it cannot be reached. The CRL is kept when it verifies: put the certificate of the issuing CA into <code>/etc/decode_cer/customer-trusted-ca.d</code>, after a renewal with a new key both certificates. With the systemd timer, use the <code>decode_cer-prime.container</code> of 1.4.11 or later: it mounts that directory; the earlier one did not.</p>
 <h3 id="75-refreshing-the-ssh-ratings-table">7.5 Refreshing the SSH ratings table</h3>
 <p>The <strong>SSH cipher test</strong> (<code>SSH_AUDIT_ENABLE=1</code>) rates a server&#x27;s algorithms against a table seeded onto the cache volume at <code>/www/certcache/ssh_rating/</code> (see §6). The image refreshes it from ssh-audit&#x27;s upstream source in place, writing as root (the dir is root-owned; the web app only reads it).</p>
-<p><strong>At startup:</strong> when <code>SSH_AUDIT_ENABLE=1</code>, the entrypoint refreshes the table once as the container starts, so a freshly started container serves a current table rather than only the image seed. It never blocks startup — a failed refresh keeps the seeded (or previous) table.</p>
+<p><strong>At startup:</strong> the table follows <code>PRIME_ON_START</code>, like the trust stores. With <code>PRIME_ON_START=1</code> and <code>SSH_AUDIT_ENABLE=1</code> the entrypoint refreshes it once as the container starts. That never blocks startup: a failed refresh keeps the seeded (or previous) table. The log shows the run as <code>gen_ssh_audit_db: start</code> / <code>done</code>, and it uses <code>SSH_AUDIT_ARGS</code> like the scheduled one, so with <code>--email</code> in it that start mails the summary as well. With <code>PRIME_ON_START=0</code>, the default, nothing is fetched at start: the table of the cache volume is used, or the image seed on a new volume, and the log says so in one line.</p>
 <p><strong>On demand:</strong></p>
 <span class="file-label">code</span>
 <pre><code>./container/decode_cer-ctl.sh ssh-audit-db     # refresh now, in the running container</code></pre>

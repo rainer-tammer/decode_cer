@@ -74,7 +74,7 @@ is_deeply( [ _nist_csr_args( { keytype => 'RSA', keylen => 2048 } ) ], [ 'rsa', 
 is_deeply( [ _nist_cert_args( { pubkey_oid => '1.2.840.10045.2.1', ec_bits => 384, ec_curve => 'P-384' } ) ], [ 'ec', 384, 'P-384' ], 'a certificate: EC key' );
 is_deeply( [ _nist_cert_args( { pubkey_oid => '1.2.840.113549.1.1.1', rsa_bits => 2048 } ) ], [ 'rsa', 2048 ], '... RSA key' );
 is_deeply( [ _nist_cert_args( { pubkey_oid => '1.3.6.1.4.1.44363.47.0' } ) ], [''], '... an unknown algorithm' );
-like( _ec_size_warning( 'P-224', 224, 2027 ), qr/NIST disallows elliptic curves below 384 bits after 2027; use P-384 or larger$/, 'the warning for a 224-bit curve names the date' );
+like( _ec_size_warning( 'P-224', 224, 2027 ), qr/NIST disallows its elliptic curves below 384 bits after 2027; use P-384 or larger$/, 'the warning for a 224-bit curve names the date' );
 like( _ec_size_warning( 'P-192', 192, 2027 ), qr/use P-384 or larger$/, 'the warning for a shorter curve recommends P-384' );
 # P-384 is the way out only as long as NIST accepts it
 is( join( ' ', map { _classic_ok($_) } 2027, 2028, 2029, 2032, 2033, 2040 ), '1 1 1 1 0 0', 'RSA and P-384 are named as the key to move to until the end of 2032' );

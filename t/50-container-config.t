@@ -395,4 +395,58 @@ SKIP: {
     }
 }
 
+#--- what is fetched at container start: one switch, PRIME_ON_START, for the trust stores and the SSH
+#--- ratings table. The block of the entrypoint is run with stand-ins for the three functions it calls.
+SKIP: {
+    my $ep = slurp("$dir/container/entrypoint.sh");
+    skip 'no entrypoint.sh', 17 unless defined $ep;
+    my ($block) = $ep =~ /^(#--- in-container download schedule .*?)^if \[ -n "\$\{PRIME_SCHEDULE:-\}" \]; then$/ms;
+    ok( defined $block, 'the startup block of the entrypoint is found' ) or skip 'no startup block', 16;
+    unlike( $block, qr/^if ssh_audit_enabled; then/m, 'the ratings refresh is not a block of its own beside PRIME_ON_START' );
+    require File::Temp;
+    my $run = sub {
+        my ( $on_start, $ssh ) = @_;
+        my $tmp = File::Temp->new( SUFFIX => '.sh' );
+        print {$tmp} "run_prime() { echo PRIME; }\nrun_ssh_audit_db() { echo SSHDB; }\nssh_audit_enabled() { [ \"\$SAE\" = 1 ]; }\n$block";
+        close $tmp;
+        local $ENV{SAE} = $ssh;
+        local $ENV{PRIME_ON_START} = $on_start if defined $on_start;
+        delete local $ENV{PRIME_ON_START} unless defined $on_start;
+        my $out = qx{sh "$tmp" 2>&1};
+        $out =~ s/\s+\z//;
+        return join ' | ', split /\n/, $out;
+    };
+    my $used = 'SSH cipher test enabled - using the ratings table of the cache volume (PRIME_ON_START=0: nothing is fetched at startup)';
+    my $refr = 'SSH cipher test enabled - refreshing the ratings table at startup (PRIME_ON_START=1)';
+    is( $run->( '0', 1 ),   $used, 'PRIME_ON_START=0, SSH cipher test on: nothing is fetched, and the log says which table is used' );
+    is( $run->( undef, 1 ), $used, 'PRIME_ON_START not set: the same, 0 is the default' );
+    is( $run->( '', 1 ),    $used, 'PRIME_ON_START empty: the same' );
+    is( $run->( 'yes', 1 ), $used, 'a value other than 1: the same' );
+    is( $run->( '0', 0 ),   '',    'PRIME_ON_START=0, SSH cipher test off: nothing at all' );
+    is( $run->( '1', 1 ),   "PRIME | $refr | SSHDB", 'PRIME_ON_START=1, SSH cipher test on: the trust stores, then the ratings table' );
+    is( $run->( '1', 0 ),   'PRIME', 'PRIME_ON_START=1, SSH cipher test off: the trust stores only' );
+    # a failing download does not stop the start
+    {
+        my $tmp = File::Temp->new( SUFFIX => '.sh' );
+        print {$tmp} "set -e\nrun_prime() { echo PRIME; return 1; }\nrun_ssh_audit_db() { echo SSHDB; return 3; }\nssh_audit_enabled() { true; }\n${block}echo STARTED\n";
+        close $tmp;
+        local $ENV{PRIME_ON_START} = '1';
+        my $out = qx{sh "$tmp" 2>/dev/null};
+        is( join( ' ', split /\n/, $out ), 'PRIME SSHDB STARTED', 'both downloads fail: the container still starts' );
+    }
+    # the seed from the image is independent of the switch
+    ok( index( $ep, q{if [ ! -f "$SSH_RATING_DIR/ssh_audit_db.txt" ] && [ -f /opt/decode_cer/data/ssh_audit_db.txt ]; then} ) >= 0,
+        'a new cache volume gets the table of the image, whatever PRIME_ON_START says' );
+    ok( index( $ep, 'Seed the SSH ratings table' ) < index( $ep, '#--- in-container download schedule' ), '... and before the startup block' );
+    # the documents and the sample files say the same
+    my $guide = slurp("$dir/CONTAINER.install.md") // '';
+    like( $guide, qr/`PRIME_ON_START=1`, also run the downloads once at container start: the\s+trust stores and, while the SSH cipher test is enabled, the SSH ratings\s+table/,
+          'CONTAINER.install.md 7.1: the switch covers both downloads' );
+    like( $guide, qr/\*\*At startup:\*\* the table follows `PRIME_ON_START`, like the trust stores\./, 'CONTAINER.install.md 7.5: the ratings table follows it' );
+    unlike( $guide, qr/refreshes the table\s+once as the container starts, so a freshly started container/, '... and the old rule is gone' );
+    like( slurp("$dir/container/decode_cer.env.container") // '', qr/^#PRIME_ON_START=0$/m, 'the env template names the switch with its default' );
+    like( slurp("$dir/container/decode_cer-kube.yaml") // '', qr/name: PRIME_ON_START\s+# "1": also fetch at container start \(trust stores, SSH ratings table\)/,
+          'the kube manifest describes it' );
+}
+
 done_testing();

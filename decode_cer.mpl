@@ -3,8 +3,12 @@
 # Author : Rainer Tammer                                                       #
 # e-mail : tammer@tammer.net                                                   #
 # File   : decode_cer.mpl                                                      #
-# Purpose: - display content of one or more PEM public key certificates        #
-#          - decode a certificate request                                      #
+# Purpose: - Certificate Toolbox, a self-hosted web front-end (CGI / mod_perl) #
+#          - decode, check and convert certificates and chains, CSRs, keys,    #
+#            CRLs, OCSP responses, keystores (PKCS#12, JKS), CMS, JWK / JWT,   #
+#            OpenPGP keys, SSH keys and SSH certificates                       #
+#          - test live TLS and SSH servers and rate what they offer            #
+#          - export the results as PDF reports                                 #
 # See CHANGELOG.md for the release history.                                    #
 #                                                                              #
 # Copyright (C) 2021-2027 by Rainer Tammer.                                    #
@@ -35,7 +39,7 @@ use MIME::Base64 ();
 
 # Release version. Single source of truth: the documentation generator
 # (render-doc.pl) reads this to label README.html.
-our $VERSION = '1.4.12.1';
+our $VERSION = '1.4.12.2';
 
 # Merkle Tree Certificate (MTC) detection. A certificate whose signatureAlgorithm
 # is id-alg-mtcProof is an MTC (draft-ietf-plants-merkle-tree-certs): the outer
@@ -889,7 +893,7 @@ our $REQ_REFUSED_CERTS = 0;
 # _name_visible() counts here what it had to make visible in a name; the
 # structure checks of a certificate read it. $X509_NEW_ORIG is the constructor
 # of Crypt::X509 behind the wrapper of _x509_wrap().
-our @REQ_UPLOAD_WHY;            # why a binary upload gave nothing (normalize_blob), for the notice of the page
+our @REQ_UPLOAD_WHY;            # why an upload gave nothing (normalize_blob, _upload_check), for the notice of the page
 our $REQ_DER_UPLOADS = 0;             # binary files among the uploads of the decoder
 our @CISCO_BAD;                       # _cisco_extract_certs: blocks under "certificate ..." that are no certificate
 our $SSH_SHORT = 0;                   # _ssh_gs and its relatives count here a field that runs past the end of its data
@@ -2160,17 +2164,35 @@ sub _nist_key_status
 #------------------------------------------------------------------------------#
 # function name: _curve256_tier()                                              #
 #                                                                              #
-# The rating of a 256-bit elliptic curve (Ed25519, Curve25519, P-256,          #
-# brainpoolP256r1), the one place for it: ( tier, remark ). Good with a remark #
-# to the end of 2027, legacy from 2028 on, when NIST disallows it. The clock   #
-# decides, $year is for the tests. Used for SSH keys and algorithms            #
-# (_ssh_key_rating, _ssh_rating) and for OpenPGP keys (_pgp_key_rating).       #
+# The rating of a 256-bit elliptic curve, the one place for it: ( tier,        #
+# remark ). Good with a remark to the end of 2027, legacy from 2028 on. That   #
+# is the date NIST gives for its own curve of this size, P-256, and for        #
+# Ed25519. The other curves of this size (Curve25519 / X25519,                 #
+# brainpoolP256r1, secp256k1) have no NIST date; they are rated as P-256, and  #
+# their remark says so instead of naming NIST as the source.                   #
+#                                                                              #
+# $name is the curve or the algorithm that rests on it (nistp256, secp256r1,   #
+# ssh-ed25519, curve25519-sha256, x25519, brainpoolp256r1, ...). Without a     #
+# name the remark makes no statement about a NIST date. The clock decides,     #
+# $year is for the tests. Used for SSH keys and algorithms (_ssh_key_rating,   #
+# _ssh_rating, _ssh_cert_verdict) and for OpenPGP keys (_pgp_key_rating,       #
+# _pgp_key_detail).                                                            #
 #------------------------------------------------------------------------------#
 sub _curve256_tier
 {
-    my $year = shift // ( gmtime time )[5] + 1900;
-    return ( 'good', 'legacy after 2027 (NIST)' ) if $year <= 2027;
-    return ( 'legacy', '256-bit curve, disallowed by NIST after 2027' );
+    my ( $year, $name ) = @_;
+    $year //= ( gmtime time )[5] + 1900;
+    my $named = defined $name && length $name;
+    # P-256 under its names, and Ed25519 (not X25519 / Curve25519)
+    my $dated = $named && $name =~ /nistp256|secp256r1|prime256v1|P-256|ed25519/i;
+    if ( $year <= 2027 )
+    {
+        return ( 'good', 'legacy after 2027 (NIST)' ) if $dated;
+        return ( 'good', 'legacy after 2027, as P-256' . ( $named ? ' (NIST names no date for this curve)' : '' ) );
+    }
+    return ( 'legacy', '256-bit curve, disallowed by NIST after 2027' ) if $dated;
+    return ( 'legacy', '256-bit curve, rated as P-256, which NIST disallows after 2027'
+                     . ( $named ? ' (no NIST date for this curve)' : '' ) );
 }
 
 #------------------------------------------------------------------------------#
@@ -12357,16 +12379,19 @@ sub _pgp_usage
 #------------------------------------------------------------------------------#
 # function name: _pgp_curve256()                                               #
 #                                                                              #
-# True for an OpenPGP key on a 256-bit elliptic curve (Ed25519, Curve25519,    #
-# NIST and brainpool P-256). Not for the quantum-safe algorithms that are      #
-# combined with such a curve.                                                  #
+# For an OpenPGP key on a 256-bit elliptic curve (Ed25519, Curve25519, NIST    #
+# and brainpool P-256): the name of the curve (ed25519, x25519, secp256r1,     #
+# brainpoolp256r1), which is true and is what _curve256_tier takes. 0 for      #
+# every other key, also for the quantum-safe algorithms that are combined with #
+# such a curve.                                                                #
 #------------------------------------------------------------------------------#
 sub _pgp_curve256
 {
   my $k = shift;
   my $a = $k->{algo} // 0;
-  return 1 if $a == 25 || $a == 27;
-  return ( $a == 18 || $a == 19 || $a == 22 ) && $k->{cx} && ( $k->{bits} // 0 ) < 384 ? 1 : 0;
+  return 'x25519'  if $a == 25;
+  return 'ed25519' if $a == 27;
+  return ( $a == 18 || $a == 19 || $a == 22 ) && $k->{cx} && ( $k->{bits} // 0 ) < 384 ? $k->{cx} : 0;
 }
 
 #------------------------------------------------------------------------------#
@@ -12378,8 +12403,9 @@ sub _pgp_curve256
 sub _pgp_key_detail
 {
   my $k = shift;
-  my ( $tier, $remark ) = _curve256_tier();
-  return _pgp_alg_short($k) . ( $tier eq 'good' && _pgp_curve256($k) ? "; $remark" : '' );
+  my $c256 = _pgp_curve256($k) or return _pgp_alg_short($k);
+  my ( $tier, $remark ) = _curve256_tier( undef, $c256 );
+  return _pgp_alg_short($k) . ( $tier eq 'good' ? "; $remark" : '' );
 }
 
 #------------------------------------------------------------------------------#
@@ -12422,9 +12448,9 @@ sub _pgp_key_rating
     return ( 'weak', $b >= 1024 ? 80 : 0, 'ElGamal below 2048 bits' ) if $b < 2048;
     return ( 'legacy', $b >= 3072 ? 128 : 112, 'ElGamal is deprecated for new keys' );
   }
-  if ( _pgp_curve256($k) )
+  if ( my $c256 = _pgp_curve256($k) )
   {
-    my ( $tier, $remark ) = _curve256_tier($year);
+    my ( $tier, $remark ) = _curve256_tier( $year, $c256 );
     return ( $tier, 128, $remark );
   }
   if ( $a == 18 || $a == 19 || $a == 22 )
@@ -12885,9 +12911,10 @@ sub _pgp_issues
         refs => [ [ 'Bhargavan & Leurent, Sweet32', 'https://sweet32.info/' ] ] };
     }
   }
-  my $ec_text = 'NIST deprecated elliptic curves below 384 bits on 2026-12-30 and '
-              . 'disallows them for new signatures and key agreement after 2027; '
-              . 'NSA, CISA and NIST advise to replace them quickly. '
+  my $ec_text = 'NIST deprecated its elliptic curves below 384 bits (P-256, Ed25519) on 2026-12-30 and '
+              . 'disallows them for new signatures and key agreement after 2027. '
+              . 'NSA, CISA and NIST advise to replace them quickly; their statement covers the other curves of this '
+              . 'size as well (Curve25519, brainpoolP256r1), for which NIST names no date. '
               . 'Existing signatures may still be verified.';
   if (@legacy)
   {
@@ -13078,12 +13105,53 @@ sub _pgp_sig_status_html
 {
   my $s = shift;
   return '<span class="muted">none</span>' unless $s;
-  my $what = ( $PGP_PK_ALGO{ $s->{pk} // 0 } // '?' ) . ' / ' . ( $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : 'hash ' . ( $s->{hash} // '?' ) )
-           . sprintf( ' (0x%02X)', $s->{type} // 0 );
+  my $what = _pgp_sig_what($s);
   my $st = !defined $s->{ok} ? '<span class="st-warn">not checked</span>'
          : $s->{ok}          ? '<span class="st-success">valid</span>'
          :                     '<span class="st-failed">invalid</span>';
   return "$st <span class=\"muted\">" . esc($what) . '</span>';
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_sig_what()                                               #
+#                                                                              #
+# What made a signature, as the tables of the page and of the report show it   #
+# beside its state: "EdDSA (legacy) / SHA-512 (0x13)", the public-key          #
+# algorithm, the hash and the type of the signature.                           #
+#------------------------------------------------------------------------------#
+sub _pgp_sig_what
+{
+  my $s = shift;
+  return ( $PGP_PK_ALGO{ $s->{pk} // 0 } // '?' ) . ' / ' . ( $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : 'hash ' . ( $s->{hash} // '?' ) )
+       . sprintf( ' (0x%02X)', $s->{type} // 0 );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_uid_sig()                                                #
+#                                                                              #
+# The self-signature the row of a user ID shows: the one that is valid, else   #
+# the latest one that failed, else the latest one of the key itself. undef     #
+# when the user ID has none. For the page and the report.                      #
+#------------------------------------------------------------------------------#
+sub _pgp_uid_sig
+{
+  my $x = shift;
+  return $x->{self} || _pgp_latest( @{ $x->{bad} || [] } ) || _pgp_latest( grep { $_->{self} } @{ $x->{sigs} || [] } );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _pgp_uid_expiry()                                             #
+#                                                                              #
+# The column "Expires" of a user ID: the day the key expires by the self-      #
+# signature $sig (v4), for a v5 / v6 key the expiry of the key, which the      #
+# direct-key signature carries, else "never". For the page and the report.     #
+#------------------------------------------------------------------------------#
+sub _pgp_uid_expiry
+{
+  my ( $key, $sig ) = @_;
+  my $P = $key->{primary};
+  return ( $sig && $sig->{key_exp} ) ? _pgp_date( ( $P->{created} // 0 ) + $sig->{key_exp} )
+       : ( ( $P->{ver} // 4 ) >= 5 && $key->{expires} ) ? _pgp_date( $key->{expires} ) : 'never';
 }
 
 #------------------------------------------------------------------------------#
@@ -13274,12 +13342,11 @@ sub _pgp_render_key
     $h .= qq{<table class="list"><thead><tr><th>User ID</th><th>Primary</th><th>Self-signature</th><th>Created</th><th>Expires</th><th>Status</th></tr></thead><tbody>\n};
     for my $x (@u)
     {
-      my $sig = $x->{self} || _pgp_latest( @{ $x->{bad} || [] } ) || _pgp_latest( grep { $_->{self} } @{ $x->{sigs} } );
+      my $sig = _pgp_uid_sig($x);
       my $ust = _pgp_uid_status( $key, $x );
       # v4: the key expiry this self-signature states. v5/v6 carry it on the
       # direct-key signature, so show the key's effective expiry there.
-      my $uexp = ( $sig && $sig->{key_exp} ) ? _pgp_date( ( $P->{created} // 0 ) + $sig->{key_exp} )
-               : ( ( $P->{ver} // 4 ) >= 5 && $key->{expires} ) ? _pgp_date( $key->{expires} ) : 'never';
+      my $uexp = _pgp_uid_expiry( $key, $sig );
       $h .= '<tr><td class="cn">' . esc( $x->{text} ) . '</td><td>' . ( $pu && $x == $pu ? 'yes' : '' ) . '</td><td>'
           . _pgp_sig_status_html($sig) . '</td><td class="dt">' . esc( $sig ? _pgp_date( $sig->{created} ) : '' ) . '</td><td class="dt">'
           . esc( $sig ? $uexp : '' ) . qq{</td><td><span class="} . _pgp_st_class($ust) . qq{">$ust</span></td></tr>\n};
@@ -14056,7 +14123,7 @@ sub pgp_report_pdf
     my $s = shift;
     return ( 'none', $C{soft} ) unless $s;
     my $st = !defined $s->{ok} ? 'not checked' : $s->{ok} ? 'valid' : 'invalid';
-    return ( "$st, " . ( $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : '?' ) . sprintf( ' (0x%02X)', $s->{type} // 0 ), $stcol->($st) );
+    return ( "$st, " . _pgp_sig_what($s), $stcol->($st) );         # the words of the page (_pgp_sig_status_html)
   };
 
   $new_page->();
@@ -14126,6 +14193,8 @@ sub pgp_report_pdf
     # one verdict per line, as on the page, the verdict word in its colour
     $dimline->(@$_) for _pgp_dim_parts($dims);
     $y -= 3;
+    $para->( 'Parsed locally from the input; no key server was contacted. The self-signatures were verified with the primary key.',
+             color => $C{soft}, size => 8.5 );
 
     my ( $pt, $pbits, $pnote ) = _pgp_key_rating($P);
     my $fpl = $P->{ver} >= 5 ? 'SHA-256' : $P->{ver} == 4 ? 'SHA-1' : 'MD5';
@@ -14135,43 +14204,50 @@ sub pgp_report_pdf
       [ 'Key version', 'v' . $P->{ver} . ( $P->{ver} == 5 ? ' (LibrePGP)' : $P->{ver} < 4 ? ' (obsolete)' : '' ) ],
       [ 'Algorithm / size', _pgp_alg_long($P) . ( $P->{qbits} ? " (q: $P->{qbits}-bit)" : '' ) ],
       [ 'Rating', $pt . ( $pbits ? " - ~$pbits-bit security" : '' ) . ( length $pnote ? " ($pnote)" : '' ), 0, $tcol{$pt} ],
-      [ "Fingerprint ($fpl)", _pgp_fp_text( $P->{fp} ), 1 ],
+      [ "Fingerprint (v$P->{ver}, $fpl)", _pgp_fp_text( $P->{fp} ), 1 ],
       [ 'Key ID (long)', _pgp_hex( $P->{keyid} ), 1 ],
       [ 'Created', _pgp_datetime( $P->{created} ) ],
       [ 'Expires', $key->{expires} ? _pgp_datetime( $key->{expires} ) . ( $key->{expired} ? ' (expired)' : '' ) : 'never (no key-expiration subpacket)' ],
       [ 'Status', $key->{revoked} ? 'revoked on ' . _pgp_date( $key->{revoked}{created} ) . ( defined $key->{revoked}{rev_code} ? ' - ' . _pgp_rev_reason( $key->{revoked}{rev_code} ) : '' )
-                : $key->{expired} ? 'expired' : $key->{certified} ? 'valid - not revoked, not expired' : 'not certified',
+                                  . ( length( $key->{revoked}{rev_reason} // '' ) ? ': ' . _pgp_uid_text( $key->{revoked}{rev_reason} ) : '' )
+                : $key->{expired} ? 'expired' : $key->{certified} ? 'valid - not revoked, not expired'
+                : 'not certified - no valid self-signature binds a user ID',
         0, $key->{revoked} || $key->{expired} || !$key->{certified} ? $C{bad} : $C{ok} ],
-      [ 'Usage', $key->{usage} . ( $key->{usage_inferred} ? ' (inferred from the algorithm)' : '' ) ],
+      [ 'Usage', $key->{usage} . ( $key->{usage_inferred} ? ' (inferred from the algorithm - the self-signature carries no key-flags subpacket)' : '' ) ],
     ] );
 
     my @u = @{ $key->{uids} };
     $sub->( 'User IDs (' . scalar(@u) . ')' );
-    $grid->( [ [ 'User ID', 0.40 ], [ 'Primary', 0.09 ], [ 'Self-signature', 0.27 ], [ 'Created', 0.12 ], [ 'Status', 0.12 ] ],
+    # the columns and the cells of the page
+    $grid->( [ [ 'User ID', 0.33 ], [ 'Primary', 0.08 ], [ 'Self-signature', 0.275 ], [ 'Created', 0.105 ], [ 'Expires', 0.105 ], [ 'Status', 0.105 ] ],
       [ map {
           my $x = $_;
-          my $sig = $x->{self} || _pgp_latest( @{ $x->{bad} || [] } );
+          my $sig = _pgp_uid_sig($x);
           my $ust = _pgp_uid_status( $key, $x );
           [ [ $x->{text} ], [ ( $pu && $x == $pu ) ? 'yes' : '' ], [ $sigtxt->($sig) ],
-            [ $sig ? _pgp_date( $sig->{created} ) : '' ], [ $ust, $stcol->($ust) ] ]
+            [ $sig ? _pgp_date( $sig->{created} ) : '' ], [ $sig ? _pgp_uid_expiry( $key, $sig ) : '' ], [ $ust, $stcol->($ust) ] ]
         } @u ] ) if @u;
+    $para->( 'None.', size => 9, color => $C{soft} ) unless @u;
 
+    # every subkey of the page: one that cannot be read has its message under the table
     my @s = grep { !$_->{err} } @{ $key->{subs} };
-    $sub->( 'Subkeys (' . scalar(@s) . ')' );
-    $grid->( [ [ 'Key ID, fingerprint', 0.26 ], [ 'Algorithm', 0.16 ], [ 'Usage', 0.12 ], [ 'Created', 0.12 ], [ 'Expires', 0.12 ], [ 'Binding', 0.13 ], [ 'Rating', 0.09 ] ],
+    $sub->( 'Subkeys (' . scalar( @{ $key->{subs} } ) . ')' );
+    $grid->( [ [ 'Key ID, fingerprint', 0.235 ], [ 'Algorithm / size', 0.15 ], [ 'Usage', 0.11 ], [ 'Created', 0.105 ], [ 'Expires', 0.105 ], [ 'Binding signature', 0.22 ], [ 'Rating', 0.075 ] ],
       [ map {
           my $sk = $_;
           my ($t) = _pgp_key_rating($sk);
           my $bs = $sk->{binding} || _pgp_latest( @{ $sk->{bad} || [] } );
           my ( $end, $sst ) = _pgp_sub_expiry( $key, $sk );
           my ( $bt, $bc ) = $sigtxt->($bs);
-          $bt =~ s/,.*//;
-          $bt .= $sk->{needs_back} ? ( $sk->{back} ? ', back-sig ok' : ', no back-sig' ) : '';
-          [ [ _pgp_hex( $sk->{keyid} ) . "\n" . _pgp_fp_text( $sk->{fp} ), undef, 1 ], [ _pgp_alg_short($sk) ], [ $sk->{usage} ],
+          $bt .= $sk->{needs_back} ? ( $sk->{back} ? ', back-signature valid' : ', back-signature ' . ( $sk->{back_why} || 'invalid' ) ) : '';
+          [ [ _pgp_hex( $sk->{keyid} ) . "\n" . _pgp_fp_text( $sk->{fp} ), undef, 1 ], [ _pgp_alg_short($sk) ],
+            [ $sk->{usage} . ( $sk->{usage_inferred} ? ' (inferred)' : '' ) ],
             [ _pgp_date( $sk->{created} ) ],
-            [ $sst eq 'revoked' ? 'revoked' : $end ? _pgp_date($end) : 'never', $sst ? $C{bad} : undef ],
+            [ ( $end ? _pgp_date($end) : 'never' ) . ( $sst ? " $sst" : '' ), $sst ? $C{bad} : undef ],
             [ $bt, ( $sk->{needs_back} && !$sk->{back} ) ? $C{bad} : $bc ], [ $t, $tcol{$t} ] ]
         } @s ] ) if @s;
+    $para->( $_->{err}, size => 9, color => $C{bad} ) for grep { $_->{err} } @{ $key->{subs} };
+    $para->( 'None.', size => 9, color => $C{soft} ) unless @{ $key->{subs} };
 
     $sub->('Preferences');
     my @pr;
@@ -14188,10 +14264,11 @@ sub pgp_report_pdf
     if (@tp)
     {
       $para->( 'Listed, not verified: only the self-signatures of a key are checked.', size => 8.5, color => $C{soft} );
-      $grid->( [ [ 'User ID', 0.34 ], [ 'Signer', 0.40 ], [ 'Created', 0.13 ], [ 'Type, hash', 0.13 ] ],
+      $grid->( [ [ 'User ID', 0.26 ], [ 'Signer', 0.30 ], [ 'Type', 0.18 ], [ 'Created', 0.105 ], [ 'Algorithm / hash', 0.155 ] ],
         [ map { my ( $u, $s ) = @$_;
-                [ [ $u->{text} ], [ defined $s->{issuer_fp} ? _pgp_hex( $s->{issuer_fp} ) : defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : 'unknown', undef, 1 ],
-                  [ _pgp_date( $s->{created} ) ], [ sprintf( '0x%02X, ', $s->{type} // 0 ) . ( $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : '?' ) ] ] } @tp ] );
+                [ [ $u->{text} ], [ defined $s->{issuer_fp} ? _pgp_fp_text( $s->{issuer_fp} ) : defined $s->{issuer} ? _pgp_hex( $s->{issuer} ) : 'unknown', undef, 1 ],
+                  [ _pgp_sig_label($s) ], [ _pgp_date( $s->{created} ) ],
+                  [ ( $PGP_PK_ALGO{ $s->{pk} // 0 } // '?' ) . ' / ' . ( $PGP_HASH{ $s->{hash} // 0 } ? $PGP_HASH{ $s->{hash} }[0] : '?' ) ] ] } @tp ] );
     }
     else { $para->( 'None in this key.', size => 9, color => $C{soft} ); }
 
@@ -17099,7 +17176,8 @@ sub _pdf_gov
 #                                                                              #
 # SSH cipher-test PDF report. Drawing: _pdf_kit(). $ctx: host, banner,         #
 # versions, hostkey, worst, unrated, generated, gov and gov_remark (_pdf_gov). #
-# Returns the PDF bytes, or undef when PDF::API2 is absent.                    #
+# The row "Software" comes from $res, the line on the ratings table from       #
+# _ssh_db_note(). Returns the PDF bytes, or undef when PDF::API2 is absent.    #
 #------------------------------------------------------------------------------#
 sub ssh_report_pdf
 {
@@ -17139,6 +17217,7 @@ sub ssh_report_pdf
   $section->('Target');
   my @t = ( [ 'Host / port', $ctx->{host} ] );
   push @t, [ 'Banner',       $ctx->{banner} ]   if defined $ctx->{banner}   && length $ctx->{banner};
+  push @t, [ 'Software',     $res->{software} ] if defined $res->{software} && length $res->{software};
   push @t, [ 'SSH versions', $ctx->{versions} ] if defined $ctx->{versions} && length $ctx->{versions};
   push @t, [ 'Host key',     $ctx->{hostkey} ]  if defined $ctx->{hostkey}  && length $ctx->{hostkey};
   push @t, [ 'Scanned',      $when ];
@@ -17164,6 +17243,9 @@ sub ssh_report_pdf
       'Weaknesses grouped across the algorithms the server offers. Advisory: the '
     . 'result above is driven by the per-algorithm ratings.',
       'Security notes (' . scalar(@issues) . ')' );
+
+  my $db_note = _ssh_db_note();                            # as under the result of the page
+  $para->( $db_note, color => $C{soft}, size => 8.5 ) if length $db_note;
 
   _pdf_gov( $K, $section, $ctx, $GOV_SSH_INTRO );          # asked for with the option of the form
 
@@ -26584,6 +26666,66 @@ sub _der_kind
 }
 
 #------------------------------------------------------------------------------#
+# function name: _upload_name()                                                #
+#                                                                              #
+# The name of an uploaded file as the browser sent it, for a message of the    #
+# page: without a path, control and direction characters and double quotes as  #
+# "?", at most 60 characters. Bytes that are not UTF-8 are kept only where     #
+# they are printable ASCII. '' when the upload has no name (no file chosen).   #
+# $fh: the handle of CGI.pm, which stands for the name in a string.            #
+#------------------------------------------------------------------------------#
+sub _upload_name
+{
+  my ($fh) = @_;
+  my $n = defined $fh ? eval { "$fh" } : undef;
+  return '' unless defined $n && length $n && $n !~ /\A(?:[\w:]+=)?GLOB\(0x[0-9a-fA-F]+\)\z/;
+  $n =~ s{\A.*[/\\]}{}s;                            # a browser may send a path
+  my $c = $n;
+  ( $c = $n ) =~ s/[^\x20-\x7E]/?/g unless utf8::decode($c);
+  $c =~ s/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}"]/?/g;
+  $c = substr( $c, 0, 60 ) . '...' if length $c > 60;
+  return $c;
+}
+
+#------------------------------------------------------------------------------#
+# function name: _upload_check()                                               #
+#                                                                              #
+# One uploaded file of the decoder after normalize_blob(). $d: its content,    #
+# $pem: what came out of it (undef for an empty file), $seen: the number of    #
+# entries @REQ_UPLOAD_WHY had before. Returns 1 for a binary file that was     #
+# read ("N binary files read as DER"), else 0.                                 #
+#                                                                              #
+# A file that gave no PEM block gets a reason in @REQ_UPLOAD_WHY where         #
+# normalize_blob() named none: it is empty, or it is neither PEM text nor      #
+# binary DER (normalize_blob() passes such content on as text, which holds no  #
+# block). Every entry of this file then names it (_upload_name).               #
+#------------------------------------------------------------------------------#
+sub _upload_check
+{
+  my ( $fh, $d, $pem, $seen ) = @_;
+  my $name = _upload_name($fh);
+  my $read = 0;
+  if ( !defined $pem )
+  {
+    push @REQ_UPLOAD_WHY, 'a file is empty' if length $name;      # no name: no file was chosen
+  }
+  elsif ( $d =~ /-----BEGIN / ) { }                                 # PEM text: the decoder counts its blocks
+  elsif ( $pem =~ /-----BEGIN / ) { $read = 1 }
+  elsif ( @REQ_UPLOAD_WHY == $seen )
+  {
+    push @REQ_UPLOAD_WHY, 'a file is neither PEM text nor binary DER: it holds nothing this page reads';
+  }
+  if ( length $name )
+  {
+    for my $why ( @REQ_UPLOAD_WHY[ $seen .. $#REQ_UPLOAD_WHY ] )
+    {
+      $why =~ s/\Aan? ((?:binary \(DER\) )?file|PKCS#7 bundle)\b/the $1 "$name"/ or $why .= qq{ (file "$name")};
+    }
+  }
+  return $read;
+}
+
+#------------------------------------------------------------------------------#
 # function name: normalize_blob()                                              #
 #                                                                              #
 # normalise an input blob (uploaded file or pasted text) to PEM the decoder    #
@@ -30074,7 +30216,7 @@ sub _ssh_key_rating
     $nist //= '';
     my $good = ( $state // '' ) eq 'disallowed' ? 'legacy' : 'good';   # by its size; legacy once NIST disallows the algorithm
 
-    my ( $t256, $n256 ) = _curve256_tier($year);
+    my ( $t256, $n256 ) = _curve256_tier( $year, $type eq 'ecdsa' ? 'nistp256' : 'ed25519' );   # the two 256-bit curves of SSH keys
     return ( $t256, 128, $n256 )                                       if $type eq 'ed25519';
     return ( $good, 224, "Strong; client support is thinner; $nist" )  if $type eq 'ed448';
 
@@ -30225,6 +30367,22 @@ sub _ssh_audit_db {
     }
     close $fh;
     return ( \%_SSH_AUDIT_DB, \%_SSH_AUDIT_META );
+}
+
+#------------------------------------------------------------------------------#
+# function name: _ssh_db_note()                                                #
+#                                                                              #
+# Which ratings table rated the algorithms: "Ratings table: generated <time>   #
+# from <project>.", from the header of the table (_ssh_audit_db). '' when the  #
+# table has neither. The same line stands under the result of the page         #
+# (ssh_audit_page) and in the report (ssh_report_pdf).                         #
+#------------------------------------------------------------------------------#
+sub _ssh_db_note
+{
+  my ( undef, $meta ) = _ssh_audit_db();
+  return '' unless $meta->{generated} || $meta->{'source-project'};
+  return 'Ratings table: generated ' . ( $meta->{generated} // '?' )
+       . ( $meta->{'source-project'} ? " from $meta->{'source-project'}" : '' ) . '.';
 }
 
 #------------------------------------------------------------------------------#
@@ -30792,7 +30950,7 @@ sub _ssh_rating {
     return ( $tier, $reason ) unless $tier eq 'good';
     if ( _ssh_curve256($n) )
     {
-        my ( $t256, $n256 ) = _curve256_tier($year);
+        my ( $t256, $n256 ) = _curve256_tier( $year, $n );
         return ( $t256, $n256 . ( $t256 eq 'good' && length $reason ? "; $reason" : '' ) );
     }
     return ( 'legacy', 'disallowed by NIST from 2033 on' ) if _ssh_classic($n) && !_classic_ok($year);
@@ -31039,10 +31197,10 @@ sub _ssh_audit_issue_defs {
             title => '256-bit elliptic curves in use',
             cats  => [qw(hostkey kex)],
             match => sub { return _ssh_curve256(shift) },
-            desc  => 'NIST deprecated elliptic curves below 384 bits on 2026-12-30 and '
+            desc  => 'NIST deprecated its elliptic curves below 384 bits (P-256, Ed25519) on 2026-12-30 and '
                    . 'disallows them for new signatures and key agreement after 2027. '
                    . 'NSA, CISA and NIST advise to replace P-256 and Ed25519 quickly; '
-                   . 'their statement covers Curve25519 as well.',
+                   . 'their statement covers Curve25519 as well, for which NIST names no date.',
             sol   => $classic
                    ? 'Key exchange: prefer a hybrid with a post-quantum algorithm '
                    . '(mlkem768x25519-sha256, sntrup761x25519-sha512), then '
@@ -31368,13 +31526,10 @@ sub ssh_audit_page {
     }
 
     # Ratings-table provenance footnote.
-    my ( undef, $meta ) = _ssh_audit_db();
-    if ( $meta->{generated} || $meta->{'source-project'} ) {
-        print qq{<p class="rev-detail ssh-db-foot">}
-            . qq{Ratings table: generated } . esc( $meta->{generated} // '?' )
-            . ( $meta->{'source-project'} ? ' from ' . esc( $meta->{'source-project'} ) : '' )
-            . qq{. <a href="/cgi-bin/} . esc($ProgName) . qq{?ssh_ratings=1">View full list</a>.</p>\n};
-    }
+    my $db_note = _ssh_db_note();
+    print qq{<p class="rev-detail ssh-db-foot">} . esc($db_note)
+        . qq{ <a href="/cgi-bin/} . esc($ProgName) . qq{?ssh_ratings=1">View full list</a>.</p>\n}
+        if length $db_note;
 
     print qq{</div>\n};
     print gov_section( $gov, $gov_remark, $GOV_SSH_INTRO ) if $gov;
@@ -31401,7 +31556,8 @@ sub ssh_audit_ratings_page {
     }
     print qq{<p class="rev-detail">Derived from } . esc( $meta->{'source-project'} // 'ssh-audit' )
         . qq{, generated } . esc( $meta->{generated} // '?' ) . qq{. Rated differently here: ECDSA host keys }
-        . qq{are good, as in the SSH Key-tools; 256-bit curves turn legacy after 2027, when NIST disallows them.</p>\n};
+        . qq{are good, as in the SSH Key-tools; 256-bit curves turn legacy after 2027, when NIST disallows P-256 and }
+        . qq{Ed25519. Curve25519 has no NIST date and is rated as P-256.</p>\n};
     my %title = ( key => 'Host-key algorithms', kex => 'Key exchange', enc => 'Ciphers',
                   mac => 'MACs', ssh1 => 'SSHv1' );
     for my $cat (qw( key kex enc mac ssh1 )) {
@@ -32927,7 +33083,7 @@ sub _ssh_cert_verdict {
     for ( [ \$sl, $r->{subject}{alg}, $subj ], [ \$cl, $r->{cakey}{alg}, $ca ] )
     {
         my ( $label, $alg, $tier ) = @$_;
-        $$label .= '; ' . ( _curve256_tier() )[1] if ( $tier // '' ) eq 'good' && _ssh_curve256($alg);
+        $$label .= '; ' . ( _curve256_tier( undef, $alg ) )[1] if ( $tier // '' ) eq 'good' && _ssh_curve256($alg);
     }
     push @dims, [ 'Subject key', $subj // 'none', $sl, ( defined $subj ? () : 'not rated' ) ],
                 [ 'CA key', $ca // 'none', $cl, ( defined $ca ? () : 'not rated' ) ],
@@ -34620,16 +34776,16 @@ sub _pubkey_warnings
 #                                                                              #
 # Warning for a named curve below 256 bits: below 224 bits it gives less than  #
 # 112-bit security; a 224-bit curve gives about 112 bits, and NIST disallows   #
-# curves below 384 bits after 2027 (_nist_key_status). It names P-384 as the   #
-# way out as long as NIST accepts it, a quantum-safe algorithm after that      #
-# (_classic_ok); $year is for the tests.                                       #
+# its own curves below 384 bits after 2027 (_nist_key_status). It names P-384  #
+# as the way out as long as NIST accepts it, a quantum-safe algorithm after    #
+# that (_classic_ok); $year is for the tests.                                  #
 #------------------------------------------------------------------------------#
 sub _ec_size_warning
 {
   my ( $name, $bits, $year ) = @_;
   my $use = _classic_ok($year) ? 'use P-384 or larger' : 'use a quantum-safe algorithm';
   return "weak EC curve ($name, $bits bits) - below 112-bit security; $use" if $bits < 224;
-  return "small EC curve ($name) - about 112-bit security, below the 128-bit level, and NIST disallows elliptic curves below 384 bits after 2027; $use";
+  return "small EC curve ($name) - about 112-bit security, below the 128-bit level, and NIST disallows its elliptic curves below 384 bits after 2027; $use";
 }
 
 #------------------------------------------------------------------------------#
@@ -39864,11 +40020,12 @@ my $cert_in = '';
     next unless $fh;
     local $/;
     binmode $fh;
-    my $d = <$fh>;
-    next unless defined $d && length $d;
-    my $pem = normalize_blob($d);
-    $REQ_DER_UPLOADS++ if $d !~ /-----BEGIN / && $pem =~ /\S/;      # a binary file that was read, not PEM text
-    $cert_in .= "\n" . $pem;
+    my $d    = <$fh>;
+    my $seen = @REQ_UPLOAD_WHY;                   # what is said about this file follows
+    my $pem  = defined $d && length $d ? normalize_blob($d) : undef;
+    $REQ_DER_UPLOADS++ if _upload_check( $fh, $d, $pem, $seen );     # a binary file that was read, not PEM text
+    # a file that gave nothing still is input: the page shows its reason, not the empty form
+    $cert_in .= "\n" . ( $pem // '' ) if defined $pem || @REQ_UPLOAD_WHY > $seen;
   }
 }
 {

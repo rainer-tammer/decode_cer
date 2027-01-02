@@ -124,6 +124,56 @@ main::load_decls( '$NIST_TIMELINE_REF', '%PGP_PQ',
     ok( $n >= 4, "the quantum-safe algorithms of the table were rated ($n)" );
 }
 
+#--- 2b. 256-bit curves: one tier and one year for all, "NIST" only where NIST names the date -------
+{
+    my @dated = ( 'nistp256', 'secp256r1', 'prime256v1', 'NIST P-256', 'P-256', 'ed25519', 'Ed25519', 'ssh-ed25519', 'sk-ssh-ed25519@openssh.com',
+                  'ecdsa-sha2-nistp256', 'ecdh-sha2-nistp256', 'x509v3-ecdsa-sha2-nistp256', 'gss-nistp256-sha256-x' );
+    my @other = ( 'x25519', 'X25519', 'curve25519-sha256', 'curve25519-sha256@libssh.org', 'ecdh-sha2-curve25519', 'gss-curve25519-sha256-x',
+                  'kexAlgoCurve25519SHA256', 'brainpoolp256r1', 'brainpoolP256r1', 'secp256k1' );
+    for my $n (@dated)
+    {
+        is_deeply( [ _curve256_tier( 2027, $n ) ], [ 'good', 'legacy after 2027 (NIST)' ], "$n, 2027: good, the date is NIST's" );
+        is_deeply( [ _curve256_tier( 2028, $n ) ], [ 'legacy', '256-bit curve, disallowed by NIST after 2027' ], "$n, 2028: legacy, disallowed by NIST" );
+    }
+    for my $n (@other)
+    {
+        is_deeply( [ _curve256_tier( 2027, $n ) ], [ 'good', 'legacy after 2027, as P-256 (NIST names no date for this curve)' ],
+                   "$n, 2027: good, rated as P-256, and no NIST date is claimed" );
+        is_deeply( [ _curve256_tier( 2028, $n ) ], [ 'legacy', '256-bit curve, rated as P-256, which NIST disallows after 2027 (no NIST date for this curve)' ],
+                   "$n, 2028: legacy, with the same statement" );
+    }
+    is_deeply( [ _curve256_tier(2027) ], [ 'good', 'legacy after 2027, as P-256' ], 'no name: the rule, without a statement about a NIST date' );
+    is_deeply( [ _curve256_tier(2028) ], [ 'legacy', '256-bit curve, rated as P-256, which NIST disallows after 2027' ], '... in 2028 as well' );
+    is( ( _curve256_tier( 2027, '' ) )[1], 'legacy after 2027, as P-256', 'an empty name counts as none' );
+    is( ( _curve256_tier( undef, 'nistp256' ) )[0], 'good', 'no year: the clock of the program decides (2027 here)' );
+    # the remark agrees with the NIST status the decode pages show for the same curve
+    for my $c ( [ 'ec', 256, 'P-256', 1 ], [ 'ec', 256, 'secp256r1', 1 ], [ 'ed25519', 0, undef, 1 ], [ 'x25519', 0, undef, 0 ],
+                [ 'ec', 256, 'brainpoolP256r1', 0 ], [ 'ec', 256, 'secp256k1', 0 ] )
+    {
+        my ( $type, $bits, $curve, $dated ) = @$c;
+        my $name  = $curve // $type;
+        my $state = ( _nist_key_status( $type, $bits, $curve, 2027 ) )[0];
+        is( $state eq 'advised' ? 0 : 1, $dated, "$name: the NIST status is " . ( $dated ? 'a date' : '"no NIST date"' ) );
+        is( ( _curve256_tier( 2027, $name ) )[1] =~ /\(NIST\)\z/ ? 1 : 0, $dated, '... and the remark ' . ( $dated ? 'names NIST' : 'does not name NIST as its source' ) );
+    }
+    # OpenPGP: the curve of a key is what the rule is asked with
+    is( _pgp_curve256( { algo => 27 } ), 'ed25519', 'OpenPGP Ed25519 (27): ed25519' );
+    is( _pgp_curve256( { algo => 25 } ), 'x25519',  'OpenPGP X25519 (25): x25519' );
+    is( _pgp_curve256( { algo => 19, bits => 256, cx => 'secp256r1' } ), 'secp256r1', 'ECDSA on P-256: its curve' );
+    is( _pgp_curve256( { algo => 18, bits => 255, cx => 'x25519' } ), 'x25519', 'ECDH on Curve25519: x25519' );
+    is( _pgp_curve256( { algo => 22, bits => 255, cx => 'ed25519' } ), 'ed25519', 'EdDSA (22): ed25519' );
+    is( _pgp_curve256( { algo => 19, bits => 384, cx => 'secp384r1' } ), 0, 'P-384: no 256-bit curve' );
+    is( _pgp_curve256( { algo => 1, bits => 3072 } ), 0, 'RSA: no curve' );
+    is( _pgp_curve256( { algo => 19, bits => 256 } ), 0, 'a curve the tool does not know: not rated by this rule' );
+    my $pr = sub { my ( $y, %k ) = @_; return join ' | ', _pgp_key_rating( {%k}, $y ) };
+    is( $pr->( 2027, algo => 27 ), 'good | 128 | legacy after 2027 (NIST)', 'rating of Ed25519: the date is NIST\'s' );
+    is( $pr->( 2027, algo => 25 ), 'good | 128 | legacy after 2027, as P-256 (NIST names no date for this curve)', 'rating of X25519: the same tier, no NIST date claimed' );
+    is( $pr->( 2028, algo => 25 ), 'legacy | 128 | 256-bit curve, rated as P-256, which NIST disallows after 2027 (no NIST date for this curve)', '... in 2028: legacy' );
+    is( $pr->( 2027, algo => 18, bits => 256, cx => 'brainpoolp256r1', curve => 'brainpoolP256r1' ),
+        'good | 128 | legacy after 2027, as P-256 (NIST names no date for this curve)', 'rating of brainpoolP256r1: the same' );
+    is( $pr->( 2027, algo => 19, bits => 256, cx => 'secp256r1', curve => 'NIST P-256' ), 'good | 128 | legacy after 2027 (NIST)', 'rating of P-256: the date is NIST\'s' );
+}
+
 #--- 3. SSH keys: tier and strength at every step -----------------------------------------------------
 {
     my $r = sub { my @x = _ssh_key_rating(@_); return "$x[0] $x[1]" };

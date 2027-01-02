@@ -60,7 +60,7 @@ sub in_year
     my ( $y, $code ) = @_;
     my ( $tier, $nist ) = ( \&_curve256_tier, \&_nist_key_status );
     no warnings qw(redefine once);
-    local *main::_curve256_tier   = sub { return $tier->($y) };
+    local *main::_curve256_tier   = sub { return $tier->( $y, $_[1] ) };
     local *main::_nist_key_status = sub { my @a = @_[ 0 .. 2 ]; return $nist->( @a, $y ) };
     return $code->();
 }
@@ -118,12 +118,13 @@ for my $f ( sort keys %FP )
             my $good = $y < 2028;
             is( $l, $good ? 'GOOD' : 'LEGACY - plan to replace this key', "alice, $y: Ed25519 / Cv25519: " . ( $good ? 'good' : 'legacy' ) );
             is( $dims->[0][2], 'Ed25519' . ( $good ? '; legacy after 2027 (NIST)' : '' ), '... the line of the primary key' . ( $good ? ' has the remark' : '' ) );
-            is( $dims->[2][2], _pgp_alg_short( $k->{subs}[0] ) . ( $good ? '; legacy after 2027 (NIST)' : '' ), '... and that of the encryption subkey' );
+            is( $dims->[2][2], _pgp_alg_short( $k->{subs}[0] ) . ( $good ? '; legacy after 2027, as P-256 (NIST names no date for this curve)' : '' ),
+                '... and that of the encryption subkey: Curve25519 has no NIST date, and the remark says so' );
             my @note = grep { $_->{desc} =~ /NIST deprecated/ } _pgp_issues($k);
             is( join( '|', map { $_->{title} } @note ), $good ? '256-bit elliptic curves' : 'Legacy key algorithms or sizes', '... one security note on it' );
             my $note = $note[0];
-            like( $note->{desc}, qr/^NIST deprecated elliptic curves below 384 bits on 2026-12-30 and disallows them for new signatures and key agreement after 2027; NSA, CISA and NIST advise to replace them quickly\. Existing signatures may still be verified\.$/,
-                  '... which names NIST and the dates' );
+            like( $note->{desc}, qr/^NIST deprecated its elliptic curves below 384 bits \(P-256, Ed25519\) on 2026-12-30 and disallows them for new signatures and key agreement after 2027\. NSA, CISA and NIST advise to replace them quickly; their statement covers the other curves of this size as well \(Curve25519, brainpoolP256r1\), for which NIST names no date\. Existing signatures may still be verified\.$/,
+                  '... which names NIST, the dates, and the curves NIST has no date for' );
             unlike( $note->{desc}, qr/112-bit/, '... and does not call a 128-bit key a 112-bit one' );
             is( scalar @{ $note->{affected} }, 3, '... and lists the three keys' );
             is( $note->{refs}[0][1], 'https://csrc.nist.gov/projects/crypto-transitions/timelines', '... with the timelines as the first reference' );
@@ -469,6 +470,119 @@ SKIP: {
     ok( !defined pgp_report_pdf( [$k1], {} ), 'pdf: undef without PDF::API2' );
     local $HAVE_PDF = 1;
     ok( !defined pgp_report_pdf( [], {} ), 'pdf: undef for no keys' );
+}
+
+#--- the report has the tables of the page, row by row ----------------------------
+# Every row of every table of the page is looked up in the text the report
+# draws: all words of the row have to stand together there (a table of the
+# report draws a row line by line across its cells, so the words of two cells
+# are mixed, but not those of two rows), and the rows follow each other as on
+# the page. Only letters and digits of a word count, so that "valid, X" and
+# "valid X" or a dash make no difference. A word that is cut inside a cell
+# (a column that is too narrow for a date) is not found, which is wanted. The
+# word "Assessment" is the badge at the top of a report and has no label there.
+SKIP: {
+    skip 'PDF::API2 not installed', 1 unless eval { require PDF::API2; 1 };
+    local $HAVE_PDF = 1;
+    my @text;
+    no warnings 'redefine';
+    my $draw = \&PDF::API2::Content::text;
+    local *PDF::API2::Content::text = sub { push @text, $_[1]; goto &$draw };
+    my $words = sub {
+        my ( $s, $html ) = @_;
+        if ($html)                                   # the page: without its tags and entities (the copy button is one)
+        {
+            $s =~ s/<[^>]+>/ /g;
+            $s =~ s/&(?:#x?[0-9A-Fa-f]+|lt|gt|amp|quot|ndash|middot|nbsp|hellip);/ /g;
+        }
+        return grep { length } map { ( my $w = $_ ) =~ s/[^A-Za-z0-9]+//g; $w } split /\s+/, $s;
+    };
+    # the words @$row, all of them, within a window of the report that starts at or after $from: its start, or -1
+    my $find = sub {
+        my ( $rep, $from, $row ) = @_;
+        my $span = @$row + 45;                       # room for the foot and head of a page break and the longer labels of the report
+        for my $p ( $from .. $#$rep )
+        {
+            next unless $rep->[$p] eq $row->[0];
+            my %have;
+            $have{$_}++ for @{$rep}[ $p .. ( $p + $span > $#$rep ? $#$rep : $p + $span ) ];
+            my $ok = 1;
+            for my $w (@$row) { if ( $have{$w} ) { $have{$w}-- } else { $ok = 0; last } }
+            return $p if $ok;
+        }
+        return -1;
+    };
+    my ( $files, $rows ) = ( 0, 0 );
+    for my $f ( sort glob "$D/*.asc" )
+    {
+        ( my $name = $f ) =~ s{.*/}{};
+        my ($keys) = parse( slurp($name) );
+        next unless $keys && @$keys;
+        $files++;
+        my $n = 0;
+        for my $key (@$keys)
+        {
+            $n++;
+            next if $key->{primary}{err};
+            my $html = _pgp_render_key( $key, 1, 1 );
+            @text = ();
+            pgp_report_pdf( [$key], {} );
+            my @rep = $words->( join ' ', @text );
+            my ( $pos, @miss ) = (0);
+            for my $tr ( $html =~ m{<tr>(.*?)</tr>}gs )
+            {
+                my @row = grep { $_ ne 'Assessment' } map { $words->( $_, 1 ) } $tr =~ m{<t[hd][^>]*>(.*?)</t[hd]>}gs;
+                next unless @row;
+                $rows++;
+                my $p = $find->( \@rep, $pos, \@row );
+                if ( $p >= 0 ) { $pos = $p + 1 } else { push @miss, "@row" }
+            }
+            is( join( "\n", @miss ), '', "report of $name, key $n: every row of the page, with every word, in the order of the page" );
+            like( join( ' ', @text ), qr/Parsed locally from the input; no key server was contacted\. The self-signatures were verified with the primary key\./,
+                  '... and the line on how the key was read' ) if $n == 1;
+        }
+    }
+    cmp_ok( $files, '>=', 13, "page against report: $files key files, $rows rows" );
+    # the check itself: a row that is not there is not found, nor one that stands before the place reached
+    my @r = qw(a b c d b x e);
+    is( $find->( \@r, 0, [qw(b d c)] ),  1, 'the check: the words of a row in any order, from its first word' );
+    is( $find->( \@r, 2, [qw(b x)] ),    4, '... a later place when the search starts behind the first' );
+    is( $find->( \@r, 0, [qw(b b x)] ),  1, '... a word twice needs it twice' );
+    is( $find->( \@r, 0, [qw(b z)] ),   -1, '... a word that is missing: not found' );
+    is( $find->( \@r, 5, [qw(b x)] ),   -1, '... nor a row that stands before the place reached' );
+    # the cells that were shorter in the report than on the page
+    my ($k) = one('alice.asc');
+    @text = ();
+    pgp_report_pdf( [$k], {} );
+    my $all = join "\n", @text;
+    like( $all, qr/^User ID\nPrimary\nSelf-signature\nCreated\nExpires\nStatus$/m, 'user IDs: the columns of the page, with "Expires"' );
+    like( $all, qr/^Key ID, fingerprint\nAlgorithm \/ size\nUsage\nCreated\nExpires\nBinding signature\nRating$/m, 'subkeys: the columns of the page, none cut' );
+    like( $all, qr/^User ID\nSigner\nType\nCreated\nAlgorithm \/ hash$/m, 'certifications by other keys: the columns of the page' );
+    like( $all, qr/^Fingerprint \(v4, SHA-1\)$/m, 'the label of the fingerprint names the key version, as on the page' );
+    like( $all, qr/^valid, EdDSA \(legacy\) \/ SHA-512\n(?:.*\n){0,6}?\(0x13\)$/m, 'a self-signature is shown with its algorithm, hash and type' );
+    like( $all, qr/^valid, EdDSA \(legacy\) \/\n(?:.*\n){0,8}?SHA-512 \(0x18\),$/m, '... and so is a binding signature' );
+    like( $all, qr/^back-signature valid$/m, 'the back-signature of a signing subkey in the words of the page' );
+    unlike( $all, qr/^\d{4}-\d\d-\d$/m, 'no date is cut by a column that is too narrow' );
+    # the longest word of each narrow column has to fit into it
+    {
+        my $sk = $k->{subs}[0];
+        local $sk->{usage} = 'Authenticate';
+        @text = ();
+        pgp_report_pdf( [$k], {} );
+        my $t = join "\n", @text;
+        like( $t, qr/^Authenticate$/m, 'subkeys: the usage "Authenticate" is not cut' );
+        like( $t, qr/^(?:good|legacy|weak)$/m, '... nor is the rating' );
+    }
+    my $src = tool_src();
+    my ($pdfsub) = $src =~ /^(sub pgp_report_pdf\b.*?^\})/ms;
+    my ($pgsub)  = $src =~ /^(sub _pgp_render_key\b.*?^\})/ms;
+    for my $h (qw(_pgp_uid_sig _pgp_uid_expiry))
+    {
+        like( $pdfsub, qr/\b$h\(/, "the report takes it from $h" );
+        like( $pgsub,  qr/\b$h\(/, "... and so does the page" );
+    }
+    like( $pdfsub, qr/_pgp_sig_what\(\$s\)/, 'the report words a signature with _pgp_sig_what' );
+    like( $src, qr/^sub _pgp_sig_status_html\b.*?my \$what = _pgp_sig_what\(\$s\);/ms, '... as the page does' );
 }
 
 #--- signatures ----------------------------------------------------------------

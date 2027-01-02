@@ -167,7 +167,10 @@ is( $line->($r), 'tls1_3 accepted 2 failed; tls1_2 failed; tls1_1 failed; tls1 f
 is( $conn, 7, '... and the scan ends there, after two control connections' );
 $r = $scan->( 'alert ' . ( 1 + @TLS13_SUITES + 1 ) . ' drop' );
 is( $line->($r), 'tls1_3 accepted 2; tls1_2 accepted 1 failed; tls1_1 failed; tls1 failed; ssl3 unavailable', 'scan: ... and during TLS 1.2' );
-is( $line->( $scan->( 'alert ' . ( 1 + @TLS13_SUITES ) . ' stall', 1 ) ), 'tls1_3 accepted 2; tls1_2 failed; tls1_1 failed; tls1 failed; ssl3 unavailable',
+# Three seconds for a connection: the stand-in for openssl is a Perl program, and
+# on a busy host its start alone can take more than one second. A connection
+# that is answered late counts as not answered, which failed this test once.
+is( $line->( $scan->( 'alert ' . ( 1 + @TLS13_SUITES ) . ' stall', 3 ) ), 'tls1_3 accepted 2; tls1_2 failed; tls1_1 failed; tls1 failed; ssl3 unavailable',
     'scan: the same when the connections are not answered any more' );
 
 #--- 3. what the page, the report and the ratings say --------------------------------------------

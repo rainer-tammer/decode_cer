@@ -1,4 +1,4 @@
-decode_cer version 1.4.12.1
+decode_cer version 1.4.12.2
 
 decode_cer in a container
 =========================
@@ -669,7 +669,10 @@ In-container schedule (simplest; the time lives wherever you set the env):
 - PRIME_SCHEDULE=HH:MM: run daily at that time, in the container's TZ. Set it in
   decode_cer.env (Quadlet and ctl) or inline in the kube YAML.
 - PRIME_SCHEDULE= (empty), disabled.
-- PRIME_ON_START=1, also run once at container start.
+- PRIME_ON_START=1, also run the downloads once at container start: the trust
+  stores and, while the SSH cipher test is enabled, the SSH ratings table (see
+  7.5). With PRIME_ON_START=0, the default, nothing is fetched at start and the
+  cache volume is used.
 - PRIME_ARGS=..., extra prime_trust.pl flags, kept space-free, e.g.
   PRIME_ARGS=--email from=certcache@acme.com,to=rz@acme.com,smtp=mail.acme.com
 
@@ -818,10 +821,14 @@ table seeded onto the cache volume at /www/certcache/ssh_rating/ (see §6). The
 image refreshes it from ssh-audit's upstream source in place, writing as root
 (the dir is root-owned; the web app only reads it).
 
-At startup: when SSH_AUDIT_ENABLE=1, the entrypoint refreshes the table once as
-the container starts, so a freshly started container serves a current table
-rather than only the image seed. It never blocks startup — a failed refresh
-keeps the seeded (or previous) table.
+At startup: the table follows PRIME_ON_START, like the trust stores. With
+PRIME_ON_START=1 and SSH_AUDIT_ENABLE=1 the entrypoint refreshes it once as the
+container starts. That never blocks startup: a failed refresh keeps the seeded
+(or previous) table. The log shows the run as gen_ssh_audit_db: start / done,
+and it uses SSH_AUDIT_ARGS like the scheduled one, so with --email in it that
+start mails the summary as well. With PRIME_ON_START=0, the default, nothing is
+fetched at start: the table of the cache volume is used, or the image seed on a
+new volume, and the log says so in one line.
 
 On demand:
 

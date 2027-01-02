@@ -1,4 +1,4 @@
-decode_cer version 1.4.12.1
+decode_cer version 1.4.12.2
 
 decode_cer internals (DEVELOPER.md)
 ===================================
@@ -438,12 +438,14 @@ silently change existing verdicts).
   (decode_one counts each of its refusals, the Cisco extractor adds the blocks
   in @CISCO_BAD). _combined_verdict_model turns a count above zero into the line
   Input and NOT VALID. Set to zero with every request.
-- @REQ_UPLOAD_WHY: why a binary upload gave no object (normalize_blob: no
-  openssl program, a run stopped at the time limit, a file of no known kind, a
-  PKCS#7 bundle without a certificate), or that more than $MAX_BLOCKS files were
-  uploaded and none was read. The decode page prints the entries in front of No
-  PEM block found, or as Not read, and not part of the result below under the
-  line that counts what was found. Emptied with every request and before the
+- @REQ_UPLOAD_WHY: why an upload gave no object (normalize_blob: no openssl
+  program, a run stopped at the time limit, a file of no known kind, a PKCS#7
+  bundle without a certificate; _upload_check: an empty file, a file that is
+  neither PEM text nor binary DER), or that more than $MAX_BLOCKS files were
+  uploaded and none was read. _upload_check puts the name of the file
+  (_upload_name) into its entries. The decode page prints the entries in front
+  of No PEM block found, or as Not read, and not part of the result below under
+  the line that counts what was found. Emptied with every request and before the
   uploads are read.
 - $REQ_DER_UPLOADS, @PFX_FRIENDLY, $SSH_SHORT, $NAME_CTRL_SEEN: binary files
   read as DER (for the wording of the "Found N objects" line), the friendly
@@ -457,10 +459,15 @@ silently change existing verdicts).
 ====================================
 
   Area: Input normalization
-  Entry point(s): normalize_blob, extract_blocks, split_pem
+  Entry point(s): normalize_blob, _upload_check, _upload_name, extract_blocks,
+		  split_pem
   Notes: paste + uploads -> PEM blocks; binary DER / PKCS#7 go through openssl;
 	 a file that gives nothing leaves its reason in @REQ_UPLOAD_WHY, and a
-	 run stopped at the time limit is not repeated for the other kinds
+	 run stopped at the time limit is not repeated for the other kinds;
+	 _upload_check decides for each uploaded file whether it counts as a
+	 binary file that was read (only when a PEM block came out of it) and
+	 names the file in its reasons, also for content that is neither PEM nor
+	 DER, which normalize_blob passes on as text
 
   Area: Pages for what is gone or not there
   Entry point(s): _gone_page, _conv_ttl_human
@@ -644,8 +651,12 @@ silently change existing verdicts).
 	 _ssh_key_rating, _ssh_rating, _pgp_key_rating and the security notes
 	 read them there. State, tier and text are those of the year of the
 	 clock, read at each call: 256-bit curves turn legacy in 2028, RSA and
-	 the longer curves in 2033. Every function takes a year as its last
-	 argument, for the tests
+	 the longer curves in 2033. Every function takes a year for the tests,
+	 as its last argument; _curve256_tier takes it first and then the name
+	 of the curve or algorithm, which decides the wording: "(NIST)" only for
+	 the curves NIST names a date for (P-256, Ed25519), "as P-256 (NIST
+	 names no date for this curve)" for Curve25519, brainpoolP256r1 and
+	 secp256k1. _pgp_curve256 returns that name for an OpenPGP key
 
   Area: Trust store safety
   Entry point(s): _trust_path_safe, _web_writable, _trust_store_candidates,
@@ -864,7 +875,8 @@ silently change existing verdicts).
 		  for page and report), ssh_audit_ratings_page,
 		  _ssh_audit_probe, _ssh_audit_v2_kex, _ssh_audit_parse_kexinit,
 		  _ssh_audit_rate, _ssh_audit_db (cache keyed on path, mtime and
-		  size), ssh_report_pdf
+		  size), _ssh_db_note (time and source of the ratings table, one
+		  line for page and report), ssh_report_pdf
   Notes: opt-in; reads the cleartext handshake only; _ssh_audit_v2_kex starts
 	 one key exchange to see the host key, the RSA size and the smallest
 	 prime of the group exchange (at most one more connection for the
@@ -921,7 +933,9 @@ silently change existing verdicts).
 		  _pgp_sig_evaluate, _pgp_render_sig, _pgp_dearmor,
 		  _pgp_packets, _pgp_group, _pgp_verify / _pgp_pk_verify,
 		  _pgp_evaluate, _pgp_assessment, _pgp_issues, _pgp_render_key,
-		  pgp_report_pdf
+		  _pgp_sig_what / _pgp_uid_sig / _pgp_uid_expiry (what page and
+		  report say about a signature and a user ID, one source for
+		  both), pgp_report_pdf
   Notes: pure Perl + CryptX (ML-DSA and SLH-DSA of RFC 9980, %PGP_PQ: openssl),
 	 no gpg; public keys only (_pgp_group refuses tag 5 / 7); _pgp_evaluate
 	 decides which user IDs, subkeys and revocations count from the verified
@@ -2035,7 +2049,10 @@ Import / convert tools (JKS, PFX, CMS, CSR, JWK, OpenPGP)
 	  self-signature-check limits that follow from PGP_MAX_KEY_COUNT, the
 	  decoder hint, the HTML renderer and the PDF report; the assessment
 	  lists one verdict per line on the page and in the PDF report, where
-	  the verdict word is coloured by its state (_pgp_dim_parts)
+	  the verdict word is coloured by its state (_pgp_dim_parts); the report
+	  of every key in t/data/openpgp/ against its page: every row of every
+	  table of the page has to stand in the report with all its words, the
+	  rows in the order of the page
 
 UI, page structure & tiles
 
@@ -2449,12 +2466,15 @@ Security hardening & DoS
   File: 159-error-messages
   Covers: a read, execution or decode error ends in a message: a binary upload
 	  that cannot be converted says why (no OpenSSL, time limit, unknown
-	  kind; normalize_blob, @REQ_UPLOAD_WHY), an RSA-PSS key OpenSSL did not
-	  read (_pem_is_pss_key), the live check when the openssl program itself
-	  fails (_sclient_err), a CRL entry without a date; through the script:
-	  pages for a report, a list of certificates or a CRL list that is no
-	  longer on the server (_gone_page), a tool that is not there or
-	  switched off, an empty form
+	  kind; normalize_blob, @REQ_UPLOAD_WHY), an uploaded file that is empty
+	  or neither PEM text nor binary DER is named as not read and not
+	  counted as read (_upload_check, _upload_name, through the script with
+	  a certificate as text and a picture as file), an RSA-PSS key OpenSSL
+	  did not read (_pem_is_pss_key), the live check when the openssl
+	  program itself fails (_sclient_err), a CRL entry without a date;
+	  through the script: pages for a report, a list of certificates or a
+	  CRL list that is no longer on the server (_gone_page), a tool that is
+	  not there or switched off, an empty form
 
   File: 160-boundaries
   Covers: the values at which a rating, a date state or a limit changes, each on
@@ -2512,7 +2532,9 @@ Validity, email & end-to-end
 	  and of 256-bit curves, by year; the overall assessment, which never
 	  reads good when nothing was rated; RSA, Diffie-Hellman, P-384, P-521
 	  and Ed448 legacy from 2033 on, the names the rule covers, and the
-	  advice of the notes before and after
+	  advice of the notes before and after; the report has the row Software
+	  and the line on the ratings table of the page (_ssh_db_note), read
+	  from the text drawn into the PDF
 
   File: 100-sshcert
   Covers: SSH Cert-tools engine: decode an OpenSSH certificate

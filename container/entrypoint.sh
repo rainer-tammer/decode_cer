@@ -160,19 +160,23 @@ fi
 
 #--- in-container download schedule (optional) --------------------------------#
 # PRIME_SCHEDULE="HH:MM"  run prime_trust.pl daily at that time (container TZ).#
-# PRIME_ON_START=1        also run it once at startup.                         #
+# PRIME_ON_START=1        also run the downloads once at startup.              #
+#
+# PRIME_ON_START is one switch for everything that is fetched at startup: the
+# trust stores, and the SSH ratings table when the SSH cipher test is enabled
+# (SSH_AUDIT_ENABLE=1 in the mounted config). With 0, the default, nothing is
+# fetched at startup: the trust stores and the ratings table of the cache
+# volume are used (the table was seeded from the image above when the volume
+# had none). The refresh never blocks startup: on failure run_ssh_audit_db
+# keeps the seeded or previous table. The schedules below apply either way.
 if [ "${PRIME_ON_START:-0}" = "1" ]; then
     run_prime || true
-fi
-
-# Refresh the SSH ratings table once at startup when the SSH cipher test is
-# enabled (SSH_AUDIT_ENABLE=1 in the mounted config), so a freshly started
-# container serves a current table rather than only the image seed. Never blocks
-# startup: on failure run_ssh_audit_db keeps the seeded/previous table. The
-# weekly SSH_AUDIT_SCHEDULE below still applies on top of this.
-if ssh_audit_enabled; then
-    echo "SSH cipher test enabled - refreshing the ratings table at startup" >&2
-    run_ssh_audit_db || true
+    if ssh_audit_enabled; then
+        echo "SSH cipher test enabled - refreshing the ratings table at startup (PRIME_ON_START=1)" >&2
+        run_ssh_audit_db || true
+    fi
+elif ssh_audit_enabled; then
+    echo "SSH cipher test enabled - using the ratings table of the cache volume (PRIME_ON_START=0: nothing is fetched at startup)" >&2
 fi
 
 if [ -n "${PRIME_SCHEDULE:-}" ]; then

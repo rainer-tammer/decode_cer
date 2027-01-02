@@ -414,7 +414,7 @@ sub to_line { my ( $t, $b ) = @_; "$t " . MIME::Base64::encode_base64( $b, '' ) 
     like( $h, qr{Subject key: <span class="tier-good">good</span> \(Ed25519\) &middot; CA key: .*?\(RSA, 4096-bit\) &middot; Signature algorithm: .*?\(&lt;x&gt;\)}, '... the algorithms, escaped' );
     # the remark on a 256-bit curve stands at the key, as long as the key is good
     my $detail = sub { my %k = @_; my $m = _ssh_cert_verdict( \%c, { %r, subject => { %{ $r{subject} }, %k } } ); return ( grep { $_->[0] eq 'Subject key' } @{ $m->{dims} } )[0][2] };
-    my $remark = ( _curve256_tier() )[1];
+    my $remark = ( _curve256_tier( undef, 'ssh-ed25519' ) )[1];      # Ed25519 and P-256: the date is NIST's
     is( $detail->( alg => 'ssh-ed25519', label => 'Ed25519 (255-bit)' ), "Ed25519, 255-bit; $remark", '... the remark on a 256-bit curve' );
     is( $detail->( alg => 'ecdsa-sha2-nistp256', label => 'ECDSA nistp256 (256-bit)' ), "ECDSA nistp256, 256-bit; $remark", '... on P-256' );
     is( $detail->( alg => 'ecdsa-sha2-nistp384', label => 'ECDSA nistp384 (384-bit)' ), 'ECDSA nistp384, 384-bit', '... none on P-384' );

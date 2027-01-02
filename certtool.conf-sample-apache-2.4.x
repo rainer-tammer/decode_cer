@@ -108,6 +108,17 @@
   #ErrorDocument 500 default
 
   #
+  # Time limit of the web server. The tool ends its own work: one OpenSSL run
+  # after at most 60 s (key generation, the check of DH parameters), the lookups
+  # of a request after REQ_BUDGET (90 s). Under mod_perl the "Timeout" of Apache
+  # does not end such a request. It does when decode_cer.mpl runs as plain CGI
+  # (the "SetHandler cgi-script" fallback in the README): with the default of
+  # 60 s the request then ends in "504 Gateway Timeout" in place of the message
+  # of the tool. 300 s leaves room for both run modes.
+  #
+  Timeout 300
+
+  #
   # mod_perl script. This vhost's ScriptAlias overrides any global
   # /cgi-bin/ -> /www/cgi-bin/ mapping.
   #
